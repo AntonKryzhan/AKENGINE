@@ -1,0 +1,139 @@
+module ak.mesh
+import ak.geometry
+import ak.text
+
+native {
+    record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
+    record AkMesh repr(C) { vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb; }
+    record AkMeshLibrary repr(C) { meshes: Buffer<AkMesh>; }
+
+    fn ak_mesh_kind(name: Slice<U8>) -> U32 {
+        if ak_text_equal(name, utf8_bytes("builtin:triangle")) { return 1; }
+        if ak_text_equal(name, utf8_bytes("builtin:plane")) { return 2; }
+        if ak_text_equal(name, utf8_bytes("builtin:cube")) { return 3; }
+        if ak_text_equal(name, utf8_bytes("builtin:sphere")) { return 4; }
+        if ak_text_equal(name, utf8_bytes("builtin:cylinder")) { return 5; }
+        if ak_text_equal(name, utf8_bytes("builtin:capsule")) { return 6; }
+        if ak_text_equal(name, utf8_bytes("builtin:grid")) { return 7; }
+        return 0;
+    }
+
+    fn ak_mesh_vertex(mesh: &mut AkMesh, p: AkVec3, n: AkVec3, u: F32, v: F32) -> Unit {
+        mesh.bounds = ak_geo_expand(mesh.bounds, p);
+        push(&mut mesh.vertices, AkMeshVertex(p, n, u, v));
+    }
+
+    fn ak_mesh_triangle(mesh: &mut AkMesh, a: U32, b: U32, c: U32) -> Unit {
+        push(&mut mesh.indices, a);
+        push(&mut mesh.indices, b);
+        push(&mut mesh.indices, c);
+    }
+
+    fn ak_mesh_quad(mesh: &mut AkMesh, a: AkVec3, b: AkVec3, c: AkVec3, d: AkVec3, normal: AkVec3) -> Unit {
+        let base: U32 = cast<U32>(len(&mesh.vertices));
+        ak_mesh_vertex(mesh, a, normal, 0.0, 0.0);
+        ak_mesh_vertex(mesh, b, normal, 1.0, 0.0);
+        ak_mesh_vertex(mesh, c, normal, 1.0, 1.0);
+        ak_mesh_vertex(mesh, d, normal, 0.0, 1.0);
+        ak_mesh_triangle(mesh, base, base + 1, base + 2);
+        ak_mesh_triangle(mesh, base, base + 2, base + 3);
+    }
+
+    fn ak_mesh_cube(mesh: &mut AkMesh) -> Unit {
+        ak_mesh_quad(mesh, AkVec3(-0.5,-0.5,0.5), AkVec3(0.5,-0.5,0.5), AkVec3(0.5,0.5,0.5), AkVec3(-0.5,0.5,0.5), AkVec3(0.0,0.0,1.0));
+        ak_mesh_quad(mesh, AkVec3(0.5,-0.5,-0.5), AkVec3(-0.5,-0.5,-0.5), AkVec3(-0.5,0.5,-0.5), AkVec3(0.5,0.5,-0.5), AkVec3(0.0,0.0,-1.0));
+        ak_mesh_quad(mesh, AkVec3(-0.5,0.5,0.5), AkVec3(0.5,0.5,0.5), AkVec3(0.5,0.5,-0.5), AkVec3(-0.5,0.5,-0.5), AkVec3(0.0,1.0,0.0));
+        ak_mesh_quad(mesh, AkVec3(-0.5,-0.5,-0.5), AkVec3(0.5,-0.5,-0.5), AkVec3(0.5,-0.5,0.5), AkVec3(-0.5,-0.5,0.5), AkVec3(0.0,-1.0,0.0));
+        ak_mesh_quad(mesh, AkVec3(0.5,-0.5,0.5), AkVec3(0.5,-0.5,-0.5), AkVec3(0.5,0.5,-0.5), AkVec3(0.5,0.5,0.5), AkVec3(1.0,0.0,0.0));
+        ak_mesh_quad(mesh, AkVec3(-0.5,-0.5,-0.5), AkVec3(-0.5,-0.5,0.5), AkVec3(-0.5,0.5,0.5), AkVec3(-0.5,0.5,-0.5), AkVec3(-1.0,0.0,0.0));
+    }
+
+    fn ak_mesh_lathe_indices(mesh: &mut AkMesh, rows: U32, segments: U32) -> Unit {
+        let stride: U32 = segments + 1;
+        for row in 0..cast<USize>(rows - 1) {
+            for i in 0..cast<USize>(segments) {
+                let a: U32 = cast<U32>(row) * stride + cast<U32>(i);
+                let b: U32 = a + 1;
+                let c: U32 = a + stride;
+                ak_mesh_triangle(mesh, a, c, b);
+                ak_mesh_triangle(mesh, b, c, c + 1);
+            }
+        }
+    }
+
+    fn ak_mesh_lathe_ring(mesh: &mut AkMesh, radius: F32, y: F32, radial: F32, vertical: F32,
+        v: F32, segments: U32) -> Unit {
+        for i in 0..cast<USize>(segments + 1) {
+            let u: F32 = cast<F32>(i) / cast<F32>(segments);
+            let angle: F32 = u * 6.283185307179586;
+            let x: F32 = cos(angle);
+            let z: F32 = sin(angle);
+            ak_mesh_vertex(mesh, AkVec3(x * radius, y, z * radius), AkVec3(x * radial, vertical, z * radial), u, v);
+        }
+    }
+
+    fn ak_mesh_sphere(mesh: &mut AkMesh, radius: F32, half_height: F32, segments: U32, rings: U32) -> Unit {
+        let half: U32 = rings / 2;
+        let mut extra: U32 = 0;
+        if half_height > 0.0 { extra = 1; }
+        let rows: U32 = rings + 1 + extra;
+        for row in 0..cast<USize>(rows) {
+            let mut r: U32 = cast<U32>(row);
+            let mut offset: F32 = half_height;
+            if r > half { r = r - extra; offset = -half_height; }
+            let angle: F32 = cast<F32>(r) * 3.141592653589793 / cast<F32>(rings);
+            let mut c: F32 = cos(angle);
+            let mut s: F32 = sin(angle);
+            if r == 0 { s = 0.0; c = 1.0; }
+            if r == rings { s = 0.0; c = -1.0; }
+            if r == half { s = 1.0; c = 0.0; }
+            ak_mesh_lathe_ring(mesh, radius * s, radius * c + offset, s, c,
+                cast<F32>(row) / cast<F32>(rows - 1), segments);
+        }
+        ak_mesh_lathe_indices(mesh, rows, segments);
+    }
+
+    fn ak_mesh_cylinder(mesh: &mut AkMesh, segments: U32) -> Unit {
+        ak_mesh_lathe_ring(mesh, 0.5, 0.5, 1.0, 0.0, 0.0, segments);
+        ak_mesh_lathe_ring(mesh, 0.5, -0.5, 1.0, 0.0, 1.0, segments);
+        ak_mesh_lathe_indices(mesh, 2, segments);
+        for cap in 0..2 {
+            let mut y: F32 = 0.5;
+            let mut normal: F32 = 1.0;
+            if cap != 0 { y = -0.5; normal = -1.0; }
+            let center: U32 = cast<U32>(len(&mesh.vertices));
+            ak_mesh_vertex(mesh, AkVec3(0.0, y, 0.0), AkVec3(0.0, normal, 0.0), 0.5, 0.5);
+            ak_mesh_lathe_ring(mesh, 0.5, y, 0.0, normal, 0.5, segments);
+            for i in 0..cast<USize>(segments) {
+                let a: U32 = center + 1 + cast<U32>(i);
+                if cap == 0 { ak_mesh_triangle(mesh, center, a + 1, a); }
+                else { ak_mesh_triangle(mesh, center, a, a + 1); }
+            }
+        }
+    }
+
+    fn ak_mesh_build(kind: U32) -> AkMesh {
+        let mut mesh: AkMesh = zero<AkMesh>();
+        mesh.bounds = ak_geo_empty_aabb();
+        if kind == 1 {
+            let normal: AkVec3 = AkVec3(0.0,0.0,1.0);
+            ak_mesh_vertex(&mut mesh, AkVec3(-0.5,-0.35,0.0), normal, 0.0,0.0);
+            ak_mesh_vertex(&mut mesh, AkVec3(0.5,-0.35,0.0), normal, 1.0,0.0);
+            ak_mesh_vertex(&mut mesh, AkVec3(0.0,0.55,0.0), normal, 0.5,1.0);
+            ak_mesh_triangle(&mut mesh, 0,1,2);
+        } else if kind == 2 || kind == 7 {
+            ak_mesh_quad(&mut mesh, AkVec3(-0.5,0.0,0.5), AkVec3(0.5,0.0,0.5), AkVec3(0.5,0.0,-0.5),
+                AkVec3(-0.5,0.0,-0.5), AkVec3(0.0,1.0,0.0));
+        } else if kind == 3 { ak_mesh_cube(&mut mesh); }
+        else if kind == 4 { ak_mesh_sphere(&mut mesh, 0.5, 0.0, 24, 16); }
+        else if kind == 5 { ak_mesh_cylinder(&mut mesh, 24); }
+        else if kind == 6 { ak_mesh_sphere(&mut mesh, 0.5, 0.5, 24, 16); }
+        return move mesh;
+    }
+
+    fn ak_mesh_library() -> AkMeshLibrary {
+        let mut library: AkMeshLibrary = zero<AkMeshLibrary>();
+        for i in 0..8 { push(&mut library.meshes, ak_mesh_build(cast<U32>(i))); }
+        return move library;
+    }
+}

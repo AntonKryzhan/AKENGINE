@@ -1,0 +1,154 @@
+module ak.ecs
+import ak.transform
+import ak.world
+import ak.text
+
+native {
+    record AkEntityId repr(C) { index: U32; generation: U32; }
+    record AkEntitySlot repr(C) { generation: U32; row: U32; next_free: U32; }
+    record AkEntityTransform repr(C) { value: AkEulerTransform; dirty: U32; revision: U64; }
+    record AkEntityPosition repr(C) { value: AkWorldPosition; authoritative: Bool; }
+    record AkEntityCamera repr(C) { fov: F32; near: F32; far: F32; primary: Bool; }
+    record AkEntityLight repr(C) { kind: U32; intensity: F32; color: AkVec3; range: F32; inner: F32; outer: F32; }
+    record AkEntityBounds repr(C) { local: AkAabb; dirty: U32; revision: U64; }
+    record AkEntityMesh repr(C) { mesh: Buffer<U8>; material: Buffer<U8>; }
+    record AkEntity repr(C) {
+        name: Buffer<U8>;
+        mesh: AkEntityMesh;
+        components: U32;
+        transform: AkEntityTransform;
+        position: AkEntityPosition;
+        camera: AkEntityCamera;
+        light: AkEntityLight;
+        bounds: AkEntityBounds;
+    }
+    record AkWorld repr(C) {
+        slots: Buffer<AkEntitySlot>;
+        entities: Buffer<AkEntity>;
+        order: Buffer<U32>;
+        free_head: U32;
+    }
+
+    fn ak_ecs_row(world: &AkWorld, id: AkEntityId) -> U32 {
+        if id.index == 0 || id.generation == 0 || cast<USize>(id.index) > len(&world.slots) { return 0; }
+        let slot: AkEntitySlot = world.slots[cast<USize>(id.index) - 1];
+        if slot.generation != id.generation { return 0; }
+        return slot.row;
+    }
+
+    fn ak_ecs_id_at(world: &AkWorld, row: USize) -> AkEntityId {
+        if row >= len(&world.order) { return zero<AkEntityId>(); }
+        let index: U32 = world.order[row];
+        return AkEntityId(index, world.slots[cast<USize>(index) - 1].generation);
+    }
+
+    fn ak_ecs_create(world: &mut AkWorld, name: Buffer<U8>) -> AkEntityId {
+        let mut index: U32 = world.free_head;
+        let mut generation: U32 = 1;
+        if index == 0 {
+            let count: USize = len(&world.slots);
+            if count == 4294967295 { return zero<AkEntityId>(); }
+            index = cast<U32>(count) + 1;
+        } else {
+            let slot: AkEntitySlot = world.slots[cast<USize>(index) - 1];
+            generation = slot.generation;
+        }
+        let row: U32 = cast<U32>(len(&world.order)) + 1;
+        let mut record_: AkEntity = zero<AkEntity>();
+        record_.name = move name;
+        if len(&record_.name) == 0 {
+            ak_text_append(&mut record_.name, utf8_bytes("Entity_"));
+            ak_text_unsigned(&mut record_.name, cast<U64>(index));
+        }
+        if world.free_head != 0 {
+            let at: USize = cast<USize>(index) - 1;
+            world.free_head = world.slots[at].next_free;
+            world.slots[at] = AkEntitySlot(generation, row, 0);
+            world.entities[at] = move record_;
+        } else {
+            push(&mut world.slots, AkEntitySlot(generation, row, 0));
+            push(&mut world.entities, move record_);
+        }
+        push(&mut world.order, index);
+        return AkEntityId(index, generation);
+    }
+
+    fn ak_ecs_destroy(world: &mut AkWorld, id: AkEntityId) -> Bool {
+        let row: U32 = ak_ecs_row(&*world, id);
+        if row == 0 { return false; }
+        let end: USize = len(&world.order) - 1;
+        for i in cast<USize>(row) - 1..end {
+            let next: U32 = world.order[i + 1];
+            world.order[i] = next;
+            world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
+        }
+        resize(&mut world.order, end);
+        let at: USize = cast<USize>(id.index) - 1;
+        world.entities[at] = zero<AkEntity>();
+        if id.generation == 4294967295 {
+            world.slots[at] = zero<AkEntitySlot>();
+        } else {
+            world.slots[at] = AkEntitySlot(id.generation + 1, 0, world.free_head);
+            world.free_head = id.index;
+        }
+        return true;
+    }
+
+    fn ak_ecs_rename(world: &mut AkWorld, id: AkEntityId, name: Buffer<U8>) -> Bool {
+        if ak_ecs_row(&*world, id) == 0 || len(&name) == 0 { return false; }
+        world.entities[cast<USize>(id.index) - 1].name = move name;
+        return true;
+    }
+
+    fn ak_ecs_set_transform(entity: &mut AkEntity, value: AkEulerTransform) -> Unit {
+        entity.components = entity.components | U32(1);
+        entity.transform = AkEntityTransform(value, 31, wrapping_add(entity.transform.revision, U64(1)));
+        entity.bounds.dirty = entity.bounds.dirty | U32(14);
+    }
+
+    fn ak_ecs_set_position(entity: &mut AkEntity, position: AkWorldPosition, authoritative: Bool) -> Unit {
+        entity.components = entity.components | U32(2);
+        entity.position = AkEntityPosition(ak_world_normalize(position, 1024.0), authoritative);
+        entity.transform.dirty = entity.transform.dirty | U32(30);
+        entity.bounds.dirty = entity.bounds.dirty | U32(14);
+    }
+
+    fn ak_ecs_set_camera(entity: &mut AkEntity, camera: AkEntityCamera) -> Unit {
+        entity.components = entity.components | U32(4);
+        entity.camera = camera;
+    }
+
+    fn ak_ecs_set_light(entity: &mut AkEntity, light: AkEntityLight) -> Unit {
+        entity.components = entity.components | U32(8);
+        entity.light = light;
+    }
+
+    fn ak_ecs_set_mesh(entity: &mut AkEntity, mesh: AkEntityMesh) -> Unit {
+        entity.components = entity.components | U32(16);
+        entity.mesh = move mesh;
+        entity.transform.dirty = entity.transform.dirty | U32(8);
+    }
+
+    fn ak_ecs_set_bounds(entity: &mut AkEntity, a: AkVec3, b: AkVec3) -> Unit {
+        entity.components = entity.components | U32(32);
+        entity.bounds = AkEntityBounds(ak_geo_make_aabb(a,b), 15, wrapping_add(entity.bounds.revision,U64(1)));
+    }
+
+    fn ak_ecs_remove_component(world: &mut AkWorld, id: AkEntityId, mask: U32) -> Bool {
+        if ak_ecs_row(&*world, id) == 0 { return false; }
+        let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index) - 1];
+        let removed: U32 = entity.components & mask;
+        if removed == 0 { return false; }
+        entity.components = entity.components & ~removed;
+        if (removed & U32(16)) != 0 { entity.mesh = zero<AkEntityMesh>(); }
+        entity.transform.dirty = entity.transform.dirty | U32(30);
+        entity.bounds.dirty = entity.bounds.dirty | U32(14);
+        return true;
+    }
+
+    fn ak_ecs_position(entity: &AkEntity) -> AkWorldPosition {
+        if (entity.components & U32(2)) != 0 && entity.position.authoritative { return entity.position.value; }
+        let point: AkVec3 = entity.transform.value.position;
+        return ak_world_make(cast<F64>(point.x), cast<F64>(point.y), cast<F64>(point.z), 1024.0);
+    }
+}

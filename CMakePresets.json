@@ -7,6 +7,17 @@
   },
   "configurePresets": [
     {
+      "name": "dlm-runtime",
+      "displayName": "Native DLM runtime",
+      "binaryDir": "${sourceDir}/build/dlm-runtime",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AK_BUILD_EDITOR": "OFF",
+        "AK_BUILD_PLAYER": "ON",
+        "AK_BUILD_TOOLS": "OFF"
+      }
+    },
+    {
       "name": "windows-vs-debug",
       "displayName": "Windows VS 2022 Debug",
       "generator": "Visual Studio 17 2022",
@@ -33,6 +44,11 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "dlm-runtime",
+      "configurePreset": "dlm-runtime",
+      "configuration": "Release"
+    },
     {
       "name": "windows-vs-debug",
       "configurePreset": "windows-vs-debug",

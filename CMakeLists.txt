@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 project(AKEngine
     VERSION 10.8.0
     DESCRIPTION "AK Engine bootstrap"
-    LANGUAGES CXX
+    LANGUAGES NONE
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -29,29 +29,32 @@ option(AK_BUILD_PLAYER "Build AK Engine player/runtime executable" ON)
 option(AK_BUILD_TOOLS "Build AK Engine command line tools" ON)
 option(AK_ENABLE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 
-add_compile_definitions(
-    AK_ENGINE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-    AK_ENGINE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-    AK_ENGINE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
-)
+if(AK_BUILD_EDITOR OR AK_BUILD_TOOLS)
+    enable_language(CXX)
+    add_compile_definitions(
+        AK_ENGINE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        AK_ENGINE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        AK_ENGINE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+    )
 
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    add_compile_definitions(AK_DEBUG=1)
-endif()
-
-if(MSVC)
-    add_compile_options(/W4 /permissive- /Zc:__cplusplus /utf-8)
-    if(AK_ENABLE_WARNINGS_AS_ERRORS)
-        add_compile_options(/WX)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        add_compile_definitions(AK_DEBUG=1)
     endif()
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic)
-    if(AK_ENABLE_WARNINGS_AS_ERRORS)
-        add_compile_options(-Werror)
-    endif()
-endif()
 
-add_subdirectory(engine)
+    if(MSVC)
+        add_compile_options(/W4 /permissive- /Zc:__cplusplus /utf-8)
+        if(AK_ENABLE_WARNINGS_AS_ERRORS)
+            add_compile_options(/WX)
+        endif()
+    else()
+        add_compile_options(-Wall -Wextra -Wpedantic)
+        if(AK_ENABLE_WARNINGS_AS_ERRORS)
+            add_compile_options(-Werror)
+        endif()
+    endif()
+
+    add_subdirectory(engine)
+endif()
 
 if(AK_BUILD_EDITOR)
     add_subdirectory(editor)
