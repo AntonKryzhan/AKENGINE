@@ -84,6 +84,7 @@ native {
                 if ak_text_equal(kind,utf8_bytes("software")) { args.renderer = 1; }
                 else if ak_text_equal(kind,utf8_bytes("vulkan")) { args.renderer = 2; }
                 else if ak_text_equal(kind,utf8_bytes("vulkan-deferred")) { args.renderer = 3; }
+                else if ak_text_equal(kind,utf8_bytes("vulkan-hybrid")) { args.renderer = 4; }
                 else { return move args; }
                 i = i + 1;
             } else {
@@ -372,7 +373,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan|vulkan-deferred]]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -431,8 +432,8 @@ native {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
-            if args.renderer == 3 {
-                let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&library);
+            if args.renderer >= 3 {
+                let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&library,args.renderer == 4);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else if args.renderer == 2 {
                 let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&library);

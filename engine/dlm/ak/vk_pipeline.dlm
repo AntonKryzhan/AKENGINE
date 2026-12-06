@@ -7,7 +7,7 @@ native {
     record AkVkVertex repr(C) { p: AkVec3; light: AkVec3; u: F32; v: F32; normal: AkVec3; }
     record AkVkGraphicsInfo repr(C) {
         size: VkExtent2D; pass_: OpaqueHandle; layout: OpaqueHandle; vertex: OpaqueHandle; fragment: OpaqueHandle;
-        vertex_mode: U8; colors: U32; depth: Bool; reversed: Bool;
+        vertex_mode: U8; colors: U32; depth_test: Bool; depth_write: Bool; blend: Bool; reversed: Bool;
     }
     record AkVkFrame repr(C) {
         logical: OpaqueHandle; commands: OpaqueHandle;
@@ -222,11 +222,15 @@ native {
         samples.rasterizationSamples = 1;
         let mut depth: VkPipelineDepthStencilStateCreateInfo = zero<VkPipelineDepthStencilStateCreateInfo>();
         depth.sType = 25;
-        if target.depth { depth.depthTestEnable = 1; depth.depthWriteEnable = 1; }
+        if target.depth_test { depth.depthTestEnable = 1; }
+        if target.depth_write { depth.depthWriteEnable = 1; }
         depth.depthCompareOp = 1;
         depth.maxDepthBounds = 1.0;
         if target.reversed { depth.depthCompareOp = 4; }
-        let color: VkPipelineColorBlendAttachmentState = VkPipelineColorBlendAttachmentState(0,0,0,0,0,0,0,15);
+        let mut color: VkPipelineColorBlendAttachmentState = VkPipelineColorBlendAttachmentState(0,0,0,0,0,0,0,15);
+        if target.blend {
+            color = VkPipelineColorBlendAttachmentState(1,1,7,0,1,7,0,15);
+        }
         let mut colors: Buffer<VkPipelineColorBlendAttachmentState> = buffer<VkPipelineColorBlendAttachmentState>(cast<USize>(target.colors));
         for i in 0..len(&colors) { colors[i] = color; }
         let mut blend: VkPipelineColorBlendStateCreateInfo = zero<VkPipelineColorBlendStateCreateInfo>();
@@ -254,7 +258,8 @@ native {
     }
 
     unsafe fn ak_vk_graphics(api: &AkVkApi, frame: &mut AkVkFrame, size: VkExtent2D, reversed: Bool) -> AkVkStatus {
-        let target: AkVkGraphicsInfo = AkVkGraphicsInfo(size,frame.render_pass,frame.pipeline_layout,frame.vertex,frame.fragment,1,1,true,reversed);
+        let target: AkVkGraphicsInfo = AkVkGraphicsInfo(size,frame.render_pass,frame.pipeline_layout,frame.vertex,frame.fragment,
+            1,1,true,true,false,reversed);
         return ak_vk_graphics_pipeline(api,frame.logical,target,&mut frame.pipeline);
     }
 

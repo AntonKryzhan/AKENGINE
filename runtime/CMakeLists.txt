@@ -31,6 +31,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_pipeline.dlm" "${dlm_modules}/ak/vk_shaders.dlm" "${dlm_modules}/ak/vk_scene.dlm"
         "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
         "${dlm_modules}/ak/vk_deferred.dlm" "${dlm_modules}/ak/vk_deferred_pipeline.dlm" "${dlm_modules}/ak/vk_deferred_shaders.dlm"
+        "${dlm_modules}/ak/vk_transparency.dlm" "${dlm_modules}/ak/vk_transparent_shaders.dlm"
     VERBATIM
 )
 

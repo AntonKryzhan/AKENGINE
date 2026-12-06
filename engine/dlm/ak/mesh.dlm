@@ -6,7 +6,7 @@ import ak.texture
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
-    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; }
+    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMesh repr(C) { vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb; ranges: Buffer<AkMeshRange>; }
@@ -140,7 +140,7 @@ native {
     }
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
-        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>()));
+        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false));
     }
 
     fn ak_mesh_library() -> AkMeshLibrary {

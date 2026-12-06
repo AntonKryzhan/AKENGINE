@@ -17,7 +17,8 @@ native {
         drop_sampler: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
     }
     record AkVkProgram repr(C) {
-        size: VkExtent2D; colors: U32; vertex_mode: U8; depth: Bool; reversed: Bool; stages: U32; push_bytes: U32;
+        size: VkExtent2D; colors: U32; vertex_mode: U8; depth_test: Bool; depth_write: Bool; blend: Bool;
+        reversed: Bool; stages: U32; push_bytes: U32;
     }
 
     unsafe fn ak_vk_target_destroy(target: &mut AkVkRenderTarget) -> Unit guarantees(NoUnwind) {
@@ -50,7 +51,7 @@ native {
         let fs: AkVkStatus = ak_vk_shader_module(api,target.logical,fragment,&mut target.fragment);
         if fs.result != 0 { return fs; }
         let info: AkVkGraphicsInfo = AkVkGraphicsInfo(program.size,target.pass_,target.layout,target.vertex,target.fragment,
-            program.vertex_mode,program.colors,program.depth,program.reversed);
+            program.vertex_mode,program.colors,program.depth_test,program.depth_write,program.blend,program.reversed);
         return ak_vk_graphics_pipeline(api,target.logical,info,&mut target.pipeline);
     }
 

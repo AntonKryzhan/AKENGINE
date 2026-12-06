@@ -3,7 +3,9 @@ import ak.import_text
 import ak.mesh
 
 native {
-    record AkMtlEntry repr(C) { name: Buffer<U8>; value: AkMeshMaterial; texture: Buffer<U8>; has_roughness: Bool; }
+    record AkMtlEntry repr(C) {
+        name: Buffer<U8>; value: AkMeshMaterial; texture: Buffer<U8>; has_roughness: Bool; has_dissolve: Bool;
+    }
     record AkMtlData repr(C) { entries: Buffer<AkMtlEntry>; offset: USize; valid: Bool; }
 
     fn ak_mtl_optional_float(line: Slice<U8>, cursor: &mut AkImportCursor, default_: F32) -> F32 {
@@ -68,6 +70,23 @@ native {
         return AkVec3(r,g,b);
     }
 
+    fn ak_mtl_opacity(entry: &mut AkMtlEntry, line: Slice<U8>, cursor: &mut AkImportCursor, dissolve: Bool) -> Bool {
+        let word: AkImportSpan = ak_import_word(line,cursor);
+        let halo: Bool = dissolve && ak_text_equal(slice(&line,word.at,word.count),utf8_bytes("-halo"));
+        if !halo { cursor.at = word.at; }
+        let raw: F32 = ak_import_float(line,cursor);
+        if !cursor.valid { return false; }
+        let value: F32 = ak_math_saturate(raw);
+        if dissolve {
+            entry.value.surface.opacity = value;
+            entry.value.surface.halo = halo;
+            entry.has_dissolve = true;
+        } else if !entry.has_dissolve {
+            entry.value.surface.opacity = 1.0-value;
+        }
+        return true;
+    }
+
     fn ak_mtl_line(data_: &mut AkMtlData, line: Slice<U8>) -> Bool {
         let mut cursor: AkImportCursor = AkImportCursor(0,true);
         let token: AkImportSpan = ak_import_word(line,&mut cursor);
@@ -76,7 +95,7 @@ native {
             let name: AkImportSpan = ak_import_rest(line,&mut cursor);
             if name.count == 0 { return false; }
             let material: AkMeshMaterial = ak_mesh_material(AkVec3(0.8,0.8,0.8));
-            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0),false));
+            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0),false,false));
         } else if ak_text_equal(kind,utf8_bytes("Kd")) || ak_text_equal(kind,utf8_bytes("Ke")) {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }
@@ -96,6 +115,10 @@ native {
                 entry.has_roughness = true;
             } else if kind[1] == 109 { entry.value.surface.metallic = ak_math_saturate(value); }
             else if !entry.has_roughness { entry.value.surface.roughness = sqrt(2.0/(value+2.0)); }
+        } else if ak_text_equal(kind,utf8_bytes("d")) || ak_text_equal(kind,utf8_bytes("Tr")) {
+            let count: USize = len(&data_.entries);
+            if count == 0 { return false; }
+            return ak_mtl_opacity(&mut data_.entries[count-1],line,&mut cursor,kind[0] == 100);
         } else if ak_text_equal(kind,utf8_bytes("map_Kd")) {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }
