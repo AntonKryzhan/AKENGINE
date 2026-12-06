@@ -1,6 +1,7 @@
 module ak.scene
 import ak.ecs
 import ak.physics
+import ak.character
 import ak.world
 import ak.text
 import std.native_os
@@ -27,7 +28,7 @@ native {
         next: USize;
         valid: Bool;
     }
-    record AkScene repr(C) { name: Buffer<U8>; world: AkWorld; physics: AkPhysicsWorld; }
+    record AkScene repr(C) { name: Buffer<U8>; world: AkWorld; physics: AkPhysicsWorld; characters: AkCharacterSystem; }
     record AkSceneLoad repr(C) { scene: AkScene; status: I32; offset: USize; }
     record AkSceneMapSlot repr(C) { key: U64; entity: AkEntityId; }
     record AkSceneMap repr(C) { slots: Buffer<AkSceneMapSlot>; used: USize; }
@@ -150,6 +151,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("body")) { return 9; }
             if ak_scene_equals(input,command,utf8_bytes("collider")) { return 10; }
             if ak_scene_equals(input,command,utf8_bytes("distance")) { return 11; }
+            if ak_scene_equals(input,command,utf8_bytes("character")) { return 12; }
         }
         return 0;
     }
@@ -385,8 +387,28 @@ native {
         return ak_scene_map_get(map,AkEntityId(index,generation));
     }
 
-    fn ak_scene_read_physics(input: Slice<U8>, cursor: &mut AkSceneCursor, physics: &mut AkPhysicsWorld,
+    fn ak_scene_read_character(input: Slice<U8>, cursor: &mut AkSceneCursor, characters: &mut AkCharacterSystem,
+        physics: &mut AkPhysicsWorld, body: USize) -> Bool {
+        let flags: U32 = ak_scene_u32(input,cursor);
+        let mut config: AkCharacterConfig = zero<AkCharacterConfig>();
+        config.skin = ak_scene_f32(input,cursor);
+        config.step = ak_scene_f32(input,cursor);
+        config.snap = ak_scene_f32(input,cursor);
+        config.slope_degrees = ak_scene_f32(input,cursor);
+        config.speed = ak_scene_f32(input,cursor);
+        config.acceleration = ak_scene_f32(input,cursor);
+        config.air_acceleration = ak_scene_f32(input,cursor);
+        config.gravity_scale = ak_scene_f32(input,cursor);
+        config.jump_speed = ak_scene_f32(input,cursor);
+        config.iterations = ak_scene_u32(input,cursor);
+        config.query_flags = ak_scene_u32(input,cursor);
+        let desired: AkVec3 = ak_scene_read_vec3(input,cursor);
+        return cursor.valid && ak_character_add(characters,physics,body,flags,config,desired);
+    }
+
+    fn ak_scene_read_physics(input: Slice<U8>, cursor: &mut AkSceneCursor, scene: &mut AkScene,
         map: &AkSceneMap, kind: U32) -> Bool {
+        let physics: &mut AkPhysicsWorld = &mut scene.physics;
         if kind == 8 {
             physics.config.gravity = ak_scene_read_vec3(input,cursor);
             return cursor.valid;
@@ -438,6 +460,7 @@ native {
             c.material.restitution_combine = ak_scene_u32(input,cursor);
             return cursor.valid && ak_physics_add_collider(physics,c);
         }
+        if kind == 12 { return ak_scene_read_character(input,cursor,&mut scene.characters,physics,slot); }
         let second: AkEntityId = ak_scene_read_id(input,cursor,map);
         let mut joint: AkPhysicsDistance = zero<AkPhysicsDistance>();
         joint.a = slot;
@@ -455,7 +478,7 @@ native {
     fn ak_scene_parse(input: Slice<U8>) -> AkSceneLoad {
         let header: AkSceneHeader = ak_scene_read_header(input);
         if header.version == 0 { return AkSceneLoad(zero<AkScene>(), -2, 0); }
-        let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default());
+        let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
         let mut map: AkSceneMap = zero<AkSceneMap>();
         let mut offset: USize = header.next;
         while true {
@@ -468,7 +491,7 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if !ak_scene_read_physics(input,&mut cursor,&mut scene.physics,&map,kind) {
+                if !ak_scene_read_physics(input,&mut cursor,&mut scene,&map,kind) {
                     return AkSceneLoad(zero<AkScene>(),-13,record_.next);
                 }
                 offset = cursor.next;
@@ -611,6 +634,23 @@ native {
         return true;
     }
 
+    fn ak_scene_save_character(output: &mut Buffer<U8>, id: AkEntityId, controller: AkCharacterController) -> Bool {
+        ak_text_append(output,utf8_bytes("character"));
+        ak_scene_emit_id(output,id);
+        ak_scene_emit_signed(output,cast<I64>(controller.flags));
+        let config: AkCharacterConfig = controller.config;
+        if !ak_scene_emit_real(output,cast<F64>(config.skin)) || !ak_scene_emit_real(output,cast<F64>(config.step)) ||
+            !ak_scene_emit_real(output,cast<F64>(config.snap)) || !ak_scene_emit_real(output,cast<F64>(config.slope_degrees)) ||
+            !ak_scene_emit_real(output,cast<F64>(config.speed)) || !ak_scene_emit_real(output,cast<F64>(config.acceleration)) ||
+            !ak_scene_emit_real(output,cast<F64>(config.air_acceleration)) || !ak_scene_emit_real(output,cast<F64>(config.gravity_scale)) ||
+            !ak_scene_emit_real(output,cast<F64>(config.jump_speed)) { return false; }
+        ak_scene_emit_signed(output,cast<I64>(config.iterations));
+        ak_scene_emit_signed(output,cast<I64>(config.query_flags));
+        if !ak_scene_emit_vec3(output,controller.desired) { return false; }
+        push(output,U8(10));
+        return true;
+    }
+
     fn ak_scene_save_physics(output: &mut Buffer<U8>, scene: &AkScene) -> Bool {
         let physics: &AkPhysicsWorld = &scene.physics;
         ak_text_append(output,utf8_bytes("physics"));
@@ -631,6 +671,11 @@ native {
             let b: AkEntityId = physics.bodies[c.b].entity;
             if ak_ecs_row(&scene.world,a) != 0 && ak_ecs_row(&scene.world,b) != 0 &&
                 !ak_scene_save_distance(output,a,b,c) { return false; }
+        }
+        for i in 0..len(&scene.characters.controllers) {
+            let controller: AkCharacterController = scene.characters.controllers[i];
+            let id: AkEntityId = physics.bodies[controller.body].entity;
+            if ak_ecs_row(&scene.world,id) != 0 && !ak_scene_save_character(output,id,controller) { return false; }
         }
         return true;
     }

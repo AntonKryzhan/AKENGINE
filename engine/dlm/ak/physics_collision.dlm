@@ -16,6 +16,7 @@ native {
     record AkPhysicsQuadratic repr(C) { a: F64; b: F64; c: F64; }
     record AkPhysicsFace repr(C) { vertices: Array<AkVec3,8>; count: USize; }
     record AkPhysicsShapeHit repr(C) { time: F32; normal: AkVec3; hit: Bool; }
+    record AkPhysicsCapsuleHit repr(C) { time: F32; normal: AkVec3; point: AkVec3; separation: F32; hit: Bool; }
 
     fn ak_pc_min(a: F32, b: F32) -> F32 { if a < b { return a; } return b; }
     fn ak_pc_max(a: F32, b: F32) -> F32 { if a > b { return a; } return b; }
@@ -445,5 +446,32 @@ native {
     fn ak_pc_cast(shape: AkPhysicsShape, start: AkVec3, delta: AkVec3, radius: F32, limit: F32) -> AkPhysicsShapeHit {
         if ak_pc_round(shape) { return ak_pc_cast_round(shape,start,delta,radius,limit); }
         return ak_pc_cast_box(shape.box_,start,delta,radius,limit);
+    }
+
+    fn ak_pc_cast_capsule(source: AkPhysicsShape, target: AkPhysicsShape, travel: AkVec3, limit: F32) -> AkPhysicsCapsuleHit {
+        let length: F32 = ak_geo_length(travel);
+        let middle: AkVec3 = ak_geo_scale(ak_geo_add(source.a,source.b),0.5);
+        let mut target_center: AkVec3 = target.box_.center;
+        if ak_pc_round(target) { target_center = ak_geo_scale(ak_geo_add(target.a,target.b),0.5); }
+        let fallback: AkVec3 = ak_geo_normalize(ak_geo_subtract(target_center,middle),AkVec3(0.0,-1.0,0.0));
+        let mut time: F32 = 0.0;
+        for i in 0..32 {
+            let advance: AkVec3 = ak_geo_scale(travel,time);
+            let mut probe: AkPhysicsShape = source;
+            probe.a = ak_geo_add(source.a,advance);
+            probe.b = ak_geo_add(source.b,advance);
+            let manifold: AkPhysicsManifold = ak_pc_collide(probe,target,length*(limit - time) + 0.00001,fallback);
+            if manifold.count == 0 { break; }
+            let speed: F32 = ak_geo_dot(travel,manifold.normal);
+            if manifold.separation <= 0.00001 {
+                if time == 0.0 && length > 0.0 && speed <= 0.0000001 { break; }
+                return AkPhysicsCapsuleHit(time,ak_geo_scale(manifold.normal,-1.0),manifold.points[0],manifold.separation,true);
+            }
+            if speed <= 0.0000001 { break; }
+            let next: F32 = time + manifold.separation/speed;
+            if next <= time || next > limit { break; }
+            time = next;
+        }
+        return zero<AkPhysicsCapsuleHit>();
     }
 }

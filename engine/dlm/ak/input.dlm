@@ -145,6 +145,7 @@ native {
         push(&mut map_,AkInputBinding(24,ak_input_ascii("l"),4,true,2,0));
         push(&mut map_,AkInputBinding(25,0x1ff52,4,true,2,0));
         push(&mut map_,AkInputBinding(26,0x1ff54,4,true,2,0));
+        push(&mut map_,AkInputBinding(30,ak_input_ascii(" "),4,false,2,0)); // Jump
         return move map_;
     }
 }

@@ -149,9 +149,28 @@ native {
         os_console(slice(&message,0,len(&message)),false);
     }
 
-    fn ak_player_physics_step(physics: &mut AkPhysicsWorld, seconds: F64) -> Bool {
+    fn ak_player_character_info(system: &AkCharacterSystem) -> Unit {
+        if len(&system.controllers) == 0 { return; }
+        let stats: AkCharacterStats = system.stats;
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("AKCHAR"));
+        let keys: Array<Utf8,6> = array<Array<Utf8,6>>(" controllers="," grounded="," sliding="," sweeps="," hits="," steps=");
+        let values: Array<U64,6> = array<Array<U64,6>>(cast<U64>(len(&system.controllers)),cast<U64>(stats.grounded),
+            cast<U64>(stats.sliding),stats.sweeps,stats.hits,stats.steps);
+        for i in 0..6 {
+            ak_text_append(&mut message,utf8_bytes(keys[i]));
+            ak_text_unsigned(&mut message,values[i]);
+        }
+        push(&mut message,U8(10));
+        os_console(slice(&message,0,len(&message)),false);
+    }
+
+    fn ak_player_physics_step(scene: &mut AkScene, command: AkCharacterInput, seconds: F64) -> Bool {
         let max: F64 = cast<F64>(from_bits<F32>(U32(2139095039)));
-        if seconds > 0.0 && seconds <= max && ak_physics_step(physics,cast<F32>(seconds)) { return true; }
+        if seconds > 0.0 && seconds <= max {
+            let dt: F32 = cast<F32>(seconds);
+            if ak_character_advance(&mut scene.characters,&mut scene.physics,command,dt) &&
+                ak_physics_step(&mut scene.physics,dt) { return true; }
+        }
         os_console(utf8_bytes("Physics could not advance the configured fixed timestep\n"),true);
         return false;
     }
@@ -234,6 +253,14 @@ native {
             ak_input_axis(actions,23,24) * angle,ak_input_axis(actions,25,26) * angle);
     }
 
+    fn ak_player_character_input(camera: AkRasterCamera, actions: AkInputActions) -> AkCharacterInput {
+        let view: AkQuat = camera.view;
+        let basis: AkQuat = AkQuat(-view.x,-view.y,-view.z,view.w);
+        let local: AkVec3 = AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17));
+        let direction: AkVec3 = ak_geo_rotate(basis,ak_character_limit(local,1.0));
+        return AkCharacterInput(direction,ak_input_triggered(actions.pressed,30),true);
+    }
+
     fn ak_player_move(camera: &mut AkRasterCamera, motion: AkPlayerMotion) -> Bool {
         if motion.x == 0.0 && motion.y == 0.0 && motion.z == 0.0 && motion.yaw == 0.0 && motion.pitch == 0.0 { return false; }
         let q: AkQuat = camera.view;
@@ -260,6 +287,8 @@ native {
         let mut previous: U64 = os_monotonic_ns();
         let mut redraw: Bool = true;
         let mut visible: Bool = true;
+        let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
+        let following: Bool = controlled < len(&scene.physics.bodies);
         while true {
             if redraw && visible {
                 ak_raster_scene(&mut frame,&scene.world,camera,library);
@@ -289,11 +318,25 @@ native {
             previous = now;
             timing = ak_clock_begin(timing,clock,delta);
             while timing.pending > 0 {
+                let mut motion: AkPlayerMotion = ak_player_motion(actions,clock.fixed_delta);
                 if len(&scene.physics.bodies) != 0 {
-                    if !ak_player_physics_step(&mut scene.physics,clock.fixed_delta) { return 1; }
+                    let mut before: AkWorldPosition = zero<AkWorldPosition>();
+                    let mut command: AkCharacterInput = zero<AkCharacterInput>();
+                    if following {
+                        before = scene.physics.bodies[controlled].position;
+                        command = ak_player_character_input(camera,actions);
+                        motion.x = 0.0;
+                        motion.y = 0.0;
+                        motion.z = 0.0;
+                    }
+                    if !ak_player_physics_step(scene,command,clock.fixed_delta) { return 1; }
+                    if following {
+                        let offset: AkVec3 = ak_world_relative(scene.physics.bodies[controlled].position,before,1024.0);
+                        camera.position = ak_world_add_offset(camera.position,offset,1024.0);
+                    }
                     if ak_physics_write_transforms(&scene.physics,&mut scene.world) { redraw = true; }
                 }
-                if ak_player_move(&mut camera,ak_player_motion(actions,clock.fixed_delta)) { redraw = true; }
+                if ak_player_move(&mut camera,motion) { redraw = true; }
                 ak_input_finish(&mut input);
                 actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
@@ -335,7 +378,7 @@ native {
         let mut scene: AkScene = move loaded.scene;
         if args.ticks != 0 && len(&scene.physics.bodies) != 0 {
             for tick in 0..args.ticks {
-                if !ak_player_physics_step(&mut scene.physics,config.value.clock.fixed_delta) { return 1; }
+                if !ak_player_physics_step(&mut scene,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { return 1; }
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
         }
@@ -357,6 +400,7 @@ native {
             if args.headless {
                 ak_player_scene_info(&scene);
                 ak_player_physics_info(&scene.physics);
+                ak_player_character_info(&scene.characters);
                 return 0;
             }
             if len(&args.save) != 0 || len(&args.save_settings) != 0 { return 0; }
