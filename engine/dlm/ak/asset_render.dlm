@@ -3,22 +3,52 @@ import ak.asset_source
 import ak.ecs
 import ak.obj
 import ak.material
+import ak.image_png
 
 native {
-    record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; }
+    record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; }
     record AkRenderMaterialFile repr(C) { path: Buffer<U8>; entries: Buffer<AkRenderMaterialEntry>; }
-    record AkRenderMeshFile repr(C) { path: Buffer<U8>; index: USize; }
+    record AkRenderFileIndex repr(C) { path: Buffer<U8>; index: USize; }
     record AkRenderIssue repr(C) { path: Buffer<U8>; offset: USize; status: I32; }
     record AkRenderStore repr(C) {
         library: AkMeshLibrary;
         materials: Buffer<AkRenderMaterialFile>;
-        meshes: Buffer<AkRenderMeshFile>;
+        meshes: Buffer<AkRenderFileIndex>;
+        textures: Buffer<AkRenderFileIndex>;
         issue: AkRenderIssue;
     }
 
     fn ak_render_fail(store_: &mut AkRenderStore, path: Slice<U8>, offset: USize, status: I32) -> USize {
         store_.issue = AkRenderIssue(ak_text_copy(path),offset,status);
         return 0;
+    }
+
+    fn ak_render_texture(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
+        reference: Slice<U8>) -> USize {
+        let logical: Buffer<U8> = ak_asset_reference(owner,reference);
+        let path: Slice<U8> = slice(&logical,0,len(&logical));
+        if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
+        for i in 0..len(&store_.textures) {
+            let cached: &AkRenderFileIndex = &store_.textures[i];
+            if ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
+        }
+        let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
+        let bmp: Bool = ak_asset_has_extension(path,utf8_bytes(".bmp"));
+        let tga: Bool = ak_asset_has_extension(path,utf8_bytes(".tga"));
+        if !png && !bmp && !tga { return ak_render_fail(store_,path,0,-20); }
+        let bytes: OsRead = ak_asset_source_read(source,path,268435456);
+        if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
+        let content: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
+        let mut image: AkImage = zero<AkImage>();
+        if png { image = ak_image_png(content); }
+        else if bmp { image = ak_image_bmp(content); }
+        else { image = ak_image_tga(content); }
+        if !image.valid { return ak_render_fail(store_,path,0,-19); }
+        let index: USize = len(&store_.library.textures);
+        let loaded: AkTexture = ak_texture_build(move image,&store_.library.linear);
+        push(&mut store_.library.textures,move loaded);
+        push(&mut store_.textures,AkRenderFileIndex(ak_text_copy(path),index));
+        return index;
     }
 
     fn ak_render_material_file(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
@@ -39,7 +69,8 @@ native {
             let entry: &AkMtlEntry = &parsed.entries[i];
             let index: USize = len(&store_.library.materials);
             push(&mut store_.library.materials,entry.value);
-            push(&mut file.entries,AkRenderMaterialEntry(ak_text_copy(slice(&entry.name,0,len(&entry.name))),index));
+            push(&mut file.entries,AkRenderMaterialEntry(ak_text_copy(slice(&entry.name,0,len(&entry.name))),index,
+                ak_text_copy(slice(&entry.texture,0,len(&entry.texture)))));
         }
         push(&mut store_.materials,move file);
         return len(&store_.materials);
@@ -48,9 +79,26 @@ native {
     fn ak_render_material_named(file: &AkRenderMaterialFile, name: Slice<U8>) -> USize {
         for i in 0..len(&file.entries) {
             let entry: &AkRenderMaterialEntry = &file.entries[i];
-            if ak_text_equal(slice(&entry.name,0,len(&entry.name)),name) { return entry.index; }
+            if ak_text_equal(slice(&entry.name,0,len(&entry.name)),name) { return i+1; }
         }
         return 0;
+    }
+
+    fn ak_render_material_slot(store_: &mut AkRenderStore, source: &mut AkAssetSource, file: USize, slot: USize) -> USize {
+        let index: USize = store_.materials[file].entries[slot].index;
+        if store_.library.materials[index].texture.index == 0 {
+            let path: &Buffer<U8> = &store_.materials[file].entries[slot].texture;
+            if len(path) != 0 {
+                let owner: &Buffer<U8> = &store_.materials[file].path;
+                let logical: Buffer<U8> = ak_text_copy(slice(owner,0,len(owner)));
+                let reference: Buffer<U8> = ak_text_copy(slice(path,0,len(path)));
+                let texture: USize = ak_render_texture(store_,source,slice(&logical,0,len(&logical)),
+                    slice(&reference,0,len(&reference)));
+                if texture == 0 { return 0; }
+                store_.library.materials[index].texture.index = texture;
+            }
+        }
+        return index;
     }
 
     fn ak_render_material_reference(store_: &mut AkRenderStore, source: &mut AkAssetSource, reference: Slice<U8>) -> USize {
@@ -60,12 +108,12 @@ native {
         let file: USize = ak_render_material_file(store_,source,utf8_bytes(""),slice(&reference,0,end));
         if file == 0 { return 0; }
         if end == len(reference) && len(&store_.materials[file - 1].entries) == 1 {
-            return store_.materials[file - 1].entries[0].index;
+            return ak_render_material_slot(store_,source,file-1,0);
         }
         if end < len(reference) {
             let name: Slice<U8> = slice(&reference,end + 1,len(reference)-end-1);
-            let index: USize = ak_render_material_named(&store_.materials[file - 1],name);
-            if index != 0 { return index; }
+            let slot: USize = ak_render_material_named(&store_.materials[file - 1],name);
+            if slot != 0 { return ak_render_material_slot(store_,source,file-1,slot-1); }
         }
         return ak_render_fail(store_,reference,0,-17);
     }
@@ -91,8 +139,13 @@ native {
             if resolved == 0 {
                 let name: &Buffer<U8> = &model.names[slot - 1].text;
                 for library_index in 0..len(&files) {
-                    resolved = ak_render_material_named(&store_.materials[files[library_index]],slice(name,0,len(name)));
-                    if resolved != 0 { break; }
+                    let file: USize = files[library_index];
+                    let entry: USize = ak_render_material_named(&store_.materials[file],slice(name,0,len(name)));
+                    if entry != 0 {
+                        resolved = ak_render_material_slot(store_,source,file,entry-1);
+                        if resolved == 0 { return false; }
+                        break;
+                    }
                 }
                 if resolved == 0 {
                     ak_render_fail(store_,slice(name,0,len(name)),0,-17);
@@ -113,7 +166,7 @@ native {
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         if !ak_asset_has_extension(path,utf8_bytes(".obj")) { return ak_render_fail(store_,path,0,-18); }
         for i in 0..len(&store_.meshes) {
-            let cached: &AkRenderMeshFile = &store_.meshes[i];
+            let cached: &AkRenderFileIndex = &store_.meshes[i];
             if ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
         }
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
@@ -123,7 +176,7 @@ native {
         if !ak_render_mesh_materials(store_,source,path,&mut model) { return 0; }
         let index: USize = len(&store_.library.meshes);
         push(&mut store_.library.meshes,move model.mesh);
-        push(&mut store_.meshes,AkRenderMeshFile(ak_text_copy(path),index));
+        push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),index));
         return index;
     }
 

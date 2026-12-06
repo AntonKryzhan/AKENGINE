@@ -113,6 +113,8 @@ native {
         }
         else if status == -17 { ak_text_append(&mut message,utf8_bytes(" does not resolve to a named material")); }
         else if status == -18 { ak_text_append(&mut message,utf8_bytes(" uses an unsupported mesh format")); }
+        else if status == -19 { ak_text_append(&mut message,utf8_bytes(" has invalid texture data")); }
+        else if status == -20 { ak_text_append(&mut message,utf8_bytes(" uses an unsupported texture format")); }
         else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the file size limit")); }
         else {
             ak_text_append(&mut message, utf8_bytes(" returned OS error "));

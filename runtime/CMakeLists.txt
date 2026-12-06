@@ -25,6 +25,8 @@ add_custom_command(
         "${dlm_modules}/ak/character.dlm"
         "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
         "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
+        "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"
+        "${dlm_modules}/ak/texture.dlm"
     VERBATIM
 )
 

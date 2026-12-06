@@ -1,15 +1,17 @@
 module ak.mesh
 import ak.geometry
 import ak.text
+import ak.texture
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
-    record AkMeshMaterial repr(C) { diffuse: AkVec3; }
+    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMesh repr(C) { vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb; ranges: Buffer<AkMeshRange>; }
     record AkMeshLibrary repr(C) {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
+        textures: Buffer<AkTexture>; linear: Array<F32,256>;
     }
 
     fn ak_mesh_kind(name: Slice<U8>) -> U32 {
@@ -138,7 +140,9 @@ native {
 
     fn ak_mesh_library() -> AkMeshLibrary {
         let mut library: AkMeshLibrary = zero<AkMeshLibrary>();
-        push(&mut library.materials,AkMeshMaterial(AkVec3(0.72,0.78,0.88)));
+        library.linear = ak_texture_linear();
+        push(&mut library.textures,zero<AkTexture>());
+        push(&mut library.materials,AkMeshMaterial(AkVec3(0.72,0.78,0.88),ak_texture_map()));
         for i in 0..8 { push(&mut library.meshes, ak_mesh_build(cast<U32>(i))); }
         return move library;
     }
