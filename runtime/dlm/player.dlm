@@ -4,13 +4,14 @@ import ak.input
 import ak.settings
 import ak.scene
 import ak.raster
-import ak.pak
+import ak.asset_render
 import std.native_os
 
 native {
     record AkPlayerArgs repr(C) {
         scene: Buffer<U8>;
         package_: Buffer<U8>;
+        assets: Buffer<U8>;
         settings: Buffer<U8>;
         save_settings: Buffer<U8>;
         save: Buffer<U8>;
@@ -48,6 +49,11 @@ native {
                 args.package_ = os_arg(i);
                 if len(&args.package_) == 0 { return move args; }
                 i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--assets")) {
+                if i == count || len(&args.assets) != 0 { return move args; }
+                args.assets = os_arg(i);
+                if len(&args.assets) == 0 { return move args; }
+                i = i + 1;
             } else if ak_text_equal(text, utf8_bytes("--settings")) {
                 if i == count || len(&args.settings) != 0 { return move args; }
                 args.settings = os_arg(i);
@@ -77,6 +83,7 @@ native {
             if len(&args.package_) != 0 { return move args; }
             args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
         }
+        if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
         args.valid = true;
         return move args;
     }
@@ -98,7 +105,15 @@ native {
             ak_text_append(&mut message,utf8_bytes(" has an invalid physics record near byte "));
             ak_text_unsigned(&mut message,cast<U64>(offset));
         }
-        else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the scene size limit")); }
+        else if status == -14 { ak_text_append(&mut message,utf8_bytes(" is an invalid logical asset path")); }
+        else if status == -15 || status == -16 {
+            if status == -15 { ak_text_append(&mut message,utf8_bytes(" has invalid OBJ data near byte ")); }
+            else { ak_text_append(&mut message,utf8_bytes(" has invalid MTL data near byte ")); }
+            ak_text_unsigned(&mut message,cast<U64>(offset));
+        }
+        else if status == -17 { ak_text_append(&mut message,utf8_bytes(" does not resolve to a named material")); }
+        else if status == -18 { ak_text_append(&mut message,utf8_bytes(" uses an unsupported mesh format")); }
+        else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the file size limit")); }
         else {
             ak_text_append(&mut message, utf8_bytes(" returned OS error "));
             ak_text_signed(&mut message, cast<I64>(status));
@@ -223,28 +238,6 @@ native {
         os_console(slice(&message,0,len(&message)),true);
     }
 
-    fn ak_player_assets_available(world: &AkWorld) -> Bool {
-        let mut ready: Bool = true;
-        for row in 0..len(&world.order) {
-            let entity: &AkEntity = &world.entities[cast<USize>(world.order[row]) - 1];
-            if (entity.components & U32(17)) != U32(17) { continue; }
-            let mesh: Slice<U8> = slice(&entity.mesh.mesh, 0, len(&entity.mesh.mesh));
-            let material: Slice<U8> = slice(&entity.mesh.material, 0, len(&entity.mesh.material));
-            if ak_mesh_kind(mesh) == 0 || (len(material) != 0 && !ak_text_equal(material, utf8_bytes("builtin:default"))) {
-                let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("Unsupported scene asset on "));
-                ak_text_quoted(&mut message, slice(&entity.name, 0, len(&entity.name)));
-                ak_text_append(&mut message, utf8_bytes(" mesh="));
-                ak_text_quoted(&mut message, mesh);
-                ak_text_append(&mut message, utf8_bytes(" material="));
-                ak_text_quoted(&mut message, material);
-                push(&mut message, U8(10));
-                os_console(slice(&message, 0, len(&message)), true);
-                ready = false;
-            }
-        }
-        return ready;
-    }
-
     fn ak_player_motion(actions: AkInputActions, seconds: F64) -> AkPlayerMotion {
         let distance: F32 = cast<F32>(seconds * 24.0);
         let angle: F32 = cast<F32>(seconds * 180.0);
@@ -344,14 +337,11 @@ native {
         }
     }
 
-    fn ak_player_load(args: &AkPlayerArgs) -> AkSceneLoad {
+    fn ak_player_load(args: &AkPlayerArgs, source: &mut AkAssetSource) -> AkSceneLoad {
         let scene: Slice<U8> = slice(&args.scene,0,len(&args.scene));
         if len(&args.package_) == 0 { return ak_scene_load(scene); }
-        let path: Slice<U8> = slice(&args.package_,0,len(&args.package_));
-        let mut package_: AkPak = ak_pak_open(path);
-        if package_.status != 0 { return AkSceneLoad(zero<AkScene>(),package_.status,0); }
-        let index: USize = ak_pak_find(&package_,scene);
-        let data_: OsRead = ak_pak_read(&mut package_,index,536870912);
+        let logical: Buffer<U8> = ak_asset_reference(utf8_bytes(""),scene);
+        let data_: OsRead = ak_asset_source_read(source,slice(&logical,0,len(&logical)),536870912);
         if data_.status != 0 { return AkSceneLoad(zero<AkScene>(),data_.status,0); }
         return ak_scene_parse(slice(&data_.bytes,0,len(&data_.bytes)));
     }
@@ -359,7 +349,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -370,7 +360,9 @@ native {
         ak_player_settings_diagnostics(config_path,&config);
         if config.status != 0 { return 1; }
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
-        let loaded: AkSceneLoad = ak_player_load(&args);
+        let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
+            slice(&args.package_,0,len(&args.package_)));
+        let loaded: AkSceneLoad = ak_player_load(&args,&mut source);
         if loaded.status != 0 {
             ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);
             return 1;
@@ -405,8 +397,13 @@ native {
             }
             if len(&args.save) != 0 || len(&args.save_settings) != 0 { return 0; }
         }
-        if !ak_player_assets_available(&scene.world) { return 1; }
-        let library: AkMeshLibrary = ak_mesh_library();
+        let render: AkRenderStore = ak_render_load(&scene.world,&mut source);
+        if render.issue.status != 0 {
+            ak_player_error(utf8_bytes("Asset"),slice(&render.issue.path,0,len(&render.issue.path)),
+                render.issue.status,render.issue.offset);
+            return 1;
+        }
+        let library: AkMeshLibrary = move render.library;
         if len(&args.image) != 0 {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));

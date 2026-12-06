@@ -55,7 +55,8 @@ native {
             ak_text_equal(ext,utf8_bytes(".jpeg")) || ak_text_equal(ext,utf8_bytes(".tga")) ||
             ak_text_equal(ext,utf8_bytes(".bmp")) || ak_text_equal(ext,utf8_bytes(".dds")) ||
             ak_text_equal(ext,utf8_bytes(".ktx")) || ak_text_equal(ext,utf8_bytes(".ktx2")) { return 3; }
-        if ak_text_equal(ext,utf8_bytes(".akmat")) || ak_text_equal(ext,utf8_bytes(".mat")) { return 4; }
+        if ak_text_equal(ext,utf8_bytes(".akmat")) || ak_text_equal(ext,utf8_bytes(".mat")) ||
+            ak_text_equal(ext,utf8_bytes(".mtl")) { return 4; }
         if ak_text_equal(ext,utf8_bytes(".wav")) || ak_text_equal(ext,utf8_bytes(".ogg")) ||
             ak_text_equal(ext,utf8_bytes(".flac")) || ak_text_equal(ext,utf8_bytes(".mp3")) { return 5; }
         if ak_text_equal(ext,utf8_bytes(".hlsl")) || ak_text_equal(ext,utf8_bytes(".slang")) ||
