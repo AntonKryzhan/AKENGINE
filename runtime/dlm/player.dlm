@@ -15,6 +15,8 @@ native {
         save_settings: Buffer<U8>;
         save: Buffer<U8>;
         image: Buffer<U8>;
+        ticks: USize;
+        has_ticks: Bool;
         headless: Bool;
         help: Bool;
         valid: Bool;
@@ -33,6 +35,14 @@ native {
                 args.help = true;
             } else if ak_text_equal(text, utf8_bytes("--headless")) {
                 args.headless = true;
+            } else if ak_text_equal(text,utf8_bytes("--ticks")) {
+                if i == count || args.has_ticks { return move args; }
+                let raw: Buffer<U8> = os_arg(i);
+                let ticks: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
+                if !ticks.valid { return move args; }
+                args.ticks = cast<USize>(ticks.value);
+                args.has_ticks = true;
+                i = i + 1;
             } else if ak_text_equal(text, utf8_bytes("--pak")) {
                 if i == count || len(&args.package_) != 0 { return move args; }
                 args.package_ = os_arg(i);
@@ -84,6 +94,10 @@ native {
         else if status == -7 { ak_text_append(&mut message, utf8_bytes(" has invalid AKPAK metadata or payload bounds")); }
         else if status == -8 { ak_text_append(&mut message, utf8_bytes(" was not found in the package")); }
         else if status == -9 { ak_text_append(&mut message, utf8_bytes(" failed package payload hash verification")); }
+        else if status == -13 {
+            ak_text_append(&mut message,utf8_bytes(" has an invalid physics record near byte "));
+            ak_text_unsigned(&mut message,cast<U64>(offset));
+        }
         else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the scene size limit")); }
         else {
             ak_text_append(&mut message, utf8_bytes(" returned OS error "));
@@ -116,6 +130,30 @@ native {
         ak_text_unsigned(&mut message, lights);
         push(&mut message, U8(10));
         os_console(slice(&message, 0, len(&message)), false);
+    }
+
+    fn ak_player_physics_info(physics: &AkPhysicsWorld) -> Unit {
+        if len(&physics.bodies) == 0 { return; }
+        let stats: AkPhysicsStats = physics.stats;
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("AKPHYS"));
+        let keys: Array<Utf8,10> = array<Array<Utf8,10>>(" tick="," bodies="," colliders="," pairs="," contacts=",
+            " points="," sleeping="," sweeps="," impacts="," events=");
+        let values: Array<U64,10> = array<Array<U64,10>>(stats.tick,cast<U64>(len(&physics.bodies)),cast<U64>(len(&physics.colliders)),
+            cast<U64>(stats.pairs),cast<U64>(stats.contacts),cast<U64>(stats.points),cast<U64>(stats.sleeping),
+            cast<U64>(stats.sweeps),cast<U64>(stats.impacts),cast<U64>(len(&physics.events)));
+        for i in 0..10 {
+            ak_text_append(&mut message,utf8_bytes(keys[i]));
+            ak_text_unsigned(&mut message,values[i]);
+        }
+        push(&mut message,U8(10));
+        os_console(slice(&message,0,len(&message)),false);
+    }
+
+    fn ak_player_physics_step(physics: &mut AkPhysicsWorld, seconds: F64) -> Bool {
+        let max: F64 = cast<F64>(from_bits<F32>(U32(2139095039)));
+        if seconds > 0.0 && seconds <= max && ak_physics_step(physics,cast<F32>(seconds)) { return true; }
+        os_console(utf8_bytes("Physics could not advance the configured fixed timestep\n"),true);
+        return false;
     }
 
     fn ak_player_settings_path(args: &AkPlayerArgs) -> Buffer<U8> {
@@ -209,12 +247,12 @@ native {
         return true;
     }
 
-    fn ak_player_run(world: &AkWorld, library: &AkMeshLibrary, settings: &AkProjectSettings) -> I32 {
+    fn ak_player_run(scene: &mut AkScene, library: &AkMeshLibrary, settings: &AkProjectSettings) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
         window_key_events(&window);
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
         assert(ak_frame_resize(&mut frame,1280,720));
-        let mut camera: AkRasterCamera = ak_raster_camera(world,frame.width,frame.height,settings.reversed_z);
+        let mut camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,settings.reversed_z);
         let clock: AkClockConfig = ak_clock_config(settings.clock);
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
@@ -224,7 +262,7 @@ native {
         let mut visible: Bool = true;
         while true {
             if redraw && visible {
-                ak_raster_scene(&mut frame,world,camera,library);
+                ak_raster_scene(&mut frame,&scene.world,camera,library);
                 window_pixels(&window,&frame.pixels,frame.width,frame.height);
                 redraw = false;
             }
@@ -251,6 +289,10 @@ native {
             previous = now;
             timing = ak_clock_begin(timing,clock,delta);
             while timing.pending > 0 {
+                if len(&scene.physics.bodies) != 0 {
+                    if !ak_player_physics_step(&mut scene.physics,clock.fixed_delta) { return 1; }
+                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) { redraw = true; }
+                }
                 if ak_player_move(&mut camera,ak_player_motion(actions,clock.fixed_delta)) { redraw = true; }
                 ak_input_finish(&mut input);
                 actions = ak_input_evaluate(&input,&bindings,4);
@@ -274,7 +316,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -290,7 +332,13 @@ native {
             ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);
             return 1;
         }
-        let scene: AkScene = move loaded.scene;
+        let mut scene: AkScene = move loaded.scene;
+        if args.ticks != 0 && len(&scene.physics.bodies) != 0 {
+            for tick in 0..args.ticks {
+                if !ak_player_physics_step(&mut scene.physics,config.value.clock.fixed_delta) { return 1; }
+            }
+            ak_physics_write_transforms(&scene.physics,&mut scene.world);
+        }
         if len(&args.save_settings) != 0 {
             let path: Slice<U8> = slice(&args.save_settings,0,len(&args.save_settings));
             let status: I32 = ak_settings_save(&config.value,path);
@@ -306,7 +354,11 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Scene save"),path,status,0); return 1; }
         }
         if len(&args.image) == 0 {
-            if args.headless { ak_player_scene_info(&scene); return 0; }
+            if args.headless {
+                ak_player_scene_info(&scene);
+                ak_player_physics_info(&scene.physics);
+                return 0;
+            }
             if len(&args.save) != 0 || len(&args.save_settings) != 0 { return 0; }
         }
         if !ak_player_assets_available(&scene.world) { return 1; }
@@ -321,6 +373,6 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&scene.world,&library,&config.value);
+        return ak_player_run(&mut scene,&library,&config.value);
     }
 }

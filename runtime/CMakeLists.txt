@@ -21,6 +21,7 @@ add_custom_command(
         "${dlm_modules}/ak/visibility.dlm" "${dlm_modules}/ak/world.dlm"
         "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"
         "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm"
+        "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
     VERBATIM
 )
 

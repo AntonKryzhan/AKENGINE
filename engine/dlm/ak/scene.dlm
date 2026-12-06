@@ -1,5 +1,6 @@
 module ak.scene
 import ak.ecs
+import ak.physics
 import ak.world
 import ak.text
 import std.native_os
@@ -26,7 +27,7 @@ native {
         next: USize;
         valid: Bool;
     }
-    record AkScene repr(C) { name: Buffer<U8>; world: AkWorld; }
+    record AkScene repr(C) { name: Buffer<U8>; world: AkWorld; physics: AkPhysicsWorld; }
     record AkSceneLoad repr(C) { scene: AkScene; status: I32; offset: USize; }
     record AkSceneMapSlot repr(C) { key: U64; entity: AkEntityId; }
     record AkSceneMap repr(C) { slots: Buffer<AkSceneMapSlot>; used: USize; }
@@ -144,6 +145,12 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 7 {
+            if ak_scene_equals(input,command,utf8_bytes("physics")) { return 8; }
+            if ak_scene_equals(input,command,utf8_bytes("body")) { return 9; }
+            if ak_scene_equals(input,command,utf8_bytes("collider")) { return 10; }
+            if ak_scene_equals(input,command,utf8_bytes("distance")) { return 11; }
+        }
         return 0;
     }
 
@@ -176,14 +183,14 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 6 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 7 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
     fn ak_scene_read_next(input: Slice<U8>, start: USize, version: U32) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 6 { return result; }
+        if start > count || version < 1 || version > 7 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -199,6 +206,11 @@ native {
         }
 
         let kind: U32 = result.fields.kind;
+        if kind >= 8 {
+            result.next = cursor.next;
+            result.valid = cursor.valid;
+            return result;
+        }
         if kind > 1 {
             result.fields.id.index = ak_scene_u32(input, &mut cursor);
             if version >= 5 { result.fields.id.generation = ak_scene_u32(input, &mut cursor); }
@@ -360,17 +372,108 @@ native {
         }
     }
 
+    fn ak_scene_read_vec3(input: Slice<U8>, cursor: &mut AkSceneCursor) -> AkVec3 {
+        let x: F32 = ak_scene_f32(input,cursor);
+        let y: F32 = ak_scene_f32(input,cursor);
+        let z: F32 = ak_scene_f32(input,cursor);
+        return AkVec3(x,y,z);
+    }
+
+    fn ak_scene_read_id(input: Slice<U8>, cursor: &mut AkSceneCursor, map: &AkSceneMap) -> AkEntityId {
+        let index: U32 = ak_scene_u32(input,cursor);
+        let generation: U32 = ak_scene_u32(input,cursor);
+        return ak_scene_map_get(map,AkEntityId(index,generation));
+    }
+
+    fn ak_scene_read_physics(input: Slice<U8>, cursor: &mut AkSceneCursor, physics: &mut AkPhysicsWorld,
+        map: &AkSceneMap, kind: U32) -> Bool {
+        if kind == 8 {
+            physics.config.gravity = ak_scene_read_vec3(input,cursor);
+            return cursor.valid;
+        }
+        let id: AkEntityId = ak_scene_read_id(input,cursor,map);
+        if !cursor.valid || id.index == 0 { return false; }
+        if kind == 9 {
+            let mut body: AkPhysicsBody = zero<AkPhysicsBody>();
+            body.entity = id;
+            body.rotation = ak_geo_quat_identity();
+            body.kind = ak_scene_u32(input,cursor);
+            body.flags = ak_scene_u32(input,cursor);
+            body.mass = ak_scene_f32(input,cursor);
+            body.damping = ak_scene_f32(input,cursor);
+            body.gravity_scale = ak_scene_f32(input,cursor);
+            body.friction = ak_scene_f32(input,cursor);
+            body.restitution = ak_scene_f32(input,cursor);
+            body.velocity = ak_scene_read_vec3(input,cursor);
+            body.force = ak_scene_read_vec3(input,cursor);
+            body.sleeping = ak_scene_flag(input,cursor);
+            body.sleep_time = ak_scene_f32(input,cursor);
+            return cursor.valid && ak_physics_add_body(physics,body);
+        }
+        let slot: USize = ak_physics_body_slot(&*physics,id);
+        if slot == len(&physics.bodies) { return false; }
+        if kind == 10 {
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.body = slot;
+            c.kind = ak_scene_u32(input,cursor);
+            c.flags = ak_scene_u32(input,cursor);
+            c.layer = ak_scene_u32(input,cursor);
+            c.mask = ak_scene_u32(input,cursor);
+            c.event_mask = ak_scene_u32(input,cursor);
+            c.center = ak_scene_read_vec3(input,cursor);
+            let q: AkVec3 = ak_scene_read_vec3(input,cursor);
+            c.rotation = AkQuat(q.x,q.y,q.z,ak_scene_f32(input,cursor));
+            c.extent = ak_scene_read_vec3(input,cursor);
+            c.radius = ak_scene_f32(input,cursor);
+            c.half_height = ak_scene_f32(input,cursor);
+            c.contact_offset = ak_scene_f32(input,cursor);
+            c.rest_offset = ak_scene_f32(input,cursor);
+            c.material.static_friction = ak_scene_f32(input,cursor);
+            c.material.friction = ak_scene_f32(input,cursor);
+            c.material.restitution = ak_scene_f32(input,cursor);
+            c.material.rolling = ak_scene_f32(input,cursor);
+            c.material.density = ak_scene_f32(input,cursor);
+            c.material.hardness = ak_scene_f32(input,cursor);
+            c.material.friction_combine = ak_scene_u32(input,cursor);
+            c.material.restitution_combine = ak_scene_u32(input,cursor);
+            return cursor.valid && ak_physics_add_collider(physics,c);
+        }
+        let second: AkEntityId = ak_scene_read_id(input,cursor,map);
+        let mut joint: AkPhysicsDistance = zero<AkPhysicsDistance>();
+        joint.a = slot;
+        joint.b = ak_physics_body_slot(&*physics,second);
+        joint.anchor_a = ak_scene_read_vec3(input,cursor);
+        joint.anchor_b = ak_scene_read_vec3(input,cursor);
+        joint.rest = ak_scene_f32(input,cursor);
+        joint.lower = ak_scene_f32(input,cursor);
+        joint.upper = ak_scene_f32(input,cursor);
+        joint.stiffness = ak_scene_f32(input,cursor);
+        joint.damping = ak_scene_f32(input,cursor);
+        return cursor.valid && ak_physics_add_distance(physics,joint);
+    }
+
     fn ak_scene_parse(input: Slice<U8>) -> AkSceneLoad {
         let header: AkSceneHeader = ak_scene_read_header(input);
         if header.version == 0 { return AkSceneLoad(zero<AkScene>(), -2, 0); }
-        let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")), zero<AkWorld>());
+        let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default());
         let mut map: AkSceneMap = zero<AkSceneMap>();
         let mut offset: USize = header.next;
         while true {
             let record_: AkSceneRead = ak_scene_read_next(input, offset, header.version);
             if !record_.valid { return AkSceneLoad(zero<AkScene>(), -3, offset); }
             let kind: U32 = record_.fields.kind;
-            if kind == 0 { return AkSceneLoad(move scene, 0, offset); }
+            if kind == 0 {
+                ak_physics_sync_transforms(&mut scene.physics,&scene.world);
+                return AkSceneLoad(move scene,0,offset);
+            }
+            if kind >= 8 {
+                let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
+                if !ak_scene_read_physics(input,&mut cursor,&mut scene.physics,&map,kind) {
+                    return AkSceneLoad(zero<AkScene>(),-13,record_.next);
+                }
+                offset = cursor.next;
+                continue;
+            }
             if kind == 1 {
                 scene.name = ak_scene_decode_text(input, record_.first);
             } else {
@@ -447,8 +550,96 @@ native {
         return true;
     }
 
+    fn ak_scene_emit_id(output: &mut Buffer<U8>, id: AkEntityId) -> Unit {
+        ak_scene_emit_signed(output,cast<I64>(id.index));
+        ak_scene_emit_signed(output,cast<I64>(id.generation));
+    }
+
+    fn ak_scene_emit_vec3(output: &mut Buffer<U8>, v: AkVec3) -> Bool {
+        return ak_scene_emit_real(output,cast<F64>(v.x)) && ak_scene_emit_real(output,cast<F64>(v.y)) &&
+            ak_scene_emit_real(output,cast<F64>(v.z));
+    }
+
+    fn ak_scene_save_body(output: &mut Buffer<U8>, b: AkPhysicsBody) -> Bool {
+        ak_text_append(output,utf8_bytes("body"));
+        ak_scene_emit_id(output,b.entity);
+        ak_scene_emit_signed(output,cast<I64>(b.kind));
+        ak_scene_emit_signed(output,cast<I64>(b.flags));
+        if !ak_scene_emit_real(output,cast<F64>(b.mass)) || !ak_scene_emit_real(output,cast<F64>(b.damping)) ||
+            !ak_scene_emit_real(output,cast<F64>(b.gravity_scale)) || !ak_scene_emit_real(output,cast<F64>(b.friction)) ||
+            !ak_scene_emit_real(output,cast<F64>(b.restitution)) || !ak_scene_emit_vec3(output,b.velocity) ||
+            !ak_scene_emit_vec3(output,b.force) { return false; }
+        if b.sleeping { ak_scene_emit_signed(output,1); }
+        else { ak_scene_emit_signed(output,0); }
+        if !ak_scene_emit_real(output,cast<F64>(b.sleep_time)) { return false; }
+        push(output,U8(10));
+        return true;
+    }
+
+    fn ak_scene_save_collider(output: &mut Buffer<U8>, entity: AkEntityId, c: AkPhysicsCollider) -> Bool {
+        ak_text_append(output,utf8_bytes("collider"));
+        ak_scene_emit_id(output,entity);
+        ak_scene_emit_signed(output,cast<I64>(c.kind));
+        ak_scene_emit_signed(output,cast<I64>(c.flags));
+        ak_scene_emit_signed(output,cast<I64>(c.layer));
+        ak_scene_emit_signed(output,cast<I64>(c.mask));
+        ak_scene_emit_signed(output,cast<I64>(c.event_mask));
+        let m: AkPhysicsMaterial = c.material;
+        if !ak_scene_emit_vec3(output,c.center) ||
+            !ak_scene_emit_vec3(output,AkVec3(c.rotation.x,c.rotation.y,c.rotation.z)) ||
+            !ak_scene_emit_real(output,cast<F64>(c.rotation.w)) || !ak_scene_emit_vec3(output,c.extent) ||
+            !ak_scene_emit_real(output,cast<F64>(c.radius)) || !ak_scene_emit_real(output,cast<F64>(c.half_height)) ||
+            !ak_scene_emit_real(output,cast<F64>(c.contact_offset)) || !ak_scene_emit_real(output,cast<F64>(c.rest_offset)) ||
+            !ak_scene_emit_real(output,cast<F64>(m.static_friction)) || !ak_scene_emit_real(output,cast<F64>(m.friction)) ||
+            !ak_scene_emit_real(output,cast<F64>(m.restitution)) || !ak_scene_emit_real(output,cast<F64>(m.rolling)) ||
+            !ak_scene_emit_real(output,cast<F64>(m.density)) || !ak_scene_emit_real(output,cast<F64>(m.hardness)) { return false; }
+        ak_scene_emit_signed(output,cast<I64>(m.friction_combine));
+        ak_scene_emit_signed(output,cast<I64>(m.restitution_combine));
+        push(output,U8(10));
+        return true;
+    }
+
+    fn ak_scene_save_distance(output: &mut Buffer<U8>, a: AkEntityId, b: AkEntityId, c: AkPhysicsDistance) -> Bool {
+        ak_text_append(output,utf8_bytes("distance"));
+        ak_scene_emit_id(output,a);
+        ak_scene_emit_id(output,b);
+        if !ak_scene_emit_vec3(output,c.anchor_a) || !ak_scene_emit_vec3(output,c.anchor_b) ||
+            !ak_scene_emit_real(output,cast<F64>(c.rest)) || !ak_scene_emit_real(output,cast<F64>(c.lower)) ||
+            !ak_scene_emit_real(output,cast<F64>(c.upper)) || !ak_scene_emit_real(output,cast<F64>(c.stiffness)) ||
+            !ak_scene_emit_real(output,cast<F64>(c.damping)) { return false; }
+        push(output,U8(10));
+        return true;
+    }
+
+    fn ak_scene_save_physics(output: &mut Buffer<U8>, scene: &AkScene) -> Bool {
+        let physics: &AkPhysicsWorld = &scene.physics;
+        ak_text_append(output,utf8_bytes("physics"));
+        if !ak_scene_emit_vec3(output,physics.config.gravity) { return false; }
+        push(output,U8(10));
+        for i in 0..len(&physics.bodies) {
+            let b: AkPhysicsBody = physics.bodies[i];
+            if ak_ecs_row(&scene.world,b.entity) != 0 && !ak_scene_save_body(output,b) { return false; }
+        }
+        for i in 0..len(&physics.colliders) {
+            let c: AkPhysicsCollider = physics.colliders[i];
+            let id: AkEntityId = physics.bodies[c.body].entity;
+            if ak_ecs_row(&scene.world,id) != 0 && !ak_scene_save_collider(output,id,c) { return false; }
+        }
+        for i in 0..len(&physics.constraints) {
+            let c: AkPhysicsDistance = physics.constraints[i];
+            let a: AkEntityId = physics.bodies[c.a].entity;
+            let b: AkEntityId = physics.bodies[c.b].entity;
+            if ak_ecs_row(&scene.world,a) != 0 && ak_ecs_row(&scene.world,b) != 0 &&
+                !ak_scene_save_distance(output,a,b,c) { return false; }
+        }
+        return true;
+    }
+
     fn ak_scene_save(scene: &AkScene, path: Slice<U8>) -> I32 {
+        let g: AkVec3 = scene.physics.config.gravity;
+        let extended: Bool = len(&scene.physics.bodies) != 0 || g.x != 0.0 || g.y != -9.80665 || g.z != 0.0;
         let mut output: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 6\n"));
+        if extended { output = ak_text_copy(utf8_bytes("AKSCENE 7\n")); }
         let mut fields: AkSceneFields = zero<AkSceneFields>();
         fields.kind = 1;
         if !ak_scene_emit_record(&mut output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
@@ -463,6 +654,7 @@ native {
             let id: AkEntityId = ak_ecs_id_at(world, row);
             if !ak_scene_save_components(&mut output, id, &world.entities[cast<USize>(id.index) - 1]) { return -5; }
         }
+        if extended && !ak_scene_save_physics(&mut output,scene) { return -5; }
         return os_file_write_atomic(path, slice(&output, 0, len(&output)));
     }
 }
