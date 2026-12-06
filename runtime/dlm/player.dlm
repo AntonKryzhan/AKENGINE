@@ -1,5 +1,6 @@
 module ak.player
 import ak.clock
+import ak.input
 import ak.scene
 import ak.raster
 import ak.pak
@@ -126,17 +127,10 @@ native {
         return ready;
     }
 
-    fn ak_player_key(motion: &mut AkPlayerMotion, key: U64) -> Unit {
-        if key == 119 || key == 87 { motion.z = motion.z + 0.4; }
-        else if key == 115 || key == 83 { motion.z = motion.z - 0.4; }
-        else if key == 97 || key == 65 { motion.x = motion.x - 0.4; }
-        else if key == 100 || key == 68 { motion.x = motion.x + 0.4; }
-        else if key == 113 || key == 81 { motion.y = motion.y - 0.4; }
-        else if key == 101 || key == 69 { motion.y = motion.y + 0.4; }
-        else if key == 106 || key == 74 || key == 130897 { motion.yaw = motion.yaw - 3.0; }
-        else if key == 108 || key == 76 || key == 130899 { motion.yaw = motion.yaw + 3.0; }
-        else if key == 105 || key == 73 || key == 130898 { motion.pitch = motion.pitch - 3.0; }
-        else if key == 107 || key == 75 || key == 130900 { motion.pitch = motion.pitch + 3.0; }
+    fn ak_player_motion(actions: AkInputActions) -> AkPlayerMotion {
+        return AkPlayerMotion(ak_input_axis(actions,19,20) * 0.4,
+            ak_input_axis(actions,21,22) * 0.4,ak_input_axis(actions,18,17) * 0.4,
+            ak_input_axis(actions,23,24) * 3.0,ak_input_axis(actions,25,26) * 3.0);
     }
 
     fn ak_player_move(camera: &mut AkRasterCamera, motion: AkPlayerMotion) -> Bool {
@@ -154,12 +148,14 @@ native {
 
     fn ak_player_run(world: &AkWorld, library: &AkMeshLibrary) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
+        window_key_events(&window);
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
         assert(ak_frame_resize(&mut frame,1280,720));
         let mut camera: AkRasterCamera = ak_raster_camera(world, frame.width, frame.height);
         let clock: AkClockConfig = ak_clock_config(AkClockConfig(1.0/60.0,0.25,8));
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
-        let mut motion: AkPlayerMotion = zero<AkPlayerMotion>();
+        let bindings: Buffer<AkInputBinding> = ak_input_defaults();
+        let mut input: AkInputState = zero<AkInputState>();
         let mut previous: U64 = os_monotonic_ns();
         let mut redraw: Bool = true;
         let mut visible: Bool = true;
@@ -169,28 +165,35 @@ native {
                 window_pixels(&window,&frame.pixels,frame.width,frame.height);
                 redraw = false;
             }
-            let event: Array<U64,4> = window_poll(&window, 16);
-            if event[0] == 1 || (event[0] == 5 && (event[1] == 27 || event[1] == 130843)) { break; }
-            if event[0] == 5 { ak_player_key(&mut motion,event[1]); }
-            if event[0] == 6 {
-                visible = event[1] > 0 && event[2] > 0;
-                if visible && ak_frame_resize(&mut frame,cast<USize>(event[1]),cast<USize>(event[2])) {
-                    camera.tangent_x = camera.tangent_y * cast<F32>(frame.width) / cast<F32>(frame.height);
-                    redraw = true;
+            let mut timeout: USize = 16;
+            for i in 0..256 {
+                let event: Array<U64,4> = window_poll(&window,timeout);
+                timeout = 0;
+                if event[0] == 0 { break; }
+                if event[0] == 1 { return 0; }
+                ak_input_event(&mut input,&event);
+                if event[0] == 6 {
+                    visible = event[1] > 0 && event[2] > 0;
+                    if visible && ak_frame_resize(&mut frame,cast<USize>(event[1]),cast<USize>(event[2])) {
+                        camera.tangent_x = camera.tangent_y * cast<F32>(frame.width) / cast<F32>(frame.height);
+                        redraw = true;
+                    }
                 }
+                if event[0] == 7 { redraw = true; }
             }
-            if event[0] == 7 { redraw = true; }
+            let mut actions: AkInputActions = ak_input_evaluate(&input,&bindings,4);
+            if ak_input_triggered(actions.pressed,0) { return 0; }
             let now: U64 = os_monotonic_ns();
             let delta: F64 = cast<F64>(saturating_sub(now,previous)) / 1000000000.0;
             previous = now;
             timing = ak_clock_begin(timing,clock,delta);
             while timing.pending > 0 {
-                if ak_player_move(&mut camera,motion) { redraw = true; }
-                motion = zero<AkPlayerMotion>();
+                if ak_player_move(&mut camera,ak_player_motion(actions)) { redraw = true; }
+                ak_input_finish(&mut input);
+                actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
             }
         }
-        return 0;
     }
 
     fn ak_player_load(args: &AkPlayerArgs) -> AkSceneLoad {
