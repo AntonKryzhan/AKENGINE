@@ -26,10 +26,14 @@ native {
         return index;
     }
 
-    fn ak_vk_graph_image(graph: &mut AkVkGraph, handle_: OpaqueHandle, aspect: U32, levels: U32) -> USize {
+    fn ak_vk_graph_image_import(graph: &mut AkVkGraph, handle_: OpaqueHandle, aspect: U32, levels: U32, initial: AkVkAccess) -> USize {
         let index: USize = len(&graph.resources);
-        push(&mut graph.resources,AkVkGraphResource(handle_,true,VkImageSubresourceRange(aspect,0,levels,0,1),zero<AkVkAccess>()));
+        push(&mut graph.resources,AkVkGraphResource(handle_,true,VkImageSubresourceRange(aspect,0,levels,0,1),initial));
         return index;
+    }
+
+    fn ak_vk_graph_image(graph: &mut AkVkGraph, handle_: OpaqueHandle, aspect: U32, levels: U32) -> USize {
+        return ak_vk_graph_image_import(graph,handle_,aspect,levels,zero<AkVkAccess>());
     }
 
     fn ak_vk_graph_pass(graph: &mut AkVkGraph) -> USize {

@@ -231,7 +231,7 @@ native {
         let scene: AkVkScene = ak_vk_scene(world,camera,library,false);
         if scene.status.result != 0 { return scene.status; }
         if len(&library.textures) > 2147483647 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
-        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,false);
+        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,false,true);
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
         unsafe {
             let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);

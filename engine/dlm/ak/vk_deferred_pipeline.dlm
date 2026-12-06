@@ -107,7 +107,7 @@ native {
     }
 
     unsafe fn ak_vk_set_screen_descriptors(api: &AkVkApi, frame: &AkVkFrame, descriptors: &mut AkVkLightDescriptors,
-        views: Array<OpaqueHandle,4>, hdr: OpaqueHandle, lights: OpaqueHandle, lights_bytes: U64) -> AkVkStatus {
+        views: Array<OpaqueHandle,4>, hdr: OpaqueHandle) -> AkVkStatus {
         let resolve: I32 = ak_vk_one_descriptor_set(api,frame,descriptors.layout,&mut descriptors.lighting);
         if resolve != 0 { return AkVkStatus(resolve,"vkAllocateDescriptorSets lighting"); }
         let tone: I32 = ak_vk_one_descriptor_set(api,frame,frame.set_layout,&mut descriptors.tone);
@@ -116,7 +116,6 @@ native {
             ak_vk_write_image_descriptor(api,frame.logical,descriptors.lighting,cast<U32>(i),descriptors.sampler,views[i],5);
         }
         ak_vk_write_image_descriptor(api,frame.logical,descriptors.lighting,3,descriptors.sampler,views[3],4);
-        ak_vk_ssbo_descriptor(api,frame.logical,descriptors.lighting,4,lights,lights_bytes);
         ak_vk_write_image_descriptor(api,frame.logical,descriptors.tone,0,descriptors.sampler,hdr,5);
         return ak_vk_ok();
     }

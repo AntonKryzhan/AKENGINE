@@ -273,6 +273,7 @@ native {
     extern "C" fn vkCreateCommandPool(device: OpaqueHandle, pCreateInfo: Ptr<VkCommandPoolCreateInfo>,
         pAllocator: Ptr<U8>, pCommandPool: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkDestroyCommandPool(device: OpaqueHandle, commandPool: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkResetCommandPool(device: OpaqueHandle, commandPool: OpaqueHandle, flags: U32) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkAllocateCommandBuffers(device: OpaqueHandle, pAllocateInfo: Ptr<VkCommandBufferAllocateInfo>,
         pCommandBuffers: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkBeginCommandBuffer(commandBuffer: OpaqueHandle, pBeginInfo: Ptr<VkCommandBufferBeginInfo>) -> I32 from "vulkan" guarantees(NoUnwind);
@@ -280,6 +281,7 @@ native {
     extern "C" fn vkCreateFence(device: OpaqueHandle, pCreateInfo: Ptr<VkFenceCreateInfo>, pAllocator: Ptr<U8>,
         pFence: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkDestroyFence(device: OpaqueHandle, fence: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkResetFences(device: OpaqueHandle, fenceCount: U32, pFences: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkQueueSubmit(queue: OpaqueHandle, submitCount: U32, pSubmits: Ptr<VkSubmitInfo>,
         fence: OpaqueHandle) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkWaitForFences(device: OpaqueHandle, fenceCount: U32, pFences: Ptr<OpaqueHandle>, waitAll: U32,
@@ -370,11 +372,13 @@ native {
         destroyImageView: RawFnPtr;
         createCommandPool: RawFnPtr;
         destroyCommandPool: RawFnPtr;
+        resetCommandPool: RawFnPtr;
         allocateCommandBuffers: RawFnPtr;
         beginCommandBuffer: RawFnPtr;
         endCommandBuffer: RawFnPtr;
         createFence: RawFnPtr;
         destroyFence: RawFnPtr;
+        resetFences: RawFnPtr;
         queueSubmit: RawFnPtr;
         waitForFences: RawFnPtr;
         createRenderPass: RawFnPtr;
@@ -442,11 +446,13 @@ native {
                 os_library_procedure(library,utf8_bytes("vkDestroyImageView")),
                 os_library_procedure(library,utf8_bytes("vkCreateCommandPool")),
                 os_library_procedure(library,utf8_bytes("vkDestroyCommandPool")),
+                os_library_procedure(library,utf8_bytes("vkResetCommandPool")),
                 os_library_procedure(library,utf8_bytes("vkAllocateCommandBuffers")),
                 os_library_procedure(library,utf8_bytes("vkBeginCommandBuffer")),
                 os_library_procedure(library,utf8_bytes("vkEndCommandBuffer")),
                 os_library_procedure(library,utf8_bytes("vkCreateFence")),
                 os_library_procedure(library,utf8_bytes("vkDestroyFence")),
+                os_library_procedure(library,utf8_bytes("vkResetFences")),
                 os_library_procedure(library,utf8_bytes("vkQueueSubmit")),
                 os_library_procedure(library,utf8_bytes("vkWaitForFences")),
                 os_library_procedure(library,utf8_bytes("vkCreateRenderPass")),
@@ -513,11 +519,13 @@ native {
         if api.destroyImageView == zero<RawFnPtr>() { return "vkDestroyImageView"; }
         if api.createCommandPool == zero<RawFnPtr>() { return "vkCreateCommandPool"; }
         if api.destroyCommandPool == zero<RawFnPtr>() { return "vkDestroyCommandPool"; }
+        if api.resetCommandPool == zero<RawFnPtr>() { return "vkResetCommandPool"; }
         if api.allocateCommandBuffers == zero<RawFnPtr>() { return "vkAllocateCommandBuffers"; }
         if api.beginCommandBuffer == zero<RawFnPtr>() { return "vkBeginCommandBuffer"; }
         if api.endCommandBuffer == zero<RawFnPtr>() { return "vkEndCommandBuffer"; }
         if api.createFence == zero<RawFnPtr>() { return "vkCreateFence"; }
         if api.destroyFence == zero<RawFnPtr>() { return "vkDestroyFence"; }
+        if api.resetFences == zero<RawFnPtr>() { return "vkResetFences"; }
         if api.queueSubmit == zero<RawFnPtr>() { return "vkQueueSubmit"; }
         if api.waitForFences == zero<RawFnPtr>() { return "vkWaitForFences"; }
         if api.createRenderPass == zero<RawFnPtr>() { return "vkCreateRenderPass"; }

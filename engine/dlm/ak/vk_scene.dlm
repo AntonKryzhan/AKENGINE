@@ -87,18 +87,29 @@ native {
         return move scene;
     }
 
-    fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool) -> AkVkUpload {
+    fn ak_vk_max_texture(library: &AkMeshLibrary) -> U32 {
+        let mut size: U32 = 1;
+        for i in 1..len(&library.textures) {
+            let base: AkTextureLevel = library.textures[i].levels[0];
+            if cast<U32>(base.width) > size { size = cast<U32>(base.width); }
+            if cast<U32>(base.height) > size { size = cast<U32>(base.height); }
+        }
+        return size;
+    }
+
+    fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool) -> AkVkUpload {
         let index_offset: U64 = cast<U64>(len(&scene.vertices))*cast<U64>(size_of<AkVkVertex>());
         let geometry: U64 = index_offset+cast<U64>(len(&scene.indices))*4;
-        let mut plan: AkVkUpload = AkVkUpload(index_offset,geometry,buffer<U64>(len(&library.textures)),0,0,geometry+4,1);
-        plan.offsets[0] = geometry;
-        for i in 1..len(&library.textures) {
-            let texture: &AkTexture = &library.textures[i];
-            plan.offsets[i] = plan.size;
-            plan.size = plan.size+cast<U64>(len(&texture.pixels))*4;
-            let base: AkTextureLevel = texture.levels[0];
-            if cast<U32>(base.width) > plan.max_texture { plan.max_texture = cast<U32>(base.width); }
-            if cast<U32>(base.height) > plan.max_texture { plan.max_texture = cast<U32>(base.height); }
+        let mut plan: AkVkUpload = AkVkUpload(index_offset,geometry,buffer<U64>(0),0,0,geometry,1);
+        if textures {
+            plan.max_texture = ak_vk_max_texture(library);
+            resize(&mut plan.offsets,len(&library.textures));
+            plan.offsets[0] = geometry;
+            plan.size = geometry+4;
+            for i in 1..len(&library.textures) {
+                plan.offsets[i] = plan.size;
+                plan.size = plan.size+cast<U64>(len(&library.textures[i].pixels))*4;
+            }
         }
         if deferred {
             plan.lights_offset = plan.size;
@@ -122,10 +133,12 @@ native {
             for i in 0..len(&scene.vertices) { vertices[i] = scene.vertices[i]; }
             for i in 0..len(&scene.indices) { indices[i] = scene.indices[i]; }
         }
-        let white_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[0])));
-        let white: Ptr<U32> = handle_ptr<U32>(white_address);
-        *white = U32(4294967295);
-        for i in 1..len(&library.textures) {
+        if len(&plan.offsets) != 0 {
+            let white_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[0])));
+            let white: Ptr<U32> = handle_ptr<U32>(white_address);
+            *white = U32(4294967295);
+        }
+        for i in 1..len(&plan.offsets) {
             let source: &Buffer<U32> = &library.textures[i].pixels;
             let start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[i])));
             let mut target: ForeignBuffer<U32> = foreign(handle_ptr<U32>(start),len(source));
@@ -179,6 +192,7 @@ native {
             let region: VkBufferCopy = VkBufferCopy(0,0,plan.geometry);
             call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,command,staging,geometry,1,as_raw(borrowed_ptr(&region)));
         }
+        if len(&plan.offsets) == 0 { return; }
         let mut regions: Buffer<VkBufferImageCopy> = buffer<VkBufferImageCopy>(1);
         for i in 0..len(images) {
             let start: U64 = plan.offsets[i];

@@ -4,7 +4,7 @@ import ak.vk_abi
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; depth_format: U32; score: U32;
+        physical: OpaqueHandle; queue_family: U32; depth_format: U32; storage_range: U32; score: U32;
     }
     record AkVkDevice repr(C) {
         instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; adapter: AkVkAdapter;
@@ -108,7 +108,7 @@ native {
             else if properties.deviceType == 1 { score = 3; }
             else if properties.deviceType == 3 { score = 2; }
             if score > device.adapter.score {
-                device.adapter = AkVkAdapter(physical,queue,depth,score);
+                device.adapter = AkVkAdapter(physical,queue,depth,limits.maxStorageBufferRange,score);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
