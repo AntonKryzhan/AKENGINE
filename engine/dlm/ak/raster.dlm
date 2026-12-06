@@ -15,6 +15,7 @@ native {
     record AkRasterScreenVertex repr(C) { x: F32; y: F32; reciprocal: F32; light: AkVec3; u: F64; v: F64; }
     record AkRasterGradient repr(C) { qx: F64; qy: F64; ux: F64; uy: F64; vx: F64; vy: F64; }
     record AkRasterObject repr(C) { translation: AkVec3; rotation: AkQuat; scale: AkVec3; color: AkVec3; }
+    record AkRasterInstance repr(C) { binding: AkMeshBinding; object: AkRasterObject; visible: Bool; }
 
     fn ak_frame_resize(frame: &mut AkFrameBuffer, width: USize, height: USize) -> Bool {
         if width == 0 || height == 0 || width > 16384 || height > 16384 { return false; }
@@ -319,6 +320,25 @@ native {
         }
     }
 
+    fn ak_raster_instance(entity: &AkEntity, slot: USize, camera: AkRasterCamera, library: &AkMeshLibrary,
+        frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
+        if (entity.components & U32(17)) != U32(17) { return zero<AkRasterInstance>(); }
+        let mut binding: AkMeshBinding = zero<AkMeshBinding>();
+        if slot < len(&library.bindings) { binding = library.bindings[slot]; }
+        else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
+        if binding.mesh == 0 { return zero<AkRasterInstance>(); }
+        let mesh: &AkMesh = &library.meshes[binding.mesh];
+        let t: AkEulerTransform = entity.transform.value;
+        let position: AkVec3 = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0);
+        if !ak_geo_vec_finite(position) { return zero<AkRasterInstance>(); }
+        let rotation: AkQuat = ak_transform_quat_from_euler(t.rotation);
+        let mut bounds: AkAabb = mesh.bounds;
+        if (entity.components & U32(32)) != 0 { bounds = ak_geo_union(bounds,entity.bounds.local); }
+        let model_view: AkMat4 = ak_geo_mat_multiply(view,ak_transform_trs(position,rotation,t.scale));
+        if ak_vis_classify(frustum,ak_transform_aabb(model_view,bounds)) == 0 { return zero<AkRasterInstance>(); }
+        return AkRasterInstance(binding,AkRasterObject(position,rotation,t.scale,AkVec3(0.72,0.78,0.88)),true);
+    }
+
     fn ak_raster_scene(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Unit {
         ak_frame_clear(frame,camera.reversed_z);
         let lights: Buffer<AkRasterLight> = ak_raster_lights(world,camera.position);
@@ -327,24 +347,10 @@ native {
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;
-            let entity: &AkEntity = &world.entities[slot];
-            if (entity.components & U32(17)) != U32(17) { continue; }
-            let mut binding: AkMeshBinding = zero<AkMeshBinding>();
-            if slot < len(&library.bindings) { binding = library.bindings[slot]; }
-            else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
-            if binding.mesh == 0 { continue; }
-            let mesh: &AkMesh = &library.meshes[binding.mesh];
-            let t: AkEulerTransform = entity.transform.value;
-            let position: AkVec3 = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0);
-            if !ak_geo_vec_finite(position) { continue; }
-            let rotation: AkQuat = ak_transform_quat_from_euler(t.rotation);
-            let mut bounds: AkAabb = mesh.bounds;
-            if (entity.components & U32(32)) != 0 { bounds = ak_geo_union(bounds,entity.bounds.local); }
-            let model_view: AkMat4 = ak_geo_mat_multiply(view,ak_transform_trs(position,rotation,t.scale));
-            if ak_vis_classify(frustum,ak_transform_aabb(model_view,bounds)) == 0 { continue; }
-            let color: AkVec3 = AkVec3(0.72,0.78,0.88);
-            ak_raster_mesh(frame,camera,mesh,AkRasterObject(position,rotation,t.scale,color),library,
-                binding.material,&lights,&mut vertices);
+            let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
+            if !instance.visible { continue; }
+            ak_raster_mesh(frame,camera,&library.meshes[instance.binding.mesh],instance.object,library,
+                instance.binding.material,&lights,&mut vertices);
         }
     }
 

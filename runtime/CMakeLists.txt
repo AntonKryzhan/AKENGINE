@@ -13,7 +13,7 @@ add_custom_command(
         --target executable "${dlm_player}" -o "${player_binary}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${sandbox_scene}" "${runtime_scene}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${sandbox_settings}" "${runtime_settings}"
-    DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${AK_DLM_LIBRARY}/std/native_os.dlm"
+    DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_library.dlm"
         "${dlm_player}" "${sandbox_scene}" "${sandbox_settings}"
         "${dlm_modules}/ak/clock.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"
         "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
@@ -27,6 +27,9 @@ add_custom_command(
         "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
         "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"
         "${dlm_modules}/ak/texture.dlm"
+        "${dlm_modules}/ak/vk_abi.dlm" "${dlm_modules}/ak/vk_device.dlm" "${dlm_modules}/ak/vk_memory.dlm"
+        "${dlm_modules}/ak/vk_pipeline.dlm" "${dlm_modules}/ak/vk_shaders.dlm" "${dlm_modules}/ak/vk_scene.dlm"
+        "${dlm_modules}/ak/vk_render.dlm"
     VERBATIM
 )
 

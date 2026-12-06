@@ -5,6 +5,7 @@ import ak.settings
 import ak.scene
 import ak.raster
 import ak.asset_render
+import ak.vk_render
 import std.native_os
 
 native {
@@ -18,6 +19,7 @@ native {
         image: Buffer<U8>;
         ticks: USize;
         has_ticks: Bool;
+        renderer: U8;
         headless: Bool;
         help: Bool;
         valid: Bool;
@@ -74,6 +76,14 @@ native {
                 args.image = os_arg(i);
                 if len(&args.image) == 0 { return move args; }
                 i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--renderer")) {
+                if i == count || args.renderer != 0 { return move args; }
+                let raw: Buffer<U8> = os_arg(i);
+                let kind: Slice<U8> = slice(&raw,0,len(&raw));
+                if ak_text_equal(kind,utf8_bytes("software")) { args.renderer = 1; }
+                else if ak_text_equal(kind,utf8_bytes("vulkan")) { args.renderer = 2; }
+                else { return move args; }
+                i = i + 1;
             } else {
                 if len(text) == 0 || text[0] == 45 || len(&args.scene) != 0 { return move args; }
                 args.scene = ak_text_copy(text);
@@ -84,6 +94,7 @@ native {
             args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
         }
         if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
+        if args.renderer == 2 && len(&args.image) == 0 { return move args; }
         args.valid = true;
         return move args;
     }
@@ -348,10 +359,18 @@ native {
         return ak_scene_parse(slice(&data_.bytes,0,len(&data_.bytes)));
     }
 
+    fn ak_player_vulkan_error(error: AkVkStatus) -> Unit {
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes(error.operation));
+        ak_text_append(&mut message,utf8_bytes(" failed ("));
+        ak_text_signed(&mut message,cast<I64>(error.result));
+        ak_text_append(&mut message,utf8_bytes(")\n"));
+        os_console(slice(&message,0,len(&message)),true);
+    }
+
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan]]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -410,7 +429,12 @@ native {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
-            ak_raster_scene(&mut frame,&scene.world,camera,&library);
+            if args.renderer == 2 {
+                let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&library);
+                if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
+            } else {
+                ak_raster_scene(&mut frame,&scene.world,camera,&library);
+            }
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
