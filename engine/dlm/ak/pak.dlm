@@ -23,7 +23,6 @@ native {
 
     record AkPakLines repr(C) { block: Buffer<U8>; offset: USize; count: USize; total: U64; status: I32; }
     record AkPakCursor repr(C) { at: USize; valid: Bool; }
-    record AkPakNumber repr(C) { value: U64; valid: Bool; }
 
     fn ak_pak_line(file: &mut OsReader, lines: &mut AkPakLines) -> Buffer<U8> {
         let mut line: Buffer<U8> = buffer<U8>(0);
@@ -69,28 +68,11 @@ native {
         return true;
     }
 
-    fn ak_pak_number(text: Slice<U8>, base: U64) -> AkPakNumber {
-        let mut at: USize = 0;
-        if base == 16 && len(text) > 2 && text[0] == 48 && ak_asset_lower(text[1]) == 120 { at = 2; }
-        if at == len(text) { return AkPakNumber(0,false); }
-        let mut value: U64 = 0;
-        while at < len(text) {
-            let code: U8 = ak_asset_lower(text[at]);
-            let mut digit: U64 = 255;
-            if code >= 48 && code <= 57 { digit = cast<U64>(code - 48); }
-            else if code >= 97 && code <= 102 { digit = cast<U64>(code - 87); }
-            if digit >= base || value > (U64(18446744073709551615) - digit) / base { return AkPakNumber(0,false); }
-            value = value * base + digit;
-            at = at + 1;
-        }
-        return AkPakNumber(value,true);
-    }
-
     fn ak_pak_field(line: Slice<U8>, cursor: &mut AkPakCursor, key: Slice<U8>, base: U64) -> U64 {
         if !ak_pak_prefix(line,cursor,key) { return 0; }
         let start: USize = cursor.at;
         while cursor.at < len(line) && line[cursor.at] != 32 { cursor.at = cursor.at + 1; }
-        let number: AkPakNumber = ak_pak_number(slice(&line,start,cursor.at - start),base);
+        let number: AkTextNumber = ak_text_number(slice(&line,start,cursor.at - start),base);
         cursor.valid = number.valid;
         return number.value;
     }
@@ -129,8 +111,8 @@ native {
             cursor.valid = false;
             return move entry;
         }
-        let high: AkPakNumber = ak_pak_number(slice(&line,cursor.at,16),16);
-        let low: AkPakNumber = ak_pak_number(slice(&line,cursor.at + 16,16),16);
+        let high: AkTextNumber = ak_text_number(slice(&line,cursor.at,16),16);
+        let low: AkTextNumber = ak_text_number(slice(&line,cursor.at + 16,16),16);
         if !high.valid || !low.valid || (high.value == 0 && low.value == 0) {
             cursor.valid = false;
             return move entry;

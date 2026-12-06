@@ -6,7 +6,9 @@ import std.native_os
 
 native {
     record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; }
-    record AkRasterCamera repr(C) { position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; }
+    record AkRasterCamera repr(C) {
+        position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool;
+    }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; }
     record AkRasterPolygon repr(C) { points: Array<AkRasterVertex,12>; count: USize; }
@@ -23,14 +25,16 @@ native {
         return true;
     }
 
-    fn ak_frame_clear(frame: &mut AkFrameBuffer) -> Unit {
+    fn ak_frame_clear(frame: &mut AkFrameBuffer, reversed_z: Bool) -> Unit {
+        let mut depth: F32 = 2.0;
+        if reversed_z { depth = -1.0; }
         for i in 0..len(&frame.pixels) {
             frame.pixels[i] = U32(4279639072);
-            frame.depth[i] = -1.0;
+            frame.depth[i] = depth;
         }
     }
 
-    fn ak_raster_camera(world: &AkWorld, width: USize, height: USize) -> AkRasterCamera {
+    fn ak_raster_camera(world: &AkWorld, width: USize, height: USize, reversed_z: Bool) -> AkRasterCamera {
         let mut position: AkWorldPosition = ak_world_make(0.0, 1.5, -5.0, 1024.0);
         let mut rotation: AkQuat = AkQuat(0.0,0.0,0.0,1.0);
         let mut source: AkEntityCamera = AkEntityCamera(60.0,0.05,1000.0,false);
@@ -51,7 +55,7 @@ native {
         let mut far: F32 = source.far;
         if far <= near { far = near + 1000.0; }
         return AkRasterCamera(position, AkQuat(-rotation.x,-rotation.y,-rotation.z,rotation.w),
-            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far);
+            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far, reversed_z);
     }
 
     fn ak_raster_lights(world: &AkWorld, origin: AkWorldPosition) -> Buffer<AkRasterLight> {
@@ -206,9 +210,15 @@ native {
                 if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue; }
                 let reciprocal: F32 = wa*a.reciprocal + wb*b.reciprocal + wc*c.reciprocal;
                 if reciprocal <= 0.0 { continue; }
-                let depth: F32 = ak_math_saturate((camera.near*reciprocal-far_ratio) / (1.0-far_ratio));
                 let index: USize = y * frame.width + x;
-                if depth <= frame.depth[index] { continue; }
+                let mut depth: F32 = 0.0;
+                if camera.reversed_z {
+                    depth = ak_math_saturate((camera.near*reciprocal-far_ratio) / (1.0-far_ratio));
+                    if depth <= frame.depth[index] { continue; }
+                } else {
+                    depth = ak_math_saturate((1.0-camera.near*reciprocal) / (1.0-far_ratio));
+                    if depth >= frame.depth[index] { continue; }
+                }
                 let rgb: AkVec3 = ak_geo_scale(ak_geo_add(ak_geo_add(ak_geo_scale(a.light,wa),ak_geo_scale(b.light,wb)),
                     ak_geo_scale(c.light,wc)),1.0/reciprocal);
                 frame.depth[index] = depth;
@@ -254,7 +264,7 @@ native {
     }
 
     fn ak_raster_scene(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Unit {
-        ak_frame_clear(frame);
+        ak_frame_clear(frame,camera.reversed_z);
         let lights: Buffer<AkRasterLight> = ak_raster_lights(world,camera.position);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
         let frustum: AkFrustum = ak_raster_frustum(camera);

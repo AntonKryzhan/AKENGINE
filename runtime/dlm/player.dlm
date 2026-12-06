@@ -1,6 +1,7 @@
 module ak.player
 import ak.clock
 import ak.input
+import ak.settings
 import ak.scene
 import ak.raster
 import ak.pak
@@ -10,6 +11,8 @@ native {
     record AkPlayerArgs repr(C) {
         scene: Buffer<U8>;
         package_: Buffer<U8>;
+        settings: Buffer<U8>;
+        save_settings: Buffer<U8>;
         save: Buffer<U8>;
         image: Buffer<U8>;
         headless: Bool;
@@ -34,6 +37,16 @@ native {
                 if i == count || len(&args.package_) != 0 { return move args; }
                 args.package_ = os_arg(i);
                 if len(&args.package_) == 0 { return move args; }
+                i = i + 1;
+            } else if ak_text_equal(text, utf8_bytes("--settings")) {
+                if i == count || len(&args.settings) != 0 { return move args; }
+                args.settings = os_arg(i);
+                if len(&args.settings) == 0 { return move args; }
+                i = i + 1;
+            } else if ak_text_equal(text, utf8_bytes("--save-settings")) {
+                if i == count || len(&args.save_settings) != 0 { return move args; }
+                args.save_settings = os_arg(i);
+                if len(&args.save_settings) == 0 { return move args; }
                 i = i + 1;
             } else if ak_text_equal(text, utf8_bytes("--save")) {
                 if i == count || len(&args.save) != 0 { return move args; }
@@ -105,6 +118,54 @@ native {
         os_console(slice(&message, 0, len(&message)), false);
     }
 
+    fn ak_player_settings_path(args: &AkPlayerArgs) -> Buffer<U8> {
+        if len(&args.settings) != 0 { return ak_text_copy(slice(&args.settings,0,len(&args.settings))); }
+        if len(&args.package_) != 0 { return buffer<U8>(0); }
+        let scene: Slice<U8> = slice(&args.scene,0,len(&args.scene));
+        let mut path: Buffer<U8> = ak_text_copy(slice(&scene,0,ak_settings_parent(scene)));
+        ak_text_append(&mut path,utf8_bytes("project.aksettings"));
+        return move path;
+    }
+
+    fn ak_player_settings_diagnostics(path: Slice<U8>, config: &AkSettingsLoad) -> Unit {
+        if config.status == 0 && config.report.warnings == 0 { return; }
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("Settings "));
+        ak_text_quoted(&mut message,path);
+        if config.status == -10 { ak_text_append(&mut message,utf8_bytes(" requires AKSETTINGS 1")); }
+        else if config.status == -11 { ak_text_append(&mut message,utf8_bytes(" is missing '='")); }
+        else if config.status == -1 { ak_text_append(&mut message,utf8_bytes(" exceeds the file size limit")); }
+        else if config.status > 0 {
+            ak_text_append(&mut message,utf8_bytes(" returned OS error "));
+            ak_text_signed(&mut message,cast<I64>(config.status));
+        }
+        if config.line != 0 {
+            ak_text_append(&mut message,utf8_bytes(" at line "));
+            ak_text_unsigned(&mut message,cast<U64>(config.line));
+        }
+        push(&mut message,U8(10));
+
+        let errors: Array<Utf8,8> = array<Array<Utf8,8>>(
+            "schemaVersion must be positive","metersPerUnit must be finite and positive",
+            "secondsPerUnit must be finite and positive","kilogramsPerUnit must be finite and positive",
+            "cameraRelativeRendering must be enabled","fixedDeltaSeconds must be finite and positive",
+            "maxFrameDeltaSeconds must be finite and positive","maxFixedStepsPerFrame must be positive");
+        let warnings: Array<Utf8,6> = array<Array<Utf8,6>>(
+            "projectName is empty","metersPerUnit applies to imports","reversedZ is disabled",
+            "maxFrameDeltaSeconds is smaller than fixedDeltaSeconds","maxFramesInFlight is outside 1..4",
+            "maxResidentStreamingBytes is smaller than maxStreamingBytesPerUpdate");
+        for i in 0..8 {
+            if (config.report.errors & (U32(1) << cast<U32>(i))) != 0 {
+                ak_settings_field(&mut message,utf8_bytes("  "),utf8_bytes(errors[i]));
+            }
+        }
+        for i in 0..6 {
+            if (config.report.warnings & (U32(1) << cast<U32>(i))) != 0 {
+                ak_settings_field(&mut message,utf8_bytes("  "),utf8_bytes(warnings[i]));
+            }
+        }
+        os_console(slice(&message,0,len(&message)),true);
+    }
+
     fn ak_player_assets_available(world: &AkWorld) -> Bool {
         let mut ready: Bool = true;
         for row in 0..len(&world.order) {
@@ -127,10 +188,12 @@ native {
         return ready;
     }
 
-    fn ak_player_motion(actions: AkInputActions) -> AkPlayerMotion {
-        return AkPlayerMotion(ak_input_axis(actions,19,20) * 0.4,
-            ak_input_axis(actions,21,22) * 0.4,ak_input_axis(actions,18,17) * 0.4,
-            ak_input_axis(actions,23,24) * 3.0,ak_input_axis(actions,25,26) * 3.0);
+    fn ak_player_motion(actions: AkInputActions, seconds: F64) -> AkPlayerMotion {
+        let distance: F32 = cast<F32>(seconds * 24.0);
+        let angle: F32 = cast<F32>(seconds * 180.0);
+        return AkPlayerMotion(ak_input_axis(actions,19,20) * distance,
+            ak_input_axis(actions,21,22) * distance,ak_input_axis(actions,18,17) * distance,
+            ak_input_axis(actions,23,24) * angle,ak_input_axis(actions,25,26) * angle);
     }
 
     fn ak_player_move(camera: &mut AkRasterCamera, motion: AkPlayerMotion) -> Bool {
@@ -146,13 +209,13 @@ native {
         return true;
     }
 
-    fn ak_player_run(world: &AkWorld, library: &AkMeshLibrary) -> I32 {
+    fn ak_player_run(world: &AkWorld, library: &AkMeshLibrary, settings: &AkProjectSettings) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
         window_key_events(&window);
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
         assert(ak_frame_resize(&mut frame,1280,720));
-        let mut camera: AkRasterCamera = ak_raster_camera(world, frame.width, frame.height);
-        let clock: AkClockConfig = ak_clock_config(AkClockConfig(1.0/60.0,0.25,8));
+        let mut camera: AkRasterCamera = ak_raster_camera(world,frame.width,frame.height,settings.reversed_z);
+        let clock: AkClockConfig = ak_clock_config(settings.clock);
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
         let mut input: AkInputState = zero<AkInputState>();
@@ -188,7 +251,7 @@ native {
             previous = now;
             timing = ak_clock_begin(timing,clock,delta);
             while timing.pending > 0 {
-                if ak_player_move(&mut camera,ak_player_motion(actions)) { redraw = true; }
+                if ak_player_move(&mut camera,ak_player_motion(actions,clock.fixed_delta)) { redraw = true; }
                 ak_input_finish(&mut input);
                 actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
@@ -211,10 +274,16 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--headless] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
+        let settings_path: Buffer<U8> = ak_player_settings_path(&args);
+        let config_path: Slice<U8> = slice(&settings_path,0,len(&settings_path));
+        let mut config: AkSettingsLoad = AkSettingsLoad(ak_settings_default(),0,0,zero<AkSettingsReport>());
+        if len(config_path) != 0 { config = ak_settings_load(config_path,len(&args.settings) == 0); }
+        ak_player_settings_diagnostics(config_path,&config);
+        if config.status != 0 { return 1; }
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
         let loaded: AkSceneLoad = ak_player_load(&args);
         if loaded.status != 0 {
@@ -222,6 +291,15 @@ native {
             return 1;
         }
         let scene: AkScene = move loaded.scene;
+        if len(&args.save_settings) != 0 {
+            let path: Slice<U8> = slice(&args.save_settings,0,len(&args.save_settings));
+            let status: I32 = ak_settings_save(&config.value,path);
+            if status != 0 {
+                let error: AkSettingsLoad = AkSettingsLoad(zero<AkProjectSettings>(),status,0,ak_settings_validate(&config.value));
+                ak_player_settings_diagnostics(path,&error);
+                return 1;
+            }
+        }
         if len(&args.save) != 0 {
             let path: Slice<U8> = slice(&args.save,0,len(&args.save));
             let status: I32 = ak_scene_save(&scene,path);
@@ -229,20 +307,20 @@ native {
         }
         if len(&args.image) == 0 {
             if args.headless { ak_player_scene_info(&scene); return 0; }
-            if len(&args.save) != 0 { return 0; }
+            if len(&args.save) != 0 || len(&args.save_settings) != 0 { return 0; }
         }
         if !ak_player_assets_available(&scene.world) { return 1; }
         let library: AkMeshLibrary = ak_mesh_library();
         if len(&args.image) != 0 {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
-            let camera: AkRasterCamera = ak_raster_camera(&scene.world, frame.width, frame.height);
+            let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
             ak_raster_scene(&mut frame,&scene.world,camera,&library);
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&scene.world,&library);
+        return ak_player_run(&scene.world,&library,&config.value);
     }
 }

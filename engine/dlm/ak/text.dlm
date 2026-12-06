@@ -1,6 +1,8 @@
 module ak.text
 
 native {
+    record AkTextNumber repr(C) { value: U64; valid: Bool; }
+
     fn ak_text_append(output: &mut Buffer<U8>, input: Slice<U8>) -> Unit {
         for i in 0..len(input) { push(output, input[i]); }
     }
@@ -15,6 +17,25 @@ native {
         if len(a) != len(b) { return false; }
         for i in 0..len(a) { if a[i] != b[i] { return false; } }
         return true;
+    }
+
+    fn ak_text_number(text: Slice<U8>, base: U64) -> AkTextNumber {
+        if base != 10 && base != 16 { return AkTextNumber(0,false); }
+        let mut at: USize = 0;
+        if base == 16 && len(text) > 2 && text[0] == 48 && (text[1] == 120 || text[1] == 88) { at = 2; }
+        if at == len(text) { return AkTextNumber(0,false); }
+        let mut value: U64 = 0;
+        while at < len(text) {
+            let code: U8 = text[at];
+            let mut digit: U64 = 255;
+            if code >= 48 && code <= 57 { digit = cast<U64>(code - 48); }
+            else if code >= 97 && code <= 102 { digit = cast<U64>(code - 87); }
+            else if code >= 65 && code <= 70 { digit = cast<U64>(code - 55); }
+            if digit >= base || value > (U64(18446744073709551615) - digit) / base { return AkTextNumber(0,false); }
+            value = value * base + digit;
+            at = at + 1;
+        }
+        return AkTextNumber(value,true);
     }
 
     fn ak_text_unsigned(output: &mut Buffer<U8>, value: U64) -> Unit {
