@@ -49,7 +49,10 @@ native {
     }
 
     fn ak_vk_graph_access_valid(resource_: AkVkGraphResource, access: AkVkAccess) -> Bool {
-        if access.stages == 0 || access.mask == 0 || (!access.writes && !access.preserve) { return false; }
+        if access.stages == 0 || (!access.writes && !access.preserve) { return false; }
+        if access.mask == 0 {
+            return resource_.image && access.layout == U32(1000001002) && access.preserve && !access.writes;
+        }
         if access.writes != ((access.mask & U32(0x15540)) != 0) { return false; }
         if resource_.image { return access.layout != 0; }
         return access.layout == 0;

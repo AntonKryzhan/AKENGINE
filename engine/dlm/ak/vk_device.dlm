@@ -1,13 +1,14 @@
 module ak.vk_device
-import ak.vk_abi
+import ak.vk_wsi_abi
 
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; depth_format: U32; storage_range: U32; score: U32;
+        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32;
     }
+    record AkVkQueues repr(C) { graphics: U32; present: U32; }
     record AkVkDevice repr(C) {
-        instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; adapter: AkVkAdapter;
+        instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; present: OpaqueHandle; adapter: AkVkAdapter;
         memory: VkPhysicalDeviceMemoryProperties;
         wait_idle: FnPtr<OpaqueHandle,I32>;
         destroy_device: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
@@ -28,24 +29,65 @@ native {
     }
 
     unsafe fn ak_vk_device_owner(api: &AkVkApi) -> Resource<AkVkDevice,ak_vk_device_destroy> {
-        return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),
+        return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),
             zero<VkPhysicalDeviceMemoryProperties>(),fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(api.deviceWaitIdle),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyDevice),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyInstance)));
     }
 
-    unsafe fn ak_vk_graphics_queue(api: &AkVkApi, physical: OpaqueHandle) -> U32 {
+    unsafe fn ak_vk_queues(api: &AkVkApi, physical: OpaqueHandle, query: AkVkSurfaceQuery) -> AkVkQueues {
+        let missing: U32 = 4294967295;
+        let mut queues: AkVkQueues = AkVkQueues(missing,missing);
         let mut count: U32 = 0;
         call_trusted(vkGetPhysicalDeviceQueueFamilyProperties,api.getPhysicalDeviceQueueFamilyProperties,
             physical,as_raw(borrowed_ptr(&mut count)),null<VkQueueFamilyProperties>());
-        if count == 0 || count > 4096 { return U32(4294967295); }
+        if count == 0 || count > 4096 { return queues; }
         let mut families: Buffer<VkQueueFamilyProperties> = buffer<VkQueueFamilyProperties>(cast<USize>(count));
         call_trusted(vkGetPhysicalDeviceQueueFamilyProperties,api.getPhysicalDeviceQueueFamilyProperties,
             physical,as_raw(borrowed_ptr(&mut count)),data(&mut families));
         for i in 0..cast<USize>(count) {
-            if families[i].queueCount != 0 && (families[i].queueFlags & 1) != 0 { return cast<U32>(i); }
+            if families[i].queueCount == 0 { continue; }
+            let index: U32 = cast<U32>(i);
+            let graphics: Bool = (families[i].queueFlags & 1) != 0;
+            if query.surface == ak_vk_null() {
+                if graphics { return AkVkQueues(index,index); }
+                continue;
+            }
+            let mut present: U32 = 0;
+            let status: I32 = call_trusted(vkGetPhysicalDeviceSurfaceSupportKHR,query.support,physical,index,query.surface,
+                as_raw(borrowed_ptr(&mut present)));
+            if status != 0 { return AkVkQueues(missing,missing); }
+            if graphics && present != 0 { return AkVkQueues(index,index); }
+            if graphics && queues.graphics == missing { queues.graphics = index; }
+            if present != 0 && queues.present == missing { queues.present = index; }
         }
-        return U32(4294967295);
+        return queues;
+    }
+
+    unsafe fn ak_vk_has_swapchain(physical: OpaqueHandle, enumerate: RawFnPtr) -> Bool {
+        let mut count: U32 = 0;
+        let mut properties: Buffer<VkExtensionProperties> = buffer<VkExtensionProperties>(0);
+        for attempt in 0..8 {
+            let queried: I32 = call_trusted(vkEnumerateDeviceExtensionProperties,enumerate,physical,null<U8>(),
+                as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>());
+            if queried != 0 || count == 0 || count > 4096 { return false; }
+            resize(&mut properties,cast<USize>(count));
+            let read: I32 = call_trusted(vkEnumerateDeviceExtensionProperties,enumerate,physical,null<U8>(),
+                as_raw(borrowed_ptr(&mut count)),data(&mut properties));
+            if read == 5 { continue; }
+            if read != 0 { return false; }
+            let name: Slice<U8> = utf8_bytes("VK_KHR_swapchain");
+            for i in 0..cast<USize>(count) {
+                let item: &VkExtensionProperties = &properties[i];
+                let mut same: Bool = item.extensionName[len(name)] == 0;
+                for j in 0..len(name) {
+                    if item.extensionName[j] != name[j] { same = false; break; }
+                }
+                if same { return true; }
+            }
+            return false;
+        }
+        return false;
     }
 
     unsafe fn ak_vk_format_features(api: &AkVkApi, physical: OpaqueHandle, format: U32) -> U32 {
@@ -66,7 +108,7 @@ native {
     }
 
     unsafe fn ak_vk_pick_adapter(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
-        lights_size: U64) -> AkVkStatus {
+        lights_size: U64, query: AkVkSurfaceQuery) -> AkVkStatus {
         let mut physicals: Buffer<OpaqueHandle> = buffer<OpaqueHandle>(0);
         let mut count: U32 = 0;
         let mut result: I32 = 5;
@@ -99,8 +141,9 @@ native {
                 if limits.maxColorAttachments < 3 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
                     (ak_vk_format_features(api,physical,97) & U32(0x181)) != U32(0x181) { continue; }
             }
-            let queue: U32 = ak_vk_graphics_queue(api,physical);
-            if queue == U32(4294967295) { continue; }
+            let queues: AkVkQueues = ak_vk_queues(api,physical,query);
+            if queues.graphics == U32(4294967295) || queues.present == U32(4294967295) { continue; }
+            if query.surface != ak_vk_null() && !ak_vk_has_swapchain(physical,query.device_extensions) { continue; }
             let depth: U32 = ak_vk_depth_format(api,physical,lights_size != 0);
             if depth == 0 { continue; }
             let mut score: U32 = 1;
@@ -108,7 +151,7 @@ native {
             else if properties.deviceType == 1 { score = 3; }
             else if properties.deviceType == 3 { score = 2; }
             if score > device.adapter.score {
-                device.adapter = AkVkAdapter(physical,queue,depth,limits.maxStorageBufferRange,score);
+                device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -117,8 +160,7 @@ native {
         return ak_vk_ok();
     }
 
-    unsafe fn ak_vk_device_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
-        lights_size: U64) -> AkVkStatus {
+    unsafe fn ak_vk_instance_open(api: &AkVkApi, device: &mut AkVkDevice, extensions: Slice<Ptr<U8>>) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("AKENGINE\0");
         let mut app: VkApplicationInfo = zero<VkApplicationInfo>();
         app.sType = 0;
@@ -129,26 +171,49 @@ native {
         let mut instance: VkInstanceCreateInfo = zero<VkInstanceCreateInfo>();
         instance.sType = 1;
         instance.pApplicationInfo = as_raw(borrowed_ptr(&app));
+        instance.enabledExtensionCount = cast<U32>(len(extensions));
+        if len(extensions) != 0 { instance.ppEnabledExtensionNames = data(extensions); }
         let result: I32 = call_trusted(vkCreateInstance,api.createInstance,as_raw(borrowed_ptr(&instance)),
             null<U8>(),as_raw(borrowed_ptr(&mut device.instance)));
-        if result != 0 { return AkVkStatus(result,"vkCreateInstance"); }
-        let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture,lights_size);
+        return AkVkStatus(result,"vkCreateInstance");
+    }
+
+    unsafe fn ak_vk_logical_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
+        lights_size: U64, query: AkVkSurfaceQuery) -> AkVkStatus {
+        let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture,lights_size,query);
         if selected.result != 0 { return selected; }
         let priority: F32 = 1.0;
-        let mut queue: VkDeviceQueueCreateInfo = zero<VkDeviceQueueCreateInfo>();
-        queue.sType = 2;
-        queue.queueFamilyIndex = device.adapter.queue_family;
-        queue.queueCount = 1;
-        queue.pQueuePriorities = as_raw(borrowed_ptr(&priority));
+        let queues: Array<VkDeviceQueueCreateInfo,2> = array<Array<VkDeviceQueueCreateInfo,2>>(
+            VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.queue_family,1,as_raw(borrowed_ptr(&priority))),
+            VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
+        let names: Array<Ptr<U8>,1> = array<Array<Ptr<U8>,1>>(data(utf8_bytes("VK_KHR_swapchain\0")));
         let mut logical: VkDeviceCreateInfo = zero<VkDeviceCreateInfo>();
         logical.sType = 3;
         logical.queueCreateInfoCount = 1;
-        logical.pQueueCreateInfos = as_raw(borrowed_ptr(&queue));
+        if device.adapter.queue_family != device.adapter.present_family { logical.queueCreateInfoCount = 2; }
+        logical.pQueueCreateInfos = data(&queues);
+        if query.surface != ak_vk_null() {
+            logical.enabledExtensionCount = 1;
+            logical.ppEnabledExtensionNames = data(&names);
+        }
         let created: I32 = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
             as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
         if created != 0 { return AkVkStatus(created,"vkCreateDevice"); }
         call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.queue_family,0,
             as_raw(borrowed_ptr(&mut device.queue)));
+        device.present = device.queue;
+        if device.adapter.present_family != device.adapter.queue_family {
+            call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.present_family,0,
+                as_raw(borrowed_ptr(&mut device.present)));
+        }
         return ak_vk_ok();
+    }
+
+    unsafe fn ak_vk_device_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
+        lights_size: U64) -> AkVkStatus {
+        let names: Array<Ptr<U8>,1> = zero<Array<Ptr<U8>,1>>();
+        let instance: AkVkStatus = ak_vk_instance_open(api,device,slice(&names,0,0));
+        if instance.result != 0 { return instance; }
+        return ak_vk_logical_open(api,device,frame,max_texture,lights_size,zero<AkVkSurfaceQuery>());
     }
 }

@@ -120,7 +120,13 @@ native {
         let created: I32 = call_trusted(vkCreateRenderPass,api.createRenderPass,device,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(pass_)));
         if created != 0 { return AkVkStatus(created,"vkCreateRenderPass"); }
-        let fb_info: VkFramebufferCreateInfo = VkFramebufferCreateInfo(37,null<U8>(),0,*pass_,
+        if len(views) == 0 { return ak_vk_ok(); }
+        return ak_vk_framebuffer(api,device,*pass_,size,views,framebuffer);
+    }
+
+    unsafe fn ak_vk_framebuffer(api: &AkVkApi, device: OpaqueHandle, pass_: OpaqueHandle, size: VkExtent2D,
+        views: Slice<OpaqueHandle>, framebuffer: &mut OpaqueHandle) -> AkVkStatus {
+        let fb_info: VkFramebufferCreateInfo = VkFramebufferCreateInfo(37,null<U8>(),0,pass_,
             cast<U32>(len(views)),data(views),size.width,size.height,1);
         let target: I32 = call_trusted(vkCreateFramebuffer,api.createFramebuffer,device,
             as_raw(borrowed_ptr(&fb_info)),null<U8>(),as_raw(borrowed_ptr(framebuffer)));

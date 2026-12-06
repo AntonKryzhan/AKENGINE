@@ -4,6 +4,7 @@ import ak.vk_deferred_shaders
 import ak.vk_render
 import ak.vk_transparency
 import ak.vk_transparent_shaders
+import ak.vk_present_shaders
 
 native {
     record AkVkDeferredImages repr(C) {
@@ -29,6 +30,7 @@ native {
         tone: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         sets: Buffer<OpaqueHandle>;
         size: VkExtent2D;
+        present_format: U32;
         reversed: Bool;
         pending: Bool;
         resident: Bool;
@@ -48,7 +50,7 @@ native {
     record AkVkViewPush repr(C) { projection: Array<F32,4>; dimensions: Array<F32,4>; background: Array<F32,4>; }
 
     unsafe fn ak_vk_deferred_images(api: &AkVkApi, device: &AkVkDevice, images: &mut AkVkDeferredImages,
-        extent: VkExtent3D) -> AkVkStatus {
+        extent: VkExtent3D, capture: Bool) -> AkVkStatus {
         let mut status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut images.base),extent,43,1,0x14,1);
         if status.result != 0 { return status; }
         status = ak_vk_image(api,device,resource_get_mut(&mut images.normal),extent,97,1,0x14,1);
@@ -59,6 +61,7 @@ native {
         if status.result != 0 { return status; }
         status = ak_vk_image(api,device,resource_get_mut(&mut images.hdr),extent,97,1,0x14,1);
         if status.result != 0 { return status; }
+        if !capture { return ak_vk_ok(); }
         return ak_vk_image(api,device,resource_get_mut(&mut images.display),extent,43,1,0x11,1);
     }
 
@@ -90,7 +93,9 @@ native {
         view: OpaqueHandle, layout: OpaqueHandle, fragment: Slice<U32>, bytes: U32) -> AkVkStatus {
         let attachments: Array<VkAttachmentDescription,1> = array<Array<VkAttachmentDescription,1>>(ak_vk_color_attachment(format));
         let views: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(view);
-        let pass_: AkVkStatus = ak_vk_target_pass(api,target.logical,size,slice(&attachments,0,1),slice(&views,0,1),1,0,
+        let mut image_count: USize = 1;
+        if view == ak_vk_null() { image_count = 0; }
+        let pass_: AkVkStatus = ak_vk_target_pass(api,target.logical,size,slice(&attachments,0,1),slice(&views,0,image_count),1,0,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,273> = ak_vk_screen_vertex_shader();
@@ -115,11 +120,12 @@ native {
 
     fn ak_vk_deferred_graph(targets: AkVkFrameTargets, images: &AkVkDeferredImages, depth_format: U32,
         light_buffer: OpaqueHandle, library: &AkMeshLibrary,
-        textures: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>, blends: Bool, resident: Bool) -> AkVkDeferredGraph {
+        textures: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>, blends: Bool, resident: Bool, present: Bool) -> AkVkDeferredGraph {
         let mut graph: AkVkGraph = zero<AkVkGraph>();
         let undefined: AkVkAccess = zero<AkVkAccess>();
         let staging: USize = ak_vk_graph_buffer(&mut graph,targets.staging,AkVkAccess(0x4000,0x4000,0,true,false));
-        let readback: USize = ak_vk_graph_buffer(&mut graph,targets.readback,undefined);
+        let mut readback: USize = 0;
+        if !present { readback = ak_vk_graph_buffer(&mut graph,targets.readback,undefined); }
         let lights: USize = ak_vk_graph_buffer(&mut graph,light_buffer,undefined);
         let base: USize = ak_vk_graph_image(&mut graph,resource_get(&images.base).image,1,1);
         let normal: USize = ak_vk_graph_image(&mut graph,resource_get(&images.normal).image,1,1);
@@ -181,17 +187,23 @@ native {
         ak_vk_graph_use(&mut graph,hdr,sampled);
         ak_vk_graph_use(&mut graph,display,color);
 
-        let download: USize = ak_vk_graph_pass(&mut graph);
-        ak_vk_graph_use(&mut graph,display,AkVkAccess(0x1000,0x800,6,false,true));
-        ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x1000,0x1000,0,true,false));
-        ak_vk_graph_pass(&mut graph);
-        ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x4000,0x2000,0,false,true));
+        let mut download: USize = USize(18446744073709551615);
+        if present {
+            ak_vk_graph_pass(&mut graph);
+            ak_vk_graph_use(&mut graph,display,AkVkAccess(0x2000,0,1000001002,false,true));
+        } else {
+            download = ak_vk_graph_pass(&mut graph);
+            ak_vk_graph_use(&mut graph,display,AkVkAccess(0x1000,0x800,6,false,true));
+            ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x1000,0x1000,0,true,false));
+            ak_vk_graph_pass(&mut graph);
+            ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x4000,0x2000,0,false,true));
+        }
         return AkVkDeferredGraph(ak_vk_graph_compile(&graph),upload,opaque,lighting,transparent,tone,download);
     }
 
     unsafe fn ak_vk_begin_target(api: &AkVkApi, command: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
-        clear: Slice<VkClearValue>) -> Unit {
-        let info: VkRenderPassBeginInfo = VkRenderPassBeginInfo(43,null<U8>(),target.pass_,target.framebuffer,
+        framebuffer: OpaqueHandle, clear: Slice<VkClearValue>) -> Unit {
+        let info: VkRenderPassBeginInfo = VkRenderPassBeginInfo(43,null<U8>(),target.pass_,framebuffer,
             VkRect2D(VkOffset2D(0,0),size),cast<U32>(len(clear)),data(clear));
         call_trusted(vkCmdBeginRenderPass,api.cmdBeginRenderPass,command,as_raw(borrowed_ptr(&info)),0);
         call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,command,0,target.pipeline);
@@ -238,7 +250,7 @@ native {
         if camera.reversed_z { depth = 0.0; }
         let clear: Array<VkClearValue,4> = array<Array<VkClearValue,4>>(zero<VkClearValue>(),zero<VkClearValue>(),
             zero<VkClearValue>(),VkClearValue(array<Array<U32,4>>(bits(depth),0,0,0)));
-        ak_vk_begin_target(api,command,target,size,slice(&clear,0,4));
+        ak_vk_begin_target(api,command,target,size,target.framebuffer,slice(&clear,0,4));
         ak_vk_surface_draws(api,command,target.layout,geometry,plan,scene,order,sets,camera);
         call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,command);
     }
@@ -247,7 +259,7 @@ native {
         geometry: OpaqueHandle, plan: &AkVkUpload, scene: &AkVkScene, order: Slice<USize>, sets: &Buffer<OpaqueHandle>,
         lighting: OpaqueHandle, camera: AkRasterCamera) -> Unit {
         let clear: Array<VkClearValue,1> = zero<Array<VkClearValue,1>>();
-        ak_vk_begin_target(api,command,target,size,slice(&clear,0,0));
+        ak_vk_begin_target(api,command,target,size,target.framebuffer,slice(&clear,0,0));
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,command,0,target.layout,1,1,
             as_raw(borrowed_ptr(&lighting)),0,null<U32>());
         ak_vk_surface_draws(api,command,target.layout,geometry,plan,scene,order,sets,camera);
@@ -264,9 +276,9 @@ native {
     }
 
     unsafe fn ak_vk_screen_draw(api: &AkVkApi, command: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
-        set: OpaqueHandle, camera: &AkVkViewPush, lighting: Bool) -> Unit {
+        framebuffer: OpaqueHandle, set: OpaqueHandle, camera: &AkVkViewPush, lighting: Bool) -> Unit {
         let clear: Array<VkClearValue,1> = zero<Array<VkClearValue,1>>();
-        ak_vk_begin_target(api,command,target,size,slice(&clear,0,1));
+        ak_vk_begin_target(api,command,target,size,framebuffer,slice(&clear,0,1));
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,command,0,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
         if lighting {
             call_trusted(vkCmdPushConstants,api.cmdPushConstants,command,target.layout,16,0,cast<U32>(size_of<AkVkViewPush>()),
@@ -280,7 +292,7 @@ native {
         if frame.pending { call_trusted(vkDeviceWaitIdle,frame.wait_idle,frame.device); }
     }
 
-    unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool) ->
+    unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool, present_format: U32) ->
         Resource<AkVkDeferredFrame,ak_vk_deferred_finish> {
         return resource(AkVkDeferredFrame(
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
@@ -289,7 +301,7 @@ native {
             buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0),ak_vk_light_descriptor_owner(api,device.logical),
             ak_vk_frame_owner(api,device),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
             ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),buffer<OpaqueHandle>(0),
-            size,reversed,false,false,0,0,0,0,device.logical,device.wait_idle));
+            size,present_format,reversed,false,false,0,0,0,0,device.logical,device.wait_idle));
     }
 
     unsafe fn ak_vk_deferred_setup(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
@@ -298,10 +310,13 @@ native {
         let extent: VkExtent3D = VkExtent3D(size.width,size.height,1);
         let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
         let bindings: &mut AkVkLightDescriptors = resource_get_mut(&mut state.descriptors);
-        let mut status: AkVkStatus = ak_vk_deferred_images(api,device,&mut state.images,extent);
+        let capture: Bool = state.present_format == 0;
+        let mut status: AkVkStatus = ak_vk_deferred_images(api,device,&mut state.images,extent,capture);
         if status.result != 0 { return status; }
-        status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),cast<U64>(size.width)*cast<U64>(size.height)*4,2,true);
-        if status.result != 0 { return status; }
+        if capture {
+            status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),cast<U64>(size.width)*cast<U64>(size.height)*4,2,true);
+            if status.result != 0 { return status; }
+        }
         status = ak_vk_texture_images(api,device,library,&mut state.textures);
         if status.result != 0 { return status; }
         status = ak_vk_create_commands(api,device,frame);
@@ -317,9 +332,17 @@ native {
         status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
             slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         if status.result != 0 { return status; }
-        let mapped: Array<U32,272> = ak_vk_tonemap_fragment_shader();
-        status = ak_vk_screen_target(api,resource_get_mut(&mut state.tone),size,43,resource_get(&state.images.display).view,frame.set_layout,
-            slice(&mapped,0,len(&mapped)),0);
+        let mut output_format: U32 = state.present_format;
+        if capture { output_format = 43; }
+        if output_format == 37 || output_format == 44 {
+            let mapped: Array<U32,349> = ak_vk_unorm_shader();
+            status = ak_vk_screen_target(api,resource_get_mut(&mut state.tone),size,output_format,
+                resource_get(&state.images.display).view,frame.set_layout,slice(&mapped,0,len(&mapped)),0);
+        } else {
+            let mapped: Array<U32,272> = ak_vk_tonemap_fragment_shader();
+            status = ak_vk_screen_target(api,resource_get_mut(&mut state.tone),size,output_format,
+                resource_get(&state.images.display).view,frame.set_layout,slice(&mapped,0,len(&mapped)),0);
+        }
         if status.result != 0 { return status; }
         let count: USize = len(&state.textures)*2;
         status = ak_vk_descriptor_pool(api,frame,cast<U32>(count+2),cast<U32>(count+5),1);
@@ -354,7 +377,8 @@ native {
     }
 
     unsafe fn ak_vk_deferred_record(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
-        scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+        scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary,
+        output_image: OpaqueHandle, output_framebuffer: OpaqueHandle) -> AkVkStatus {
         if state.pending { return AkVkStatus(-1006,"Vulkan frame still in use"); }
         if plan.lights_bytes > cast<U64>(device.adapter.storage_range) { return AkVkStatus(-1003,"Vulkan light buffer range"); }
         let frame: &AkVkFrame = resource_get(&state.commands);
@@ -385,9 +409,9 @@ native {
         let mut geometry: OpaqueHandle = ak_vk_null();
         if plan.geometry != 0 { geometry = resource_get(&state.geometry).buffer_; }
         let targets: AkVkFrameTargets = AkVkFrameTargets(resource_get(&state.staging).buffer_,geometry,
-            resource_get(&state.images.display).image,resource_get(&state.images.depth).image,resource_get(&state.readback).buffer_);
+            output_image,resource_get(&state.images.depth).image,resource_get(&state.readback).buffer_);
         let graph: AkVkDeferredGraph = ak_vk_deferred_graph(targets,&state.images,device.adapter.depth_format,light_buffer,
-            library,&state.textures,blends,state.resident);
+            library,&state.textures,blends,state.resident,state.present_format != 0);
         if graph.schedule.status.result != 0 { return graph.schedule.status; }
         let reset: I32 = call_trusted(vkResetCommandPool,api.resetCommandPool,state.device,frame.pool,0);
         if reset != 0 { return AkVkStatus(reset,"vkResetCommandPool"); }
@@ -407,12 +431,13 @@ native {
                 ak_vk_gbuffer_draw(api,cmd,resource_get(&state.gbuffer),size,targets.geometry,plan,scene,
                     slice(&order.opaque,0,len(&order.opaque)),&state.sets,camera);
             } else if step.pass_ == graph.lighting {
-                ak_vk_screen_draw(api,cmd,resource_get(&state.lighting),size,bindings.lighting,&view,true);
+                let target: &AkVkRenderTarget = resource_get(&state.lighting);
+                ak_vk_screen_draw(api,cmd,target,size,target.framebuffer,bindings.lighting,&view,true);
             } else if step.pass_ == graph.transparent {
                 ak_vk_transparent_draw(api,cmd,resource_get(&state.transparent),size,targets.geometry,plan,scene,
                     slice(&order.transparent,0,len(&order.transparent)),&state.sets,bindings.lighting,camera);
             } else if step.pass_ == graph.tone {
-                ak_vk_screen_draw(api,cmd,resource_get(&state.tone),size,bindings.tone,&view,false);
+                ak_vk_screen_draw(api,cmd,resource_get(&state.tone),size,output_framebuffer,bindings.tone,&view,false);
             } else if step.pass_ == graph.download {
                 let copy: VkBufferImageCopy = VkBufferImageCopy(0,0,0,VkImageSubresourceLayers(1,0,0,1),VkOffset3D(0,0,0),extent);
                 call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,cmd,targets.color,6,targets.readback,
@@ -423,7 +448,8 @@ native {
         return AkVkStatus(ended,"vkEndCommandBuffer");
     }
 
-    unsafe fn ak_vk_deferred_submit(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame) -> AkVkStatus {
+    unsafe fn ak_vk_deferred_submit(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        available: OpaqueHandle, rendered: OpaqueHandle) -> AkVkStatus {
         let frame: &AkVkFrame = resource_get(&state.commands);
         let reset: I32 = call_trusted(vkResetFences,api.resetFences,state.device,1,as_raw(borrowed_ptr(&frame.fence)));
         if reset != 0 { return AkVkStatus(reset,"vkResetFences"); }
@@ -431,6 +457,14 @@ native {
         info.sType = 4;
         info.commandBufferCount = 1;
         info.pCommandBuffers = as_raw(borrowed_ptr(&frame.commands));
+        let stages: U32 = 0x10000;
+        if available != ak_vk_null() {
+            info.waitSemaphoreCount = 1;
+            info.pWaitSemaphores = as_raw(borrowed_ptr(&available));
+            info.pWaitDstStageMask = as_raw(borrowed_ptr(&stages));
+            info.signalSemaphoreCount = 1;
+            info.pSignalSemaphores = as_raw(borrowed_ptr(&rendered));
+        }
         let sent: I32 = call_trusted(vkQueueSubmit,api.queueSubmit,device.queue,1,as_raw(borrowed_ptr(&info)),frame.fence);
         if sent == 0 {
             state.pending = true;
@@ -441,9 +475,11 @@ native {
 
     unsafe fn ak_vk_deferred_capture(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame, output: &mut AkFrameBuffer,
         scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
-        let mut status: AkVkStatus = ak_vk_deferred_record(api,device,state,scene,order,plan,camera,library);
+        let image: OpaqueHandle = resource_get(&state.images.display).image;
+        let framebuffer: OpaqueHandle = resource_get(&state.tone).framebuffer;
+        let mut status: AkVkStatus = ak_vk_deferred_record(api,device,state,scene,order,plan,camera,library,image,framebuffer);
         if status.result != 0 { return status; }
-        status = ak_vk_deferred_submit(api,device,state);
+        status = ak_vk_deferred_submit(api,device,state,ak_vk_null(),ak_vk_null());
         if status.result != 0 { return status; }
         status = ak_vk_deferred_wait(api,state,U64(18446744073709551615));
         if status.result != 0 { return status; }
@@ -466,7 +502,7 @@ native {
             let device: &mut AkVkDevice = resource_get_mut(&mut owner);
             let initialized: AkVkStatus = ak_vk_device_open(api,device,size,plan.max_texture,plan.lights_bytes);
             if initialized.result != 0 { return initialized; }
-            let mut owner_: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,camera.reversed_z);
+            let mut owner_: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,camera.reversed_z,0);
             let state: &mut AkVkDeferredFrame = resource_get_mut(&mut owner_);
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,state,library);
             if setup.result != 0 { return setup; }

@@ -6,7 +6,7 @@ import ak.scene
 import ak.raster
 import ak.asset_render
 import ak.vk_render
-import ak.vk_deferred
+import ak.vk_window
 import std.native_os
 
 native {
@@ -97,7 +97,7 @@ native {
             args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
         }
         if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
-        if args.renderer >= 2 && len(&args.image) == 0 { return move args; }
+        if args.renderer == 2 && len(&args.image) == 0 { return move args; }
         args.valid = true;
         return move args;
     }
@@ -283,26 +283,49 @@ native {
         return true;
     }
 
-    fn ak_player_run(scene: &mut AkScene, library: &AkMeshLibrary, settings: &AkProjectSettings) -> I32 {
+    fn ak_player_run(scene: &mut AkScene, library: &AkMeshLibrary, settings: &AkProjectSettings, renderer: U8) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
         window_key_events(&window);
+        let gpu: Bool = renderer >= 3;
+        let mut swap: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
+        let mut size: VkExtent2D = VkExtent2D(1280,720);
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
-        assert(ak_frame_resize(&mut frame,1280,720));
-        let mut camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,settings.reversed_z);
+        if gpu {
+            unsafe {
+                let surface: Array<USize,5> = window_surface(&window);
+                let opened: AkVkStatus = ak_vk_window_open(&mut swap,surface,library);
+                if opened.result != 0 { ak_player_vulkan_error(opened); return 1; }
+                size = VkExtent2D(cast<U32>(surface[3]),cast<U32>(surface[4]));
+            }
+        } else {
+            assert(ak_frame_resize(&mut frame,1280,720));
+        }
+        let mut camera: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,settings.reversed_z);
         let clock: AkClockConfig = ak_clock_config(settings.clock);
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
         let mut input: AkInputState = zero<AkInputState>();
         let mut previous: U64 = os_monotonic_ns();
         let mut redraw: Bool = true;
-        let mut visible: Bool = true;
+        let mut visible: Bool = size.width != 0 && size.height != 0;
         let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
         let following: Bool = controlled < len(&scene.physics.bodies);
         while true {
             if redraw && visible {
-                ak_raster_scene(&mut frame,&scene.world,camera,library);
-                window_pixels(&window,&frame.pixels,frame.width,frame.height);
-                redraw = false;
+                if gpu {
+                    unsafe {
+                        let drawn: AkVkStatus = ak_vk_window_draw(resource_get_mut(&mut swap[0]),size,&scene.world,camera,library,renderer == 4);
+                        if drawn.result == 0 { redraw = false; }
+                        else if drawn.result != 1 && drawn.result != 2 && drawn.result != 1000001003 && drawn.result != -1000001004 {
+                            ak_player_vulkan_error(drawn);
+                            return 1;
+                        }
+                    }
+                } else {
+                    ak_raster_scene(&mut frame,&scene.world,camera,library);
+                    window_pixels(&window,&frame.pixels,frame.width,frame.height);
+                    redraw = false;
+                }
             }
             let mut timeout: USize = 16;
             for i in 0..256 {
@@ -313,7 +336,10 @@ native {
                 ak_input_event(&mut input,&event);
                 if event[0] == 6 {
                     visible = event[1] > 0 && event[2] > 0;
-                    if visible && ak_frame_resize(&mut frame,cast<USize>(event[1]),cast<USize>(event[2])) {
+                    if gpu {
+                        size = VkExtent2D(cast<U32>(event[1]),cast<U32>(event[2]));
+                        redraw = visible;
+                    } else if visible && ak_frame_resize(&mut frame,cast<USize>(event[1]),cast<USize>(event[2])) {
                         camera.tangent_x = camera.tangent_y * cast<F32>(frame.width) / cast<F32>(frame.height);
                         redraw = true;
                     }
@@ -373,7 +399,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -446,6 +472,6 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&mut scene,&library,&config.value);
+        return ak_player_run(&mut scene,&library,&config.value,args.renderer);
     }
 }
