@@ -1,8 +1,14 @@
 module ak.vk_pipeline
 import ak.vk_memory
 import ak.vk_shaders
+import ak.geometry
 
 native {
+    record AkVkVertex repr(C) { p: AkVec3; light: AkVec3; u: F32; v: F32; normal: AkVec3; }
+    record AkVkGraphicsInfo repr(C) {
+        size: VkExtent2D; pass_: OpaqueHandle; layout: OpaqueHandle; vertex: OpaqueHandle; fragment: OpaqueHandle;
+        vertex_mode: U8; colors: U32; depth: Bool; reversed: Bool;
+    }
     record AkVkFrame repr(C) {
         logical: OpaqueHandle; commands: OpaqueHandle;
         pool: OpaqueHandle;
@@ -99,71 +105,113 @@ native {
         return AkVkStatus(fence,"vkCreateFence");
     }
 
+    unsafe fn ak_vk_target_pass(api: &AkVkApi, device: OpaqueHandle, size: VkExtent2D,
+        attachments: Slice<VkAttachmentDescription>, views: Slice<OpaqueHandle>, colors: USize, depth_layout: U32,
+        pass_: &mut OpaqueHandle, framebuffer: &mut OpaqueHandle) -> AkVkStatus {
+        let mut color: Buffer<VkAttachmentReference> = buffer<VkAttachmentReference>(colors);
+        for i in 0..colors { color[i] = VkAttachmentReference(cast<U32>(i),2); }
+        let depth: VkAttachmentReference = VkAttachmentReference(cast<U32>(colors),depth_layout);
+        let mut subpass: VkSubpassDescription = zero<VkSubpassDescription>();
+        subpass.colorAttachmentCount = cast<U32>(colors);
+        subpass.pColorAttachments = data(&color);
+        if depth_layout != 0 { subpass.pDepthStencilAttachment = as_raw(borrowed_ptr(&depth)); }
+        let info: VkRenderPassCreateInfo = VkRenderPassCreateInfo(38,null<U8>(),0,cast<U32>(len(attachments)),data(attachments),
+            1,as_raw(borrowed_ptr(&subpass)),0,null<VkSubpassDependency>());
+        let created: I32 = call_trusted(vkCreateRenderPass,api.createRenderPass,device,
+            as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(pass_)));
+        if created != 0 { return AkVkStatus(created,"vkCreateRenderPass"); }
+        let fb_info: VkFramebufferCreateInfo = VkFramebufferCreateInfo(37,null<U8>(),0,*pass_,
+            cast<U32>(len(views)),data(views),size.width,size.height,1);
+        let target: I32 = call_trusted(vkCreateFramebuffer,api.createFramebuffer,device,
+            as_raw(borrowed_ptr(&fb_info)),null<U8>(),as_raw(borrowed_ptr(framebuffer)));
+        return AkVkStatus(target,"vkCreateFramebuffer");
+    }
+
     unsafe fn ak_vk_pass(api: &AkVkApi, device: &AkVkDevice, frame: &mut AkVkFrame, size: VkExtent2D,
         color_view: OpaqueHandle, depth_view: OpaqueHandle) -> AkVkStatus {
         let attachments: Array<VkAttachmentDescription,2> = array<Array<VkAttachmentDescription,2>>(
             VkAttachmentDescription(0,43,1,1,0,2,1,2,2),
             VkAttachmentDescription(0,device.adapter.depth_format,1,1,1,2,1,3,3));
-        let color: VkAttachmentReference = VkAttachmentReference(0,2);
-        let depth: VkAttachmentReference = VkAttachmentReference(1,3);
-        let mut subpass: VkSubpassDescription = zero<VkSubpassDescription>();
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = as_raw(borrowed_ptr(&color));
-        subpass.pDepthStencilAttachment = as_raw(borrowed_ptr(&depth));
-        let info: VkRenderPassCreateInfo = VkRenderPassCreateInfo(38,null<U8>(),0,2,data(&attachments),
-            1,as_raw(borrowed_ptr(&subpass)),0,null<VkSubpassDependency>());
-        let pass: I32 = call_trusted(vkCreateRenderPass,api.createRenderPass,device.logical,
-            as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.render_pass)));
-        if pass != 0 { return AkVkStatus(pass,"vkCreateRenderPass"); }
         let views: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(color_view,depth_view);
-        let fb_info: VkFramebufferCreateInfo = VkFramebufferCreateInfo(37,null<U8>(),0,frame.render_pass,
-            2,data(&views),size.width,size.height,1);
-        let target: I32 = call_trusted(vkCreateFramebuffer,api.createFramebuffer,device.logical,
-            as_raw(borrowed_ptr(&fb_info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.framebuffer)));
-        return AkVkStatus(target,"vkCreateFramebuffer");
+        return ak_vk_target_pass(api,device.logical,size,slice(&attachments,0,2),slice(&views,0,2),1,3,
+            &mut frame.render_pass,&mut frame.framebuffer);
+    }
+
+    unsafe fn ak_vk_set_layout(api: &AkVkApi, device: OpaqueHandle, bindings: Slice<VkDescriptorSetLayoutBinding>,
+        output: &mut OpaqueHandle) -> AkVkStatus {
+        let set: VkDescriptorSetLayoutCreateInfo = VkDescriptorSetLayoutCreateInfo(32,null<U8>(),0,
+            cast<U32>(len(bindings)),data(bindings));
+        let result: I32 = call_trusted(vkCreateDescriptorSetLayout,api.createDescriptorSetLayout,device,
+            as_raw(borrowed_ptr(&set)),null<U8>(),as_raw(borrowed_ptr(output)));
+        return AkVkStatus(result,"vkCreateDescriptorSetLayout");
+    }
+
+    unsafe fn ak_vk_pipeline_layout(api: &AkVkApi, device: OpaqueHandle, layouts: Slice<OpaqueHandle>, stages: U32,
+        bytes: U32, output: &mut OpaqueHandle) -> AkVkStatus {
+        let push_: VkPushConstantRange = VkPushConstantRange(stages,0,bytes);
+        let mut layout: VkPipelineLayoutCreateInfo = zero<VkPipelineLayoutCreateInfo>();
+        layout.sType = 30;
+        layout.setLayoutCount = cast<U32>(len(layouts));
+        layout.pSetLayouts = data(layouts);
+        if bytes != 0 {
+            layout.pushConstantRangeCount = 1;
+            layout.pPushConstantRanges = as_raw(borrowed_ptr(&push_));
+        }
+        let result: I32 = call_trusted(vkCreatePipelineLayout,api.createPipelineLayout,device,
+            as_raw(borrowed_ptr(&layout)),null<U8>(),as_raw(borrowed_ptr(output)));
+        return AkVkStatus(result,"vkCreatePipelineLayout");
+    }
+
+    unsafe fn ak_vk_material_layout(api: &AkVkApi, frame: &mut AkVkFrame) -> AkVkStatus {
+        let bindings: Array<VkDescriptorSetLayoutBinding,1> = array<Array<VkDescriptorSetLayoutBinding,1>>(
+            VkDescriptorSetLayoutBinding(0,1,1,16,null<OpaqueHandle>()));
+        return ak_vk_set_layout(api,frame.logical,slice(&bindings,0,1),&mut frame.set_layout);
     }
 
     unsafe fn ak_vk_layout(api: &AkVkApi, frame: &mut AkVkFrame) -> AkVkStatus {
-        let binding: VkDescriptorSetLayoutBinding = VkDescriptorSetLayoutBinding(0,1,1,16,null<OpaqueHandle>());
-        let set: VkDescriptorSetLayoutCreateInfo = VkDescriptorSetLayoutCreateInfo(32,null<U8>(),0,1,as_raw(borrowed_ptr(&binding)));
-        let desc: I32 = call_trusted(vkCreateDescriptorSetLayout,api.createDescriptorSetLayout,frame.logical,
-            as_raw(borrowed_ptr(&set)),null<U8>(),as_raw(borrowed_ptr(&mut frame.set_layout)));
-        if desc != 0 { return AkVkStatus(desc,"vkCreateDescriptorSetLayout"); }
-        let push_: VkPushConstantRange = VkPushConstantRange(17,0,48);
-        let layout: VkPipelineLayoutCreateInfo = VkPipelineLayoutCreateInfo(30,null<U8>(),0,1,as_raw(borrowed_ptr(&frame.set_layout)),
-            1,as_raw(borrowed_ptr(&push_)));
-        let result: I32 = call_trusted(vkCreatePipelineLayout,api.createPipelineLayout,frame.logical,
-            as_raw(borrowed_ptr(&layout)),null<U8>(),as_raw(borrowed_ptr(&mut frame.pipeline_layout)));
-        return AkVkStatus(result,"vkCreatePipelineLayout");
+        let result: AkVkStatus = ak_vk_material_layout(api,frame);
+        if result.result != 0 { return result; }
+        let sets: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(frame.set_layout);
+        return ak_vk_pipeline_layout(api,frame.logical,slice(&sets,0,1),17,48,&mut frame.pipeline_layout);
+    }
+
+    unsafe fn ak_vk_shader_module(api: &AkVkApi, device: OpaqueHandle, words: Slice<U32>, output: &mut OpaqueHandle) -> AkVkStatus {
+        let info: VkShaderModuleCreateInfo = VkShaderModuleCreateInfo(16,null<U8>(),0,len(words)*4,data(words));
+        let result: I32 = call_trusted(vkCreateShaderModule,api.createShaderModule,device,
+            as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(output)));
+        return AkVkStatus(result,"vkCreateShaderModule");
     }
 
     unsafe fn ak_vk_shader_modules(api: &AkVkApi, frame: &mut AkVkFrame) -> AkVkStatus {
         let vertex: Array<U32,435> = ak_vk_vertex_shader();
         let frag: Array<U32,458> = ak_vk_fragment_shader();
-        let vertex_info: VkShaderModuleCreateInfo = VkShaderModuleCreateInfo(16,null<U8>(),0,len(&vertex)*4,data(&vertex));
-        let fragment_info: VkShaderModuleCreateInfo = VkShaderModuleCreateInfo(16,null<U8>(),0,len(&frag)*4,data(&frag));
-        let first: I32 = call_trusted(vkCreateShaderModule,api.createShaderModule,frame.logical,
-            as_raw(borrowed_ptr(&vertex_info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.vertex)));
-        if first != 0 { return AkVkStatus(first,"vkCreateShaderModule vertex"); }
-        let second: I32 = call_trusted(vkCreateShaderModule,api.createShaderModule,frame.logical,
-            as_raw(borrowed_ptr(&fragment_info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.fragment)));
-        return AkVkStatus(second,"vkCreateShaderModule fragment");
+        let first: AkVkStatus = ak_vk_shader_module(api,frame.logical,slice(&vertex,0,len(&vertex)),&mut frame.vertex);
+        if first.result != 0 { return first; }
+        return ak_vk_shader_module(api,frame.logical,slice(&frag,0,len(&frag)),&mut frame.fragment);
     }
 
-    unsafe fn ak_vk_graphics(api: &AkVkApi, frame: &mut AkVkFrame, size: VkExtent2D, reversed: Bool) -> AkVkStatus {
+    unsafe fn ak_vk_graphics_pipeline(api: &AkVkApi, device: OpaqueHandle, target: AkVkGraphicsInfo,
+        pipeline: &mut OpaqueHandle) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("main\0");
         let shaders: Array<VkPipelineShaderStageCreateInfo,2> = array<Array<VkPipelineShaderStageCreateInfo,2>>(
-            VkPipelineShaderStageCreateInfo(18,null<U8>(),0,1,frame.vertex,data(name),null<U8>()),
-            VkPipelineShaderStageCreateInfo(18,null<U8>(),0,16,frame.fragment,data(name),null<U8>()));
-        let binding: VkVertexInputBindingDescription = VkVertexInputBindingDescription(0,32,0);
-        let attributes: Array<VkVertexInputAttributeDescription,3> = array<Array<VkVertexInputAttributeDescription,3>>(
+            VkPipelineShaderStageCreateInfo(18,null<U8>(),0,1,target.vertex,data(name),null<U8>()),
+            VkPipelineShaderStageCreateInfo(18,null<U8>(),0,16,target.fragment,data(name),null<U8>()));
+        let binding: VkVertexInputBindingDescription = VkVertexInputBindingDescription(0,cast<U32>(size_of<AkVkVertex>()),0);
+        let mut attributes: Array<VkVertexInputAttributeDescription,3> = array<Array<VkVertexInputAttributeDescription,3>>(
             VkVertexInputAttributeDescription(0,0,106,0),VkVertexInputAttributeDescription(1,0,106,12),
             VkVertexInputAttributeDescription(2,0,103,24));
-        let vertices: VkPipelineVertexInputStateCreateInfo = VkPipelineVertexInputStateCreateInfo(19,null<U8>(),0,
-            1,as_raw(borrowed_ptr(&binding)),3,data(&attributes));
+        if target.vertex_mode == 2 { attributes[1] = VkVertexInputAttributeDescription(3,0,106,32); }
+        let mut vertices: VkPipelineVertexInputStateCreateInfo = zero<VkPipelineVertexInputStateCreateInfo>();
+        vertices.sType = 19;
+        if target.vertex_mode != 0 {
+            vertices.vertexBindingDescriptionCount = 1;
+            vertices.pVertexBindingDescriptions = as_raw(borrowed_ptr(&binding));
+            vertices.vertexAttributeDescriptionCount = 3;
+            vertices.pVertexAttributeDescriptions = data(&attributes);
+        }
         let assembly: VkPipelineInputAssemblyStateCreateInfo = VkPipelineInputAssemblyStateCreateInfo(20,null<U8>(),0,3,0);
-        let viewport: VkViewport = VkViewport(0.0,0.0,cast<F32>(size.width),cast<F32>(size.height),0.0,1.0);
-        let scissor: VkRect2D = VkRect2D(VkOffset2D(0,0),size);
+        let viewport: VkViewport = VkViewport(0.0,0.0,cast<F32>(target.size.width),cast<F32>(target.size.height),0.0,1.0);
+        let scissor: VkRect2D = VkRect2D(VkOffset2D(0,0),target.size);
         let viewports: VkPipelineViewportStateCreateInfo = VkPipelineViewportStateCreateInfo(22,null<U8>(),0,
             1,as_raw(borrowed_ptr(&viewport)),1,as_raw(borrowed_ptr(&scissor)));
         let mut raster: VkPipelineRasterizationStateCreateInfo = zero<VkPipelineRasterizationStateCreateInfo>();
@@ -174,16 +222,17 @@ native {
         samples.rasterizationSamples = 1;
         let mut depth: VkPipelineDepthStencilStateCreateInfo = zero<VkPipelineDepthStencilStateCreateInfo>();
         depth.sType = 25;
-        depth.depthTestEnable = 1;
-        depth.depthWriteEnable = 1;
+        if target.depth { depth.depthTestEnable = 1; depth.depthWriteEnable = 1; }
         depth.depthCompareOp = 1;
         depth.maxDepthBounds = 1.0;
-        if reversed { depth.depthCompareOp = 4; }
+        if target.reversed { depth.depthCompareOp = 4; }
         let color: VkPipelineColorBlendAttachmentState = VkPipelineColorBlendAttachmentState(0,0,0,0,0,0,0,15);
+        let mut colors: Buffer<VkPipelineColorBlendAttachmentState> = buffer<VkPipelineColorBlendAttachmentState>(cast<USize>(target.colors));
+        for i in 0..len(&colors) { colors[i] = color; }
         let mut blend: VkPipelineColorBlendStateCreateInfo = zero<VkPipelineColorBlendStateCreateInfo>();
         blend.sType = 26;
-        blend.attachmentCount = 1;
-        blend.pAttachments = as_raw(borrowed_ptr(&color));
+        blend.attachmentCount = target.colors;
+        blend.pAttachments = data(&colors);
 
         let mut info: VkGraphicsPipelineCreateInfo = zero<VkGraphicsPipelineCreateInfo>();
         info.sType = 28;
@@ -196,33 +245,41 @@ native {
         info.pMultisampleState = as_raw(borrowed_ptr(&samples));
         info.pDepthStencilState = as_raw(borrowed_ptr(&depth));
         info.pColorBlendState = as_raw(borrowed_ptr(&blend));
-        info.layout = frame.pipeline_layout;
-        info.renderPass = frame.render_pass;
+        info.layout = target.layout;
+        info.renderPass = target.pass_;
         info.basePipelineIndex = -1;
-        let result: I32 = call_trusted(vkCreateGraphicsPipelines,api.createGraphicsPipelines,frame.logical,ak_vk_null(),1,
-            as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.pipeline)));
+        let result: I32 = call_trusted(vkCreateGraphicsPipelines,api.createGraphicsPipelines,device,ak_vk_null(),1,
+            as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(pipeline)));
         return AkVkStatus(result,"vkCreateGraphicsPipelines");
     }
 
-    unsafe fn ak_vk_sampler(api: &AkVkApi, device: OpaqueHandle, clamp_: Bool, sampler: &mut OpaqueHandle) -> I32 {
+    unsafe fn ak_vk_graphics(api: &AkVkApi, frame: &mut AkVkFrame, size: VkExtent2D, reversed: Bool) -> AkVkStatus {
+        let target: AkVkGraphicsInfo = AkVkGraphicsInfo(size,frame.render_pass,frame.pipeline_layout,frame.vertex,frame.fragment,1,1,true,reversed);
+        return ak_vk_graphics_pipeline(api,frame.logical,target,&mut frame.pipeline);
+    }
+
+    unsafe fn ak_vk_sampler(api: &AkVkApi, device: OpaqueHandle, clamp_: Bool, filter: U32, sampler: &mut OpaqueHandle) -> I32 {
         let mut info: VkSamplerCreateInfo = zero<VkSamplerCreateInfo>();
         info.sType = 31;
-        info.magFilter = 1;
-        info.minFilter = 1;
-        info.mipmapMode = 1;
+        info.magFilter = filter;
+        info.minFilter = filter;
+        info.mipmapMode = filter;
         info.maxLod = 16.0;
         if clamp_ { info.addressModeU = 2; info.addressModeV = 2; info.addressModeW = 2; }
         return call_trusted(vkCreateSampler,api.createSampler,device,as_raw(borrowed_ptr(&info)),null<U8>(),
             as_raw(borrowed_ptr(sampler)));
     }
 
-    unsafe fn ak_vk_descriptor_pool(api: &AkVkApi, frame: &mut AkVkFrame, count: U32) -> AkVkStatus {
-        let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,&mut frame.repeat_sampler);
+    unsafe fn ak_vk_descriptor_pool(api: &AkVkApi, frame: &mut AkVkFrame, sets: U32, combined: U32, storage: U32) -> AkVkStatus {
+        let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,1,&mut frame.repeat_sampler);
         if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
-        let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,&mut frame.clamp_sampler);
+        let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,1,&mut frame.clamp_sampler);
         if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
-        let size: VkDescriptorPoolSize = VkDescriptorPoolSize(1,count);
-        let info: VkDescriptorPoolCreateInfo = VkDescriptorPoolCreateInfo(33,null<U8>(),0,count,1,as_raw(borrowed_ptr(&size)));
+        let sizes: Array<VkDescriptorPoolSize,2> = array<Array<VkDescriptorPoolSize,2>>(
+            VkDescriptorPoolSize(1,combined),VkDescriptorPoolSize(7,storage));
+        let mut count: U32 = 1;
+        if storage != 0 { count = 2; }
+        let info: VkDescriptorPoolCreateInfo = VkDescriptorPoolCreateInfo(33,null<U8>(),0,sets,count,data(&sizes));
         let created: I32 = call_trusted(vkCreateDescriptorPool,api.createDescriptorPool,frame.logical,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.descriptors)));
         return AkVkStatus(created,"vkCreateDescriptorPool");
@@ -239,16 +296,22 @@ native {
         return AkVkStatus(created,"vkAllocateDescriptorSets");
     }
 
-    unsafe fn ak_vk_update_texture(api: &AkVkApi, frame: &AkVkFrame, texture: OpaqueHandle, view: OpaqueHandle, clamp_: Bool) -> Unit {
-        let mut sampler: OpaqueHandle = frame.repeat_sampler;
-        if clamp_ { sampler = frame.clamp_sampler; }
-        let image: VkDescriptorImageInfo = VkDescriptorImageInfo(sampler,view,5);
+    unsafe fn ak_vk_write_image_descriptor(api: &AkVkApi, device: OpaqueHandle, set: OpaqueHandle, binding: U32,
+        sampler: OpaqueHandle, view: OpaqueHandle, layout: U32) -> Unit {
+        let image: VkDescriptorImageInfo = VkDescriptorImageInfo(sampler,view,layout);
         let mut write_: VkWriteDescriptorSet = zero<VkWriteDescriptorSet>();
         write_.sType = 35;
-        write_.dstSet = texture;
+        write_.dstSet = set;
+        write_.dstBinding = binding;
         write_.descriptorCount = 1;
         write_.descriptorType = 1;
         write_.pImageInfo = as_raw(borrowed_ptr(&image));
-        call_trusted(vkUpdateDescriptorSets,api.updateDescriptorSets,frame.logical,1,as_raw(borrowed_ptr(&write_)),0,null<U8>());
+        call_trusted(vkUpdateDescriptorSets,api.updateDescriptorSets,device,1,as_raw(borrowed_ptr(&write_)),0,null<U8>());
+    }
+
+    unsafe fn ak_vk_update_texture(api: &AkVkApi, frame: &AkVkFrame, texture: OpaqueHandle, view: OpaqueHandle, clamp_: Bool) -> Unit {
+        let mut sampler: OpaqueHandle = frame.repeat_sampler;
+        if clamp_ { sampler = frame.clamp_sampler; }
+        ak_vk_write_image_descriptor(api,frame.logical,texture,0,sampler,view,5);
     }
 }

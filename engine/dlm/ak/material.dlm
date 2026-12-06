@@ -3,7 +3,7 @@ import ak.import_text
 import ak.mesh
 
 native {
-    record AkMtlEntry repr(C) { name: Buffer<U8>; value: AkMeshMaterial; texture: Buffer<U8>; }
+    record AkMtlEntry repr(C) { name: Buffer<U8>; value: AkMeshMaterial; texture: Buffer<U8>; has_roughness: Bool; }
     record AkMtlData repr(C) { entries: Buffer<AkMtlEntry>; offset: USize; valid: Bool; }
 
     fn ak_mtl_optional_float(line: Slice<U8>, cursor: &mut AkImportCursor, default_: F32) -> F32 {
@@ -54,6 +54,20 @@ native {
         return false;
     }
 
+    fn ak_mtl_color(line: Slice<U8>, cursor: &mut AkImportCursor) -> AkVec3 {
+        let r: F32 = ak_import_float(line,cursor);
+        let green: AkImportSpan = ak_import_word(line,cursor);
+        let mut g: F32 = r;
+        let mut b: F32 = r;
+        if green.count != 0 {
+            cursor.at = green.at;
+            g = ak_import_float(line,cursor);
+            b = ak_import_float(line,cursor);
+        }
+        if r < 0.0 || g < 0.0 || b < 0.0 { cursor.valid = false; }
+        return AkVec3(r,g,b);
+    }
+
     fn ak_mtl_line(data_: &mut AkMtlData, line: Slice<U8>) -> Bool {
         let mut cursor: AkImportCursor = AkImportCursor(0,true);
         let token: AkImportSpan = ak_import_word(line,&mut cursor);
@@ -61,21 +75,27 @@ native {
         if ak_text_equal(kind,utf8_bytes("newmtl")) {
             let name: AkImportSpan = ak_import_rest(line,&mut cursor);
             if name.count == 0 { return false; }
-            let material: AkMeshMaterial = AkMeshMaterial(AkVec3(0.8,0.8,0.8),ak_texture_map());
-            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0)));
-        } else if ak_text_equal(kind,utf8_bytes("Kd")) {
-            if len(&data_.entries) == 0 { return false; }
-            let r: F32 = ak_import_float(line,&mut cursor);
-            let gt: AkImportSpan = ak_import_word(line,&mut cursor);
-            let mut g: F32 = r;
-            let mut b: F32 = r;
-            if gt.count != 0 {
-                cursor.at = gt.at;
-                g = ak_import_float(line,&mut cursor);
-                b = ak_import_float(line,&mut cursor);
-            }
-            if !cursor.valid || r < 0.0 || g < 0.0 || b < 0.0 { return false; }
-            data_.entries[len(&data_.entries) - 1].value.diffuse = AkVec3(r,g,b);
+            let material: AkMeshMaterial = ak_mesh_material(AkVec3(0.8,0.8,0.8));
+            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0),false));
+        } else if ak_text_equal(kind,utf8_bytes("Kd")) || ak_text_equal(kind,utf8_bytes("Ke")) {
+            let count: USize = len(&data_.entries);
+            if count == 0 { return false; }
+            let value: AkVec3 = ak_mtl_color(line,&mut cursor);
+            if !cursor.valid { return false; }
+            if kind[1] == 100 { data_.entries[count-1].value.diffuse = value; }
+            else { data_.entries[count-1].value.surface.emission = value; }
+        } else if ak_text_equal(kind,utf8_bytes("Pr")) || ak_text_equal(kind,utf8_bytes("Pm")) ||
+            ak_text_equal(kind,utf8_bytes("Ns")) {
+            let count: USize = len(&data_.entries);
+            if count == 0 { return false; }
+            let value: F32 = ak_import_float(line,&mut cursor);
+            if !cursor.valid || value < 0.0 { return false; }
+            let entry: &mut AkMtlEntry = &mut data_.entries[count-1];
+            if kind[1] == 114 {
+                entry.value.surface.roughness = ak_math_saturate(value);
+                entry.has_roughness = true;
+            } else if kind[1] == 109 { entry.value.surface.metallic = ak_math_saturate(value); }
+            else if !entry.has_roughness { entry.value.surface.roughness = sqrt(2.0/(value+2.0)); }
         } else if ak_text_equal(kind,utf8_bytes("map_Kd")) {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }

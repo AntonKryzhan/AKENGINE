@@ -6,6 +6,7 @@ import ak.scene
 import ak.raster
 import ak.asset_render
 import ak.vk_render
+import ak.vk_deferred
 import std.native_os
 
 native {
@@ -82,6 +83,7 @@ native {
                 let kind: Slice<U8> = slice(&raw,0,len(&raw));
                 if ak_text_equal(kind,utf8_bytes("software")) { args.renderer = 1; }
                 else if ak_text_equal(kind,utf8_bytes("vulkan")) { args.renderer = 2; }
+                else if ak_text_equal(kind,utf8_bytes("vulkan-deferred")) { args.renderer = 3; }
                 else { return move args; }
                 i = i + 1;
             } else {
@@ -94,7 +96,7 @@ native {
             args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
         }
         if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
-        if args.renderer == 2 && len(&args.image) == 0 { return move args; }
+        if args.renderer >= 2 && len(&args.image) == 0 { return move args; }
         args.valid = true;
         return move args;
     }
@@ -370,7 +372,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan]]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp [--renderer software|vulkan|vulkan-deferred]]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -429,7 +431,10 @@ native {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
-            if args.renderer == 2 {
+            if args.renderer == 3 {
+                let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&library);
+                if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
+            } else if args.renderer == 2 {
                 let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&library);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else {

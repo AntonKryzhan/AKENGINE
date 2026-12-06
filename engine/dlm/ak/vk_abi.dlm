@@ -198,9 +198,10 @@ native {
         descriptorSetCount: U32; pSetLayouts: Ptr<OpaqueHandle>;
     }
     record VkDescriptorImageInfo repr(C) { sampler: OpaqueHandle; imageView: OpaqueHandle; imageLayout: U32; }
+    record VkDescriptorBufferInfo repr(C) { buffer: OpaqueHandle; offset: U64; range: U64; }
     record VkWriteDescriptorSet repr(C) { sType: U32; pNext: Ptr<U8>; dstSet: OpaqueHandle; dstBinding: U32;
         dstArrayElement: U32; descriptorCount: U32; descriptorType: U32; pImageInfo: Ptr<VkDescriptorImageInfo>;
-        pBufferInfo: Ptr<U8>; pTexelBufferView: Ptr<OpaqueHandle>;
+        pBufferInfo: Ptr<VkDescriptorBufferInfo>; pTexelBufferView: Ptr<OpaqueHandle>;
     }
     record VkSamplerCreateInfo repr(C) { sType: U32; pNext: Ptr<U8>; flags: U32; magFilter: U32; minFilter: U32;
         mipmapMode: U32; addressModeU: U32; addressModeV: U32; addressModeW: U32; mipLodBias: F32;
@@ -334,6 +335,8 @@ native {
         size: U32, pValues: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDrawIndexed(commandBuffer: OpaqueHandle, indexCount: U32, instanceCount: U32, firstIndex: U32,
         vertexOffset: I32, firstInstance: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdDraw(commandBuffer: OpaqueHandle, vertexCount: U32, instanceCount: U32, firstVertex: U32,
+        firstInstance: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdCopyImageToBuffer(commandBuffer: OpaqueHandle, srcImage: OpaqueHandle, srcImageLayout: U32,
         dstBuffer: OpaqueHandle, regionCount: U32, pRegions: Ptr<VkBufferImageCopy>) -> Unit from "vulkan" guarantees(NoUnwind);
 
@@ -404,6 +407,7 @@ native {
         cmdPushConstants: RawFnPtr;
         cmdDrawIndexed: RawFnPtr;
         cmdCopyImageToBuffer: RawFnPtr;
+        cmdDraw: RawFnPtr;
     }
 
     fn ak_vk_api(library: &OsLibrary) -> AkVkApi {
@@ -474,7 +478,8 @@ native {
                 os_library_procedure(library,utf8_bytes("vkCmdBindDescriptorSets")),
                 os_library_procedure(library,utf8_bytes("vkCmdPushConstants")),
                 os_library_procedure(library,utf8_bytes("vkCmdDrawIndexed")),
-                os_library_procedure(library,utf8_bytes("vkCmdCopyImageToBuffer")));
+                os_library_procedure(library,utf8_bytes("vkCmdCopyImageToBuffer")),
+                os_library_procedure(library,utf8_bytes("vkCmdDraw")));
         }
     }
 
@@ -545,6 +550,7 @@ native {
         if api.cmdPushConstants == zero<RawFnPtr>() { return "vkCmdPushConstants"; }
         if api.cmdDrawIndexed == zero<RawFnPtr>() { return "vkCmdDrawIndexed"; }
         if api.cmdCopyImageToBuffer == zero<RawFnPtr>() { return "vkCmdCopyImageToBuffer"; }
+        if api.cmdDraw == zero<RawFnPtr>() { return "vkCmdDraw"; }
         return "";
     }
 }

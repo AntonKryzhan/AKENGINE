@@ -8,6 +8,7 @@ native {
         staging: OpaqueHandle; geometry: OpaqueHandle; color: OpaqueHandle; depth: OpaqueHandle; readback: OpaqueHandle;
     }
     record AkVkFrameGraph repr(C) { schedule: AkVkGraphPlan; upload: USize; draw: USize; download: USize; }
+    record AkVkLoader repr(C) { library: OsLibrary; api: AkVkApi; status: AkVkStatus; }
 
     fn ak_vk_frame_graph(targets: AkVkFrameTargets, depth_format: U32, library: &AkMeshLibrary,
         textures: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>) -> AkVkFrameGraph {
@@ -175,7 +176,7 @@ native {
         if status.result != 0 { return status; }
 
         let count: USize = len(&textures)*2;
-        status = ak_vk_descriptor_pool(api,vk,cast<U32>(count));
+        status = ak_vk_descriptor_pool(api,vk,cast<U32>(count),cast<U32>(count),0);
         if status.result != 0 { return status; }
         let mut sets: Buffer<OpaqueHandle> = buffer<OpaqueHandle>(0);
         status = ak_vk_descriptor_sets(api,vk,&mut sets,count);
@@ -212,24 +213,32 @@ native {
         return ak_vk_read_frame(api,resource_get(&readback),output);
     }
 
-    fn ak_vk_render(output: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+    fn ak_vk_loader() -> AkVkLoader {
         let mut loader: OsLibrary = os_open_system_library(utf8_bytes("libvulkan.so.1"));
         if !os_library_is_open(&loader) { loader = os_open_system_library(utf8_bytes("vulkan-1.dll")); }
-        if !os_library_is_open(&loader) { return AkVkStatus(-1000,"Vulkan loader"); }
+        if !os_library_is_open(&loader) { return AkVkLoader(move loader,zero<AkVkApi>(),AkVkStatus(-1000,"Vulkan loader")); }
         let api: AkVkApi = ak_vk_api(&loader);
         let missing: Utf8 = ak_vk_missing(&api);
-        if len(utf8_bytes(missing)) != 0 { return AkVkStatus(-1004,missing); }
-        let scene: AkVkScene = ak_vk_scene(world,camera,library);
+        let mut status: AkVkStatus = ak_vk_ok();
+        if len(utf8_bytes(missing)) != 0 { status = AkVkStatus(-1004,missing); }
+        return AkVkLoader(move loader,api,status);
+    }
+
+    fn ak_vk_render(output: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+        let loader: AkVkLoader = ak_vk_loader();
+        if loader.status.result != 0 { return loader.status; }
+        let api: &AkVkApi = &loader.api;
+        let scene: AkVkScene = ak_vk_scene(world,camera,library,false);
         if scene.status.result != 0 { return scene.status; }
         if len(&library.textures) > 2147483647 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
-        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library);
+        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,false);
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
         unsafe {
-            let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
+            let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
             let device: &mut AkVkDevice = resource_get_mut(&mut owner);
-            let initialized: AkVkStatus = ak_vk_device_open(&api,device,size,plan.max_texture);
+            let initialized: AkVkStatus = ak_vk_device_open(api,device,size,plan.max_texture,0);
             if initialized.result != 0 { return initialized; }
-            return ak_vk_render_frame(&api,device,output,&scene,&plan,camera,library);
+            return ak_vk_render_frame(api,device,output,&scene,&plan,camera,library);
         }
     }
 }

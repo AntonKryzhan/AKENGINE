@@ -6,7 +6,8 @@ import ak.texture
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
-    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; }
+    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; }
+    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMesh repr(C) { vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb; ranges: Buffer<AkMeshRange>; }
     record AkMeshLibrary repr(C) {
@@ -138,11 +139,15 @@ native {
         return move mesh;
     }
 
+    fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
+        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>()));
+    }
+
     fn ak_mesh_library() -> AkMeshLibrary {
         let mut library: AkMeshLibrary = zero<AkMeshLibrary>();
         library.linear = ak_texture_linear();
         push(&mut library.textures,zero<AkTexture>());
-        push(&mut library.materials,AkMeshMaterial(AkVec3(0.72,0.78,0.88),ak_texture_map()));
+        push(&mut library.materials,ak_mesh_material(AkVec3(0.72,0.78,0.88)));
         for i in 0..8 { push(&mut library.meshes, ak_mesh_build(cast<U32>(i))); }
         return move library;
     }

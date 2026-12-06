@@ -3,18 +3,36 @@ import ak.raster
 import ak.vk_pipeline
 
 native {
-    record AkVkVertex repr(C) { p: AkVec3; light: AkVec3; u: F32; v: F32; }
+    record AkVkLight repr(C) {
+        position_range: Array<F32,4>; direction_kind: Array<F32,4>; color_strength: Array<F32,4>; cones: Array<F32,4>;
+    }
     record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; }
     record AkVkScene repr(C) {
-        vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; status: AkVkStatus;
+        vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; status: AkVkStatus;
     }
     record AkVkUpload repr(C) {
-        index_offset: U64; geometry: U64; offsets: Buffer<U64>; size: U64; max_texture: U32;
+        index_offset: U64; geometry: U64; offsets: Buffer<U64>; lights_offset: U64; lights_bytes: U64; size: U64; max_texture: U32;
     }
 
-    fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkScene {
+    fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
         let mut scene: AkVkScene = zero<AkVkScene>();
         let lights: Buffer<AkRasterLight> = ak_raster_lights(world,camera.position);
+        if deferred {
+            for i in 0..len(&lights) {
+                let light: AkRasterLight = lights[i];
+                let p: AkVec3 = ak_geo_rotate(camera.view,light.position);
+                let direction: AkVec3 = ak_geo_rotate(camera.view,light.forward);
+                let data_: AkEntityLight = light.data_;
+                let outer: F32 = ak_math_clamp(data_.outer,0.0,179.0);
+                let inner: F32 = ak_math_clamp(data_.inner,0.0,outer);
+                let color: AkVec3 = AkVec3(ak_math_clamp(data_.color.x,0.0,65504.0),ak_math_clamp(data_.color.y,0.0,65504.0),
+                    ak_math_clamp(data_.color.z,0.0,65504.0));
+                push(&mut scene.lights,AkVkLight(array<Array<F32,4>>(p.x,p.y,p.z,data_.range),
+                    array<Array<F32,4>>(direction.x,direction.y,direction.z,cast<F32>(data_.kind)),
+                    array<Array<F32,4>>(color.x,color.y,color.z,ak_math_clamp(data_.intensity,0.0,1000000.0)),
+                    array<Array<F32,4>>(cos(inner*0.0174532925199433),cos(outer*0.0174532925199433),0.0,0.0)));
+            }
+        }
         let frustum: AkFrustum = ak_raster_frustum(camera);
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         let white: AkVec3 = AkVec3(1.0,1.0,1.0);
@@ -39,8 +57,15 @@ native {
             else if material != 0 { shading.color = library.materials[material].diffuse; }
             resize(&mut scene.vertices,base+vertices);
             for i in 0..vertices {
-                let v: AkRasterVertex = ak_raster_vertex(mesh.vertices[i],shading,camera,&lights);
-                scene.vertices[base+i] = AkVkVertex(v.p,v.light,cast<F32>(v.u),cast<F32>(v.v));
+                let vertex: AkMeshVertex = mesh.vertices[i];
+                if deferred {
+                    let position: AkVec3 = ak_geo_rotate(camera.view,ak_raster_position(vertex,shading));
+                    let normal: AkVec3 = ak_geo_rotate(camera.view,ak_raster_normal(vertex,shading));
+                    scene.vertices[base+i] = AkVkVertex(position,zero<AkVec3>(),vertex.u,vertex.v,normal);
+                } else {
+                    let v: AkRasterVertex = ak_raster_vertex(vertex,shading,camera,&lights);
+                    scene.vertices[base+i] = AkVkVertex(v.p,v.light,vertex.u,vertex.v,zero<AkVec3>());
+                }
             }
             resize(&mut scene.indices,start+indices);
             for i in 0..indices { scene.indices[start+i] = mesh.indices[i]; }
@@ -53,7 +78,8 @@ native {
                     push(&mut scene.draws,call);
                 }
             } else {
-                let surface: AkMeshMaterial = AkMeshMaterial(white,library.materials[material].texture);
+                let mut surface: AkMeshMaterial = library.materials[material];
+                if !deferred { surface.diffuse = white; }
                 push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>(indices),vertex_offset,surface));
             }
         }
@@ -61,10 +87,10 @@ native {
         return move scene;
     }
 
-    fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary) -> AkVkUpload {
-        let index_offset: U64 = cast<U64>(len(&scene.vertices))*32;
+    fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool) -> AkVkUpload {
+        let index_offset: U64 = cast<U64>(len(&scene.vertices))*cast<U64>(size_of<AkVkVertex>());
         let geometry: U64 = index_offset+cast<U64>(len(&scene.indices))*4;
-        let mut plan: AkVkUpload = AkVkUpload(index_offset,geometry,buffer<U64>(len(&library.textures)),geometry+4,1);
+        let mut plan: AkVkUpload = AkVkUpload(index_offset,geometry,buffer<U64>(len(&library.textures)),0,0,geometry+4,1);
         plan.offsets[0] = geometry;
         for i in 1..len(&library.textures) {
             let texture: &AkTexture = &library.textures[i];
@@ -73,6 +99,11 @@ native {
             let base: AkTextureLevel = texture.levels[0];
             if cast<U32>(base.width) > plan.max_texture { plan.max_texture = cast<U32>(base.width); }
             if cast<U32>(base.height) > plan.max_texture { plan.max_texture = cast<U32>(base.height); }
+        }
+        if deferred {
+            plan.lights_offset = plan.size;
+            plan.lights_bytes = 16+cast<U64>(len(&scene.lights))*cast<U64>(size_of<AkVkLight>());
+            plan.size = plan.size+plan.lights_bytes;
         }
         return move plan;
     }
@@ -108,6 +139,17 @@ native {
                         ak_texture_srgb(texel.color.z),alpha);
                 }
             }
+        }
+        if plan.lights_bytes != 0 {
+            let header_start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)));
+            let mut header: ForeignBuffer<U32> = foreign(handle_ptr<U32>(header_start),4);
+            header[0] = cast<U32>(len(&scene.lights));
+            header[1] = 0;
+            header[2] = 0;
+            header[3] = 0;
+            let light_start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+16));
+            let mut target: ForeignBuffer<AkVkLight> = foreign(handle_ptr<AkVkLight>(light_start),len(&scene.lights));
+            for i in 0..len(&scene.lights) { target[i] = scene.lights[i]; }
         }
         return ak_vk_mapped_sync(api,staging,false);
     }

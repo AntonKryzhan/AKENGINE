@@ -106,13 +106,21 @@ native {
 
     fn ak_raster_product(a: AkVec3, b: AkVec3) -> AkVec3 { return AkVec3(a.x*b.x,a.y*b.y,a.z*b.z); }
 
-    fn ak_raster_vertex(vertex: AkMeshVertex, object: AkRasterObject, camera: AkRasterCamera,
-        lights: &Buffer<AkRasterLight>) -> AkRasterVertex {
-        let p: AkVec3 = ak_geo_add(ak_geo_rotate(object.rotation, ak_raster_product(vertex.position, object.scale)), object.translation);
+    fn ak_raster_position(vertex: AkMeshVertex, object: AkRasterObject) -> AkVec3 {
+        return ak_geo_add(ak_geo_rotate(object.rotation, ak_raster_product(vertex.position, object.scale)), object.translation);
+    }
+
+    fn ak_raster_normal(vertex: AkMeshVertex, object: AkRasterObject) -> AkVec3 {
         let normal: AkVec3 = AkVec3(ak_math_safe_divide(vertex.normal.x, object.scale.x, 0.0, 0.000001),
             ak_math_safe_divide(vertex.normal.y, object.scale.y, 0.0, 0.000001),
             ak_math_safe_divide(vertex.normal.z, object.scale.z, 0.0, 0.000001));
-        let n: AkVec3 = ak_geo_normalize(ak_geo_rotate(object.rotation, normal), AkVec3(0.0,1.0,0.0));
+        return ak_geo_normalize(ak_geo_rotate(object.rotation, normal), AkVec3(0.0,1.0,0.0));
+    }
+
+    fn ak_raster_vertex(vertex: AkMeshVertex, object: AkRasterObject, camera: AkRasterCamera,
+        lights: &Buffer<AkRasterLight>) -> AkRasterVertex {
+        let p: AkVec3 = ak_raster_position(vertex,object);
+        let n: AkVec3 = ak_raster_normal(vertex,object);
         return AkRasterVertex(ak_geo_rotate(camera.view,p),ak_raster_product(object.color,ak_raster_illumination(lights,p,n)),
             cast<F64>(vertex.u),cast<F64>(vertex.v));
     }
@@ -311,7 +319,8 @@ native {
             let a: USize = cast<USize>(mesh.indices[at]);
             let b: USize = cast<USize>(mesh.indices[at+1]);
             let c: USize = cast<USize>(mesh.indices[at+2]);
-            let mut surface: AkMeshMaterial = AkMeshMaterial(white,library.materials[material].texture);
+            let mut surface: AkMeshMaterial = library.materials[material];
+            surface.diffuse = white;
             if use_ranges {
                 if range + 1 < len(&mesh.ranges) && at >= mesh.ranges[range + 1].first { range = range + 1; }
                 surface = library.materials[mesh.ranges[range].material];

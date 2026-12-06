@@ -48,18 +48,25 @@ native {
         return U32(4294967295);
     }
 
-    unsafe fn ak_vk_depth_format(api: &AkVkApi, physical: OpaqueHandle) -> U32 {
+    unsafe fn ak_vk_format_features(api: &AkVkApi, physical: OpaqueHandle, format: U32) -> U32 {
+        let mut props: VkFormatProperties = zero<VkFormatProperties>();
+        call_trusted(vkGetPhysicalDeviceFormatProperties,api.getPhysicalDeviceFormatProperties,
+            physical,format,as_raw(borrowed_ptr(&mut props)));
+        return props.optimalTilingFeatures;
+    }
+
+    unsafe fn ak_vk_depth_format(api: &AkVkApi, physical: OpaqueHandle, sampled: Bool) -> U32 {
         let formats: Array<U32,3> = array<Array<U32,3>>(126,129,124);
+        let mut features: U32 = 0x200;
+        if sampled { features = features | 1; }
         for i in 0..3 {
-            let mut props: VkFormatProperties = zero<VkFormatProperties>();
-            call_trusted(vkGetPhysicalDeviceFormatProperties,api.getPhysicalDeviceFormatProperties,
-                physical,formats[i],as_raw(borrowed_ptr(&mut props)));
-            if (props.optimalTilingFeatures & U32(0x200)) != 0 { return formats[i]; }
+            if (ak_vk_format_features(api,physical,formats[i]) & features) == features { return formats[i]; }
         }
         return 0;
     }
 
-    unsafe fn ak_vk_pick_adapter(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32) -> AkVkStatus {
+    unsafe fn ak_vk_pick_adapter(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
+        lights_size: U64) -> AkVkStatus {
         let mut physicals: Buffer<OpaqueHandle> = buffer<OpaqueHandle>(0);
         let mut count: U32 = 0;
         let mut result: I32 = 5;
@@ -86,14 +93,15 @@ native {
                 limits.maxViewportDimensions[1] < frame.height {
                 continue;
             }
-            let mut color: VkFormatProperties = zero<VkFormatProperties>();
-            call_trusted(vkGetPhysicalDeviceFormatProperties,api.getPhysicalDeviceFormatProperties,
-                physical,43,as_raw(borrowed_ptr(&mut color)));
             let features: U32 = U32(0x1081);
-            if (color.optimalTilingFeatures & features) != features { continue; }
+            if (ak_vk_format_features(api,physical,43) & features) != features { continue; }
+            if lights_size != 0 {
+                if limits.maxColorAttachments < 3 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
+                    (ak_vk_format_features(api,physical,97) & U32(0x181)) != U32(0x181) { continue; }
+            }
             let queue: U32 = ak_vk_graphics_queue(api,physical);
             if queue == U32(4294967295) { continue; }
-            let depth: U32 = ak_vk_depth_format(api,physical);
+            let depth: U32 = ak_vk_depth_format(api,physical,lights_size != 0);
             if depth == 0 { continue; }
             let mut score: U32 = 1;
             if properties.deviceType == 2 { score = 4; }
@@ -109,7 +117,8 @@ native {
         return ak_vk_ok();
     }
 
-    unsafe fn ak_vk_device_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32) -> AkVkStatus {
+    unsafe fn ak_vk_device_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
+        lights_size: U64) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("AKENGINE\0");
         let mut app: VkApplicationInfo = zero<VkApplicationInfo>();
         app.sType = 0;
@@ -123,7 +132,7 @@ native {
         let result: I32 = call_trusted(vkCreateInstance,api.createInstance,as_raw(borrowed_ptr(&instance)),
             null<U8>(),as_raw(borrowed_ptr(&mut device.instance)));
         if result != 0 { return AkVkStatus(result,"vkCreateInstance"); }
-        let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture);
+        let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture,lights_size);
         if selected.result != 0 { return selected; }
         let priority: F32 = 1.0;
         let mut queue: VkDeviceQueueCreateInfo = zero<VkDeviceQueueCreateInfo>();
