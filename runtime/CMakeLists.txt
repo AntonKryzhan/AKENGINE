@@ -29,7 +29,7 @@ add_custom_command(
         "${dlm_modules}/ak/texture.dlm"
         "${dlm_modules}/ak/vk_abi.dlm" "${dlm_modules}/ak/vk_device.dlm" "${dlm_modules}/ak/vk_memory.dlm"
         "${dlm_modules}/ak/vk_pipeline.dlm" "${dlm_modules}/ak/vk_shaders.dlm" "${dlm_modules}/ak/vk_scene.dlm"
-        "${dlm_modules}/ak/vk_render.dlm"
+        "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
     VERBATIM
 )
 

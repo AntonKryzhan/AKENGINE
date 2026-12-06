@@ -102,20 +102,16 @@ native {
     unsafe fn ak_vk_pass(api: &AkVkApi, device: &AkVkDevice, frame: &mut AkVkFrame, size: VkExtent2D,
         color_view: OpaqueHandle, depth_view: OpaqueHandle) -> AkVkStatus {
         let attachments: Array<VkAttachmentDescription,2> = array<Array<VkAttachmentDescription,2>>(
-            VkAttachmentDescription(0,43,1,1,0,2,1,0,6),
-            VkAttachmentDescription(0,device.adapter.depth_format,1,1,1,2,1,0,3));
+            VkAttachmentDescription(0,43,1,1,0,2,1,2,2),
+            VkAttachmentDescription(0,device.adapter.depth_format,1,1,1,2,1,3,3));
         let color: VkAttachmentReference = VkAttachmentReference(0,2);
         let depth: VkAttachmentReference = VkAttachmentReference(1,3);
         let mut subpass: VkSubpassDescription = zero<VkSubpassDescription>();
         subpass.colorAttachmentCount = 1;
         subpass.pColorAttachments = as_raw(borrowed_ptr(&color));
         subpass.pDepthStencilAttachment = as_raw(borrowed_ptr(&depth));
-        let outside: U32 = 4294967295;
-        let dependencies: Array<VkSubpassDependency,2> = array<Array<VkSubpassDependency,2>>(
-            VkSubpassDependency(outside,0,1,0x500,0,0x500,0),
-            VkSubpassDependency(0,outside,0x400,0x1000,0x100,0x800,0));
         let info: VkRenderPassCreateInfo = VkRenderPassCreateInfo(38,null<U8>(),0,2,data(&attachments),
-            1,as_raw(borrowed_ptr(&subpass)),2,data(&dependencies));
+            1,as_raw(borrowed_ptr(&subpass)),0,null<VkSubpassDependency>());
         let pass: I32 = call_trusted(vkCreateRenderPass,api.createRenderPass,device.logical,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.render_pass)));
         if pass != 0 { return AkVkStatus(pass,"vkCreateRenderPass"); }

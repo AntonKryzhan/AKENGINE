@@ -131,36 +131,11 @@ native {
         return ak_vk_ok();
     }
 
-    unsafe fn ak_vk_buffer_barrier(api: &AkVkApi, command: OpaqueHandle, buffer_: OpaqueHandle,
-        source_stage: U32, target_stage: U32, source_access: U32, target_access: U32) -> Unit {
-        let ignored: U32 = 4294967295;
-        let barrier: VkBufferMemoryBarrier = VkBufferMemoryBarrier(44,null<U8>(),source_access,target_access,
-            ignored,ignored,buffer_,0,U64(18446744073709551615));
-        call_trusted(vkCmdPipelineBarrier,api.cmdPipelineBarrier,command,source_stage,target_stage,0,
-            0,null<U8>(),1,as_raw(borrowed_ptr(&barrier)),0,null<VkImageMemoryBarrier>());
-    }
-
-    unsafe fn ak_vk_texture_upload(api: &AkVkApi, command: OpaqueHandle, staging: OpaqueHandle,
-        image: OpaqueHandle, regions: &Buffer<VkBufferImageCopy>) -> Unit {
-        let ignored: U32 = 4294967295;
-        let levels: U32 = cast<U32>(len(regions));
-        let barrier: VkImageMemoryBarrier = VkImageMemoryBarrier(45,null<U8>(),0,0x1000,0,7,ignored,ignored,image,
-            VkImageSubresourceRange(1,0,levels,0,1));
-        call_trusted(vkCmdPipelineBarrier,api.cmdPipelineBarrier,command,1,0x1000,0,
-            0,null<U8>(),0,null<VkBufferMemoryBarrier>(),1,as_raw(borrowed_ptr(&barrier)));
-        call_trusted(vkCmdCopyBufferToImage,api.cmdCopyBufferToImage,command,staging,image,7,levels,data(regions));
-        let sampled: VkImageMemoryBarrier = VkImageMemoryBarrier(45,null<U8>(),0x1000,0x20,7,5,ignored,ignored,image,
-            VkImageSubresourceRange(1,0,levels,0,1));
-        call_trusted(vkCmdPipelineBarrier,api.cmdPipelineBarrier,command,0x1000,0x80,0,
-            0,null<U8>(),0,null<VkBufferMemoryBarrier>(),1,as_raw(borrowed_ptr(&sampled)));
-    }
-
     unsafe fn ak_vk_record_upload(api: &AkVkApi, command: OpaqueHandle, plan: &AkVkUpload, staging: OpaqueHandle,
         geometry: OpaqueHandle, library: &AkMeshLibrary, images: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>) -> Unit {
         if plan.geometry != 0 {
             let region: VkBufferCopy = VkBufferCopy(0,0,plan.geometry);
             call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,command,staging,geometry,1,as_raw(borrowed_ptr(&region)));
-            ak_vk_buffer_barrier(api,command,geometry,0x1000,4,0x1000,6);
         }
         let mut regions: Buffer<VkBufferImageCopy> = buffer<VkBufferImageCopy>(1);
         for i in 0..len(images) {
@@ -178,7 +153,8 @@ native {
                         VkImageSubresourceLayers(1,cast<U32>(j),0,1),zero_offset,extent);
                 }
             }
-            ak_vk_texture_upload(api,command,staging,resource_get(&images[i]).image,&regions);
+            call_trusted(vkCmdCopyBufferToImage,api.cmdCopyBufferToImage,command,staging,resource_get(&images[i]).image,7,
+                cast<U32>(len(&regions)),data(&regions));
         }
     }
 }

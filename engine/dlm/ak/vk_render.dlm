@@ -1,8 +1,56 @@
 module ak.vk_render
 import ak.vk_scene
+import ak.vk_graph
 
 native {
     record AkVkPush repr(C) { projection: Array<F32,4>; tint: Array<F32,4>; transform: Array<F32,4>; }
+    record AkVkFrameTargets repr(C) {
+        staging: OpaqueHandle; geometry: OpaqueHandle; color: OpaqueHandle; depth: OpaqueHandle; readback: OpaqueHandle;
+    }
+    record AkVkFrameGraph repr(C) { schedule: AkVkGraphPlan; upload: USize; draw: USize; download: USize; }
+
+    fn ak_vk_frame_graph(targets: AkVkFrameTargets, depth_format: U32, library: &AkMeshLibrary,
+        textures: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>) -> AkVkFrameGraph {
+        let mut graph: AkVkGraph = zero<AkVkGraph>();
+        let undefined: AkVkAccess = zero<AkVkAccess>();
+        let staging: USize = ak_vk_graph_buffer(&mut graph,targets.staging,AkVkAccess(0x4000,0x4000,0,true,false));
+        let readback: USize = ak_vk_graph_buffer(&mut graph,targets.readback,undefined);
+        let color: USize = ak_vk_graph_image(&mut graph,targets.color,1,1);
+        let mut depth_aspect: U32 = 2;
+        if depth_format == 129 { depth_aspect = 6; }
+        let depth: USize = ak_vk_graph_image(&mut graph,targets.depth,depth_aspect,1);
+        let drawable: Bool = targets.geometry != ak_vk_null();
+        let mut geometry: USize = 0;
+        if drawable { geometry = ak_vk_graph_buffer(&mut graph,targets.geometry,undefined); }
+
+        let mut images: Buffer<USize> = buffer<USize>(len(textures));
+        for i in 0..len(textures) {
+            let mut levels: U32 = 1;
+            if i != 0 { levels = cast<U32>(len(&library.textures[i].levels)); }
+            images[i] = ak_vk_graph_image(&mut graph,resource_get(&textures[i]).image,1,levels);
+        }
+
+        let upload: USize = ak_vk_graph_pass(&mut graph);
+        ak_vk_graph_use(&mut graph,staging,AkVkAccess(0x1000,0x800,0,false,true));
+        if drawable { ak_vk_graph_use(&mut graph,geometry,AkVkAccess(0x1000,0x1000,0,true,false)); }
+        for i in 0..len(&images) { ak_vk_graph_use(&mut graph,images[i],AkVkAccess(0x1000,0x1000,7,true,false)); }
+
+        let draw: USize = ak_vk_graph_pass(&mut graph);
+        ak_vk_graph_use(&mut graph,color,AkVkAccess(0x400,0x100,2,true,false));
+        ak_vk_graph_use(&mut graph,depth,AkVkAccess(0x300,0x600,3,true,false));
+        if drawable {
+            ak_vk_graph_use(&mut graph,geometry,AkVkAccess(4,6,0,false,true));
+            for i in 0..len(&images) { ak_vk_graph_use(&mut graph,images[i],AkVkAccess(0x80,0x20,5,false,true)); }
+        }
+
+        let download: USize = ak_vk_graph_pass(&mut graph);
+        ak_vk_graph_use(&mut graph,color,AkVkAccess(0x1000,0x800,6,false,true));
+        ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x1000,0x1000,0,true,false));
+
+        ak_vk_graph_pass(&mut graph);
+        ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x4000,0x2000,0,false,true));
+        return AkVkFrameGraph(ak_vk_graph_compile(&graph),upload,draw,download);
+    }
 
     fn ak_vk_camera_projection(camera: AkRasterCamera) -> Array<F32,4> {
         let scale: F64 = 1.0-cast<F64>(camera.near)/cast<F64>(camera.far);
@@ -138,18 +186,27 @@ native {
             ak_vk_update_texture(api,vk,sets[i*2+1],view,true);
         }
 
+        let targets: AkVkFrameTargets = AkVkFrameTargets(resource_get(&stage).buffer_,resource_get(&geometry).buffer_,
+            resource_get(&color).image,resource_get(&depth).image,resource_get(&readback).buffer_);
+        let graph: AkVkFrameGraph = ak_vk_frame_graph(targets,device.adapter.depth_format,library,&textures);
+        if graph.schedule.status.result != 0 { return graph.schedule.status; }
         let commands: OpaqueHandle = vk.commands;
         let begin: VkCommandBufferBeginInfo = VkCommandBufferBeginInfo(42,null<U8>(),1,null<U8>());
         let started: I32 = call_trusted(vkBeginCommandBuffer,api.beginCommandBuffer,commands,as_raw(borrowed_ptr(&begin)));
         if started != 0 { return AkVkStatus(started,"vkBeginCommandBuffer"); }
-        let gpu_geometry: OpaqueHandle = resource_get(&geometry).buffer_;
-        ak_vk_record_upload(api,commands,plan,resource_get(&stage).buffer_,gpu_geometry,library,&textures);
-        ak_vk_record_draw(api,vk,size,scene,plan,camera,library,&sets,gpu_geometry);
-        let copy: VkBufferImageCopy = VkBufferImageCopy(0,0,0,VkImageSubresourceLayers(1,0,0,1),VkOffset3D(0,0,0),extent);
-        let destination: OpaqueHandle = resource_get(&readback).buffer_;
-        call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,commands,resource_get(&color).image,6,destination,
-            1,as_raw(borrowed_ptr(&copy)));
-        ak_vk_buffer_barrier(api,commands,destination,0x1000,0x4000,0x1000,0x2000);
+        for i in 0..len(&graph.schedule.steps) {
+            let step: AkVkGraphStep = graph.schedule.steps[i];
+            ak_vk_graph_transition(api,commands,&graph.schedule,step);
+            if step.pass_ == graph.upload {
+                ak_vk_record_upload(api,commands,plan,targets.staging,targets.geometry,library,&textures);
+            } else if step.pass_ == graph.draw {
+                ak_vk_record_draw(api,vk,size,scene,plan,camera,library,&sets,targets.geometry);
+            } else if step.pass_ == graph.download {
+                let copy: VkBufferImageCopy = VkBufferImageCopy(0,0,0,VkImageSubresourceLayers(1,0,0,1),VkOffset3D(0,0,0),extent);
+                call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,commands,targets.color,6,targets.readback,
+                    1,as_raw(borrowed_ptr(&copy)));
+            }
+        }
         status = ak_vk_submit_frame(api,device,vk);
         if status.result != 0 { return status; }
         return ak_vk_read_frame(api,resource_get(&readback),output);
