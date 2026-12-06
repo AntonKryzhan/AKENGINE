@@ -2,11 +2,13 @@ module ak.player
 import ak.clock
 import ak.scene
 import ak.raster
+import ak.pak
 import std.native_os
 
 native {
     record AkPlayerArgs repr(C) {
         scene: Buffer<U8>;
+        package_: Buffer<U8>;
         save: Buffer<U8>;
         image: Buffer<U8>;
         headless: Bool;
@@ -27,6 +29,11 @@ native {
                 args.help = true;
             } else if ak_text_equal(text, utf8_bytes("--headless")) {
                 args.headless = true;
+            } else if ak_text_equal(text, utf8_bytes("--pak")) {
+                if i == count || len(&args.package_) != 0 { return move args; }
+                args.package_ = os_arg(i);
+                if len(&args.package_) == 0 { return move args; }
+                i = i + 1;
             } else if ak_text_equal(text, utf8_bytes("--save")) {
                 if i == count || len(&args.save) != 0 { return move args; }
                 args.save = os_arg(i);
@@ -42,7 +49,10 @@ native {
                 args.scene = ak_text_copy(text);
             }
         }
-        if len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene")); }
+        if len(&args.scene) == 0 {
+            if len(&args.package_) != 0 { return move args; }
+            args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
+        }
         args.valid = true;
         return move args;
     }
@@ -57,6 +67,9 @@ native {
             ak_text_unsigned(&mut message, cast<U64>(offset));
         } else if status == -4 { ak_text_append(&mut message, utf8_bytes(" exhausted the entity index")); }
         else if status == -5 { ak_text_append(&mut message, utf8_bytes(" contains a nonfinite component value")); }
+        else if status == -7 { ak_text_append(&mut message, utf8_bytes(" has invalid AKPAK metadata or payload bounds")); }
+        else if status == -8 { ak_text_append(&mut message, utf8_bytes(" was not found in the package")); }
+        else if status == -9 { ak_text_append(&mut message, utf8_bytes(" failed package payload hash verification")); }
         else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the scene size limit")); }
         else {
             ak_text_append(&mut message, utf8_bytes(" returned OS error "));
@@ -180,15 +193,27 @@ native {
         return 0;
     }
 
+    fn ak_player_load(args: &AkPlayerArgs) -> AkSceneLoad {
+        let scene: Slice<U8> = slice(&args.scene,0,len(&args.scene));
+        if len(&args.package_) == 0 { return ak_scene_load(scene); }
+        let path: Slice<U8> = slice(&args.package_,0,len(&args.package_));
+        let mut package_: AkPak = ak_pak_open(path);
+        if package_.status != 0 { return AkSceneLoad(zero<AkScene>(),package_.status,0); }
+        let index: USize = ak_pak_find(&package_,scene);
+        let data_: OsRead = ak_pak_read(&mut package_,index,536870912);
+        if data_.status != 0 { return AkSceneLoad(zero<AkScene>(),data_.status,0); }
+        return ak_scene_parse(slice(&data_.bytes,0,len(&data_.bytes)));
+    }
+
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--headless] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--headless] [--save path.akscene] [--render path.bmp]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
-        let loaded: AkSceneLoad = ak_scene_load(scene_path);
+        let loaded: AkSceneLoad = ak_player_load(&args);
         if loaded.status != 0 {
             ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);
             return 1;

@@ -1,4 +1,3 @@
-add_subdirectory(assetc)
 add_subdirectory(assetdbprobe)
 add_subdirectory(packageprobe)
 add_subdirectory(vfsprobe)

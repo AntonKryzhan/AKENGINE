@@ -14,6 +14,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "AK_BUILD_EDITOR": "OFF",
         "AK_BUILD_PLAYER": "ON",
+        "AK_BUILD_ASSETC": "ON",
         "AK_BUILD_TOOLS": "OFF"
       }
     },
