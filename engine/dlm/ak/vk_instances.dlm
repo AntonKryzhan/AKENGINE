@@ -25,8 +25,9 @@ native {
         let index: USize = binding.mesh;
         if index == 0 || index >= len(&library.meshes) { return true; }
         let mesh: &AkMesh = &library.meshes[index];
+        if len(&mesh.rig.weights) != 0 { return false; }
         if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return true; }
-        if library.materials[binding.material].surface.opacity < 1.0 ||
+        if ak_material_blends(library.materials[binding.material].surface) ||
             (binding.material == 0 && collector.geometry[index].mixed) { return false; }
         let t: AkEulerTransform = entity.transform.value;
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
@@ -59,7 +60,7 @@ native {
         for i in 0..len(&library.meshes) {
             let mesh: &AkMesh = &library.meshes[i];
             for j in 0..len(&mesh.ranges) {
-                if library.materials[mesh.ranges[j].material].surface.opacity < 1.0 {
+                if ak_material_blends(library.materials[mesh.ranges[j].material].surface) {
                     collector.geometry[i].mixed = true;
                     break;
                 }

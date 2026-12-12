@@ -66,7 +66,12 @@ native {
         if !ak_asset_logical_path(path) { return -14; }
         job.transfer.kind = job.kind;
         job.transfer.hash = 14695981039346656037;
-        if job.kind == 1 && !ak_asset_has_extension(path,utf8_bytes(".obj")) { return -18; }
+        if job.kind == 1 && !ak_asset_has_extension(path,utf8_bytes(".obj")) {
+            if !ak_gl_path(path) { return -18; }
+            job.transfer.logical = ak_text_copy(path);
+            job.transfer.root = ak_text_copy(slice(&source.root,0,len(&source.root)));
+            job.transfer.package_path = ak_text_copy(slice(&source.package_path,0,len(&source.package_path)));
+        }
         if job.kind == 2 {
             job.transfer.format = ak_stream_format(path);
             job.transfer.header = true;

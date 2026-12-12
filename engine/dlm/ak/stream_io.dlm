@@ -5,14 +5,17 @@ import ak.material
 import ak.image_png
 import ak.mesh_opt
 import ak.mesh_lod
+import ak.gltf
 
 native {
     record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; }
     record AkDecodedAsset repr(C) {
+        gl: AkGlMaterials;
         order: AkMeshOrder;
         model: AkObjModel; materials: AkMtlData; texture: AkTexture; sections: Buffer<USize>;
     }
     record AkStreamTransfer repr(C) {
+        logical: Buffer<U8>; root: Buffer<U8>; package_path: Buffer<U8>;
         path: Buffer<U8>; offset: U64; size: U64; expected: U64; hash: U64;
         bytes: Buffer<U8>; start: USize; done: USize; count: USize;
         kind: U32; format: U32; probe: Bool; header: Bool; overrides: Bool;
@@ -88,6 +91,7 @@ native {
     }
 
     fn ak_stream_prepare_mesh(mesh: &mut AkMesh, order: &mut AkMeshOrder, keep_original: Bool) -> Unit {
+        if len(&mesh.rig.weights) != 0 { return; }
         ak_mesh_weld(mesh);
         if len(&mesh.indices) > 96 && len(&mesh.vertices) > 32 {
             if keep_original {
@@ -112,6 +116,7 @@ native {
         let mut size: USize = len(&mesh.vertices)*size_of<AkMeshVertex>() + len(&mesh.indices)*size_of<U32>() +
             len(&mesh.ranges)*(size_of<AkMeshRange>()+size_of<USize>()) + len(&mesh.meshlets)*size_of<AkMeshlet>() +
             (len(&model.libraries)+len(&model.names))*size_of<AkObjName>();
+        size = size+ak_gl_rig_size(&mesh.rig);
         for i in 0..len(&mesh.levels) {
             let lod: &AkMeshLod = &mesh.levels[i];
             size = size+size_of<AkMeshLod>()+len(&lod.indices)*size_of<U32>()+len(&lod.ranges)*size_of<AkMeshRange>();
@@ -132,18 +137,29 @@ native {
     fn ak_stream_decode(result: &mut AkStreamResult) -> Unit {
         let input: Slice<U8> = slice(&result.transfer.bytes,result.transfer.start,result.transfer.done);
         if result.transfer.kind == 1 {
-            let mut model: AkObjModel = ak_obj_parse(input);
-            if !model.valid || !ak_mesh_validate(&model.mesh,len(&model.names)+1) {
+            let mut model: AkObjModel = zero<AkObjModel>();
+            let mut extra: USize = 0;
+            if len(&result.transfer.logical) != 0 {
+                let mut source: AkAssetSource = ak_asset_source_open(slice(&result.transfer.root,0,len(&result.transfer.root)),
+                    slice(&result.transfer.package_path,0,len(&result.transfer.package_path)));
+                let gl: AkGlModel = ak_gl_load(&mut source,slice(&result.transfer.logical,0,len(&result.transfer.logical)),input);
+                if gl.status != 0 { result.status = gl.status; result.error_at = gl.offset; return; }
+                model.mesh = move gl.mesh;
+                model.valid = true;
+                extra = gl.materials.bytes+len(&gl.materials.entries)*size_of<AkMeshMaterial>();
+                result.decoded.gl = move gl.materials;
+            } else { model = ak_obj_parse(input); }
+            if !model.valid || !ak_mesh_validate(&model.mesh,len(&model.names)+1+len(&result.decoded.gl.entries)) {
                 result.status = -15;
                 result.error_at = model.offset;
                 return;
             }
-            let keep: Bool = result.transfer.overrides || len(&model.libraries) != 0;
+            let keep: Bool = result.transfer.overrides || len(&model.libraries) != 0 || extra != 0;
             ak_stream_prepare_mesh(&mut model.mesh,&mut result.decoded.order,keep);
             for i in 0..len(&model.mesh.ranges) {
                 push(&mut result.decoded.sections,model.mesh.ranges[i].material);
             }
-            result.resident = ak_stream_mesh_size(&model)+cast<U64>(
+            result.resident = ak_stream_mesh_size(&model)+cast<U64>(extra+
                 len(&result.decoded.order.indices)*size_of<U32>()+len(&result.decoded.order.meshlets)*size_of<AkMeshlet>());
             result.decoded.model = move model;
         } else if result.transfer.kind == 2 {

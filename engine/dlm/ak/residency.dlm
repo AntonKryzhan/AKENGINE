@@ -9,7 +9,7 @@ native {
     record AkCellDemand repr(C) { priority: U32; draw: Bool; }
     record AkResidency repr(C) {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
-        links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>;
+        links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>; texture_parts: Buffer<USize>;
         texture_ids: Buffer<AkResourceHandle>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
         costs: AkFrameCosts;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
@@ -150,7 +150,12 @@ native {
         }
         for i in 0..len(&state.textures) {
             let at: USize = state.textures[i];
-            ak_residency_return_texture(&mut state.stream.jobs[at].decoded,&mut state.library.textures[i+1]);
+            let part: USize = state.texture_parts[i];
+            if part == 0 { ak_residency_return_texture(&mut state.stream.jobs[at].decoded,&mut state.library.textures[i+1]); }
+            else {
+                let image: AkTexture = ak_gl_pop(&mut state.library.textures[i+1]);
+                state.stream.jobs[at].decoded.gl.images[part-1] = move image;
+            }
         }
         for i in 0..len(&state.bound) { state.library.bindings[state.bound[i]] = zero<AkMeshBinding>(); }
         resize(&mut state.library.bindings,slots);
@@ -162,6 +167,7 @@ native {
         resize(&mut state.bound,0);
         resize(&mut state.meshes,0);
         resize(&mut state.textures,0);
+        resize(&mut state.texture_parts,0);
         resize(&mut state.links,0);
         resize(&mut state.links,len(&state.stream.jobs));
         ak_arena_reset(&mut state.scratch);
@@ -178,6 +184,7 @@ native {
         let texture: AkTexture = ak_residency_take_texture(&mut state.stream.jobs[at].decoded);
         push(&mut state.library.textures,move texture);
         push(&mut state.textures,at);
+        push(&mut state.texture_parts,USize(0));
         state.links[at].index = index;
         return index;
     }
@@ -317,11 +324,20 @@ native {
         let at: USize = id-1;
         let link: AkDrawLink = state.links[at];
         if link.resolved && (link.visible || !demand.draw) { return link.index; }
-        let ready: Bool = ak_residency_sections(state,source,demand,at);
+        let gl: Bool = len(&state.stream.jobs[at].decoded.gl.entries) != 0;
+        let ready: Bool = gl || ak_residency_sections(state,source,demand,at);
         let mut index: USize = 0;
         if ready && demand.draw {
             index = len(&state.library.meshes);
-            let mesh: AkMesh = ak_residency_take_mesh(&mut state.stream.jobs[at].decoded.model);
+            let mut mesh: AkMesh = ak_residency_take_mesh(&mut state.stream.jobs[at].decoded.model);
+            if gl {
+                let asset: &mut AkDecodedAsset = &mut state.stream.jobs[at].decoded;
+                for i in 0..len(&asset.gl.images) {
+                    push(&mut state.textures,at);
+                    push(&mut state.texture_parts,i+1);
+                }
+                ak_gl_bind(&mut state.library,&mut mesh,&mut asset.gl,&asset.sections);
+            }
             push(&mut state.library.meshes,move mesh);
             push(&mut state.meshes,at);
         } else if ready { index = 1; }
@@ -362,7 +378,7 @@ native {
         for i in 0..count { state.scratch.bytes[flags.offset+i] = 0; }
         for i in 0..len(&state.bound) {
             let binding: AkMeshBinding = state.library.bindings[state.bound[i]];
-            if state.library.materials[binding.material].surface.opacity < 1.0 {
+            if ak_material_blends(state.library.materials[binding.material].surface) {
                 state.scratch.bytes[flags.offset+binding.mesh] = 1;
             }
         }
@@ -370,7 +386,7 @@ native {
             let mut original: Bool = state.scratch.bytes[flags.offset+i] != 0;
             for j in 0..len(&state.library.meshes[i].ranges) {
                 let material: USize = state.library.meshes[i].ranges[j].material;
-                if state.library.materials[material].surface.opacity < 1.0 { original = true; break; }
+                if ak_material_blends(state.library.materials[material].surface) { original = true; break; }
             }
             if i < 8 {
                 ak_stream_choose_order(&mut state.library.meshes[i],&mut state.builtin_orders[i],original);

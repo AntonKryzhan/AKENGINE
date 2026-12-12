@@ -3,6 +3,7 @@ import ak.transform
 import ak.world
 import ak.text
 import game.bindings
+import ak.animation
 
 native {
     record AkEntityId repr(C) { index: U32; generation: U32; }
@@ -30,6 +31,7 @@ native {
         sprite: AkSprite;
         ortho_height: F32;
         script: AkScript;
+        playback: AkPlayback;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;

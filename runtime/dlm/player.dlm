@@ -508,7 +508,7 @@ native {
                 actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
                 state.library.canvas_time = initial_time+timing.simulation_time;
-                if camera.canvas && state.library.animated { redraw = true; }
+                if state.library.animated { redraw = true; }
             }
         }
     }

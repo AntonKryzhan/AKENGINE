@@ -6,7 +6,8 @@ import ak.settings
 native {
     fn ak_export_entry(manifest: &mut AkAssetManifest, source: Slice<U8>, bytes: U64, hash: U64) -> Unit {
         let guid: AkAssetGuid = ak_asset_guid(source);
-        let kind: U32 = ak_asset_kind_path(source);
+        let mut kind: U32 = ak_asset_kind_path(source);
+        if kind == 0 { kind = 10; }
         let mut cooked: Buffer<U8> = ak_text_copy(utf8_bytes(".akcache/cooked/"));
         ak_asset_write_guid(&mut cooked,guid);
         ak_text_append(&mut cooked,utf8_bytes(ak_asset_cooked_extension(kind)));
@@ -15,6 +16,9 @@ native {
 
     fn ak_export_dependency(manifest: &mut AkAssetManifest, root: Slice<U8>, name: &Buffer<U8>, block: &mut Buffer<U8>) -> Bool {
         let logical: Slice<U8> = slice(name,0,len(name));
+        for j in 2..len(&manifest.records) {
+            if ak_edit_equal(&manifest.records[j].source,logical) { return true; }
+        }
         let path: Buffer<U8> = ak_asset_join(root,logical);
         let physical: Slice<U8> = slice(&path,0,len(&path));
         let size: OsFileSize = os_file_size(physical);
@@ -48,6 +52,10 @@ native {
         let mut block: Buffer<U8> = buffer<U8>(65536);
         for i in 0..len(&loaded.meshes) {
             if !ak_export_dependency(&mut manifest,root,&loaded.meshes[i].path,&mut block) { return move manifest; }
+        }
+        for i in 0..len(&loaded.dependencies) {
+            let dependency: &Buffer<U8> = &loaded.dependencies[i].bytes;
+            if !ak_export_dependency(&mut manifest,root,dependency,&mut block) { return move manifest; }
         }
         for i in 0..len(&loaded.materials) {
             if !ak_export_dependency(&mut manifest,root,&loaded.materials[i].path,&mut block) { return move manifest; }

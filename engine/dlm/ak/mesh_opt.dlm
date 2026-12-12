@@ -221,16 +221,17 @@ native {
         for i in 0..len(&library.bindings) {
             let binding: AkMeshBinding = library.bindings[i];
             if binding.mesh >= count || binding.material >= material_count { return false; }
-            if library.materials[binding.material].surface.opacity < 1.0 { ordered[binding.mesh] = 1; }
+            if ak_material_blends(library.materials[binding.material].surface) { ordered[binding.mesh] = 1; }
         }
         for i in 1..count {
             if !ak_mesh_validate(&library.meshes[i],material_count) { return false; }
             for j in 0..len(&library.meshes[i].ranges) {
                 let material: USize = library.meshes[i].ranges[j].material;
-                if library.materials[material].surface.opacity < 1.0 { ordered[i] = 1; }
+                if ak_material_blends(library.materials[material].surface) { ordered[i] = 1; }
             }
         }
         for i in 1..count {
+            if len(&library.meshes[i].rig.weights) != 0 { continue; }
             ak_mesh_weld(&mut library.meshes[i]);
             if ordered[i] == 0 && ak_mesh_reorder(&mut library.meshes[i]) {
                 ak_mesh_fetch_order(&mut library.meshes[i]);

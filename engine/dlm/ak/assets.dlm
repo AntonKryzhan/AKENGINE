@@ -50,6 +50,7 @@ native {
         let ext: Slice<U8> = slice(&extension,0,len(&extension));
         if ak_text_equal(ext,utf8_bytes(".akscene")) { return 1; }
         if ak_text_equal(ext,utf8_bytes(".aksettings")) { return 9; }
+        if ak_text_equal(ext,utf8_bytes(".bin")) { return 10; }
         if ak_text_equal(ext,utf8_bytes(".gltf")) || ak_text_equal(ext,utf8_bytes(".glb")) ||
             ak_text_equal(ext,utf8_bytes(".fbx")) || ak_text_equal(ext,utf8_bytes(".obj")) { return 2; }
         if ak_text_equal(ext,utf8_bytes(".png")) || ak_text_equal(ext,utf8_bytes(".jpg")) ||
@@ -79,6 +80,7 @@ native {
         if kind == 7 { return "script"; }
         if kind == 8 { return "font"; }
         if kind == 9 { return "settings"; }
+        if kind == 10 { return "buffer"; }
         return "unknown";
     }
 
@@ -92,6 +94,7 @@ native {
         if kind == 7 { return ".akscript"; }
         if kind == 8 { return ".akfont"; }
         if kind == 9 { return ".aksettings.cooked"; }
+        if kind == 10 { return ".akbuffer"; }
         return ".akasset";
     }
 

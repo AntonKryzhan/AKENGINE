@@ -317,8 +317,9 @@ native {
             else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
             if !instance.visible { continue; }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
-            let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);
+            let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);
             if subset.filtered {
+                if len(&subset.data_.indices) == 0 { continue; }
                 if !ak_vk_append_geometry(&mut scene,&subset.data_,instance,camera,library,&lights,deferred) { return move scene; }
             } else if !ak_vk_append_geometry(&mut scene,mesh,instance,camera,library,&lights,deferred) { return move scene; }
         }

@@ -426,7 +426,7 @@ native {
         let mut bounds: AkAabb = mesh.bounds;
         if (entity.components & U32(32)) != 0 { bounds = ak_geo_union(bounds,entity.bounds.local); }
         let model_view: AkMat4 = ak_geo_mat_multiply(view,ak_transform_trs(position,rotation,t.scale));
-        if ak_vis_classify(frustum,ak_transform_aabb(model_view,bounds)) == 0 { return zero<AkRasterInstance>(); }
+        if len(&mesh.rig.weights) == 0 && ak_vis_classify(frustum,ak_transform_aabb(model_view,bounds)) == 0 { return zero<AkRasterInstance>(); }
         return AkRasterInstance(binding,AkRasterObject(position,rotation,t.scale,AkVec3(0.72,0.78,0.88)),true);
     }
 
@@ -446,6 +446,16 @@ native {
         }
         return parallel_map(&library.workers.pool[0],0,count,library.workers.grain,ak_raster_job,
             world,&world.order,&library.meshes,&library.bindings,camera,frustum,view);
+    }
+
+    fn ak_raster_pose(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4,
+        playback: AkPlayback, seconds: F64) -> AkMeshSubset {
+        if len(&mesh.rig.weights) == 0 { return ak_raster_subset(mesh,object,frustum,view); }
+        let pose: AkPose = ak_pose_sample(&mesh.rig,playback,seconds);
+        let model: AkMat4 = ak_transform_trs(object.translation,object.rotation,object.scale);
+        let box_: AkAabb = ak_transform_aabb(ak_geo_mat_multiply(view,model),pose.bounds);
+        if !ak_geo_valid_aabb(box_) || ak_vis_classify(frustum,box_) == 0 { return AkMeshSubset(true,zero<AkMesh>()); }
+        return AkMeshSubset(true,ak_mesh_deform(mesh,&pose));
     }
 
     fn ak_raster_subset(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4) -> AkMeshSubset {
@@ -497,7 +507,7 @@ native {
             if !instance.visible { continue; }
             pass_.entity = id;
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
-            let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);
+            let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);
             if subset.filtered {
                 if len(&subset.data_.indices) != 0 {
                     ak_raster_mesh_pass(frame,camera,&subset.data_,instance.object,library,

@@ -5,6 +5,7 @@ import ak.obj
 import ak.material
 import ak.image_png
 import ak.mesh_opt
+import ak.gltf
 
 native {
     record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; }
@@ -16,6 +17,7 @@ native {
         materials: Buffer<AkRenderMaterialFile>;
         meshes: Buffer<AkRenderFileIndex>;
         textures: Buffer<AkRenderFileIndex>;
+        dependencies: Buffer<AkGlBlob>;
         issue: AkRenderIssue;
     }
 
@@ -165,13 +167,27 @@ native {
         let logical: Buffer<U8> = ak_asset_reference(utf8_bytes(""),reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
-        if !ak_asset_has_extension(path,utf8_bytes(".obj")) { return ak_render_fail(store_,path,0,-18); }
+        if !ak_gl_path(path) && !ak_asset_has_extension(path,utf8_bytes(".obj")) { return ak_render_fail(store_,path,0,-18); }
         for i in 0..len(&store_.meshes) {
             let cached: &AkRenderFileIndex = &store_.meshes[i];
             if ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
         }
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
         if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
+        if ak_gl_path(path) {
+            let mut gl: AkGlModel = ak_gl_load(source,path,slice(&bytes.bytes,0,len(&bytes.bytes)));
+            if gl.status != 0 { return ak_render_fail(store_,path,gl.offset,gl.status); }
+            let empty: Buffer<USize> = buffer<USize>(0);
+            ak_gl_bind(&mut store_.library,&mut gl.mesh,&mut gl.materials,&empty);
+            let slot: USize = len(&store_.library.meshes);
+            push(&mut store_.library.meshes,move gl.mesh);
+            for i in 0..len(&gl.dependencies) {
+                let name: Buffer<U8> = ak_gl_take(&mut gl.dependencies[i]);
+                push(&mut store_.dependencies,AkGlBlob(move name));
+            }
+            push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),slot));
+            return slot;
+        }
         let mut model: AkObjModel = ak_obj_parse(slice(&bytes.bytes,0,len(&bytes.bytes)));
         if !model.valid { return ak_render_fail(store_,path,model.offset,-15); }
         if !ak_render_mesh_materials(store_,source,path,&mut model) { return 0; }

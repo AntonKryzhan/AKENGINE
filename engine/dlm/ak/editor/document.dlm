@@ -63,7 +63,7 @@ native {
 
     fn ak_edit_entity_copy(e: &AkEntity) -> AkEntity {
         let mesh: AkEntityMesh = AkEntityMesh(ak_edit_copy(&e.mesh.mesh),ak_edit_copy(&e.mesh.material));
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script);
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback);
     }
 
     record AkBodyChange repr(C) {

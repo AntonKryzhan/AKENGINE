@@ -56,7 +56,7 @@ native {
         for i in 0..len(&scene.draws) {
             let draw: AkVkDraw = scene.draws[i];
             let surface: AkMaterialSurface = draw.material.surface;
-            if !hybrid || surface.opacity >= 1.0 {
+            if !hybrid || !ak_material_blends(surface) {
                 push(&mut order.opaque,i);
             } else if surface.opacity > 0.0 || surface.halo {
                 push(&mut blend,AkVkBlendDraw(i,ak_vk_draw_depth(scene,draw)));

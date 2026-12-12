@@ -3,11 +3,12 @@ import ak.geometry
 import ak.text
 import ak.texture
 import ak.afe
+import ak.animation
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
-    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; }
+    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; blend: Bool; }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
@@ -16,7 +17,7 @@ native {
     }
     record AkMesh repr(C) {
         vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb;
-        ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>; levels: Buffer<AkMeshLod>;
+        ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>; levels: Buffer<AkMeshLod>; rig: AkRig;
     }
     record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
     record AkMeshLibrary repr(C) {
@@ -24,6 +25,22 @@ native {
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
         workers: AkFrameWorkers;
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64;
+    }
+
+    fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {
+        let mut result: AkMesh = zero<AkMesh>();
+        result.bounds = pose.bounds;
+        resize(&mut result.vertices,len(&mesh.vertices));
+        for i in 0..len(&mesh.vertices) {
+            let v: AkMeshVertex = mesh.vertices[i];
+            let matrix: AkMat4 = ak_skin_matrix(pose,mesh.rig.weights[i]);
+            result.vertices[i] = AkMeshVertex(ak_geo_transform_point(matrix,v.position),ak_skin_normal(matrix,v.normal),v.u,v.v);
+        }
+        resize(&mut result.indices,len(&mesh.indices));
+        for i in 0..len(&mesh.indices) { result.indices[i] = mesh.indices[i]; }
+        resize(&mut result.ranges,len(&mesh.ranges));
+        for i in 0..len(&mesh.ranges) { result.ranges[i] = mesh.ranges[i]; }
+        return move result;
     }
 
     fn ak_mesh_kind(name: Slice<U8>) -> U32 {
@@ -162,8 +179,10 @@ native {
         return move mesh;
     }
 
+    fn ak_material_blends(s: AkMaterialSurface) -> Bool { return s.opacity < 1.0 || s.blend; }
+
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
-        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false));
+        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false));
     }
 
     fn ak_mesh_sprite(library: &mut AkMeshLibrary, texture: USize, animated: Bool) -> USize {
