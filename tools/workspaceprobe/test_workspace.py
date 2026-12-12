@@ -1,0 +1,167 @@
+"""Round-trip S51–54 through the production editor, player and package reader."""
+from pathlib import Path
+import math
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+
+EDITOR, PLAYER = (Path(arg).resolve() for arg in sys.argv[1:])
+SCENE = """AKSCENE 6
+name "Kit"
+entity 1 1 "Eye" 0 1 -4 0 0 0 1 1 1
+camera 1 1 55 0.05 150 1
+entity 2 1 "Root" 0 0 0 0 0 0 1 1 1
+mesh 2 1 "builtin:cube" "builtin:default"
+entity 3 1 "Child" 0 -0.75 0 0 0 0 3 1 3
+mesh 3 1 "builtin:cube" "builtin:default"
+"""
+
+
+def run(*args, reject=False):
+    result = subprocess.run([*args, "--headless"], capture_output=True, timeout=60)
+    if (reject and result.returncode not in (1, 2)) or (not reject and result.returncode):
+        raise AssertionError((args, result.returncode, result.stdout, result.stderr))
+    return result.stdout + result.stderr
+
+
+def edit(scene, *commands, save=None, render=None, reject=False):
+    args = [EDITOR, *scene]
+    for command in commands:
+        args.extend(("--edit", command))
+    if save:
+        args.extend(("--save", save))
+    if render:
+        args.extend(("--render", render))
+    return run(*args, reject=reject)
+
+
+def rows(path, name):
+    return [shlex.split(line) for line in path.read_text(encoding="utf-8").splitlines() if line.startswith(name + " ")]
+
+
+def hierarchy(work):
+    assets = work / "Assets"
+    original = work / "v6.akscene"
+    original.write_text(SCENE, encoding="utf-8")
+    prefab = "Kit/Parts/Pair.akprefab"
+    tree = work / "tree.akscene"
+    source = [original, "--assets", assets]
+    edit(source, "select Child", "parent.id 2", "select Root", "set position.x 1.5", "set rotation.z 90",
+         "set scale.y 2", "set body.type static", "set body.shape box", "script.add Motor", "script.target 3",
+         f"prefab.save {prefab}", save=tree, render=work / "tree.bmp")
+    assert rows(tree, "AKSCENE") == [["AKSCENE", "22"]]
+    child = rows(tree, "entity")[2]
+    assert math.isclose(float(child[4]), 3.0, abs_tol=0.0001)
+    assert math.isclose(float(child[9]), 90.0, abs_tol=0.001)
+    assert rows(tree, "parent") == [["parent", "3", "1", "2", "1"]]
+    assert rows(assets / prefab, "parent") == [["parent", "2", "1", "1", "1"]]
+    src = [tree, "--assets", assets]
+    copy = work / "copy.akscene"
+    edit(src, "select Root", "edit.duplicate_selection", "set position.y 4", "prefab.revert",
+         f"prefab.spawn {prefab}", "scene.delete_selection", "edit.undo", save=copy)
+    assert [r[1:5:2] for r in rows(copy, "parent")] == [["3", "2"], ["5", "4"], ["7", "6"]]
+    assert [(r[1], r[6]) for r in rows(copy, "behaviour")] == [("2", "3"), ("4", "5"), ("6", "7")]
+    assert len(rows(copy, "body")) == len(rows(copy, "collider")) == len(rows(copy, "prefab")) == 3
+    assert float(rows(copy, "entity")[4][5]) == 4.0
+    before = (assets / prefab).read_bytes()
+    for actions in (("select Root", "parent Child"), ("select Root", f"prefab.save {prefab}"),
+                    ("select Root", "prefab.save ../escape.akprefab"), ("select Root", "parent.id 2"),
+                    ("select Child", "script.add Motor", "script.target 1", "prefab.save Bad.akprefab")):
+        edit(src, *actions, reject=True)
+    assert (assets / prefab).read_bytes() == before and not (work / "escape.akprefab").exists()
+    edit(src, "select Child", "set scale.x 7", "select Root", "prefab.apply")
+    edit(src, "select Root", "prefab.revert", "prefab.unpack", save=copy)
+    assert not rows(copy, "prefab") and float(rows(copy, "entity")[2][10]) == 7.0
+    edit(source, "select Child", "parent Root", "unparent", save=copy)
+    assert rows(copy, "AKSCENE") == [["AKSCENE", "6"]]
+    for bad in ("parent 2 1 3 1", "parent 3 1 1 1", "parent 1 1 4 1", "parent 1 1 2 2",
+                'prefab 1 1 "../Bad.akprefab"', 'prefab 2 1 "Bad.akprefab"'):
+        broken = work / "invalid.akscene"
+        broken.write_bytes(tree.read_bytes() + bad.encode() + b"\n")
+        edit([broken], reject=True)
+    falling = work / "fall.akscene"
+    edit(source, "select Child", "parent Root", "select Root", "set body.type dynamic", "set body.shape box", save=falling)
+    edit([falling], "simulate 60", save=copy)
+    run(PLAYER, falling, "--ticks", "60", "--save", work / "player.akscene")
+    assert copy.read_bytes() == (work / "player.akscene").read_bytes()
+    entities = rows(copy, "entity")
+    assert float(entities[1][5]) < -4 and abs(float(entities[1][5]) - float(entities[2][5]) - 0.75) < 0.0001
+    edit(src, "view.assets", "assets.type prefab", "assets.sort Size", "assets.folder Kit",
+         "assets.search Pair", f"assets.select {prefab}", render=work / "assets.bmp")
+    assert (work / "assets.bmp").read_bytes() != (work / "tree.bmp").read_bytes()
+
+
+def depth_and_order(work):
+    path = work / "deep.akscene"
+    saved = work / "moved.akscene"
+    for count, chain in ((257, True), (258, True), (4096, False)):
+        data = ["AKSCENE 22", 'name "Group"']
+        data += [f'entity {i} 1 "N{i}" 0 0 0 0 0 0 1 1 1' for i in range(1, count + 1)]
+        data += [f"parent {i} 1 {i + 1 if chain else count} 1" for i in range(1, count)]
+        path.write_text("\n".join(data) + "\n", encoding="utf-8")
+        if chain and count > 257:
+            edit([path], reject=True)
+            continue
+        edit([path], f"select.id {count}", "set position.x 2.5", save=saved)
+        assert len(rows(saved, "parent")) == count - 1
+        assert all(float(item[4]) == 2.5 for item in rows(saved, "entity"))
+        run(PLAYER, saved)
+
+
+def projects(work):
+    root = work / "Игровой проект"
+    main = "Scenes/Main.akscene"
+    second = "Scenes/Side Level.akscene"
+    edit(["--new-project", root], "project.name Round Trip", "project.hz 90", "project.profile Shipping",
+         "scene.new_mesh builtin:cube", "set name MainMesh", "project.save", f"project.new2d {second}")
+    project = ["--project", root]
+    manifest = root / "project.akproject"
+    original = manifest.read_bytes()
+    settings = (root / "project.aksettings").read_text(encoding="utf-8")
+    assert "projectName=Round Trip" in settings and "buildProfile=Shipping" in settings
+    assert math.isclose(float(settings.split("fixedDeltaSeconds=")[1].splitlines()[0]), 1 / 90)
+    edit(["--new-project", root], reject=True)
+    for command in ("project.new3d ../Outside.akscene", "project.new3d Scenes/.akscene", "project.new3d Scenes/main.akscene",
+                    "project.remove " + main, "project.start Missing.akscene", "project.hz 0", "project.profile bogus"):
+        edit(project, command, reject=True)
+    edit(project, "scene.new_sprite", "project.scene " + second, reject=True)
+    assert manifest.read_bytes() == original and not (work / "Outside.akscene").exists()
+    texture = work / "tile.bmp"
+    texture.write_bytes(struct.pack("<2sIHHI IiiHHIIiiII", b"BM", 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+                        + bytes([40, 100, 220, 0]))
+    edit(project, "project.scene " + second, "assets.folder Art/Tile", f"assets.import {texture}",
+         "assets.select Art/Tile/tile.bmp", "assets.use Art/Tile/tile.bmp", "project.save", "project.build",
+         "view.project", render=work / "project.bmp")
+    edit(project, "assets.folder Art/Tile", f"assets.import {texture}", reject=True)
+    assert (root / "Assets/Art/Tile/tile.bmp").read_bytes() == texture.read_bytes()
+    package = root / "Build/game.akpak"
+    assert b'"Main"' in run(PLAYER, "--project", manifest)
+    assert b'"Main"' in run(PLAYER, package)
+    assert b'"Side Level"' in run(PLAYER, "--project", root, second)
+    run(PLAYER, "--project", root, second, "--renderer", "software", "--render", work / "loose.bmp")
+    (root / "Assets/Art/Tile/tile.bmp").unlink()
+    assert b'"Side Level"' in run(PLAYER, "--pak", package, second)
+    run(PLAYER, "--pak", package, second, "--renderer", "software", "--render", work / "pak.bmp")
+    assert (work / "loose.bmp").read_bytes() == (work / "pak.bmp").read_bytes()
+    previous = package.read_bytes()
+    edit(project, "project.build", reject=True)
+    assert package.read_bytes() == previous
+    (root / "Assets/Art/Tile/tile.bmp").write_bytes(texture.read_bytes())
+    edit(project, "project.start " + second, "project.build")
+    assert b'"Side Level"' in run(PLAYER, "--project", manifest)
+    assert b'"Side Level"' in run(PLAYER, package)
+    edit(project, "project.remove " + main)
+    assert (root / main).exists()
+    run(PLAYER, "--project", root, main, reject=True)
+    edit(project, "project.add " + main)
+    manifest.write_bytes(original + b'scene "../Outside.akscene"\n')
+    run(PLAYER, "--project", root, reject=True)
+
+
+with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
+    hierarchy(Path(directory))
+    depth_and_order(Path(directory))
+    projects(Path(directory))
+print("Hierarchy, prefab references, rollback, asset import, AKPROJECT and multi-scene package passed")

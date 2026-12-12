@@ -192,6 +192,13 @@ native {
     fn ak_component_export(doc: &mut AkDocument, source: Slice<U8>, path: Slice<U8>) -> Bool {
         let mut host: AkScriptHost = zero<AkScriptHost>();
         ak_script_collect(&mut host,&doc.live.scene.world);
+        for i in 0..len(&doc.levels) {
+            let level: AkSceneLoad = ak_scene_parse_mode(slice(&doc.levels[i].bytes,0,len(&doc.levels[i].bytes)),true);
+            if level.status != 0 { return ak_edit_fail(doc,"Invalid project scene",path,level.status); }
+            let mut other: AkScriptHost = zero<AkScriptHost>();
+            ak_script_collect(&mut other,&level.scene.world);
+            for j in 0..len(&other.instances) { push(&mut host.instances,other.instances[j]); }
+        }
         if len(&host.instances) == 0 { return ak_edit_export_game(doc,path); }
         if len(source) == 0 { return ak_edit_fail(doc,ak_script_reason(-25),source,-25); }
         let mut errors: Buffer<U8> = ak_text_copy(source);

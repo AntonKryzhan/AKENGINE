@@ -77,6 +77,11 @@ native {
             abs(s.orbit) <= 720.0 && ak_geo_vec_finite(s.offset) && ak_geo_length_squared(s.offset) < 1.0e12;
     }
 
+    record AkFamily repr(C) {
+        parent: AkEntityId; local: AkVec3; rotation: AkQuat; scale: AkVec3;
+        own: U64; inherited: U64; depth: U32; children: U32; bound: Bool; moved: Bool;
+    }
+
     record AkEntity repr(C) {
         name: Buffer<U8>;
         mesh: AkEntityMesh;
@@ -97,11 +102,13 @@ native {
         terrain: AkTerrain;
         shot: AkShot;
         behaviours: Buffer<AkBehaviour>;
+        family: AkFamily; prefab: Buffer<U8>;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
+        tree: Buffer<U32>;
         free_head: U32;
         weather: AkWeather;
         post: AkPost;
@@ -162,6 +169,7 @@ native {
             world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
         }
         resize(&mut world.order, end);
+        resize(&mut world.tree,0);
         for i in 0..end {
             let slot: USize = cast<USize>(world.order[i])-1;
             for j in 0..len(&world.entities[slot].behaviours) {
@@ -169,6 +177,7 @@ native {
                     world.entities[slot].behaviours[j].target = zero<AkEntityId>();
                 }
             }
+            if world.entities[slot].family.parent.index == id.index { world.entities[slot].family = zero<AkFamily>(); }
             if world.entities[slot].shot.target.index == id.index { world.entities[slot].shot.target = zero<AkEntityId>(); }
         }
         let at: USize = cast<USize>(id.index) - 1;

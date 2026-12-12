@@ -5,6 +5,7 @@ native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,39>;
         palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        project: AkRect; tools: AkRect; footer: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
     record AkPanelRows repr(C) { entries: Buffer<USize>; fields: Buffer<USize>; }
@@ -42,11 +43,17 @@ native {
         let mut right: I32 = width-294;
         if width < 1050 { left = 185; right = width-236; }
         if width < 750 { left = 144; right = width-204; }
-        let half: I32 = (left-20)/2;
-        layout.scene = AkRect(8,top+9,half,28);
-        layout.files = AkRect(12+half,top+9,half,28);
+        let third: I32 = (left-22)/3;
+        layout.scene = AkRect(7,top+9,third,28);
+        layout.files = AkRect(11+third,top+9,third,28);
+        layout.project = AkRect(15+third*2,top+9,third,28);
         layout.search = AkRect(8,top+44,left-16,28);
-        layout.list = AkRect(0,top+80,left,bottom-top-80);
+        layout.tools = AkRect(8,top+79,left-16,26);
+        layout.list = AkRect(0,top+111,left,bottom-top-111);
+        if layout.list.h >= 190 {
+            layout.list.h = layout.list.h-109;
+            layout.footer = AkRect(8,bottom-106,left-16,99);
+        }
         layout.properties = AkRect(right+8,top+44,width-right-16,bottom-top-44);
         layout.viewport = AkRect(left,top,right-left,bottom-top);
         layout.path = AkRect(12,bottom,width/3-14,34);
@@ -154,33 +161,55 @@ native {
         }
     }
 
-    fn ak_asset_primitive(index: USize) -> Utf8 {
-        let names: Array<Utf8,7> = array<Array<Utf8,7>>("builtin:cube","builtin:sphere","builtin:plane","builtin:triangle",
-            "builtin:cylinder","builtin:capsule","builtin:grid");
-        return names[index];
-    }
-
     fn ak_panel_match(name: Slice<U8>, app: &AkEditor) -> Bool {
         if app.field_ == 34 { return ak_text_contains(name,slice(&app.text,0,len(&app.text))); }
         return ak_text_contains(name,slice(&app.filter,0,len(&app.filter)));
     }
 
+    fn ak_family_folded(app: &AkEditor, key: U32) -> Bool {
+        let i: USize = cast<USize>(key);
+        return i < len(&app.folded) && app.folded[i].index == key &&
+            app.folded[i].generation == app.doc.live.scene.world.slots[i-1].generation;
+    }
+
+    fn ak_family_indent(depth: U32, width: I32) -> I32 {
+        let mut offset: I32 = cast<I32>(depth)*14;
+        if offset > width/2 { offset = width/2; }
+        return offset;
+    }
+
     fn ak_panel_rows(app: &AkEditor) -> AkPanelRows {
         let mut rows: AkPanelRows = zero<AkPanelRows>();
         let world: &AkWorld = &app.doc.live.scene.world;
-        if app.files {
-            for i in 0..7 {
-                if ak_panel_match(utf8_bytes(ak_asset_primitive(i)),app) { push(&mut rows.entries,i); }
+        if app.files && app.browser.browse {
+            push(&mut rows.entries,USize(0));
+            if len(&app.browser.folder) != 0 { push(&mut rows.entries,USize(1)); }
+            for i in 0..len(&app.browser.folders) { push(&mut rows.entries,i+2); }
+        } else if app.files {
+            if len(&app.browser.folder) == 0 && (app.browser.kind == 0 || app.browser.kind == 2) {
+                for i in 0..7 {
+                    if ak_panel_match(utf8_bytes(ak_asset_primitive(i)),app) { push(&mut rows.entries,i); }
+                }
             }
-            for i in 0..len(&app.manifest.source_order) {
-                let key: USize = app.manifest.source_order[i];
-                let path: &Buffer<U8> = &app.manifest.records[key].source;
-                if ak_panel_match(slice(path,0,len(path)),app) { push(&mut rows.entries,key+7); }
+            for i in 0..len(&app.browser.order) {
+                let key: USize = app.browser.order[i];
+                let asset: &AkAsset = &app.manifest.records[key];
+                if ak_browser_in_folder(&app.browser,asset) && ak_panel_match(slice(&asset.source,0,len(&asset.source)),app) {
+                    push(&mut rows.entries,key+7);
+                }
             }
         } else {
-            for row in 0..len(&world.order) {
-                let name: &Buffer<U8> = &world.entities[cast<USize>(world.order[row])-1].name;
-                if ak_panel_match(slice(name,0,len(name)),app) { push(&mut rows.entries,row); }
+            let mut hidden: U32 = 0;
+            let filtered: Bool = (app.field_ == 34 && len(&app.text) != 0) || (app.field_ != 34 && len(&app.filter) != 0);
+            for i in 0..len(&world.order) {
+                let key: U32 = ak_tree_key(world,i);
+                let at: USize = cast<USize>(key)-1;
+                let family: AkFamily = world.entities[at].family;
+                if !filtered && hidden != 0 && family.depth >= hidden { continue; }
+                hidden = 0;
+                if !filtered && family.children != 0 && ak_family_folded(app,key) { hidden = family.depth+1; }
+                let name: &Buffer<U8> = &world.entities[at].name;
+                if ak_panel_match(slice(name,0,len(name)),app) { push(&mut rows.entries,cast<USize>(world.slots[at].row)-1); }
             }
         }
         if ak_ecs_row(world,app.doc.live.selected) != 0 {
@@ -269,6 +298,7 @@ native {
     fn ak_panel_hierarchy(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace, rows: &AkPanelRows) -> Unit {
         ak_ui_button(canvas,layout.scene,"Scene",!app.files,true);
         ak_ui_button(canvas,layout.files,"Assets",app.files,true);
+        ak_ui_button(canvas,layout.project,"Project",app.project_panel,!app.play.active);
         let search: AkRect = layout.search;
         if app.field_ == 34 { ak_ui_field(canvas,search,app); }
         else {
@@ -282,17 +312,36 @@ native {
             if i+app.hierarchy >= len(&rows.entries) { break; }
             let key: USize = rows.entries[i+app.hierarchy];
             let y: I32 = r.y+cast<I32>(i)*29;
-            let name: AkRect = AkRect(r.x+31,y,r.w-38,28);
+            let mut name: AkRect = AkRect(r.x+31,y,r.w-38,28);
             let mut color: U32 = 0xffc7d4e4;
-            if app.files {
-                if key < 7 { ak_label(canvas,name,ak_asset_primitive(key),0xff77e3c9); }
+            if app.files && app.browser.browse {
+                if key == 0 { ak_label(canvas,name,"All assets",0xff8ce7cd); }
+                else if key == 1 { ak_label(canvas,name,"..   Parent folder",0xff8ce7cd); }
+                else {
+                    let entry: AkFolderRow = app.browser.folders[key-2];
+                    let mut start: USize = len(&app.browser.folder);
+                    if start != 0 { start = start+1; }
+                    ak_label(canvas,AkRect(10,y,19,28),">",0xfff0cc88);
+                    ak_ui_text(canvas,AkRect(name.x,y,name.w-38,28),slice(&app.manifest.records[entry.index].source,start,entry.end-start),15,0xfff0cc88);
+                    let mut count: Buffer<U8> = buffer<U8>(0);
+                    ak_text_unsigned(&mut count,cast<U64>(entry.count));
+                    ak_ui_text(canvas,AkRect(r.x+r.w-41,y,37,28),slice(&count,0,len(&count)),14,0xff91a9c1);
+                }
+            } else if app.files {
+                if key+1 == app.browser.selected { ak_rect(&mut canvas.frame,AkRect(r.x,y,r.w,28),0xff19463f); }
+                if key < 7 { ak_label(canvas,name,ak_asset_primitive(key),0xff77e3c9); ak_label(canvas,AkRect(10,y,19,28),"M",0xff77e3c9); }
                 else {
                     let asset: &AkAsset = &app.manifest.records[key-7];
                     if asset.kind == 2 || asset.kind == 4 { color = 0xff8fc8fe; }
+                    if asset.kind == 11 { color = 0xffc6a9ff; }
+                    if asset.kind == 3 { color = 0xffffc480; }
                     if asset.risk || asset.duplicate { color = 0xffffb565; }
-                    ak_ui_text(canvas,name,slice(&asset.source,0,len(&asset.source)),16,color);
+                    let icons: Array<Utf8,12> = array<Array<Utf8,12>>("?","S","M","T","A","W","G","D","F","C","B","P");
+                    ak_label(canvas,AkRect(10,y,19,28),icons[cast<USize>(asset.kind)],color);
+                    let mut skip: USize = 0;
+                    if len(&app.browser.folder) != 0 { skip = len(&app.browser.folder)+1; }
+                    ak_ui_text(canvas,name,slice(&asset.source,skip,len(&asset.source)-skip),15,color);
                 }
-                ak_rect(&mut canvas.frame,AkRect(r.x+13,y+10,8,8),color);
             } else {
                 let id: U32 = app.doc.live.scene.world.order[key];
                 let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id)-1];
@@ -301,8 +350,16 @@ native {
                     ak_rect(&mut canvas.frame,AkRect(r.x,y,3,28),0xff61edc8);
                     color = 0xffd2fff3;
                 }
-                let icon: AkRect = AkRect(r.x+12,y,18,28);
-                if (e.components & U32(64)) != 0 { ak_label(canvas,icon,"S",0xffffbc76); }
+                let indent: I32 = ak_family_indent(e.family.depth,r.w);
+                name.x = r.x+41+indent; name.w = r.w-48-indent;
+                let icon: AkRect = AkRect(r.x+22+indent,y,18,28);
+                if e.family.children != 0 {
+                    let mut arrow: Utf8 = "-";
+                    if ak_family_folded(app,id) { arrow = "+"; }
+                    ak_label(canvas,AkRect(r.x+7+indent,y,14,28),arrow,0xff85e5ce);
+                } else if indent > 0 { ak_rect(&mut canvas.frame,AkRect(r.x+11+indent,y+13,6,1),0xff59728b); }
+                if len(&e.prefab) != 0 { ak_label(canvas,icon,"P",0xffc6a9ff); }
+                else if (e.components & U32(64)) != 0 { ak_label(canvas,icon,"S",0xffffbc76); }
                 else if (e.components & 16) != 0 { ak_label(canvas,icon,"M",0xff7ee8d0); }
                 else if (e.components & 4) != 0 { ak_label(canvas,icon,"C",0xff94c6ff); }
                 else if (e.components & 8) != 0 { ak_label(canvas,icon,"L",0xffffd477); }
@@ -524,6 +581,13 @@ native {
             ak_text_unsigned(&mut stats,cast<U64>(app.doc.live.scene.physics.stats.contacts));
         }
         ak_ui_text(canvas,layout.stats,slice(&stats,0,len(&stats)),16,0xff85e5ce);
+        if app.reveal && !app.files && len(&app.folded) != 0 {
+            let mut id: AkEntityId = app.doc.live.selected;
+            while ak_ecs_row(&app.doc.live.scene.world,id) != 0 {
+                id = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].family.parent;
+                if id.index != 0 && ak_family_folded(&*app,id.index) { app.folded[cast<USize>(id.index)] = zero<AkEntityId>(); }
+            }
+        }
         let rows: AkPanelRows = ak_panel_rows(app);
         ak_panel_scroll(app,layout,&rows);
         ak_panel_hierarchy(canvas,app,layout,&rows);

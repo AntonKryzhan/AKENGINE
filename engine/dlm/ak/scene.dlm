@@ -1,5 +1,6 @@
 module ak.scene
 import ak.ecs
+import ak.hierarchy
 import ak.physics
 import ak.character
 import ak.world
@@ -148,6 +149,8 @@ native {
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
         if version >= 20 && ak_scene_equals(input,command,utf8_bytes("film")) { return 28; }
         if version >= 20 && ak_scene_equals(input,command,utf8_bytes("lut3d")) { return 29; }
+        if version >= 22 && ak_scene_equals(input,command,utf8_bytes("parent")) { return 32; }
+        if version >= 22 && ak_scene_equals(input,command,utf8_bytes("prefab")) { return 33; }
         if version >= 21 && ak_scene_equals(input,command,utf8_bytes("behaviour")) { return 31; }
         if version >= 20 && ak_scene_equals(input,command,utf8_bytes("shot")) { return 30; }
         if version >= 19 && ak_scene_equals(input,command,utf8_bytes("akari")) { return 27; }
@@ -206,7 +209,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 21 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 22 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -217,7 +220,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 21 { return result; }
+        if start > count || version < 1 || version > 22 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -688,12 +691,29 @@ native {
             if !record_.valid { return AkSceneLoad(zero<AkScene>(), -3, offset); }
             let kind: U32 = record_.fields.kind;
             if kind == 0 {
+                if header.version >= 22 && (!ak_tree_build(&mut scene.world) || ak_tree_sync(&mut scene.world) < 0) {
+                    return AkSceneLoad(zero<AkScene>(),-3,offset);
+                }
                 ak_physics_sync_transforms(&mut scene.physics,&scene.world);
                 return AkSceneLoad(move scene,0,offset);
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 31 {
+                if kind == 32 || kind == 33 {
+                    let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
+                    if !cursor.valid || id.index == 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    let e: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+                    if kind == 32 {
+                        let parent: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
+                        if !cursor.valid || e.family.parent.index != 0 || parent.index == 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                        e.family.parent = parent;
+                    } else {
+                        let span: AkSceneSpan = ak_scene_text(input,&mut cursor,true);
+                        if !cursor.valid || len(&e.prefab) != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                        e.prefab = ak_scene_decode_text(input,span);
+                        if !ak_tree_path(slice(&e.prefab,0,len(&e.prefab))) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    }
+                } else if kind == 31 {
                     let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     if !cursor.valid || id.index == 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     let name: AkSceneSpan = ak_scene_word(input,&mut cursor);
@@ -1153,8 +1173,9 @@ native {
         if scene.world.lut.edge != 0 || (scene.world.post.enabled && ak_film_custom(scene.world.post)) { version = 20; }
         for i in 0..len(&scene.world.order) {
             let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
-            if len(&item.behaviours) != 0 { version = 21; break; }
-            if item.shot.enabled { version = 20; }
+            if item.family.parent.index != 0 || len(&item.prefab) != 0 { version = 22; break; }
+            if len(&item.behaviours) != 0 { version = 21; }
+            if item.shot.enabled && version < 20 { version = 20; }
         }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
@@ -1222,6 +1243,17 @@ native {
             for row in 0..count {
                 let id: AkEntityId = ak_ecs_id_at(world,row);
                 let e: &AkEntity = &world.entities[cast<USize>(id.index)-1];
+                if e.family.parent.index != 0 {
+                    if ak_ecs_row(world,e.family.parent) == 0 || e.family.parent.index == id.index ||
+                        e.family.depth != world.entities[cast<USize>(e.family.parent.index)-1].family.depth+1 { return -5; }
+                    ak_text_append(output,utf8_bytes("parent"));
+                    ak_scene_emit_id(output,id); ak_scene_emit_id(output,e.family.parent); push(output,U8(10));
+                }
+                if len(&e.prefab) != 0 {
+                    if !ak_tree_path(slice(&e.prefab,0,len(&e.prefab))) { return -5; }
+                    ak_text_append(output,utf8_bytes("prefab"));
+                    ak_scene_emit_id(output,id); push(output,U8(32)); ak_text_quoted(output,slice(&e.prefab,0,len(&e.prefab))); push(output,U8(10));
+                }
                 if len(&e.behaviours) > 32 { return -5; }
                 for j in 0..len(&e.behaviours) {
                     let b: AkBehaviour = e.behaviours[j];

@@ -117,12 +117,19 @@ native {
             let row: U32 = ak_ecs_row(world,doc.live.selected);
             if row == 0 { return false; }
             first = cast<USize>(row)-1;
+            if len(&world.tree) != 0 {
+                first = 0;
+                while first < len(&world.tree) && world.tree[first] != doc.live.selected.index { first = first+1; }
+                if first >= len(&world.tree) { return false; }
+            }
             end = first+1;
+            let depth: U32 = world.entities[cast<USize>(doc.live.selected.index)-1].family.depth;
+            while end < len(&world.tree) && world.entities[cast<USize>(world.tree[end])-1].family.depth > depth { end = end+1; }
         }
-        let origin: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(world.order[first])-1]);
+        let origin: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(ak_tree_key(world,first))-1]);
         let mut bounds: AkAabb = ak_geo_empty_aabb();
         for row in first..end {
-            let slot: USize = cast<USize>(world.order[row])-1;
+            let slot: USize = cast<USize>(ak_tree_key(world,row))-1;
             let entity: &AkEntity = &world.entities[slot];
             let mut t: AkEulerTransform = entity.transform.value;
             t.position = ak_world_relative(ak_ecs_position(entity),origin,1024.0);
@@ -198,18 +205,7 @@ native {
         return AkHandle(dx/length,dy/length,direction,units/length);
     }
 
-    fn ak_view_euler(q: AkQuat) -> AkVec3 {
-        let m: AkMat4 = ak_geo_mat_from_quat(q);
-        let horizontal: F32 = sqrt(m.values[0]*m.values[0]+m.values[1]*m.values[1]);
-        let yaw: F32 = atan2(-m.values[2],horizontal);
-        let mut pitch: F32 = atan2(m.values[6],m.values[10]);
-        let mut roll: F32 = atan2(m.values[1],m.values[0]);
-        if horizontal < 0.000001 {
-            pitch = atan2(-m.values[9],m.values[5]);
-            roll = 0.0;
-        }
-        return ak_geo_scale(AkVec3(pitch,yaw,roll),57.29577951308232);
-    }
+    fn ak_view_euler(q: AkQuat) -> AkVec3 { return ak_tree_euler(q); }
 
     fn ak_drag_begin(view: AkView, button: U32, x: F32, y: F32) -> AkDrag {
         let mut drag: AkDrag = zero<AkDrag>();

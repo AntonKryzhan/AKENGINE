@@ -38,30 +38,48 @@ native {
         return true;
     }
 
-    fn ak_export_manifest(world: &AkWorld, root: Slice<U8>, scene: Slice<U8>, settings: Slice<U8>) -> AkAssetManifest {
-        let mut manifest: AkAssetManifest = zero<AkAssetManifest>();
+    fn ak_export_gather(manifest: &mut AkAssetManifest, world: &AkWorld, root: Slice<U8>) -> Bool {
         let mut source: AkAssetSource = ak_asset_source_open(root,utf8_bytes(""));
         let loaded: AkRenderStore = ak_render_load(world,&mut source);
         if loaded.issue.status != 0 {
             manifest.status = loaded.issue.status;
             manifest.error = ak_edit_copy(&loaded.issue.path);
-            return move manifest;
+            return false;
         }
-        ak_export_entry(&mut manifest,utf8_bytes("game.akscene"),cast<U64>(len(scene)),ak_asset_hash(scene,U64(14695981039346656037)));
-        ak_export_entry(&mut manifest,utf8_bytes("project.aksettings"),cast<U64>(len(settings)),ak_asset_hash(settings,U64(14695981039346656037)));
         let mut block: Buffer<U8> = buffer<U8>(65536);
         for i in 0..len(&loaded.meshes) {
-            if !ak_export_dependency(&mut manifest,root,&loaded.meshes[i].path,&mut block) { return move manifest; }
+            if !ak_export_dependency(manifest,root,&loaded.meshes[i].path,&mut block) { return false; }
         }
         for i in 0..len(&loaded.dependencies) {
             let dependency: &Buffer<U8> = &loaded.dependencies[i].bytes;
-            if !ak_export_dependency(&mut manifest,root,dependency,&mut block) { return move manifest; }
+            if !ak_export_dependency(manifest,root,dependency,&mut block) { return false; }
         }
         for i in 0..len(&loaded.materials) {
-            if !ak_export_dependency(&mut manifest,root,&loaded.materials[i].path,&mut block) { return move manifest; }
+            if !ak_export_dependency(manifest,root,&loaded.materials[i].path,&mut block) { return false; }
         }
         for i in 0..len(&loaded.textures) {
-            if !ak_export_dependency(&mut manifest,root,&loaded.textures[i].path,&mut block) { return move manifest; }
+            if !ak_export_dependency(manifest,root,&loaded.textures[i].path,&mut block) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_export_manifest(world: &AkWorld, root: Slice<U8>, scene: Slice<U8>, settings: Slice<U8>, levels: &Buffer<AkPackedLevel>) -> AkAssetManifest {
+        let mut manifest: AkAssetManifest = zero<AkAssetManifest>();
+        ak_export_entry(&mut manifest,utf8_bytes("game.akscene"),cast<U64>(len(scene)),ak_asset_hash(scene,U64(14695981039346656037)));
+        ak_export_entry(&mut manifest,utf8_bytes("project.aksettings"),cast<U64>(len(settings)),ak_asset_hash(settings,U64(14695981039346656037)));
+        for i in 0..len(levels) {
+            let level: &AkPackedLevel = &(*levels)[i];
+            let data_: Slice<U8> = slice(&level.bytes,0,len(&level.bytes));
+            ak_export_entry(&mut manifest,slice(&level.path,0,len(&level.path)),cast<U64>(len(data_)),ak_asset_hash(data_,U64(14695981039346656037)));
+        }
+        if !ak_export_gather(&mut manifest,world,root) { return move manifest; }
+        for i in 0..len(levels) {
+            let level: &AkPackedLevel = &(*levels)[i];
+            let loaded: AkSceneLoad = ak_scene_parse_mode(slice(&level.bytes,0,len(&level.bytes)),true);
+            if loaded.status != 0 {
+                manifest.error = ak_edit_copy(&level.path); manifest.status = loaded.status; return move manifest;
+            }
+            if !ak_export_gather(&mut manifest,&loaded.scene.world,root) { return move manifest; }
         }
         manifest.guid_order = ak_asset_order(&manifest.records,true);
         for i in 1..len(&manifest.guid_order) {
@@ -76,7 +94,7 @@ native {
         return move manifest;
     }
 
-    fn ak_export_write(path: Slice<U8>, root: Slice<U8>, manifest: &AkAssetManifest, scene: Slice<U8>, settings: Slice<U8>) -> I32 {
+    fn ak_export_write(path: Slice<U8>, root: Slice<U8>, manifest: &AkAssetManifest, scene: Slice<U8>, settings: Slice<U8>, levels: &Buffer<AkPackedLevel>) -> I32 {
         let plan: AkPackagePlan = ak_package_plan(manifest);
         if len(&plan.records) != len(&manifest.records) { return -1; }
         let toc: Buffer<U8> = ak_package_toc(manifest,&plan);
@@ -89,7 +107,10 @@ native {
             let at: USize = plan.records[i];
             if at == 0 { status = os_write_chunk(&mut writer,scene); }
             else if at == 1 { status = os_write_chunk(&mut writer,settings); }
-            else {
+            else if at-2 < len(levels) {
+                let data_: &Buffer<U8> = &(*levels)[at-2].bytes;
+                status = os_write_chunk(&mut writer,slice(data_,0,len(data_)));
+            } else {
                 let asset: &AkAsset = &manifest.records[at];
                 let file: Buffer<U8> = ak_asset_join(root,slice(&asset.source,0,len(&asset.source)));
                 status = ak_package_payload(&mut writer,slice(&file,0,len(&file)),asset,&mut block);
@@ -103,8 +124,7 @@ native {
         if !ak_edit_string(path) || !ak_asset_has_extension(path,utf8_bytes(".akpak")) {
             return ak_edit_fail(doc,"Expected an .akpak output path",path,0);
         }
-        let mut project: Buffer<U8> = ak_text_copy(slice(&doc.path,0,ak_settings_parent(slice(&doc.path,0,len(&doc.path)))));
-        ak_text_append(&mut project,utf8_bytes("project.aksettings"));
+        let project: Buffer<U8> = ak_edit_settings(&*doc);
         let settings_path: Slice<U8> = slice(&project,0,len(&project));
         let settings: AkSettingsLoad = ak_settings_load(settings_path,true);
         if settings.status != 0 { return ak_edit_fail(doc,"Invalid project settings",settings_path,settings.status); }
@@ -115,9 +135,9 @@ native {
         let scene: Slice<U8> = slice(&data_,0,len(&data_));
         let project_text: Slice<U8> = slice(&config,0,len(&config));
         let root: Slice<U8> = slice(&doc.root,0,len(&doc.root));
-        let manifest: AkAssetManifest = ak_export_manifest(&doc.live.scene.world,root,scene,project_text);
+        let manifest: AkAssetManifest = ak_export_manifest(&doc.live.scene.world,root,scene,project_text,&doc.levels);
         if manifest.status != 0 { return ak_edit_fail(doc,"Asset export failed",slice(&manifest.error,0,len(&manifest.error)),manifest.status); }
-        let status: I32 = ak_export_write(path,root,&manifest,scene,project_text);
+        let status: I32 = ak_export_write(path,root,&manifest,scene,project_text,&doc.levels);
         if status != 0 { return ak_edit_fail(doc,"Game export failed",path,status); }
         return true;
     }

@@ -1,5 +1,6 @@
 module ak.editor.document
 import ak.scene
+import ak.project
 import ak.asset_render
 import std.native_binary
 import ak.asset_path
@@ -11,7 +12,9 @@ native {
         revision: U64;
         assets: U64;
     }
+    record AkPackedLevel repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; }
     record AkDocument repr(C) {
+        settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;
         head: USize;
@@ -24,6 +27,14 @@ native {
         root: Buffer<U8>;
         library: AkMeshLibrary;
         error: Buffer<U8>;
+    }
+
+    fn ak_edit_settings(doc: &AkDocument) -> Buffer<U8> {
+        if len(&doc.settings) != 0 { return ak_edit_copy(&doc.settings); }
+        let path: Slice<U8> = slice(&doc.path,0,len(&doc.path));
+        let mut settings: Buffer<U8> = ak_text_copy(slice(&path,0,ak_settings_parent(path)));
+        ak_text_append(&mut settings,utf8_bytes("project.aksettings"));
+        return move settings;
     }
 
     fn ak_edit_copy(bytes: &Buffer<U8>) -> Buffer<U8> {
@@ -69,7 +80,7 @@ native {
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
         let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
         for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours);
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab));
     }
 
     record AkBodyChange repr(C) {
@@ -172,6 +183,8 @@ native {
             for i in 0..len(&world.lut.colors) { dst.lut.colors[i] = world.lut.colors[i]; }
             resize(&mut dst.slots,len(&world.slots));
             resize(&mut dst.order,len(&world.order));
+            resize(&mut dst.tree,len(&world.tree));
+            for i in 0..len(&world.tree) { dst.tree[i] = world.tree[i]; }
             resize(&mut dst.entities,len(&world.entities));
             for i in 0..len(&world.slots) { dst.slots[i] = world.slots[i]; }
             for i in 0..len(&world.order) {
@@ -254,6 +267,9 @@ native {
         let mut next: AkEditState = move candidate;
         let mut source: AkEntityId = zero<AkEntityId>();
         if duplicate { source = doc.live.selected; }
+        if !ak_tree_build(&mut next.scene.world) || ak_tree_sync(&mut next.scene.world) < 0 {
+            return ak_edit_fail(doc,"Invalid hierarchy or singular parent transform",utf8_bytes(""),0);
+        }
         if !ak_edit_physics(&mut next.scene,&doc.live.scene,source,next.selected) {
             return ak_edit_fail(doc,"Invalid physics component",utf8_bytes(""),0);
         }

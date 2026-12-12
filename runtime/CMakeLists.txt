@@ -75,4 +75,17 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_scriptprobe PROPERTIES FOLDER "Tools")
+
+    set(workspace_probe "${dlm_binary_directory}/ak_workspaceprobe${dlm_suffix}")
+    add_custom_target(ak_workspaceprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/workspaceprobe/dlm/workspaceprobe.dlm" -o "${workspace_probe}"
+        COMMAND "${workspace_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/workspaceprobe/test_workspace.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+        BYPRODUCTS "${workspace_probe}" "${workspace_probe}.c" "${workspace_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_workspaceprobe PROPERTIES FOLDER "Tools")
 endif()

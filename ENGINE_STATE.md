@@ -1,5 +1,12 @@
 # AK Engine State
 
+## S51–S54 DLM workspace
+
+- Drag a scene row onto a parent, Root or Assets. AKSCENE 22 stores parent handles and linked prefab paths. World transforms remain authoritative. Hierarchies reject cycles and depths above 256.
+- Save a branch as a relative `.akprefab` under Assets. Apply writes the source, Revert reloads one instance and Unpack keeps the objects. Assets supports folder, type, sort, search, preview, Import and drops into the viewport or a compatible inspector field.
+- Create with `ak_editor --new-project DIR`, reopen with `--project DIR`. AKPROJECT 1 lists scenes and startup alongside `project.aksettings`. Project Build writes `Build/game.akpak`. Run the startup scene with `ak_player game.akpak` or another registered level with `ak_player --pak game.akpak Scenes/Other.akscene`. Scripted builds still require `--scripts`.
+- Run `ak_workspaceprobe` and `ak_scriptprobe` for pointer interactions, prefab references, project packaging and scripted transforms.
+
 ## S47–S50 DLM gameplay and editor debugging
 
 - Place native functions named `Type_start`, `Type_fixed`, `Type_event`, `Type_after`, `Type_reload` or `Type_stop` in project modules under `game/`. Import `ak.script_api` and use the signature `(c: &mut AkScriptContext) -> Unit`. Run `python scripts/build_scripts.py <project> -o game.akdlm --watch` with DLM on PATH. Only load trusted native code via `--scripts game.akdlm` in either host.

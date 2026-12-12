@@ -271,9 +271,7 @@ native {
 
     fn ak_play_start(session: &mut AkPlaySession, doc: &mut AkDocument) -> Bool {
         if session.active { return true; }
-        let path: Slice<U8> = slice(&doc.path,0,len(&doc.path));
-        let mut settings: Buffer<U8> = ak_text_copy(slice(&path,0,ak_settings_parent(path)));
-        ak_text_append(&mut settings,utf8_bytes("project.aksettings"));
+        let settings: Buffer<U8> = ak_edit_settings(&*doc);
         let loaded: AkSettingsLoad = ak_settings_load(slice(&settings,0,len(&settings)),true);
         if loaded.status != 0 { return ak_edit_fail(doc,"Invalid project settings",utf8_bytes(""),loaded.status); }
         let mut copy: AkEditState = ak_edit_branch(&doc.live);

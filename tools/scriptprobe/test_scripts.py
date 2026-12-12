@@ -98,6 +98,19 @@ def verify(args, work):
                     "--save", player, "--stream-stats")
         require("components=2" in stats and "delivered=33" in stats and "traces=120" in stats and
                 player.read_bytes() == editor.read_bytes(), "Player, editor and export diverged")
+    managed = work / "Managed"
+    run(args.editor, "--new-project", managed, "--headless")
+    linked = managed / "Scenes/Group.akscene"
+    edit(scene, "select Floor", "parent Box", save=linked)
+    run(args.editor, "--project", managed, "--scripts", module, "--headless",
+        "--edit", "project.add Scenes/Group.akscene", "--edit", "project.build")
+    bundle = managed / "Build/game.akpak"
+    edit(linked, "simulate 60", save=editor)
+    run(args.player, "--pak", bundle, "Scenes/Group.akscene", "--scripts", f"{bundle}.akdlm",
+        "--headless", "--ticks", "60", "--save", player)
+    transforms = [row.split() for row in player.read_text(encoding="utf-8").splitlines() if row.startswith("entity ")]
+    require(player.read_bytes() == editor.read_bytes() and abs(float(transforms[2][4]) - 6) < 0.0001,
+            "Script motion did not propagate to the child across editor and project package")
     edit(scene, "script.break 3", "script.run 40", "script.apply", save=editor)
     edit(scene, "script.break_event 33", "script.run 40", "script.apply", save=player)
     require(player.read_bytes() == editor.read_bytes(), "Timer breakpoint missed")

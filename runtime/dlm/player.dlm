@@ -3,6 +3,7 @@ import ak.clock
 import ak.simulation
 import ak.input
 import ak.settings
+import ak.project
 import ak.scene
 import ak.raster
 import ak.residency
@@ -32,6 +33,7 @@ native {
 
     fn ak_player_args() -> AkPlayerArgs {
         let mut args: AkPlayerArgs = zero<AkPlayerArgs>();
+        let mut location: Buffer<U8> = buffer<U8>(0);
         let count: USize = os_arg_count();
         let mut i: USize = 0;
         while i < count {
@@ -57,6 +59,11 @@ native {
                 args.package_ = os_arg(i);
                 if len(&args.package_) == 0 { return move args; }
                 i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--project")) {
+                if i == count || len(&location) != 0 { return move args; }
+                location = os_arg(i);
+                if len(&location) == 0 { return move args; }
+                i = i+1;
             } else if ak_text_equal(text,utf8_bytes("--scripts")) {
                 if i == count || len(&args.scripts) != 0 { return move args; }
                 args.scripts = os_arg(i);
@@ -101,6 +108,17 @@ native {
                 if len(text) == 0 || text[0] == 45 || len(&args.scene) != 0 { return move args; }
                 args.scene = ak_text_copy(text);
             }
+        }
+        if len(&location) != 0 {
+            if len(&args.package_) != 0 || len(&args.assets) != 0 { return move args; }
+            let project: AkProject = ak_project_load(slice(&location,0,len(&location)));
+            if !project.valid { os_console(utf8_bytes("Invalid AKPROJECT or settings\n"),true); return move args; }
+            let mut slot: USize = project.start;
+            if len(&args.scene) != 0 { slot = ak_project_index(&project,slice(&args.scene,0,len(&args.scene))); }
+            if slot >= len(&project.levels) { os_console(utf8_bytes("Unknown project scene\n"),true); return move args; }
+            args.scene = ak_project_level(&project,slot);
+            args.assets = ak_project_assets(&project);
+            if len(&args.settings) == 0 { args.settings = ak_project_file(&project,utf8_bytes("project.aksettings")); }
         }
         if len(&args.package_) == 0 && ak_asset_has_extension(slice(&args.scene,0,len(&args.scene)),utf8_bytes(".akpak")) {
             args.package_ = move args.scene;
@@ -321,6 +339,12 @@ native {
     }
 
     fn ak_player_track_game(state: &mut AkResidency, scene: &AkScene, game: &AkGameState) -> Unit {
+        for j in 0..len(&scene.world.tree) {
+            let key: U32 = scene.world.tree[j];
+            if scene.world.entities[cast<USize>(key)-1].family.moved {
+                ak_partition_track(&mut state.grid,&scene.world,AkEntityId(key,scene.world.slots[cast<USize>(key)-1].generation));
+            }
+        }
         for i in 0..len(&game.host.instances) {
             if game.host.instances[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.host.instances[i].id); }
         }
@@ -511,7 +535,7 @@ native {
                         redraw = true;
                     }
                 }
-                if len(&scene.physics.bodies) != 0 || ak_game_active(&*game) {
+                if len(&scene.physics.bodies) != 0 || len(&scene.world.tree) != 0 || ak_game_active(&*game) {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following { before = scene.physics.bodies[controlled].position; }
@@ -578,7 +602,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -590,8 +614,7 @@ native {
         if len(config_path) != 0 {
             config = ak_settings_load(config_path,len(&args.settings) == 0);
             ak_player_settings_diagnostics(config_path,&config);
-        } else if len(&source.packages) != 0 && source.packages[0].status == 0 &&
-            ak_text_equal(slice(&args.scene,0,len(&args.scene)),utf8_bytes("game.akscene")) {
+        } else if len(&source.packages) != 0 && source.packages[0].status == 0 {
             let path: Slice<U8> = utf8_bytes("project.aksettings");
             let index: USize = ak_pak_find(&source.packages[0],path);
             if index < len(&source.packages[0].entries) {

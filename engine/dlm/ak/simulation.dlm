@@ -58,8 +58,22 @@ native {
         return AkCharacterInput(direction,ak_input_triggered(actions.pressed,30),true);
     }
 
+    fn ak_simulation_family(scene: &mut AkScene, game: &mut AkGameState) -> Bool {
+        let changes: I32 = ak_tree_sync(&mut scene.world);
+        if changes > 0 {
+            game.changed = true;
+            ak_physics_sync_transforms(&mut scene.physics,&scene.world);
+        }
+        return changes >= 0;
+    }
+
     fn ak_simulation_frame(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
-        if !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
+        let linked: Bool = len(&scene.world.tree) != 0;
+        if !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
+        for i in 0..len(&scene.world.tree) {
+            let at: USize = cast<USize>(scene.world.tree[i])-1;
+            scene.world.entities[at].family.moved = false;
+        }
         if !is_finite(seconds) || seconds <= 0.0 || seconds >= 1.0e30 { return false; }
         let dt: F32 = cast<F32>(seconds);
         if dt <= 0.0 { return false; }
@@ -67,12 +81,15 @@ native {
         let custom: Bool = len(&game.host.instances) != 0;
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
+        if linked && !ak_simulation_family(scene,game) { return false; }
         if len(&scene.physics.bodies) != 0 {
             if !ak_simulation_tick(scene,command,seconds) { return false; }
             if ak_physics_write_transforms(&scene.physics,&mut scene.world) { game.changed = true; }
         }
+        if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family(scene,game) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
+        if linked && !ak_simulation_family(scene,game) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;
         return true;
