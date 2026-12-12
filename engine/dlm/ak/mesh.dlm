@@ -34,7 +34,16 @@ native {
         result.bounds = pose.bounds;
         resize(&mut result.vertices,len(&mesh.vertices));
         for i in 0..len(&mesh.vertices) {
-            let v: AkMeshVertex = mesh.vertices[i];
+            let mut v: AkMeshVertex = mesh.vertices[i];
+            if i < len(&mesh.rig.morph.vertices) {
+                let part: AkMorphVertex = mesh.rig.morph.vertices[i];
+                for j in part.start..part.start+part.count {
+                    let delta: AkMorphDelta = mesh.rig.morph.deltas[j];
+                    let w: F32 = pose.weights[cast<USize>(delta.index)];
+                    v.position = ak_geo_add(v.position,ak_geo_scale(delta.position,w));
+                    v.normal = ak_geo_add(v.normal,ak_geo_scale(delta.normal,w));
+                }
+            }
             let matrix: AkMat4 = ak_skin_matrix(pose,&mesh.rig,i);
             result.vertices[i] = AkMeshVertex(ak_geo_transform_point(matrix,v.position),ak_skin_normal(matrix,v.normal),v.u,v.v);
         }

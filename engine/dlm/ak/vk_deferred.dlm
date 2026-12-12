@@ -92,7 +92,7 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,1),slice(&views,0,1),0,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,1926> = ak_vk_shadow_vertex_shader();
+        let vertex: Array<U32,2187> = ak_vk_shadow_vertex_shader();
         let fragment: Array<U32,416> = ak_vk_shadow_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
@@ -107,7 +107,7 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,4),slice(&views,0,4),3,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,2070> = ak_vk_surface_vertex_shader();
+        let vertex: Array<U32,2410> = ak_vk_surface_vertex_shader();
         let fragment: Array<U32,798> = ak_vk_gbuffer_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),

@@ -15,6 +15,18 @@ vec4 jointColumn(uint p) {
 void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
     uint row = data[1] + descriptor;
     uint vertex = uint(gl_VertexIndex) - data[row+1];
+    uint morph = data[row+4];
+    if (morph != 0u) {
+        uint at = data[1] + morph + vertex*2u;
+        uint delta = data[1] + data[at];
+        uint end = delta + 7u * data[at+1];
+        uint controls = row + 5u + data[row+2]*16u;
+        for (; delta < end; delta += 7u) {
+            float weight = uintBitsToFloat(data[controls + data[delta]]);
+            p += weight * instanceVector(delta+1u);
+            n += weight * instanceVector(delta+4u);
+        }
+    }
     uint sets = data[row+3];
     uint first = data[1] + data[row] + vertex * (sets * 8u);
     mat4 m = mat4(0.0);
@@ -24,7 +36,7 @@ void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
         float w = uintBitsToFloat(data[weights+4u+k]);
         uint joint = data[weights+k];
         if (w <= 0.0 || joint >= data[row+2]) continue;
-        uint a = row + 4u + joint * 16u;
+        uint a = row + 5u + joint * 16u;
         m += w * mat4(jointColumn(a),jointColumn(a+4u),jointColumn(a+8u),jointColumn(a+12u));
     }
     p = (m * vec4(p,1.0)).xyz;

@@ -1,5 +1,5 @@
 module ak.gltf
-import ak.gltf_rig
+import ak.gltf_morph
 import ak.gltf_material
 import ak.mesh_opt
 
@@ -105,15 +105,17 @@ native {
         return true;
     }
 
-    fn ak_gl_primitive(file: &AkGlFile, primitive: USize, skin: AkGlSkin, materials: USize, mesh: &mut AkMesh) -> Bool {
+    fn ak_gl_primitive(file: &AkGlFile, primitive: USize, node: AkRigNode, skin: AkGlSkin, materials: USize, mesh: &mut AkMesh) -> Bool {
         let doc: &JsonDocument = &file.json;
         let mode: USize = ak_gl_uint(doc,primitive,"mode",4);
-        if mode < 4 || mode > 6 || ak_gl_get(doc,primitive,"targets") != 0 { return false; }
+        if mode < 4 || mode > 6 { return false; }
         let mut a: AkGlAttributes = zero<AkGlAttributes>();
         if !ak_gl_attributes(file,ak_gl_get(doc,primitive,"attributes"),skin.count != 0,&mut a) { return false; }
         let base: USize = len(&mesh.vertices);
         let first: USize = len(&mesh.indices);
-        if !ak_gl_vertices(file,a,skin,mesh) { return false; }
+        if !ak_gl_vertices(file,a,skin,mesh) || !ak_gl_morph_data(file,primitive,node,base,a.position.count,&mut mesh.rig.morph) {
+            return false;
+        }
         let mut count: USize = a.position.count;
         let indices: AkGlAccess = ak_gl_field(file,primitive,"indices");
         if ak_gl_get(doc,primitive,"indices") != 0 {
@@ -176,13 +178,14 @@ native {
             }
             let parts: Buffer<USize> = ak_gl_array(doc,ak_gl_get(doc,meshes[index],"primitives"));
             if len(&parts) == 0 { return false; }
-            for j in 0..len(&parts) { if !ak_gl_primitive(file,parts[j],skin,materials,mesh) { return false; } }
+            let current: AkRigNode = mesh.rig.nodes[i];
+            for j in 0..len(&parts) { if !ak_gl_primitive(file,parts[j],current,skin,materials,mesh) { return false; } }
         }
         if len(&mesh.vertices) == 0 { return false; }
         let pose: AkPose = ak_pose_sample(&mesh.rig,zero<AkPlayback>(),0.0);
         if !ak_geo_valid_aabb(pose.bounds) { return false; }
         mesh.bounds = pose.bounds;
-        if len(&mesh.rig.clips) == 0 && len(&tree.skins) == 0 {
+        if len(&mesh.rig.clips) == 0 && len(&tree.skins) == 0 && len(&mesh.rig.morph.targets) == 0 {
             let baked: AkMesh = ak_mesh_deform(&*mesh,&pose);
             *mesh = move baked;
         }
@@ -200,7 +203,7 @@ native {
         let mut tree: AkGlTree = zero<AkGlTree>();
         out.status = -42;
         if !ak_gl_hierarchy(&file.json,&mut tree,&mut out.mesh.rig) || !ak_gl_skins(&file,&mut tree,&mut out.mesh.rig) ||
-            !ak_gl_clips(&file,&mut tree,&mut out.mesh.rig) { return move out; }
+            !ak_gl_morph_layout(&file,&tree,&mut out.mesh.rig) || !ak_gl_clips(&file,&mut tree,&mut out.mesh.rig) { return move out; }
         out.status = -43;
         if !ak_gl_materials(&mut file,source,path,&mut out.materials) { return move out; }
         out.status = -44;
@@ -213,6 +216,8 @@ native {
     fn ak_gl_rig_size(rig: &AkRig) -> USize {
         let mut bytes: USize = len(&rig.nodes)*size_of<AkRigNode>()+len(&rig.order)*size_of<USize>()+
             len(&rig.bones)*size_of<AkBone>()+(len(&rig.weights)+len(&rig.extra))*size_of<AkSkinVertex>()+len(&rig.clips)*size_of<AkClip>();
+        bytes = bytes+len(&rig.morph.targets)*size_of<AkMorphTarget>()+len(&rig.morph.vertices)*size_of<AkMorphVertex>()+
+            len(&rig.morph.deltas)*size_of<AkMorphDelta>();
         for i in 0..len(&rig.clips) {
             let clip: &AkClip = &rig.clips[i];
             bytes = bytes+len(&clip.name)+len(&clip.tracks)*size_of<AkTrack>();

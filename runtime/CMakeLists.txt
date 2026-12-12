@@ -20,7 +20,7 @@ add_custom_command(
         "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
         "${dlm_modules}/ak/animation.dlm" "${dlm_modules}/ak/motion.dlm" "${dlm_modules}/ak/effects.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"
         "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
-        "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_material.dlm"
+        "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
         "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
         "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
         "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"

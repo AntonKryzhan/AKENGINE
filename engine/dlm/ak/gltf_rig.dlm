@@ -109,7 +109,8 @@ native {
         return true;
     }
 
-    fn ak_gl_key(file: &AkGlFile, values: AkGlAccess, i: USize) -> AkQuat {
+    fn ak_gl_key(file: &AkGlFile, values: AkGlAccess, i: USize, stride: USize, lane: USize) -> AkQuat {
+        if values.width == 1 { return AkQuat(ak_gl_float(file,values,i*stride+lane,0),0.0,0.0,0.0); }
         let v: AkVec3 = ak_gl_vec(file,values,i);
         let mut w: F32 = 0.0;
         if values.width == 4 { w = ak_gl_float(file,values,i,3); }
@@ -117,7 +118,7 @@ native {
     }
     fn ak_gl_key_finite(q: AkQuat) -> Bool { return is_finite(q.x) && is_finite(q.y) && is_finite(q.z) && is_finite(q.w); }
 
-    fn ak_gl_track(file: &AkGlFile, sampler: USize, track: &mut AkTrack, tree: &mut AkGlTree) -> Bool {
+    fn ak_gl_track(file: &AkGlFile, sampler: USize, track: &mut AkTrack, tree: &mut AkGlTree, stride: USize, lane: USize) -> Bool {
         let times: AkGlAccess = ak_gl_field(file,sampler,"input");
         let values: AkGlAccess = ak_gl_field(file,sampler,"output");
         let doc: &JsonDocument = &file.json;
@@ -126,10 +127,12 @@ native {
         if ak_gl_eq(doc,interpolation,"STEP") { track.interpolation = 1; }
         else if ak_gl_eq(doc,interpolation,"CUBICSPLINE") { track.interpolation = 2; mult = 3; }
         else if interpolation != 0 && !ak_gl_eq(doc,interpolation,"LINEAR") { return false; }
-        if times.width != 1 || times.kind != 5126 || values.count != times.count*mult || times.count == 0 ||
+        if times.width != 1 || times.kind != 5126 || values.count != times.count*mult*stride || times.count == 0 ||
             times.count > 2097152-tree.keys || (values.kind != 5126 && !values.normalized) { return false; }
         if track.path == 1 {
             if values.width != 4 { return false; }
+        } else if track.path == 3 {
+            if values.width != 1 || (values.kind != 5126 && values.kind > 5123) { return false; }
         } else if values.width != 3 || values.kind != 5126 { return false; }
         tree.keys = tree.keys+times.count;
         let mut previous: F32 = -1.0;
@@ -140,12 +143,12 @@ native {
             previous = t;
             let mut k: AkKeyframe = zero<AkKeyframe>();
             k.time = t;
-            k.value = ak_gl_key(file,values,i*mult+mult/2);
+            k.value = ak_gl_key(file,values,i*mult+mult/2,stride,lane);
             if !ak_gl_key_finite(k.value) { return false; }
             if track.path == 1 { k.value = ak_geo_quat_normalize(k.value); }
             if mult == 3 {
-                k.incoming = ak_gl_key(file,values,i*3);
-                k.outgoing = ak_gl_key(file,values,i*3+2);
+                k.incoming = ak_gl_key(file,values,i*3,stride,lane);
+                k.outgoing = ak_gl_key(file,values,i*3+2,stride,lane);
                 if !ak_gl_key_finite(k.incoming) || !ak_gl_key_finite(k.outgoing) { return false; }
             }
             track.keys[i] = k;
@@ -156,7 +159,7 @@ native {
     fn ak_gl_clips(file: &AkGlFile, tree: &mut AkGlTree, rig: &mut AkRig) -> Bool {
         let doc: &JsonDocument = &file.json;
         let animations: Buffer<USize> = ak_gl_array(doc,ak_gl_get(doc,doc.root,"animations"));
-        let mut seen: Buffer<USize> = buffer<USize>(len(&rig.nodes)*3);
+        let mut seen: Buffer<USize> = buffer<USize>(len(&rig.nodes)*4);
         if len(&animations) > 65535 { return false; }
         for i in 0..len(&animations) {
             let animation: USize = animations[i];
@@ -171,15 +174,27 @@ native {
                 let index: USize = ak_gl_uint(doc,channels[j],"sampler",len(&samplers));
                 let mut track: AkTrack = zero<AkTrack>();
                 track.node = ak_gl_uint(doc,target,"node",len(&rig.nodes));
-                if track.node >= len(&rig.nodes) || index >= len(&samplers) || rig.nodes[track.node].fixed { return false; }
+                if track.node >= len(&rig.nodes) || index >= len(&samplers) { return false; }
                 if ak_gl_eq(doc,path,"rotation") { track.path = 1; }
                 else if ak_gl_eq(doc,path,"scale") { track.path = 2; }
+                else if ak_gl_eq(doc,path,"weights") { track.path = 3; }
                 else if !ak_gl_eq(doc,path,"translation") { return false; }
-                let key: USize = track.node*3+cast<USize>(track.path);
-                if seen[key] == i+1 || !ak_gl_track(file,samplers[index],&mut track,tree) { return false; }
+                let node: AkRigNode = rig.nodes[track.node];
+                let key: USize = track.node*4+cast<USize>(track.path);
+                if seen[key] == i+1 { return false; }
                 seen[key] = i+1;
-                clip.duration = ak_geo_max_scalar(clip.duration,track.keys[len(&track.keys)-1].time);
-                push(&mut clip.tracks,move track);
+                let mut stride: USize = 1;
+                if track.path == 3 { stride = node.shapes; if stride == 0 { return false; } }
+                else if node.fixed { return false; }
+                for k in 0..stride {
+                    let mut lane: AkTrack = zero<AkTrack>();
+                    lane.node = track.node;
+                    lane.path = track.path;
+                    if lane.path == 3 { lane.node = node.morph+k; }
+                    if !ak_gl_track(file,samplers[index],&mut lane,tree,stride,k) { return false; }
+                    clip.duration = ak_geo_max_scalar(clip.duration,lane.keys[len(&lane.keys)-1].time);
+                    push(&mut clip.tracks,move lane);
+                }
             }
             push(&mut rig.clips,move clip);
         }

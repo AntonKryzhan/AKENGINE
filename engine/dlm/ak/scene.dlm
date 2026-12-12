@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 13 && ak_scene_equals(input,command,utf8_bytes("morph")) { return 21; }
         if version >= 12 && ak_scene_equals(input,command,utf8_bytes("animator")) { return 19; }
         if version >= 12 && ak_scene_equals(input,command,utf8_bytes("ik")) { return 20; }
         if version >= 11 && ak_scene_equals(input,command,utf8_bytes("emitter")) { return 17; }
@@ -195,7 +196,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 12 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 13 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -206,7 +207,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 12 { return result; }
+        if start > count || version < 1 || version > 13 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -427,6 +428,14 @@ native {
         let id: AkEntityId = ak_scene_read_id(input,cursor,map);
         if !cursor.valid || ak_ecs_row(&*world,id) == 0 { return false; }
         let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+        if kind == 21 {
+            if (entity.components & U32(80)) != 16 { return false; }
+            let index: U32 = ak_scene_u32(input,cursor);
+            let weight: F32 = ak_scene_f32(input,cursor);
+            if !cursor.valid || index >= 65536 || ak_morph_slot(entity.playback.morph,index+1) != 8 { return false; }
+            if entity.playback.morph.selected == 0 { entity.playback.morph.selected = index+1; }
+            return ak_morph_set(&mut entity.playback.morph,index+1,weight);
+        }
         if kind == 19 {
             if entity.playback.motion.driver != 0 || (entity.components & U32(80)) != 16 { return false; }
             let mut m: AkMotion = zero<AkMotion>();
@@ -735,6 +744,16 @@ native {
                 !ak_scene_emit_real(output,cast<F64>(e.opacity)) { return false; }
             push(output,U8(10));
         }
+        for i in 0..8 {
+            let item: AkMorphSlot = entity.playback.morph.slots[i];
+            if item.index == 0 { continue; }
+            if item.index > 65536 || (entity.components & U32(80)) != 16 || !is_finite(item.value) { return false; }
+            ak_text_append(output,utf8_bytes("morph"));
+            ak_scene_emit_id(output,id);
+            ak_scene_emit_signed(output,cast<I64>(item.index-1));
+            if !ak_scene_emit_real(output,cast<F64>(item.value)) { return false; }
+            push(output,U8(10));
+        }
         if entity.playback.motion.driver != 0 {
             let m: AkMotion = entity.playback.motion;
             if !ak_motion_valid(m) || (entity.components & U32(80)) != 16 { return false; }
@@ -927,7 +946,10 @@ native {
             if version < 9 && item.script.kind != 0 { version = 9; }
             if version < 10 && item.playback.mode != 0 { version = 10; }
             if version < 11 && (item.emitter.mode != 0 || item.surface.enabled) { version = 11; }
-            if item.playback.motion.driver != 0 || item.playback.ik.tip != 0 { version = 12; }
+            if version < 12 && (item.playback.motion.driver != 0 || item.playback.ik.tip != 0) { version = 12; }
+            if version < 13 {
+                for j in 0..8 { if item.playback.morph.slots[j].index != 0 { version = 13; break; } }
+            }
         }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));

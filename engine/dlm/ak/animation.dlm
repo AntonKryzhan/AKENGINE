@@ -2,9 +2,15 @@ module ak.animation
 import ak.motion
 
 native {
-    record AkPlayback repr(C) { clip: U32; rate: F32; start: F32; mode: U32; motion: AkMotion; ik: AkLimb; }
+    record AkMorphSlot repr(C) { index: U32; value: F32; }
+    record AkMorphEdit repr(C) { selected: U32; slots: Array<AkMorphSlot,8>; }
+    record AkMorphTarget repr(C) { initial: F32; extent: AkVec3; }
+    record AkMorphVertex repr(C) { start: USize; count: USize; }
+    record AkMorphDelta repr(C) { index: U32; position: AkVec3; normal: AkVec3; }
+    record AkMorphData repr(C) { targets: Buffer<AkMorphTarget>; vertices: Buffer<AkMorphVertex>; deltas: Buffer<AkMorphDelta>; }
+    record AkPlayback repr(C) { clip: U32; rate: F32; start: F32; mode: U32; motion: AkMotion; ik: AkLimb; morph: AkMorphEdit; }
     record AkJointLocal repr(C) { position: AkVec3; rotation: AkQuat; scale: AkVec3; }
-    record AkRigNode repr(C) { parent: USize; trs: AkJointLocal; matrix: AkMat4; fixed: Bool; }
+    record AkRigNode repr(C) { parent: USize; trs: AkJointLocal; matrix: AkMat4; fixed: Bool; morph: USize; shapes: USize; }
     record AkBone repr(C) { node: USize; inverse: AkMat4; bounds: AkAabb; }
     record AkSkinVertex repr(C) { joints: Array<U32,4>; weights: Array<F32,4>; }
     record AkKeyframe repr(C) { time: F32; value: AkQuat; incoming: AkQuat; outgoing: AkQuat; }
@@ -12,9 +18,9 @@ native {
     record AkClip repr(C) { name: Buffer<U8>; duration: F32; tracks: Buffer<AkTrack>; }
     record AkRig repr(C) {
         nodes: Buffer<AkRigNode>; order: Buffer<USize>; bones: Buffer<AkBone>;
-        weights: Buffer<AkSkinVertex>; extra: Buffer<AkSkinVertex>; clips: Buffer<AkClip>;
+        weights: Buffer<AkSkinVertex>; extra: Buffer<AkSkinVertex>; clips: Buffer<AkClip>; morph: AkMorphData;
     }
-    record AkPose repr(C) { joints: Buffer<AkMat4>; bounds: AkAabb; }
+    record AkPose repr(C) { joints: Buffer<AkMat4>; bounds: AkAabb; weights: Buffer<F32>; }
 
     fn ak_playback_valid(p: AkPlayback) -> Bool {
         return p.mode <= 4 && p.clip < 65536 && is_finite(p.rate) && abs(p.rate) <= 1000.0 &&
@@ -134,6 +140,7 @@ native {
         for i in 0..len(&rig.nodes) { out[i] = rig.nodes[i].trs; }
         for i in 0..len(&clip.tracks) {
             let track: &AkTrack = &clip.tracks[i];
+            if track.path == 3 { continue; }
             let v: AkQuat = ak_track_sample(track,time);
             if track.path == 0 { out[track.node].position = AkVec3(v.x,v.y,v.z); }
             else if track.path == 1 { out[track.node].rotation = v; }
@@ -227,16 +234,71 @@ native {
         return move global;
     }
 
+    fn ak_morph_slot(edit: AkMorphEdit, index: U32) -> USize {
+        for i in 0..8 { if edit.slots[i].index == index { return i; } }
+        return 8;
+    }
+
+    fn ak_morph_set(edit: &mut AkMorphEdit, index: U32, weight: F32) -> Bool {
+        if index == 0 || index > 65536 || !is_finite(weight) || abs(weight) > 10000.0 { return false; }
+        let mut slot: USize = ak_morph_slot(*edit,index);
+        if slot == 8 { slot = ak_morph_slot(*edit,0); }
+        if slot == 8 { return false; }
+        edit.slots[slot] = AkMorphSlot(index,weight);
+        return true;
+    }
+
+    fn ak_morph_weights(rig: &AkRig, p: AkPlayback, seconds: F64, out: &mut Buffer<F32>) -> AkVec3 {
+        let n: USize = len(&rig.morph.targets);
+        if n == 0 { return zero<AkVec3>(); }
+        resize(out,n);
+        for i in 0..n { out[i] = rig.morph.targets[i].initial; }
+        let mix: AkPoseMix = ak_pose_mix(rig,p,seconds);
+        let mut total: F32 = 0.0;
+        for i in 0..mix.count { total = total+mix.weights[i]; }
+        for i in 0..mix.count {
+            let clip: &AkClip = &rig.clips[mix.clips[i]];
+            for j in 0..len(&clip.tracks) {
+                let track: &AkTrack = &clip.tracks[j];
+                if track.path != 3 { continue; }
+                let index: USize = track.node;
+                let key: AkQuat = ak_track_sample(track,mix.times[i]);
+                out[index] = out[index]+(key.x-rig.morph.targets[index].initial)*(mix.weights[i]/total);
+            }
+        }
+        for i in 0..8 {
+            let slot: AkMorphSlot = p.morph.slots[i];
+            if slot.index != 0 && cast<USize>(slot.index) <= n { out[cast<USize>(slot.index)-1] = slot.value; }
+        }
+        let mut pad: AkVec3 = zero<AkVec3>();
+        for i in 0..len(&rig.nodes) {
+            let node: AkRigNode = rig.nodes[i];
+            if node.shapes == 0 { continue; }
+            let mut radius: AkVec3 = zero<AkVec3>();
+            for j in node.morph..node.morph+node.shapes {
+                radius = ak_geo_add(radius,ak_geo_scale(rig.morph.targets[j].extent,abs(out[j])));
+            }
+            pad.x = ak_geo_max_scalar(pad.x,radius.x);
+            pad.y = ak_geo_max_scalar(pad.y,radius.y);
+            pad.z = ak_geo_max_scalar(pad.z,radius.z);
+        }
+        return pad;
+    }
+
     fn ak_pose_sample(rig: &AkRig, p: AkPlayback, seconds: F64) -> AkPose {
         let mut pose: AkPose = zero<AkPose>();
         pose.bounds = ak_geo_empty_aabb();
         let global: Buffer<AkMat4> = ak_pose_nodes(rig,p,seconds);
+        let pad: AkVec3 = ak_morph_weights(rig,p,seconds,&mut pose.weights);
         resize(&mut pose.joints,len(&rig.bones));
         for i in 0..len(&rig.bones) {
             let bone: AkBone = rig.bones[i];
             let m: AkMat4 = ak_geo_mat_multiply(global[bone.node],bone.inverse);
             pose.joints[i] = m;
-            if ak_geo_valid_aabb(bone.bounds) { pose.bounds = ak_geo_union(pose.bounds,ak_pose_bounds(m,bone.bounds)); }
+            if ak_geo_valid_aabb(bone.bounds) {
+                let box_: AkAabb = AkAabb(ak_geo_subtract(bone.bounds.minimum,pad),ak_geo_add(bone.bounds.maximum,pad));
+                pose.bounds = ak_geo_union(pose.bounds,ak_pose_bounds(m,box_));
+            }
         }
         return move pose;
     }

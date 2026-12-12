@@ -7,7 +7,7 @@ native {
         rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
-    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; }
+    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
         geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
@@ -133,10 +133,35 @@ native {
         return start;
     }
 
+    fn ak_gpu_shapes(words: &mut Buffer<U32>, rig: &AkRig) -> USize {
+        let start: USize = len(&*words);
+        let data_: &AkMorphData = &rig.morph;
+        let base: USize = start+len(&rig.weights)*2;
+        let end: USize = base+len(&data_.deltas)*7;
+        if end > 268435455 { return 0; }
+        resize(words,end);
+        for i in 0..len(&data_.vertices) {
+            let span: AkMorphVertex = data_.vertices[i];
+            words[start+i*2] = cast<U32>(base+span.start*7);
+            words[start+i*2+1] = cast<U32>(span.count);
+        }
+        for i in 0..len(&data_.deltas) {
+            let d: AkMorphDelta = data_.deltas[i];
+            let at: USize = base+i*7;
+            words[at] = d.index;
+            words[at+1] = bits(d.position.x); words[at+2] = bits(d.position.y); words[at+3] = bits(d.position.z);
+            words[at+4] = bits(d.normal.x); words[at+5] = bits(d.normal.y); words[at+6] = bits(d.normal.z);
+        }
+        return start;
+    }
+
     fn ak_gpu_palette(words: &mut Buffer<U32>, at: USize, geometry: AkGpuGeometry, pose: &AkPose) -> Bool {
         let row: USize = len(&*words);
-        if row > 268435451 || len(&pose.joints) > (268435451-row)/16 || geometry.skin == 0 { return false; }
-        resize(words,row+4+len(&pose.joints)*16);
+        let weights: USize = row+5+len(&pose.joints)*16;
+        if weights+len(&pose.weights) > 268435455 || geometry.skin == 0 { return false; }
+        resize(words,weights+len(&pose.weights));
+        words[row+4] = cast<U32>(geometry.morph);
+        for j in 0..len(&pose.weights) { words[weights+j] = bits(pose.weights[j]); }
         words[at+15] = cast<U32>(row);
         words[row] = cast<U32>(geometry.skin);
         words[row+1] = cast<U32>(geometry.ranges[0].base);
@@ -144,7 +169,7 @@ native {
         words[row+3] = cast<U32>(geometry.sets);
         for i in 0..len(&pose.joints) {
             let m: AkMat4 = pose.joints[i];
-            for k in 0..16 { words[row+4+i*16+k] = bits(m.values[k]); }
+            for k in 0..16 { words[row+5+i*16+k] = bits(m.values[k]); }
         }
         return true;
     }

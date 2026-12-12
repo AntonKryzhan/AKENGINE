@@ -33,6 +33,10 @@ native {
     }
 
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 130 && field_ <= 131 {
+            let names: Array<Utf8,2> = array<Array<Utf8,2>>("Morph ID","Weight");
+            return names[field_-130];
+        }
         if field_ >= 112 && field_ <= 129 {
             let names: Array<Utf8,18> = array<Array<Utf8,18>>("Animator","State","Idle clip","Walk clip","Run clip","Jump clip",
                 "Fall clip","Run m/s","Fade s","Mix","IK tip","Target X",
@@ -67,6 +71,10 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 130 && field_ <= 131 {
+            let names: Array<Utf8,2> = array<Array<Utf8,2>>("morph.index","morph.weight");
+            return names[field_-130];
+        }
         if field_ >= 112 && field_ <= 129 {
             let names: Array<Utf8,18> = array<Array<Utf8,18>>("animator","anim.state","anim.idle","anim.walk","anim.run","anim.jump",
                 "anim.fall","anim.threshold","anim.fade","anim.mix","ik.tip","ik.x",
@@ -104,6 +112,7 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 130 || field_ == 131 { return (entity.components & U32(80)) == 16; }
         if field_ == 112 || field_ == 122 { return (entity.components & U32(80)) == 16; }
         if field_ >= 113 && field_ <= 121 { return entity.playback.motion.driver != 0; }
         if field_ >= 123 && field_ <= 129 { return entity.playback.ik.tip != 0; }
@@ -249,6 +258,15 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 130 || field_ == 131 {
+            let edit: AkMorphEdit = entity.playback.morph;
+            let mut id: U32 = edit.selected;
+            if id == 0 { id = 1; }
+            if field_ == 130 { return ak_property_decimal(cast<F64>(id-1),true); }
+            let i: USize = ak_morph_slot(edit,id);
+            if i == 8 { return ak_text_copy(utf8_bytes("auto")); }
+            return ak_property_decimal(cast<F64>(edit.slots[i].value),compact);
+        }
         if field_ == 112 {
             if entity.playback.motion.driver == 1 { return ak_text_copy(utf8_bytes("manual")); }
             if entity.playback.motion.driver == 2 { return ak_text_copy(utf8_bytes("locomotion")); }
@@ -305,6 +323,22 @@ native {
     }
 
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ == 130 {
+            let id: AkTextNumber = ak_text_number(text,10);
+            if !id.valid || id.value >= 65536 { return false; }
+            entity.playback.morph.selected = cast<U32>(id.value)+1;
+            return true;
+        }
+        if field_ == 131 {
+            let mut index: U32 = entity.playback.morph.selected;
+            if index == 0 { index = 1; }
+            if ak_text_equal(text,utf8_bytes("auto")) {
+                let i: USize = ak_morph_slot(entity.playback.morph,index);
+                if i < 8 { entity.playback.morph.slots[i] = zero<AkMorphSlot>(); }
+                return true;
+            }
+            return ak_morph_set(&mut entity.playback.morph,index,parse_decimal_f32(text));
+        }
         if field_ >= 112 && field_ <= 121 {
             let mut m: AkMotion = entity.playback.motion;
             if field_ == 112 {
@@ -605,6 +639,16 @@ native {
                 if tip >= len(&rig.nodes) || rig.nodes[tip].parent == 0 || rig.nodes[rig.nodes[tip].parent-1].parent == 0 {
                     return ak_edit_fail(doc,"IK requires two parent nodes",text,0);
                 }
+            }
+        }
+        if field_ == 130 || field_ == 131 {
+            let index: USize = ak_edit_mesh(&*doc,slot);
+            let selected: USize = cast<USize>(next.scene.world.entities[slot].playback.morph.selected);
+            if index == 0 || len(&doc.library.meshes[index].rig.morph.targets) == 0 ||
+                selected > len(&doc.library.meshes[index].rig.morph.targets) { return ak_edit_fail(doc,"Missing morph target",text,0); }
+            if field_ == 130 {
+                doc.live.scene.world.entities[slot].playback.morph.selected = cast<U32>(selected);
+                return true;
             }
         }
         let value: Buffer<U8> = ak_property_text(&next.scene.world.entities[slot],field_,false);

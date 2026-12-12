@@ -199,6 +199,9 @@ native {
                             if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                         }
                     }
+                    if mesh != 0 && len(&app.doc.library.meshes[mesh].rig.morph.targets) != 0 {
+                        push(&mut rows.fields,USize(130)); push(&mut rows.fields,USize(131));
+                    }
                     for key in 81..112 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                     }
@@ -367,6 +370,8 @@ native {
             ak_label(canvas,status,"Stream rate per second   /   Burst count per emission",0xff83e7cd);
         } else if app.field_ == 102 {
             ak_label(canvas,status,"Surface    asset   /   custom    Apply a single material to this object",0xff83e7cd);
+        } else if app.field_ == 130 || app.field_ == 131 {
+            ak_label(canvas,status,"Morph ID starts at 0    /    Weight   number or auto to follow the clip",0xff83e7cd);
         } else if app.field_ == 112 {
             ak_label(canvas,status,"Animator   off   /   manual   /   locomotion",0xff83e7cd);
         } else if app.field_ == 113 {
