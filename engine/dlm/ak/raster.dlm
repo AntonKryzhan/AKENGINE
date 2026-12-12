@@ -321,9 +321,81 @@ native {
         return ak_geo_scale(rgb,1.0/(1.0+ak_geo_dot(rgb,AkVec3(0.2126,0.7152,0.0722))));
     }
 
+    record AkSurfaceSample repr(C) { base: AkVec3; emission: AkVec3; rough: F32; metal: F32; ao: F32; opacity: F32; }
+
+    fn ak_shader_eval(lib: &AkMeshLibrary, m: AkMeshMaterial, coords: AkVec3, n: AkVec3, view: AkVec3,
+        sample: AkSurfaceSample) -> AkSurfaceSample {
+        if m.shader == 0 { return sample; }
+        let offset: USize = cast<USize>(m.shader)-1;
+        let code: &Buffer<U32> = &lib.programs;
+        let mut regs: Array<AkVec3,33> = zero<Array<AkVec3,33>>();
+        let time: F32 = cast<F32>(lib.canvas_time-floor(lib.canvas_time/65536.0)*65536.0);
+        for i in 0..cast<USize>(code[offset]) {
+            let at: USize = offset+8+i*8;
+            let op: U32 = code[at];
+            let value: AkVec3 = AkVec3(from_bits<F32>(code[at+5]),from_bits<F32>(code[at+6]),from_bits<F32>(code[at+7]));
+            let mut a: AkVec3 = regs[cast<USize>(code[at+2])];
+            if code[at+2] == 0 {
+                a = value;
+                if (op >= 6 && op <= 10) || op == 32 || op == 33 || op == 35 || op == 36 || op == 43 { a = coords; }
+            }
+            let mut b: AkVec3 = regs[cast<USize>(code[at+3])];
+            let mut c: AkVec3 = regs[cast<USize>(code[at+4])];
+            if code[at+3] == 0 { b = value; }
+            if code[at+4] == 0 { c = value; }
+            let mut v: AkVec3 = value;
+            if op == 2 { v = coords; }
+            else if op == 3 { v = ak_shader_splat(time); }
+            else if op == 4 { v = n; }
+            else if op == 5 { v = ak_shader_splat(1.0-ak_math_saturate(abs(ak_geo_dot(n,view)))); }
+            else if op >= 6 && op <= 10 {
+                let j: USize = cast<USize>(op-6);
+                let idx: USize = ak_material_image(m,j);
+                v = ak_shader_splat(1.0);
+                if idx != 0 {
+                    let mut map: AkTextureMap = m.texture;
+                    map.clamp_ = ak_material_clamp(m,j);
+                    let t: AkTextureSample = ak_texture_sample(&lib.textures[idx],map,cast<F64>(a.x),cast<F64>(a.y),1.0,&lib.linear);
+                    v = ak_geo_divide(t.color,t.alpha);
+                }
+            } else if op == 26 { v = ak_shader_splat(a.x); }
+            else if op == 27 { v = ak_shader_splat(a.y); }
+            else if op == 28 { v = ak_shader_splat(a.z); }
+            else if op == 29 { v = ak_shader_splat(ak_geo_dot(a,b)); }
+            else if op == 30 { v = ak_geo_normalize(a,zero<AkVec3>()); }
+            else if op == 31 { v = AkVec3(a.x,b.x,c.x); }
+            else if op == 32 { v = ak_shader_splat(ak_shader_noise(a.x,a.y,0)); }
+            else if op == 33 {
+                let q: F32 = (floor(a.x)+floor(a.y))*0.5;
+                v = ak_shader_splat((q-floor(q))*2.0);
+            } else if op == 34 { v = ak_shader_splat(ak_geo_length(a)); }
+            else if op == 35 { v = ak_geo_add(a,ak_geo_scale(value,time)); }
+            else if op == 36 { v = ak_raster_product(a,value); }
+            else if op == 37 { v = sample.base; }
+            else if op == 38 { v = sample.emission; }
+            else if op == 39 { v = ak_shader_splat(sample.rough); }
+            else if op == 40 { v = ak_shader_splat(sample.metal); }
+            else if op == 41 { v = ak_shader_splat(value.x); }
+            else if op == 43 { v = ak_shader_splat(ak_shader_fbm(a.x,a.y,0,5)); }
+            else if op == 45 { v = ak_shader_splat(ak_geo_length(ak_geo_subtract(a,b))); }
+            else if op != 1 {
+                v = AkVec3(ak_shader_scalar(op,a.x,b.x,c.x),ak_shader_scalar(op,a.y,b.y,c.y),ak_shader_scalar(op,a.z,b.z,c.z));
+            }
+            regs[cast<USize>(code[at+1])] = ak_geo_max(ak_shader_splat(-65504.0),ak_geo_min(v,ak_shader_splat(65504.0)));
+        }
+        let mut s: AkSurfaceSample = sample;
+        if code[offset+1] != 0 { s.base = ak_geo_max(zero<AkVec3>(),ak_geo_min(regs[cast<USize>(code[offset+1])],ak_shader_splat(1.0))); }
+        if code[offset+2] != 0 { s.rough = ak_math_saturate(regs[cast<USize>(code[offset+2])].x); }
+        if code[offset+3] != 0 { s.metal = ak_math_saturate(regs[cast<USize>(code[offset+3])].x); }
+        if code[offset+4] != 0 { s.emission = ak_geo_max(zero<AkVec3>(),regs[cast<USize>(code[offset+4])]); }
+        if code[offset+5] != 0 { s.ao = ak_math_saturate(regs[cast<USize>(code[offset+5])].x); }
+        if code[offset+6] != 0 { s.opacity = ak_math_saturate(regs[cast<USize>(code[offset+6])].x); }
+        return s;
+    }
+
     fn ak_raster_pbr(lights: &Buffer<AkRasterLight>, p: AkVec3, normal: AkVec3, base: AkVec3,
         m: AkMeshMaterial, basis: AkRasterBasis, lib: &AkMeshLibrary, gradient: AkRasterGradient,
-        u: F64, v: F64, inv_q: F64, ortho: Bool) -> AkVec3 {
+        u: F64, v: F64, inv_q: F64, ortho: Bool, alpha: &mut F32) -> AkVec3 {
         let mut view: AkVec3 = ak_geo_rotate(basis.inverse,AkVec3(0.0,0.0,-1.0));
         if !ortho { view = ak_geo_normalize(ak_geo_scale(p,-1.0),view); }
         let mut n: AkVec3 = ak_geo_normalize(normal,view);
@@ -342,12 +414,16 @@ native {
         let rm: AkVec3 = ak_raster_map(lib,m,1,gradient,u,v,inv_q);
         let ao: F32 = 1.0-m.maps.occlusion*(1.0-ak_raster_map(lib,m,2,gradient,u,v,inv_q).x);
         let emission: AkVec3 = ak_raster_product(m.surface.emission,ak_raster_map(lib,m,3,gradient,u,v,inv_q));
-        let rough: F32 = ak_math_clamp(m.surface.roughness*rm.y,0.045,1.0);
-        let metal: F32 = ak_math_saturate(m.surface.metallic*rm.z);
+        let s: AkSurfaceSample = ak_shader_eval(lib,m,AkVec3(cast<F32>(u),cast<F32>(v),0.0),ak_geo_rotate(AkQuat(-basis.inverse.x,
+            -basis.inverse.y,-basis.inverse.z,basis.inverse.w),n),ak_geo_rotate(AkQuat(-basis.inverse.x,-basis.inverse.y,
+            -basis.inverse.z,basis.inverse.w),view),AkSurfaceSample(base,emission,m.surface.roughness*rm.y,m.surface.metallic*rm.z,ao,*alpha));
+        *alpha = s.opacity;
+        let rough: F32 = ak_math_clamp(s.rough,0.045,1.0);
+        let metal: F32 = ak_math_saturate(s.metal);
         let alpha2: F32 = rough*rough*rough*rough;
-        let f0: AkVec3 = ak_raster_lerp(AkVec3(0.04,0.04,0.04),base,metal);
-        let indirect: AkVec3 = ak_raster_product(ak_geo_subtract(AkVec3(1.0,1.0,1.0),f0),base);
-        let mut rgb: AkVec3 = ak_geo_add(emission,ak_geo_scale(indirect,0.16*ao*(1.0-metal)));
+        let f0: AkVec3 = ak_raster_lerp(AkVec3(0.04,0.04,0.04),s.base,metal);
+        let indirect: AkVec3 = ak_raster_product(ak_geo_subtract(AkVec3(1.0,1.0,1.0),f0),s.base);
+        let mut rgb: AkVec3 = ak_geo_add(s.emission,ak_geo_scale(indirect,0.16*s.ao*(1.0-metal)));
         for i in 0..len(lights) {
             let light: AkRasterLight = lights[i];
             let mut l: AkVec3 = ak_geo_scale(light.forward,-1.0);
@@ -370,7 +446,7 @@ native {
                     }
                 }
             }
-            let brdf: AkVec3 = ak_raster_brdf(n,view,l,base,f0,metal,alpha2);
+            let brdf: AkVec3 = ak_raster_brdf(n,view,l,s.base,f0,metal,alpha2);
             let strength: F32 = ak_math_clamp(light.data_.intensity,0.0,1000000.0)*attenuation;
             rgb = ak_geo_add(rgb,ak_geo_scale(ak_raster_product(brdf,light.data_.color),strength));
         }
@@ -454,13 +530,14 @@ native {
                     if texel.alpha <= 0.0 { continue; }
                     rgb = ak_raster_product(rgb,ak_geo_scale(texel.color,1.0/texel.alpha));
                 }
-                if alpha <= 0.0 { continue; }
+                if alpha <= 0.0 && surface.shader == 0 { continue; }
                 if basis.enabled {
                     let mut view_point: AkVec3 = AkVec3((px*2.0/fw-1.0)*camera.tangent_x,(1.0-py*2.0/fh)*camera.tangent_y,1.0);
                     if pass_.orthographic { view_point.z = wa*z.x+wb*z.y+wc*z.z; }
                     else { view_point = ak_geo_scale(view_point,1.0/reciprocal); }
                     rgb = ak_raster_pbr(lights,ak_geo_rotate(basis.inverse,view_point),lit,rgb,surface,basis,library,
-                        gradient,u,v,inv_q,pass_.orthographic);
+                        gradient,u,v,inv_q,pass_.orthographic,&mut alpha);
+                    if alpha <= 0.0 { continue; }
                 } else { rgb = ak_geo_add(rgb,surface.surface.emission); }
                 if pass_.picking { pass_.ids[index] = pass_.entity; }
                 if alpha < 1.0 {

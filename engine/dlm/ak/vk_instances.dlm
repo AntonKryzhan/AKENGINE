@@ -185,11 +185,11 @@ native {
 
     fn ak_gpu_begin(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
         // Words 32..3103 hold light masks, 3104..6223 hold the two depth levels.
-        resize(&mut packet.words,6288+groups*16);
+        resize(&mut packet.words,6352+groups*16);
         packet.groups = groups;
         packet.words[0] = cast<U32>(groups);
         packet.words[2] = 6224;
-        packet.words[3] = 6288;
+        packet.words[3] = 6352;
         packet.words[4] = bits(camera.tangent_x);
         packet.words[5] = bits(camera.tangent_y);
         packet.words[6] = bits(camera.near);

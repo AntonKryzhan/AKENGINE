@@ -22,7 +22,7 @@ vec4 akSampleDiffuse(vec2 texcoord) {
 }
 
 vec3 akBaseColor(vec4 texel) {
-    return clamp(surface.baseColor.rgb, 0.0, 1.0) * clamp(texel.rgb / texel.a, 0.0, 1.0);
+    return clamp(surface.baseColor.rgb, 0.0, 1.0) * clamp(texel.rgb / max(texel.a, 1e-6), 0.0, 1.0);
 }
 
 #ifdef AK_PBR_MAPS

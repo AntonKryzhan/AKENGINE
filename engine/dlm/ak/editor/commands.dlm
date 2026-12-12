@@ -1,5 +1,5 @@
 module ak.editor.commands
-import ak.editor.dynamics
+import ak.editor.graph
 import ak.editor.recovery
 import ak.editor.export_game
 import ak.input
@@ -17,6 +17,7 @@ native {
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
+        graph: AkGraphUI;
         material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
     }
 
@@ -147,6 +148,16 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ >= 154 && app.field_ <= 156 {
+            if !ak_command_enabled(&app.doc,17) { return false; }
+            let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+            let id: USize = app.graph.selected;
+            if id == 0 || id >= len(&app.doc.live.scene.world.entities[slot].shader) { return false; }
+            let mut v: AkVec3 = app.doc.live.scene.world.entities[slot].shader[id].value;
+            let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            if !is_finite(number) { return false; }
+            ak_edit_set_axis(&mut v,app.field_-154,number);
+            if !ak_graph_change(&mut app.doc,3,id,0,0,v,0,0) { return false; }
         } else if (app.field_ >= 37 && app.field_ <= 48) || (app.field_ >= 132 && app.field_ <= 146) {
             if !ak_body_edit(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
         } else if !ak_edit_property(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) {
@@ -408,7 +419,14 @@ native {
             ak_editor_select(app,id);
             return true;
         }
+        if ak_scene_equals(input,command,utf8_bytes("graph")) { return ak_graph_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("view.graph")) {
+            app.graph.open = !app.graph.open;
+            app.material_panel = false;
+            return true;
+        }
         if ak_scene_equals(input,command,utf8_bytes("view.material")) {
+            app.graph.open = false;
             if !ak_command_enabled(&app.doc,17) || app.play.active { return false; }
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             if ak_edit_mesh(&app.doc,slot) == 0 || (app.doc.live.scene.world.entities[slot].components & U32(80)) != 16 { return false; }
@@ -544,7 +562,7 @@ native {
 
     fn ak_editor_cancel_drag(app: &mut AkEditor) -> Unit {
         if app.drag.button == 0 { return; }
-        app.view = app.drag.view;
+        if app.drag.axis < 5 { app.view = app.drag.view; }
         ak_drag_finish(&mut app.doc,&mut app.drag,false);
     }
 

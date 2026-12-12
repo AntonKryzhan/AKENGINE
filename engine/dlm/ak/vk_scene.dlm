@@ -112,7 +112,7 @@ native {
 
     fn ak_vk_gpu_group(scene: &mut AkVkScene, group: USize, objects: USize, count: USize, geometry: AkGpuGeometry,
         mesh: &AkMesh, section_id: USize, material: AkMeshMaterial, material_slot: USize) -> Unit {
-        let header: USize = 6288+group*16;
+        let header: USize = 6352+group*16;
         let output: USize = len(&scene.gpu.words);
         let levels: USize = geometry.levels;
         resize(&mut scene.gpu.words,output+levels*(count+5));
@@ -288,6 +288,9 @@ native {
             resize(&mut scene.gpu.words,offset+3072*extra);
         }
         ak_vk_sun(scene,collector,camera);
+        scene.gpu.words[6288] = cast<U32>(len(&scene.gpu.words));
+        scene.gpu.words[6289] = bits(cast<F32>(library.canvas_time-floor(library.canvas_time/65536.0)*65536.0));
+        for i in 0..len(&library.programs) { push(&mut scene.gpu.words,library.programs[i]); }
         scene.gpu.words[1] = cast<U32>(occluders.count);
         scene.gpu.words[29] = cast<U32>(group);
         scene.gpu.words[30] = cast<U32>(len(&scene.draws));

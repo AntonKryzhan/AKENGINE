@@ -81,7 +81,7 @@ native {
         let panel: AkRect = ak_mat_layout(vp);
         if panel.w == 0 || !ak_mat_visible(&*app) { return false; }
         if ak_rect_hit(ak_mat_toggle(panel),x,y) {
-            if button == 1 { app.material_panel = !app.material_panel; app.material_map = 0; }
+            if button == 1 { app.material_panel = !app.material_panel; app.material_map = 0; app.graph.open = false; }
             return true;
         }
         if !app.material_panel || !ak_rect_hit(panel,x,y) { return false; }
@@ -173,11 +173,13 @@ native {
                 let rm: AkVec3 = ak_mat_texel(lib,mat,2,u,v,82.0).color;
                 let occ: AkVec3 = ak_mat_texel(lib,mat,3,u,v,82.0).color;
                 let glow: AkVec3 = ak_raster_product(m.emission,ak_mat_texel(lib,mat,4,u,v,82.0).color);
-                let color: AkVec3 = ak_mat_shade(base,n,glow,rm.y*m.roughness,rm.z*m.metallic,1.0-m.occlusion*(1.0-occ.x));
+                let s: AkSurfaceSample = ak_shader_eval(lib,mat,AkVec3(u,v,0.0),n,AkVec3(0.0,0.0,1.0),
+                    AkSurfaceSample(base,glow,rm.y*m.roughness,rm.z*m.metallic,1.0-m.occlusion*(1.0-occ.x),tex.alpha*m.opacity));
+                let color: AkVec3 = ak_mat_shade(s.base,n,s.emission,s.rough,s.metal,s.ao);
                 let at: USize = (y+top)*frame.width+left+x;
                 let mut bg: U32 = 0xff24313f;
                 if (x/7+y/7)%2 == 0 { bg = 0xff384655; }
-                frame.pixels[at] = ak_raster_mix(bg,color,tex.alpha*m.opacity*ak_math_saturate(z2*26.0),&lib.linear);
+                frame.pixels[at] = ak_raster_mix(bg,color,s.opacity*ak_math_saturate(z2*26.0),&lib.linear);
             }
         }
     }

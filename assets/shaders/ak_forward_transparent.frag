@@ -5,6 +5,7 @@
 #define AK_PBR_MAPS
 #include "ak_pbr.glsl"
 #include "ak_surface.glsl"
+#include "ak_shader_graph.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -37,7 +38,9 @@ void main() {
         dissolve = 1.0 - (1.0 - dissolve) * facing;
     }
     float alpha = texel.a * dissolve;
+    vec3 base = akBaseColor(texel);
+    akGraph(texcoord,viewPosition,s,base,alpha);
     if (alpha <= 0.0) discard;
-    vec3 radiance = akRadiance(viewPosition, s.n, akBaseColor(texel), s.roughness, s.metallic, s.ao, s.emission);
+    vec3 radiance = akRadiance(viewPosition, s.n, base, s.roughness, s.metallic, s.ao, s.emission);
     hdr = vec4(radiance * alpha, alpha);
 }

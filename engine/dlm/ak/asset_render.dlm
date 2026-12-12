@@ -232,7 +232,8 @@ native {
                 if images[j] == 0 { return move store_; }
             }
             let binding: AkMeshBinding = ak_mesh_bind_effects(&mut store_.library,mesh,material,entity.surface,entity.emitter,images);
-            store_.library.bindings[slot] = binding;
+            let shaded: AkMeshBinding = ak_mesh_shader(&mut store_.library,binding,&entity.shader);
+            store_.library.bindings[slot] = shaded;
         }
         ak_frame_workers(&mut store_.library.workers,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {

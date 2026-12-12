@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.material
+import ak.editor.shader_canvas
 
 native {
     record AkWorkspace repr(C) {
@@ -485,6 +485,13 @@ native {
         let panel: AkRect = ak_mat_layout(vp);
         if panel.w != 0 && ak_mat_visible(&*app) {
             ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);
+            if vp.w >= 490 {
+                ak_ui_button(canvas,ak_graph_button(vp),"Graph",app.graph.open,true);
+                if app.graph.open {
+                    ak_graph_draw(canvas,&*app,vp);
+                    if app.field_ >= 154 && app.field_ <= 156 { ak_ui_field(canvas,ak_graph_value(ak_graph_box(vp),app.field_-154),&*app); }
+                }
+            }
             if app.material_panel {
                 ak_mat_panel(canvas,app,panel);
                 if app.field_ == 149+app.material_map { ak_ui_field(canvas,ak_mat_input(panel),app); }

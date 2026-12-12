@@ -5,6 +5,7 @@ import ak.texture
 import ak.afe
 import ak.animation
 import ak.effects
+import ak.shader_graph
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
@@ -13,7 +14,7 @@ native {
     record AkPbrMaps repr(C) {
         images: Array<USize,4>; clamp_mask: U32; normal_scale: F32; occlusion: F32;
     }
-    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; }
+    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; shader: U32; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
     record AkMeshLod repr(C) {
@@ -30,6 +31,7 @@ native {
         workers: AkFrameWorkers;
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
         overrides: Buffer<AkMeshBinding>;
+        programs: Buffer<U32>;
     }
 
     fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {
@@ -197,7 +199,7 @@ native {
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
         return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false,false),
-            AkPbrMaps(zero<Array<USize,4>>(),0,1.0,1.0));
+            AkPbrMaps(zero<Array<USize,4>>(),0,1.0,1.0),0);
     }
 
     fn ak_material_image(m: AkMeshMaterial, slot: USize) -> USize {
@@ -208,6 +210,35 @@ native {
     fn ak_material_clamp(m: AkMeshMaterial, slot: USize) -> Bool {
         if slot == 0 { return m.texture.clamp_; }
         return (m.maps.clamp_mask & (U32(1) << cast<U32>(slot-1))) != 0;
+    }
+
+    fn ak_mesh_shader(library: &mut AkMeshLibrary, binding: AkMeshBinding, nodes: &Buffer<AkShaderNode>) -> AkMeshBinding {
+        if len(nodes) == 0 { return binding; }
+        let order: AkShaderOrder = ak_shader_order(nodes);
+        if !order.valid || order.count == 0 { return binding; }
+        let offset: USize = len(&library.programs);
+        resize(&mut library.programs,offset+8+order.count*8);
+        library.programs[offset] = cast<U32>(order.count);
+        for i in 0..6 { library.programs[offset+1+i] = nodes[0].pins[i]; }
+        for i in 0..order.count {
+            let at: USize = offset+8+i*8;
+            let node: AkShaderNode = nodes[cast<USize>(order.schedule[i])];
+            library.programs[at] = node.op;
+            library.programs[at+1] = order.schedule[i];
+            for j in 0..3 { library.programs[at+2+j] = node.pins[j]; }
+            library.programs[at+5] = bits(node.value.x);
+            library.programs[at+6] = bits(node.value.y);
+            library.programs[at+7] = bits(node.value.z);
+            if node.op == 3 || node.op == 35 { library.animated = true; }
+        }
+        let mut source: USize = binding.material;
+        if source == 0 && len(&library.meshes[binding.mesh].ranges) != 0 { source = library.meshes[binding.mesh].ranges[0].material; }
+        let mut m: AkMeshMaterial = library.materials[source];
+        m.shader = cast<U32>(offset+1);
+        if nodes[0].pins[5] != 0 { m.surface.blend = true; }
+        let slot: USize = len(&library.materials);
+        push(&mut library.materials,m);
+        return AkMeshBinding(binding.mesh,slot);
     }
 
     fn ak_mesh_bind_effects(library: &mut AkMeshLibrary, mesh: USize, material: USize,

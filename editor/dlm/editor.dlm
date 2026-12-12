@@ -105,6 +105,7 @@ native {
         }
         if app.play.active && button == 1 { return; }
         if ak_rect_hit(layout.viewport,x,y) {
+            if ak_graph_press(app,layout.viewport,x,y,button) { return; }
             if ak_mat_press(app,layout.viewport,x,y,button) { return; }
             ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
             return;
@@ -159,6 +160,7 @@ native {
             return true;
         }
         if app.drag.button != 0 && (event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.drag.button))) {
+            if app.drag.axis >= 6 && app.drag.axis <= 8 { ak_graph_drag(app,vp,x,y,event[0] == 3); return true; }
             if app.drag.axis == 5 { ak_mat_drag(app,vp,x,event[0] == 3); return true; }
             ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,dx,dy,cast<F32>(vp.h));
             if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
