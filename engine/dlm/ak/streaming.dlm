@@ -1,6 +1,7 @@
 module ak.streaming
 import ak.stream_io
 import ak.resources
+import ak.afe
 
 native {
     record AkStreamingBudget repr(C) { loads: U32; bytes: U64; resident: U64; critical_override: Bool; }
@@ -306,6 +307,11 @@ native {
     }
 
     fn ak_stream_dispatch(stream: &mut AkStreaming) -> Bool {
+        let limits: AkWorkBudget = AkWorkBudget(stream.budget.loads,stream.budget.bytes,32);
+        return ak_stream_dispatch_budget(stream,limits);
+    }
+
+    fn ak_stream_dispatch_budget(stream: &mut AkStreaming, limits: AkWorkBudget) -> Bool {
         let budget: AkStreamingBudget = stream.budget;
         stream.stats.submitted = 0;
         stream.stats.scheduled = 0;
@@ -318,6 +324,7 @@ native {
             lane = lane-1;
             for i in 0..len(&stream.order) {
                 if stream.stats.in_flight >= budget.loads { return changed; }
+                if lane < 2 && stream.stats.in_flight >= limits.background { return changed; }
                 let job: &mut AkStreamJob = &mut stream.jobs[stream.order[i]];
                 if job.priority != lane || job.status != 0 || job.ready || len(&job.flight) != 0 { continue; }
                 if !job.transfer.probe {
@@ -338,7 +345,9 @@ native {
                         if len(&job.transfer.bytes) == 0 { job.transfer.bytes = buffer<U8>(head); }
                         count = cast<U64>(head-job.transfer.done);
                     }
-                    let left: U64 = saturating_sub(budget.bytes,stream.stats.scheduled);
+                    let mut allowed: U64 = budget.bytes;
+                    if lane < 2 && limits.bytes < allowed { allowed = limits.bytes; }
+                    let left: U64 = saturating_sub(allowed,stream.stats.scheduled);
                     if count > left { count = left; }
                     if count == 0 && cast<U64>(job.transfer.done) != size {
                         stream.stats.blocked = stream.stats.blocked+1;

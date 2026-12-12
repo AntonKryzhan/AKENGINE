@@ -2,6 +2,7 @@ module ak.mesh
 import ak.geometry
 import ak.text
 import ak.texture
+import ak.afe
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
@@ -18,6 +19,7 @@ native {
     record AkMeshLibrary repr(C) {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
+        workers: AkFrameWorkers;
     }
 
     fn ak_mesh_kind(name: Slice<U8>) -> U32 {

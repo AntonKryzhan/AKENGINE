@@ -1,5 +1,6 @@
 module ak.vk_graph
 import ak.vk_device
+import ak.afe
 
 native {
     record AkVkAccess repr(C) { stages: U32; mask: U32; layout: U32; writes: Bool; preserve: Bool; }
@@ -7,7 +8,7 @@ native {
         handle_: OpaqueHandle; image: Bool; subresources: VkImageSubresourceRange; initial: AkVkAccess;
     }
     record AkVkUse repr(C) { resource_: USize; access: AkVkAccess; }
-    record AkVkPass repr(C) { first: USize; count: USize; }
+    record AkVkPass repr(C) { first: USize; count: USize; priority: U32; deadline: U64; }
     record AkVkGraph repr(C) {
         resources: Buffer<AkVkGraphResource>; passes: Buffer<AkVkPass>; uses: Buffer<AkVkUse>;
     }
@@ -18,7 +19,6 @@ native {
     record AkVkGraphPlan repr(C) {
         steps: Buffer<AkVkGraphStep>; buffers: Buffer<VkBufferMemoryBarrier>; images: Buffer<VkImageMemoryBarrier>; status: AkVkStatus;
     }
-    record AkVkGraphEdge repr(C) { pass_: USize; next: USize; }
 
     fn ak_vk_graph_buffer(graph: &mut AkVkGraph, handle_: OpaqueHandle, initial: AkVkAccess) -> USize {
         let index: USize = len(&graph.resources);
@@ -38,7 +38,7 @@ native {
 
     fn ak_vk_graph_pass(graph: &mut AkVkGraph) -> USize {
         let index: USize = len(&graph.passes);
-        push(&mut graph.passes,AkVkPass(len(&graph.uses),0));
+        push(&mut graph.passes,AkVkPass(len(&graph.uses),0,2,1));
         return index;
     }
 
@@ -61,10 +61,8 @@ native {
     fn ak_vk_graph_order(graph: &AkVkGraph, order: &mut Buffer<USize>) -> AkVkStatus {
         let count: USize = len(&graph.passes);
         let mut last: Buffer<USize> = buffer<USize>(len(&graph.resources));
-        let mut heads: Buffer<USize> = buffer<USize>(count);
-        let mut incoming: Buffer<USize> = buffer<USize>(count);
+        let mut work: AkWorkGraph = zero<AkWorkGraph>();
         let mut initialized: Buffer<Bool> = buffer<Bool>(len(&graph.resources));
-        let mut edges: Buffer<AkVkGraphEdge> = buffer<AkVkGraphEdge>(0);
         for id in 0..len(&graph.resources) {
             let resource_: AkVkGraphResource = graph.resources[id];
             if resource_.handle_ == ak_vk_null() || (resource_.image &&
@@ -84,6 +82,7 @@ native {
             if pass_.first > len(&graph.uses) || pass_.count > len(&graph.uses)-pass_.first {
                 return AkVkStatus(-1005,"RenderGraph pass range");
             }
+            ak_work_add(&mut work,pass_.first,pass_.count,pass_.priority,pass_.deadline,cast<U64>(pass_.count)+1);
             for j in pass_.first..pass_.first+pass_.count {
                 let use_: AkVkUse = graph.uses[j];
                 let id: USize = use_.resource_;
@@ -93,30 +92,14 @@ native {
                 if use_.access.preserve && !initialized[id] { return AkVkStatus(-1005,"RenderGraph read before write"); }
                 let previous: USize = last[id];
                 if previous == i+1 { return AkVkStatus(-1005,"RenderGraph duplicate pass resource"); }
-                if previous != 0 {
-                    let source: USize = previous-1;
-                    push(&mut edges,AkVkGraphEdge(i,heads[source]));
-                    heads[source] = len(&edges);
-                    incoming[i] = incoming[i]+1;
+                if previous != 0 && !ak_work_after(&mut work,previous-1,i) {
+                    return AkVkStatus(-1005,"RenderGraph invalid dependency");
                 }
                 if use_.access.writes { initialized[id] = true; }
                 last[id] = i+1;
             }
         }
-        for i in 0..count { if incoming[i] == 0 { push(order,i); } }
-        let mut at: USize = 0;
-        while at < len(order) {
-            let pass_: USize = order[at];
-            let mut edge: USize = heads[pass_];
-            while edge != 0 {
-                let item: AkVkGraphEdge = edges[edge-1];
-                incoming[item.pass_] = incoming[item.pass_]-1;
-                if incoming[item.pass_] == 0 { push(order,item.pass_); }
-                edge = item.next;
-            }
-            at = at+1;
-        }
-        if len(order) != count { return AkVkStatus(-1005,"RenderGraph dependency order"); }
+        if !ak_work_schedule(&mut work,order) { return AkVkStatus(-1005,"RenderGraph dependency order"); }
         return ak_vk_ok();
     }
 

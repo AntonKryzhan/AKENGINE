@@ -195,6 +195,7 @@ native {
             if store_.issue.status != 0 { return move store_; }
             store_.library.bindings[slot] = AkMeshBinding(mesh,material);
         }
+        ak_frame_workers(&mut store_.library.workers,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {
             ak_render_fail(&mut store_,utf8_bytes("Invalid indexed geometry"),0,-19);
         }

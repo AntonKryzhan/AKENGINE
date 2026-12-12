@@ -87,10 +87,13 @@ native {
         let frustum: AkFrustum = ak_raster_frustum(camera);
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         let count: USize = ak_raster_instance_count(world,&library.selection);
+        let batch: Buffer<AkRasterInstance> = ak_raster_batch(world,library,camera,frustum,view);
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
-            let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
+            let mut instance: AkRasterInstance = zero<AkRasterInstance>();
+            if row < len(&batch) { instance = batch[row]; }
+            else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
             if !instance.visible { continue; }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
             let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);

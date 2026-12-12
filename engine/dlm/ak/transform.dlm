@@ -127,9 +127,36 @@ native {
         return maximum;
     }
 
+    fn ak_transform_axis8(lo: F32, hi: F32, bits: U64) -> Simd<F32,8> {
+        let mask: Mask<8> = mask_from_bits(bits);
+        let a: Simd<F32,8> = simd_splat(lo);
+        let b: Simd<F32,8> = simd_splat(hi);
+        return simd_select(mask,b,a);
+    }
+
+    fn ak_transform_row8(m: AkMat4, i: USize, x: Simd<F32,8>, y: Simd<F32,8>, z: Simd<F32,8>) -> Simd<F32,8> {
+        let a: Simd<F32,8> = simd_splat(m.values[i]);
+        let b: Simd<F32,8> = simd_splat(m.values[4+i]);
+        let c: Simd<F32,8> = simd_splat(m.values[8+i]);
+        let d: Simd<F32,8> = simd_splat(m.values[12+i]);
+        return a*x+b*y+c*z+d;
+    }
+
     fn ak_transform_aabb(matrix: AkMat4, bounds: AkAabb) -> AkAabb {
         let mut transformed: AkAabb = ak_geo_empty_aabb();
         if !ak_geo_valid_aabb(bounds) { return transformed; }
+        if matrix.values[3] == 0.0 && matrix.values[7] == 0.0 && matrix.values[11] == 0.0 && matrix.values[15] == 1.0 {
+            let x: Simd<F32,8> = ak_transform_axis8(bounds.minimum.x,bounds.maximum.x,240);
+            let y: Simd<F32,8> = ak_transform_axis8(bounds.minimum.y,bounds.maximum.y,204);
+            let z: Simd<F32,8> = ak_transform_axis8(bounds.minimum.z,bounds.maximum.z,170);
+            let u: Simd<F32,8> = ak_transform_row8(matrix,0,x,y,z);
+            let v: Simd<F32,8> = ak_transform_row8(matrix,1,x,y,z);
+            let w: Simd<F32,8> = ak_transform_row8(matrix,2,x,y,z);
+            transformed.minimum = AkVec3(simd_reduce_min(u),simd_reduce_min(v),simd_reduce_min(w));
+            transformed.maximum = AkVec3(simd_reduce_max(u),simd_reduce_max(v),simd_reduce_max(w));
+            if ak_geo_valid_aabb(transformed) { return transformed; }
+            transformed = ak_geo_empty_aabb();
+        }
         for x in 0..2 {
             for y in 0..2 {
                 for z in 0..2 {

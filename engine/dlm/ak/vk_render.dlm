@@ -32,6 +32,8 @@ native {
         }
 
         let upload: USize = ak_vk_graph_pass(&mut graph);
+        graph.passes[upload].priority = 3;
+        graph.passes[upload].deadline = 0;
         ak_vk_graph_use(&mut graph,staging,AkVkAccess(0x1000,0x800,0,false,true));
         if drawable { ak_vk_graph_use(&mut graph,geometry,AkVkAccess(0x1000,0x1000,0,true,false)); }
         for i in 0..len(&images) { ak_vk_graph_use(&mut graph,images[i],AkVkAccess(0x1000,0x1000,7,true,false)); }

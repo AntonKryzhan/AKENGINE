@@ -9,6 +9,13 @@ find_path(AK_DLM_LIBRARY NAMES std/native_os.dlm
     REQUIRED
 )
 set(AK_DLM_CC "" CACHE FILEPATH "C compiler for DLM native executables")
+set(AK_DLM_CPU "auto" CACHE STRING "DLM CPU profile")
+set_property(CACHE AK_DLM_CPU PROPERTY STRINGS auto scalar sse2 avx2 avx512)
+option(AK_DLM_LTO "Enable link-time optimization in native DLM builds" OFF)
+set(dlm_build_flags --cpu "${AK_DLM_CPU}")
+if(AK_DLM_LTO)
+    list(APPEND dlm_build_flags --lto)
+endif()
 set(dlm_command "${AK_DLM_EXECUTABLE}")
 set(dlm_compiler_dep "")
 if(AK_DLM_CC)

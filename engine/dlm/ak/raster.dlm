@@ -32,7 +32,14 @@ native {
     fn ak_frame_clear(frame: &mut AkFrameBuffer, reversed_z: Bool) -> Unit {
         let mut depth: F32 = 2.0;
         if reversed_z { depth = -1.0; }
-        for i in 0..len(&frame.pixels) {
+        let colors: Simd<U32,16> = simd_splat(U32(4279639072));
+        let depths: Simd<F32,16> = simd_splat(depth);
+        let blocks: USize = len(&frame.pixels)/16;
+        for i in 0..blocks {
+            simd_store(&mut frame.pixels,i*16,colors);
+            simd_store(&mut frame.depth,i*16,depths);
+        }
+        for i in (blocks*16)..len(&frame.pixels) {
             frame.pixels[i] = U32(4279639072);
             frame.depth[i] = depth;
         }
@@ -394,12 +401,17 @@ native {
 
     fn ak_raster_instance(entity: &AkEntity, slot: USize, camera: AkRasterCamera, library: &AkMeshLibrary,
         frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
+        return ak_raster_instance_data(entity,slot,camera,&library.meshes,&library.bindings,frustum,view);
+    }
+
+    fn ak_raster_instance_data(entity: &AkEntity, slot: USize, camera: AkRasterCamera, meshes: &Buffer<AkMesh>,
+        bindings: &Buffer<AkMeshBinding>, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
         if (entity.components & U32(17)) != U32(17) { return zero<AkRasterInstance>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
-        if slot < len(&library.bindings) { binding = library.bindings[slot]; }
+        if slot < len(bindings) { binding = bindings[slot]; }
         else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
         if binding.mesh == 0 { return zero<AkRasterInstance>(); }
-        let mesh: &AkMesh = &library.meshes[binding.mesh];
+        let mesh: &AkMesh = &meshes[binding.mesh];
         let t: AkEulerTransform = entity.transform.value;
         let position: AkVec3 = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0);
         if !ak_geo_vec_finite(position) { return zero<AkRasterInstance>(); }
@@ -409,6 +421,24 @@ native {
         let model_view: AkMat4 = ak_geo_mat_multiply(view,ak_transform_trs(position,rotation,t.scale));
         if ak_vis_classify(frustum,ak_transform_aabb(model_view,bounds)) == 0 { return zero<AkRasterInstance>(); }
         return AkRasterInstance(binding,AkRasterObject(position,rotation,t.scale,AkVec3(0.72,0.78,0.88)),true);
+    }
+
+    fn ak_raster_job(row: USize, world: &AkWorld, order: &Buffer<U32>, meshes: &Buffer<AkMesh>,
+        bindings: &Buffer<AkMeshBinding>, camera: AkRasterCamera, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance guarantees(ThreadSafe) {
+        let slot: USize = cast<USize>(order[row])-1;
+        return ak_raster_instance_data(&world.entities[slot],slot,camera,meshes,bindings,frustum,view);
+    }
+
+    fn ak_raster_batch(world: &AkWorld, library: &AkMeshLibrary, camera: AkRasterCamera,
+        frustum: AkFrustum, view: AkMat4) -> Buffer<AkRasterInstance> {
+        let count: USize = ak_raster_instance_count(world,&library.selection);
+        if count < 128 || len(&library.workers.pool) == 0 { return zero<Buffer<AkRasterInstance>>(); }
+        if library.selection.enabled {
+            return parallel_map(&library.workers.pool[0],0,count,library.workers.grain,ak_raster_job,
+                world,&library.selection.meshes,&library.meshes,&library.bindings,camera,frustum,view);
+        }
+        return parallel_map(&library.workers.pool[0],0,count,library.workers.grain,ak_raster_job,
+            world,&world.order,&library.meshes,&library.bindings,camera,frustum,view);
     }
 
     fn ak_raster_subset(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4) -> AkMeshSubset {
@@ -438,10 +468,13 @@ native {
         }
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         let count: USize = ak_raster_instance_count(world,&library.selection);
+        let batch: Buffer<AkRasterInstance> = ak_raster_batch(world,library,camera,frustum,view);
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
-            let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
+            let mut instance: AkRasterInstance = zero<AkRasterInstance>();
+            if row < len(&batch) { instance = batch[row]; }
+            else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
             if !instance.visible { continue; }
             pass_.entity = id;
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];

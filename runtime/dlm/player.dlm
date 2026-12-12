@@ -321,6 +321,14 @@ native {
         ak_player_metric(&mut line,utf8_bytes(" peakBytes="),resources.peak);
         ak_player_metric(&mut line,utf8_bytes(" stagingPeakBytes="),state.stream.manager.memory.stats.peak);
         ak_player_metric(&mut line,utf8_bytes(" arenaPeakBytes="),cast<U64>(state.scratch.peak));
+        ak_player_metric(&mut line,utf8_bytes("\nAFE frames="),state.costs.total);
+        ak_player_metric(&mut line,utf8_bytes(" p95ns="),ak_frame_percentile(&state.costs,95));
+        ak_player_metric(&mut line,utf8_bytes(" p99ns="),ak_frame_percentile(&state.costs,99));
+        ak_player_metric(&mut line,utf8_bytes(" peakNs="),state.costs.maximum);
+        ak_player_metric(&mut line,utf8_bytes(" overBudget="),state.costs.misses);
+        ak_player_metric(&mut line,utf8_bytes(" pressure="),cast<U64>(state.costs.load));
+        ak_player_metric(&mut line,utf8_bytes(" grain="),cast<U64>(state.library.workers.grain));
+        ak_player_metric(&mut line,utf8_bytes(" simd="),cast<U64>(simd_cpu_profile()));
         push(&mut line,U8(10));
         os_console(slice(&line,0,len(&line)),false);
     }
@@ -354,6 +362,7 @@ native {
         let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
         let following: Bool = controlled < len(&scene.physics.bodies);
         while true {
+            let frame_start: U64 = os_monotonic_ns();
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
                 if gpu && state.textures_changed {
@@ -379,6 +388,10 @@ native {
                     ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
                     window_pixels(&window,&frame.pixels,frame.width,frame.height);
                     redraw = false;
+                }
+                if !redraw {
+                    ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
+                    if report && state.costs.total%120 == 0 { ak_player_stream_info(state); }
                 }
             }
             let mut timeout: USize = 16;
@@ -516,7 +529,7 @@ native {
         if summary || save_only || len(&args.image) != 0 {
             let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
-            if args.stream_stats { ak_player_stream_info(&state); }
+            if args.stream_stats && (summary || save_only) { ak_player_stream_info(&state); }
             if ak_player_stream_error(&state) { return 1; }
             if summary || save_only { return 0; }
         }
@@ -524,6 +537,7 @@ native {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
+            let frame_start: U64 = os_monotonic_ns();
             if args.renderer >= 3 {
                 let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&state.library,args.renderer == 4);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
@@ -533,6 +547,8 @@ native {
             } else {
                 ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
             }
+            ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
+            if args.stream_stats { ak_player_stream_info(&state); }
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }

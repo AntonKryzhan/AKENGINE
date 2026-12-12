@@ -11,6 +11,7 @@ native {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>;
         texture_ids: Buffer<AkResourceHandle>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
+        costs: AkFrameCosts;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
     }
 
@@ -420,7 +421,9 @@ native {
         state.textures_changed = false;
         if changed { ak_residency_bind(state,source,world); }
         if state.issue.status != 0 { return false; }
-        if ak_stream_dispatch(&mut state.stream) { state.refresh = true; }
+        let limits: AkWorkBudget = ak_frame_admit(&state.costs,state.stream.budget.loads,state.stream.budget.bytes,len(&state.bound));
+        ak_frame_workers(&mut state.library.workers,len(&state.bound),limits.grain);
+        if ak_stream_dispatch_budget(&mut state.stream,limits) { state.refresh = true; }
         if state.waiting && !state.refresh && state.stream.stats.in_flight == 0 && !state.grid.stats.limited {
             ak_residency_blocked(state);
         }
