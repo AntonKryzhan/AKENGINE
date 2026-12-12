@@ -2,6 +2,14 @@ module ak.editor.properties
 import ak.editor.document
 
 native {
+    fn ak_edit_state_name(state: U32) -> Utf8 {
+        if state == 1 { return "walk"; }
+        if state == 2 { return "run"; }
+        if state == 3 { return "jump"; }
+        if state == 4 { return "fall"; }
+        return "idle";
+    }
+
     fn ak_edit_anim_name(mode: U32) -> Utf8 {
         if mode == 1 { return "loop"; }
         if mode == 2 { return "once"; }
@@ -25,6 +33,12 @@ native {
     }
 
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 112 && field_ <= 129 {
+            let names: Array<Utf8,18> = array<Array<Utf8,18>>("Animator","State","Idle clip","Walk clip","Run clip","Jump clip",
+                "Fall clip","Run m/s","Fade s","Mix","IK tip","Target X",
+                "Target Y","Target Z","Pole X","Pole Y","Pole Z","IK weight");
+            return names[field_-112];
+        }
         if field_ >= 81 && field_ <= 111 {
             let names: Array<Utf8,31> = array<Array<Utf8,31>>("Particles","Seed","Rate/count","Life s","Delay s",
                 "Speed","Cone deg","Drag","Accel X","Accel Y","Accel Z","Start size","End size","Spin deg/s",
@@ -53,6 +67,12 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 112 && field_ <= 129 {
+            let names: Array<Utf8,18> = array<Array<Utf8,18>>("animator","anim.state","anim.idle","anim.walk","anim.run","anim.jump",
+                "anim.fall","anim.threshold","anim.fade","anim.mix","ik.tip","ik.x",
+                "ik.y","ik.z","ik.pole_x","ik.pole_y","ik.pole_z","ik.weight");
+            return names[field_-112];
+        }
         if field_ >= 81 && field_ <= 111 {
             let names: Array<Utf8,31> = array<Array<Utf8,31>>("emitter","fx.seed","fx.rate","fx.life","fx.delay",
                 "fx.speed","fx.spread","fx.drag","fx.ax","fx.ay","fx.az","fx.size","fx.end_size","fx.spin",
@@ -84,6 +104,9 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 112 || field_ == 122 { return (entity.components & U32(80)) == 16; }
+        if field_ >= 113 && field_ <= 121 { return entity.playback.motion.driver != 0; }
+        if field_ >= 123 && field_ <= 129 { return entity.playback.ik.tip != 0; }
         if field_ == 81 { return (entity.components & U32(16)) != 0; }
         if field_ >= 82 && field_ <= 101 { return entity.emitter.mode != 0; }
         if field_ == 102 { return (entity.components & U32(80)) == 16; }
@@ -124,6 +147,13 @@ native {
     }
 
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
+        if field_ >= 114 && field_ <= 118 { return cast<F64>(entity.playback.motion.clips[field_-114]); }
+        if field_ == 119 { return cast<F64>(entity.playback.motion.run); }
+        if field_ == 120 { return cast<F64>(entity.playback.motion.fade); }
+        if field_ == 121 { return cast<F64>(entity.playback.motion.mix); }
+        if field_ >= 123 && field_ <= 125 { return cast<F64>(ak_edit_axis(entity.playback.ik.target,field_-123)); }
+        if field_ >= 126 && field_ <= 128 { return cast<F64>(ak_edit_axis(entity.playback.ik.pole,field_-126)); }
+        if field_ == 129 { return cast<F64>(entity.playback.ik.weight); }
         if field_ >= 83 && field_ <= 101 {
             let e: AkEmitter = entity.emitter;
             if field_ == 83 { return cast<F64>(e.rate); }
@@ -219,6 +249,16 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 112 {
+            if entity.playback.motion.driver == 1 { return ak_text_copy(utf8_bytes("manual")); }
+            if entity.playback.motion.driver == 2 { return ak_text_copy(utf8_bytes("locomotion")); }
+            return ak_text_copy(utf8_bytes("off"));
+        }
+        if field_ == 113 { return ak_text_copy(utf8_bytes(ak_edit_state_name(entity.playback.motion.state))); }
+        if field_ == 122 {
+            if entity.playback.ik.tip == 0 { return ak_text_copy(utf8_bytes("off")); }
+            return ak_property_decimal(cast<F64>(entity.playback.ik.tip-1),true);
+        }
         if field_ == 81 { return ak_text_copy(utf8_bytes(ak_edit_emitter_name(entity.emitter.mode))); }
         if field_ == 82 {
             let mut seed: Buffer<U8> = buffer<U8>(0);
@@ -265,6 +305,53 @@ native {
     }
 
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ >= 112 && field_ <= 121 {
+            let mut m: AkMotion = entity.playback.motion;
+            if field_ == 112 {
+                if ak_text_equal(text,utf8_bytes("off")) { entity.playback.motion = zero<AkMotion>(); return true; }
+                if m.driver == 0 {
+                    for i in 0..5 { m.clips[i] = entity.playback.clip; }
+                    m.fade = 0.2; m.run = 3.5; m.mix = 1.0;
+                }
+                if ak_text_equal(text,utf8_bytes("manual")) { m.driver = 1; }
+                else if ak_text_equal(text,utf8_bytes("locomotion")) { m.driver = 2; }
+                else { return false; }
+            } else if field_ == 113 {
+                m.state = 5;
+                for i in 0..5 {
+                    if ak_text_equal(text,utf8_bytes(ak_edit_state_name(cast<U32>(i)))) { m.state = cast<U32>(i); break; }
+                }
+                m.active = false;
+            } else if field_ <= 118 {
+                let id: AkTextNumber = ak_text_number(text,10);
+                if !id.valid || id.value >= 65536 { return false; }
+                m.clips[field_-114] = cast<U32>(id.value);
+            } else if field_ == 119 { m.run = parse_decimal_f32(text); }
+            else if field_ == 120 { m.fade = parse_decimal_f32(text); }
+            else { m.mix = parse_decimal_f32(text); }
+            if !ak_motion_valid(m) { return false; }
+            entity.playback.motion = m;
+            return true;
+        }
+        if field_ >= 122 && field_ <= 129 {
+            let mut ik: AkLimb = entity.playback.ik;
+            if field_ == 122 {
+                if ak_text_equal(text,utf8_bytes("off")) { entity.playback.ik = zero<AkLimb>(); return true; }
+                let id: AkTextNumber = ak_text_number(text,10);
+                if !id.valid || id.value >= 131072 { return false; }
+                if ik.tip == 0 { ik.weight = 1.0; ik.pole = AkVec3(0.0,0.0,1.0); }
+                ik.tip = cast<U32>(id.value)+1;
+            } else {
+                let value: F32 = parse_decimal_f32(text);
+                if !is_finite(value) { return false; }
+                if field_ <= 125 { ak_edit_set_axis(&mut ik.target,field_-123,value); }
+                else if field_ <= 128 { ak_edit_set_axis(&mut ik.pole,field_-126,value); }
+                else { ik.weight = value; }
+            }
+            if !ak_limb_valid(ik) { return false; }
+            entity.playback.ik = ik;
+            return true;
+        }
         if field_ >= 102 && field_ <= 111 {
             if field_ == 102 {
                 if ak_text_equal(text,utf8_bytes("asset")) { entity.surface = zero<AkSurfaceEdit>(); return true; }
@@ -324,7 +411,7 @@ native {
                 for i in 0..5 {
                     if ak_text_equal(text,utf8_bytes(ak_edit_anim_name(cast<U32>(i)))) { p.mode = cast<U32>(i); break; }
                 }
-                if p.mode == 0 { p = zero<AkPlayback>(); }
+                if p.mode == 0 { p.clip = 0; p.start = 0.0; p.rate = 0.0; }
             } else if field_ == 78 {
                 let v: AkTextNumber = ak_text_number(text,10);
                 if !v.valid || v.value >= 65536 { return false; }
@@ -503,6 +590,23 @@ native {
                 return ak_edit_fail(doc,"Missing animation clip",text,0);
             }
         }
+        if field_ >= 112 && field_ <= 129 {
+            let index: USize = ak_edit_mesh(&*doc,slot);
+            if index == 0 { return false; }
+            let p: AkPlayback = next.scene.world.entities[slot].playback;
+            let rig: &AkRig = &doc.library.meshes[index].rig;
+            if p.motion.driver != 0 {
+                for j in 0..5 {
+                    if cast<USize>(p.motion.clips[j]) >= len(&rig.clips) { return ak_edit_fail(doc,"Missing animator clip",text,0); }
+                }
+            }
+            if p.ik.tip != 0 {
+                let tip: USize = cast<USize>(p.ik.tip)-1;
+                if tip >= len(&rig.nodes) || rig.nodes[tip].parent == 0 || rig.nodes[rig.nodes[tip].parent-1].parent == 0 {
+                    return ak_edit_fail(doc,"IK requires two parent nodes",text,0);
+                }
+            }
+        }
         let value: Buffer<U8> = ak_property_text(&next.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,slice(&value,0,len(&value))) &&
             ak_world_cells_equal(ak_ecs_position(&next.scene.world.entities[slot]).cell,
@@ -514,6 +618,6 @@ native {
             }
         }
         return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61 ||
-            field_ == 81 || field_ >= 102,false);
+            field_ == 81 || (field_ >= 102 && field_ <= 111),false);
     }
 }

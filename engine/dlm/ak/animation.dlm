@@ -1,8 +1,8 @@
 module ak.animation
-import ak.transform
+import ak.motion
 
 native {
-    record AkPlayback repr(C) { clip: U32; rate: F32; start: F32; mode: U32; }
+    record AkPlayback repr(C) { clip: U32; rate: F32; start: F32; mode: U32; motion: AkMotion; ik: AkLimb; }
     record AkJointLocal repr(C) { position: AkVec3; rotation: AkQuat; scale: AkVec3; }
     record AkRigNode repr(C) { parent: USize; trs: AkJointLocal; matrix: AkMat4; fixed: Bool; }
     record AkBone repr(C) { node: USize; inverse: AkMat4; bounds: AkAabb; }
@@ -87,20 +87,129 @@ native {
         return ak_geo_make_aabb_extents(center,extent);
     }
 
+    record AkPoseMix repr(C) {
+        count: USize; clips: Array<USize,5>; times: Array<F32,5>; weights: Array<F32,5>;
+    }
+
+    fn ak_pose_mix(rig: &AkRig, p: AkPlayback, seconds: F64) -> AkPoseMix {
+        let mut result: AkPoseMix = zero<AkPoseMix>();
+        if p.mode == 4 { return result; }
+        if p.motion.driver == 0 {
+            let at: USize = cast<USize>(p.clip);
+            if at < len(&rig.clips) {
+                result.clips[0] = at;
+                result.weights[0] = 1.0;
+                result.times[0] = ak_clip_time(p,rig.clips[at].duration,seconds);
+                result.count = 1;
+            }
+            return result;
+        }
+        let m: AkMotion = p.motion;
+        let weights: Array<F32,5> = ak_motion_weights(m);
+        let reference: USize = cast<USize>(m.clips[1]);
+        for i in 0..5 {
+            let clip: USize = cast<USize>(m.clips[i]);
+            if weights[i] <= 0.000001 || clip >= len(&rig.clips) { continue; }
+            let mut play: AkPlayback = p;
+            let duration: F32 = rig.clips[clip].duration;
+            let mut time: F64 = seconds;
+            if m.driver == 2 && m.clock > 0.0 { time = m.clock; }
+            if i >= 3 && m.driver == 2 {
+                time = time-m.entry[i];
+                if play.mode == 0 { play.rate = 1.0; }
+                play.mode = 2;
+            } else if i == 2 && reference < len(&rig.clips) && rig.clips[reference].duration > 0.0 {
+                time = time*cast<F64>(duration)/cast<F64>(rig.clips[reference].duration);
+            }
+            let at: USize = result.count;
+            result.clips[at] = clip;
+            result.times[at] = ak_clip_time(play,duration,time);
+            result.weights[at] = weights[i];
+            result.count = at+1;
+        }
+        return result;
+    }
+
+    fn ak_pose_local(rig: &AkRig, clip: &AkClip, time: F32, out: &mut Buffer<AkJointLocal>) -> Unit {
+        for i in 0..len(&rig.nodes) { out[i] = rig.nodes[i].trs; }
+        for i in 0..len(&clip.tracks) {
+            let track: &AkTrack = &clip.tracks[i];
+            let v: AkQuat = ak_track_sample(track,time);
+            if track.path == 0 { out[track.node].position = AkVec3(v.x,v.y,v.z); }
+            else if track.path == 1 { out[track.node].rotation = v; }
+            else { out[track.node].scale = AkVec3(v.x,v.y,v.z); }
+        }
+    }
+
+    fn ak_pose_ik(rig: &AkRig, ik: AkLimb, nodes: &mut Buffer<AkMat4>) -> Unit {
+        if ik.weight <= 0.0 || ik.tip == 0 || cast<USize>(ik.tip) > len(&rig.nodes) { return; }
+        let tip: USize = cast<USize>(ik.tip)-1;
+        if rig.nodes[tip].parent == 0 { return; }
+        let middle: USize = rig.nodes[tip].parent-1;
+        if rig.nodes[middle].parent == 0 { return; }
+        let root: USize = rig.nodes[middle].parent-1;
+        let a: AkVec3 = ak_ik_point(nodes[root]);
+        let b: AkVec3 = ak_ik_point(nodes[middle]);
+        let c: AkVec3 = ak_ik_point(nodes[tip]);
+        let ab: AkVec3 = ak_geo_subtract(b,a);
+        let bc: AkVec3 = ak_geo_subtract(c,b);
+        let l: F32 = ak_geo_length(ab);
+        let r: F32 = ak_geo_length(bc);
+        if !is_finite(l+r) || l < 0.000001 || r < 0.000001 { return; }
+        let delta: AkVec3 = ak_geo_subtract(ik.target,a);
+        let axis: AkVec3 = ak_geo_normalize(delta,ak_geo_normalize(ak_geo_subtract(c,a),ak_geo_scale(ab,1.0/l)));
+        let d: F32 = ak_math_clamp(ak_geo_length(delta),ak_geo_max_scalar(0.000001,abs(l-r)),l+r);
+        let along: F32 = ak_math_clamp(((l-r)*(l+r)+d*d)/(2.0*d),-l,l);
+        let height: F32 = sqrt(ak_geo_max_scalar(0.0,l*l-along*along));
+        let pole: AkVec3 = ak_geo_subtract(ik.pole,a);
+        let side: AkVec3 = ak_geo_subtract(pole,ak_geo_scale(axis,ak_geo_dot(axis,pole)));
+        let current: AkVec3 = ak_geo_subtract(ab,ak_geo_scale(axis,ak_geo_dot(axis,ab)));
+        let bend: AkVec3 = ak_geo_normalize(side,ak_geo_normalize(current,ak_ik_perpendicular(axis)));
+        let first: AkVec3 = ak_geo_add(ak_geo_scale(axis,along),ak_geo_scale(bend,height));
+        let second: AkVec3 = ak_geo_subtract(ak_geo_scale(axis,d),first);
+        let q: AkQuat = ak_ik_rotation(ab,first);
+        let relative: AkQuat = ak_ik_rotation(ak_geo_rotate(q,bc),second);
+        let identity: AkQuat = AkQuat(0.0,0.0,0.0,1.0);
+        let root_q: AkQuat = ak_anim_slerp(identity,q,ik.weight);
+        let root_delta: AkMat4 = ak_ik_pivot(a,root_q);
+        let pivot: AkVec3 = ak_geo_transform_point(root_delta,b);
+        let middle_delta: AkMat4 = ak_geo_mat_multiply(ak_ik_pivot(pivot,ak_anim_slerp(identity,relative,ik.weight)),root_delta);
+        let mut chain: Buffer<U8> = buffer<U8>(len(&rig.nodes));
+        for row in 0..len(&rig.order) {
+            let id: USize = rig.order[row];
+            let parent: USize = rig.nodes[id].parent;
+            if id == root { chain[id] = 1; }
+            else if id == middle { chain[id] = 2; }
+            else if parent != 0 { chain[id] = chain[parent-1]; }
+            if chain[id] == 1 { nodes[id] = ak_geo_mat_multiply(root_delta,nodes[id]); }
+            if chain[id] == 2 { nodes[id] = ak_geo_mat_multiply(middle_delta,nodes[id]); }
+        }
+    }
+
     fn ak_pose_nodes(rig: &AkRig, p: AkPlayback, seconds: F64) -> Buffer<AkMat4> {
         let count: USize = len(&rig.nodes);
         let mut locals: Buffer<AkJointLocal> = buffer<AkJointLocal>(count);
         let mut global: Buffer<AkMat4> = buffer<AkMat4>(count);
-        for i in 0..count { locals[i] = rig.nodes[i].trs; }
-        if p.mode != 4 && cast<USize>(p.clip) < len(&rig.clips) {
-            let clip: &AkClip = &rig.clips[cast<USize>(p.clip)];
-            let time: F32 = ak_clip_time(p,clip.duration,seconds);
-            for i in 0..len(&clip.tracks) {
-                let track: &AkTrack = &clip.tracks[i];
-                let v: AkQuat = ak_track_sample(track,time);
-                if track.path == 0 { locals[track.node].position = AkVec3(v.x,v.y,v.z); }
-                else if track.path == 1 { locals[track.node].rotation = v; }
-                else { locals[track.node].scale = AkVec3(v.x,v.y,v.z); }
+        let mix: AkPoseMix = ak_pose_mix(rig,p,seconds);
+        if mix.count == 0 {
+            for i in 0..count { locals[i] = rig.nodes[i].trs; }
+        } else {
+            ak_pose_local(rig,&rig.clips[mix.clips[0]],mix.times[0],&mut locals);
+            if mix.count > 1 {
+                let mut other: Buffer<AkJointLocal> = buffer<AkJointLocal>(count);
+                let mut sum: F32 = mix.weights[0];
+                for j in 1..mix.count {
+                    ak_pose_local(rig,&rig.clips[mix.clips[j]],mix.times[j],&mut other);
+                    sum = sum+mix.weights[j];
+                    let t: F32 = mix.weights[j]/sum;
+                    for i in 0..count {
+                        let a: AkJointLocal = locals[i];
+                        let b: AkJointLocal = other[i];
+                        locals[i].position = ak_geo_add(ak_geo_scale(a.position,1.0-t),ak_geo_scale(b.position,t));
+                        locals[i].scale = ak_geo_add(ak_geo_scale(a.scale,1.0-t),ak_geo_scale(b.scale,t));
+                        locals[i].rotation = ak_anim_slerp(a.rotation,b.rotation,t);
+                    }
+                }
             }
         }
         let basis: AkMat4 = ak_geo_mat_scale(AkVec3(1.0,1.0,-1.0));
@@ -114,6 +223,7 @@ native {
             if node.parent != 0 { parent = global[node.parent-1]; }
             global[i] = ak_geo_mat_multiply(parent,local);
         }
+        if p.ik.tip != 0 { ak_pose_ik(rig,p.ik,&mut global); }
         return move global;
     }
 

@@ -74,12 +74,37 @@ native {
         return true;
     }
 
+    fn ak_simulation_poses(scene: &mut AkScene, seconds: F64) -> Unit {
+        for i in 0..len(&scene.physics.bodies) {
+            let b: AkPhysicsBody = scene.physics.bodies[i];
+            if !ak_physics_enabled(b) || ak_ecs_row(&scene.world,b.entity) == 0 { continue; }
+            let slot: USize = cast<USize>(b.entity.index)-1;
+            if scene.world.entities[slot].playback.motion.driver != 2 { continue; }
+            let mut grounded: Bool = true;
+            let mut up: AkVec3 = AkVec3(0.0,1.0,0.0);
+            if b.driven {
+                for j in 0..len(&scene.characters.controllers) {
+                    let controller: AkCharacterController = scene.characters.controllers[j];
+                    if controller.body != i { continue; }
+                    grounded = controller.ground_state == 1;
+                    let context: AkCharacterContext = ak_character_context(&scene.physics,controller);
+                    up = context.up;
+                    break;
+                }
+            }
+            ak_motion_step(&mut scene.world.entities[slot].playback.motion,b.velocity,up,grounded,seconds);
+        }
+    }
+
     fn ak_simulation_tick(scene: &mut AkScene, command: AkCharacterInput, seconds: F64) -> Bool {
         let max: F64 = cast<F64>(from_bits<F32>(U32(2139095039)));
         if seconds > 0.0 && seconds <= max {
             let dt: F32 = cast<F32>(seconds);
             if ak_character_advance(&mut scene.characters,&mut scene.physics,command,dt) &&
-                ak_physics_step(&mut scene.physics,dt) { return true; }
+                ak_physics_step(&mut scene.physics,dt) {
+                ak_simulation_poses(scene,seconds);
+                return true;
+            }
         }
         return false;
     }

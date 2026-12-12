@@ -190,6 +190,14 @@ native {
                     let mesh: USize = ak_edit_mesh(&app.doc,slot);
                     if mesh != 0 && len(&app.doc.library.meshes[mesh].rig.clips) != 0 {
                         for key in 77..81 { push(&mut rows.fields,key); }
+                        for key in 112..122 {
+                            if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                        }
+                    }
+                    if mesh != 0 && len(&app.doc.library.meshes[mesh].rig.nodes) >= 3 {
+                        for key in 122..130 {
+                            if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                        }
                     }
                     for key in 81..112 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
@@ -359,9 +367,15 @@ native {
             ak_label(canvas,status,"Stream rate per second   /   Burst count per emission",0xff83e7cd);
         } else if app.field_ == 102 {
             ak_label(canvas,status,"Surface    asset   /   custom    Apply a single material to this object",0xff83e7cd);
+        } else if app.field_ == 112 {
+            ak_label(canvas,status,"Animator   off   /   manual   /   locomotion",0xff83e7cd);
+        } else if app.field_ == 113 {
+            ak_label(canvas,status,"State   idle   /   walk   /   run   /   jump   /   fall",0xff83e7cd);
+        } else if app.field_ == 122 {
+            ak_label(canvas,status,"IK tip   glTF node index, starting at 0   /   off",0xff83e7cd);
         } else if app.field_ == 77 {
             ak_label(canvas,status,"Playback    auto   /   loop   /   once   /   pingpong   /   bind",0xff83e7cd);
-        } else if app.field_ == 78 && app.doc.live.selected.index != 0 {
+        } else if (app.field_ == 78 || (app.field_ >= 114 && app.field_ <= 118)) && app.doc.live.selected.index != 0 {
             let mesh: USize = ak_edit_mesh(&app.doc,cast<USize>(app.doc.live.selected.index)-1);
             let mut names: Buffer<U8> = buffer<U8>(0);
             if mesh != 0 {

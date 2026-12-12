@@ -431,7 +431,7 @@ native {
                     return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
                 }
             }
-            for f in 1..112 {
+            for f in 1..130 {
                 if (f >= 34 && f <= 48) || f == 67 || f == 68 { continue; }
                 if ak_scene_equals(input,field_,utf8_bytes(ak_property_key(f))) {
                     return ak_edit_property(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
