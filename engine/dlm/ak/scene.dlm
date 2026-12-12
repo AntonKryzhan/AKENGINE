@@ -692,26 +692,33 @@ native {
         return true;
     }
 
-    fn ak_scene_save(scene: &AkScene, path: Slice<U8>) -> I32 {
+    fn ak_scene_encode(scene: &AkScene, output: &mut Buffer<U8>) -> I32 {
         let g: AkVec3 = scene.physics.config.gravity;
         let extended: Bool = len(&scene.physics.bodies) != 0 || g.x != 0.0 || g.y != -9.80665 || g.z != 0.0;
-        let mut output: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 6\n"));
-        if extended { output = ak_text_copy(utf8_bytes("AKSCENE 7\n")); }
+        *output = ak_text_copy(utf8_bytes("AKSCENE 6\n"));
+        if extended { *output = ak_text_copy(utf8_bytes("AKSCENE 7\n")); }
         let mut fields: AkSceneFields = zero<AkSceneFields>();
         fields.kind = 1;
-        if !ak_scene_emit_record(&mut output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
+        if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
         let count: USize = len(&world.order);
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
             let entity: &AkEntity = &world.entities[cast<USize>(id.index) - 1];
-            if (entity.components & U32(1)) != 0 && !ak_scene_save_entity(&mut output, id, entity) { return -5; }
+            if (entity.components & U32(1)) != 0 && !ak_scene_save_entity(output, id, entity) { return -5; }
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
-            if !ak_scene_save_components(&mut output, id, &world.entities[cast<USize>(id.index) - 1]) { return -5; }
+            if !ak_scene_save_components(output, id, &world.entities[cast<USize>(id.index) - 1]) { return -5; }
         }
-        if extended && !ak_scene_save_physics(&mut output,scene) { return -5; }
+        if extended && !ak_scene_save_physics(output,scene) { return -5; }
+        return 0;
+    }
+
+    fn ak_scene_save(scene: &AkScene, path: Slice<U8>) -> I32 {
+        let mut output: Buffer<U8> = buffer<U8>(0);
+        let status: I32 = ak_scene_encode(scene,&mut output);
+        if status != 0 { return status; }
         return os_file_write_atomic(path, slice(&output, 0, len(&output)));
     }
 }

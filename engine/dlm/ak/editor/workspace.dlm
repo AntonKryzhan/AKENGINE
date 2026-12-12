@@ -4,7 +4,7 @@ import ak.editor.viewport
 native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,30>;
-        scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        palette: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
     record AkPanelRows repr(C) { entries: Buffer<USize>; fields: Buffer<USize>; }
@@ -24,6 +24,8 @@ native {
             layout.buttons[id] = AkRect(x,y,widths[id],28);
             x = x+widths[id]+4;
         }
+        if x+125 > width-10 { y = y+33; x = 12; }
+        layout.palette = AkRect(x+5,y,120,28);
         let top: I32 = y+36;
         let bottom: I32 = height-34;
         let mut left: I32 = 240;
@@ -59,23 +61,83 @@ native {
     }
 
     fn ak_ui_field(canvas: &mut AkCanvas, r: AkRect, app: &AkEditor) -> Unit {
-        let mut fill: U32 = 0xff0c2028;
-        if app.replace { fill = 0xff16574f; }
-        ak_rect(&mut canvas.frame,r,fill);
+        ak_rect(&mut canvas.frame,r,0xff0c2028);
         ak_rect(&mut canvas.frame,AkRect(r.x,r.y+r.h-2,r.w,2),0xff67e8c5);
-        let mut start: USize = len(&app.text);
+        let mut start: USize = app.caret.at;
         let mut width: I32 = 0;
+        let text: Slice<U8> = slice(&app.text,0,len(&app.text));
         while start > 0 {
-            let mut k: USize = start-1;
-            while k != 0 && (app.text[k] & 192) == 128 { k = k-1; }
-            let cp: Utf8Step = utf8_next(slice(&app.text,0,len(&app.text)),k);
+            let k: USize = ak_text_before(&app.text,start);
+            let cp: Utf8Step = utf8_next(text,k);
             let at: USize = ak_ui_glyph(canvas,cp.codepoint,16);
             width = width+canvas.glyphs[at].glyph.advance64;
             if width/64 > r.w-16 { break; }
             start = k;
         }
-        let used: I32 = ak_ui_text(canvas,AkRect(r.x+6,r.y,r.w-10,r.h),slice(&app.text,start,len(&app.text)-start),16,0xffffffff);
-        if !app.replace || len(&app.text) == 0 { ak_rect(&mut canvas.frame,AkRect(r.x+7+used,r.y+5,1,r.h-10),0xff67e8c5); }
+        let mut end: USize = start;
+        let mut x: I32 = 0;
+        let mut caret: I32 = r.x+6;
+        while end < len(text) && x/64 < r.w-12 {
+            let cp: Utf8Step = utf8_next(text,end);
+            let at: USize = ak_ui_glyph(canvas,cp.codepoint,16);
+            let before: I32 = (x+32)/64;
+            x = x+canvas.glyphs[at].glyph.advance64;
+            let mut after: I32 = (x+32)/64;
+            if after > r.w-10 { after = r.w-10; }
+            if (end < app.caret.anchor) != (end < app.caret.at) {
+                ak_rect(&mut canvas.frame,AkRect(r.x+6+before,r.y+3,after-before,r.h-6),0xff246d67);
+            }
+            if cp.valid { end = cp.next; } else { end = end+1; }
+            if end == app.caret.at { caret = r.x+6+after; }
+        }
+        ak_ui_text(canvas,AkRect(r.x+6,r.y,r.w-10,r.h),slice(&app.text,start,end-start),16,0xffffffff);
+        ak_rect(&mut canvas.frame,AkRect(caret,r.y+5,1,r.h-10),0xff67e8c5);
+    }
+
+    fn ak_palette_rect(layout: AkWorkspace) -> AkRect {
+        let mut width: I32 = layout.width-56;
+        if width > 620 { width = 620; }
+        let mut rows: I32 = (layout.height-150)/30;
+        if rows > 10 { rows = 10; }
+        if rows < 1 { rows = 1; }
+        return AkRect((layout.width-width)/2,42,width,rows*30+84);
+    }
+
+    fn ak_palette_first(box_: AkRect, palette: AkPalette) -> USize {
+        let capacity: USize = cast<USize>((box_.h-84)/30);
+        return saturating_sub(palette.selected+1,capacity);
+    }
+
+    fn ak_palette_draw(canvas: &mut AkCanvas, layout: AkWorkspace, app: &AkEditor) -> Unit {
+        let box_: AkRect = ak_palette_rect(layout);
+        ak_rect(&mut canvas.frame,AkRect(box_.x-3,box_.y-3,box_.w+6,box_.h+6),0xff0a131b);
+        ak_rect(&mut canvas.frame,box_,0xff202d3b);
+        ak_label(canvas,AkRect(box_.x+16,box_.y,box_.w-32,35),"COMMANDS      Ctrl+K",0xff8ce7cd);
+        ak_ui_field(canvas,AkRect(box_.x+12,box_.y+35,box_.w-24,31),app);
+        let first: USize = ak_palette_first(box_,app.palette);
+        if app.palette.count == 0 { ak_label(canvas,AkRect(box_.x+18,box_.y+74,box_.w-36,28),"No commands found",0xff9aa9be); }
+        for row in 0..cast<USize>((box_.h-84)/30) {
+            let index: USize = first+row;
+            if index >= app.palette.count { break; }
+            let y: I32 = box_.y+74+cast<I32>(row)*30;
+            let id: U32 = app.palette.ids[index];
+            if index == app.palette.selected {
+                ak_rect(&mut canvas.frame,AkRect(box_.x+12,y,box_.w-24,29),0xff156557);
+            }
+            ak_label(canvas,AkRect(box_.x+20,y,167,29),ak_palette_title(id),0xfff0f7ff);
+            ak_label(canvas,AkRect(box_.x+190,y,box_.w-322,29),ak_command_name(id),0xffa6bfd0);
+            ak_label(canvas,AkRect(box_.x+box_.w-126,y,110,29),ak_palette_shortcut(id),0xffaee6dd);
+        }
+    }
+
+    fn ak_palette_press(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32) -> Unit {
+        let box_: AkRect = ak_palette_rect(layout);
+        if !ak_rect_hit(box_,x,y) { app.field_ = 0; return; }
+        if y >= box_.y+74 && y < box_.y+box_.h-10 {
+            let row: USize = cast<USize>((y-box_.y-74)/30);
+            let index: USize = ak_palette_first(box_,app.palette)+row;
+            ak_palette_execute(app,index);
+        }
     }
 
     fn ak_asset_primitive(index: USize) -> Utf8 {
@@ -84,17 +146,9 @@ native {
         return names[index];
     }
 
-    fn ak_panel_match(name: Slice<U8>, filter: &Buffer<U8>) -> Bool {
-        if len(filter) == 0 { return true; }
-        if len(filter) > len(name) { return false; }
-        for i in 0..len(name)-len(filter)+1 {
-            let mut match_: Bool = true;
-            for k in 0..len(filter) {
-                if ak_asset_lower(name[i+k]) != ak_asset_lower(filter[k]) { match_ = false; break; }
-            }
-            if match_ { return true; }
-        }
-        return false;
+    fn ak_panel_match(name: Slice<U8>, app: &AkEditor) -> Bool {
+        if app.field_ == 34 { return ak_text_contains(name,slice(&app.text,0,len(&app.text))); }
+        return ak_text_contains(name,slice(&app.filter,0,len(&app.filter)));
     }
 
     fn ak_panel_rows(app: &AkEditor) -> AkPanelRows {
@@ -102,17 +156,17 @@ native {
         let world: &AkWorld = &app.doc.live.scene.world;
         if app.files {
             for i in 0..7 {
-                if ak_panel_match(utf8_bytes(ak_asset_primitive(i)),&app.filter) { push(&mut rows.entries,i); }
+                if ak_panel_match(utf8_bytes(ak_asset_primitive(i)),app) { push(&mut rows.entries,i); }
             }
             for i in 0..len(&app.manifest.source_order) {
                 let key: USize = app.manifest.source_order[i];
                 let path: &Buffer<U8> = &app.manifest.records[key].source;
-                if ak_panel_match(slice(path,0,len(path)),&app.filter) { push(&mut rows.entries,key+7); }
+                if ak_panel_match(slice(path,0,len(path)),app) { push(&mut rows.entries,key+7); }
             }
         } else {
             for row in 0..len(&world.order) {
                 let name: &Buffer<U8> = &world.entities[cast<USize>(world.order[row])-1].name;
-                if ak_panel_match(slice(name,0,len(name)),&app.filter) { push(&mut rows.entries,row); }
+                if ak_panel_match(slice(name,0,len(name)),app) { push(&mut rows.entries,row); }
             }
         }
         if ak_ecs_row(world,app.doc.live.selected) != 0 {
@@ -272,11 +326,13 @@ native {
             let enabled: Bool = id == 29 || ak_command_enabled(&app.doc,cast<U32>(id));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
+        ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,true);
         let rows: AkPanelRows = ak_panel_rows(app);
         ak_panel_scroll(app,layout,&rows);
         ak_panel_hierarchy(canvas,app,layout,&rows);
         ak_panel_inspector(canvas,app,layout,&rows);
         ak_workspace_status(canvas,app,layout);
+        if app.field_ == 36 { ak_palette_draw(canvas,layout,app); }
         return true;
     }
 }

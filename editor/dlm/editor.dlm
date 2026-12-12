@@ -5,11 +5,12 @@ import std.native_os
 native {
     record AkEditorArgs repr(C) {
         scene: Buffer<U8>; assets: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
-        edits: Buffer<USize>; headless: Bool; help: Bool; valid: Bool;
+        edits: Buffer<USize>; interval: U64; headless: Bool; help: Bool; valid: Bool;
     }
 
     fn ak_editor_args() -> AkEditorArgs {
         let mut args: AkEditorArgs = zero<AkEditorArgs>();
+        args.interval = 120000000000;
         let mut i: USize = 0;
         while i < os_arg_count() {
             let item: Buffer<U8> = os_arg(i);
@@ -21,6 +22,11 @@ native {
             let value: Buffer<U8> = os_arg(i);
             if len(&value) == 0 { return move args; }
             if ak_edit_equal(&item,utf8_bytes("--edit")) { push(&mut args.edits,i); }
+            else if ak_edit_equal(&item,utf8_bytes("--autosave")) {
+                let seconds: AkTextNumber = ak_text_number(slice(&value,0,len(&value)),10);
+                if !seconds.valid || seconds.value > 86400 { return move args; }
+                args.interval = seconds.value*1000000000;
+            }
             else if ak_edit_equal(&item,utf8_bytes("--assets")) && len(&args.assets) == 0 { args.assets = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--render")) && len(&args.image) == 0 { args.image = move value; }
@@ -59,6 +65,7 @@ native {
 
     fn ak_editor_press(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
         if app.drag.button != 0 { return; }
+        if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
         if app.field_ != 0 {
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) { return; }
@@ -68,6 +75,7 @@ native {
             return;
         }
         if button != 1 { return; }
+        if ak_rect_hit(layout.palette,x,y) { ak_palette_open(app); return; }
         for i in 1..30 {
             if !ak_rect_hit(layout.buttons[i],x,y) { continue; }
             if i == 29 { ak_editor_begin_text(app,35); }
@@ -119,6 +127,7 @@ native {
             if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
             return true;
         }
+        if event[0] == 8 && app.field_ == 36 { ak_palette_step(&mut app.palette,event[3] != 1); return true; }
         if event[0] != 8 || app.drag.button != 0 || app.field_ != 0 { return false; }
         let up: Bool = event[3] == 1;
         if ak_rect_hit(layout.list,x,y) {
@@ -140,6 +149,7 @@ native {
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
         while !app.quit {
+            if ak_editor_autosave(app,os_monotonic_ns()) { redraw = true; }
             if redraw && visible {
                 if !ak_workspace_draw(canvas,target,app,layout) { return 1; }
                 window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
@@ -187,7 +197,7 @@ native {
     fn main() -> I32 {
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--assets directory] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -200,11 +210,12 @@ native {
         app.view.aspect = cast<F32>(layout.viewport.w)/cast<F32>(layout.viewport.h);
         if !ak_edit_reload(&mut app.doc) { return ak_editor_error(&app.doc,slice(&app.doc.path,0,len(&app.doc.path))); }
         ak_view_frame(&mut app.view,&app.doc,false);
+        ak_editor_watch(&mut app,args.interval);
         for i in 0..len(&args.edits) {
             let line: Buffer<U8> = os_arg(args.edits[i]);
             if app.quit || !ak_editor_line(&mut app,&line) { return ak_editor_error(&app.doc,slice(&line,0,len(&line))); }
         }
-        if len(&args.save) != 0 && !ak_edit_save(&mut app.doc,slice(&args.save,0,len(&args.save))) {
+        if len(&args.save) != 0 && !ak_editor_save(&mut app,slice(&args.save,0,len(&args.save))) {
             return ak_editor_error(&app.doc,utf8_bytes("Cannot save scene"));
         }
         if len(&args.image) == 0 && (args.headless || app.quit) { return 0; }

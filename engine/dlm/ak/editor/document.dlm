@@ -2,6 +2,7 @@ module ak.editor.document
 import ak.scene
 import ak.asset_render
 import std.native_binary
+import ak.asset_path
 
 native {
     record AkEditState repr(C) {
@@ -18,6 +19,7 @@ native {
         count: USize;
         next: U64;
         saved: U64;
+        source_hash: U64;
         path: Buffer<U8>;
         root: Buffer<U8>;
         library: AkMeshLibrary;
@@ -212,6 +214,10 @@ native {
         return ak_edit_commit(doc,move next,rebind);
     }
 
+    fn ak_edit_digest(bytes: &Buffer<U8>) -> U64 {
+        return ak_asset_hash(slice(bytes,0,len(bytes)),U64(14695981039346656037));
+    }
+
     fn ak_edit_reload(doc: &mut AkDocument) -> Bool {
         let file: OsRead = os_file_read(slice(&doc.path,0,len(&doc.path)),536870912);
         if file.status != 0 { return ak_edit_fail(doc,"Scene read failed",utf8_bytes(""),file.status); }
@@ -232,12 +238,16 @@ native {
             resize(&mut doc.history,64);
         } else if !ak_edit_commit(doc,move next,true) { return false; }
         doc.saved = doc.live.revision;
+        doc.source_hash = ak_edit_digest(&file.bytes);
         return true;
     }
 
     fn ak_edit_save(doc: &mut AkDocument, path: Slice<U8>) -> Bool {
-        let status: I32 = ak_scene_save(&doc.live.scene,path);
+        let mut output: Buffer<U8> = buffer<U8>(0);
+        let mut status: I32 = ak_scene_encode(&doc.live.scene,&mut output);
+        if status == 0 { status = os_file_write_atomic(path,slice(&output,0,len(&output))); }
         if status != 0 { return ak_edit_fail(doc,"Scene save failed",path,status); }
+        doc.source_hash = ak_edit_digest(&output);
         doc.path = ak_text_copy(path);
         doc.saved = doc.live.revision;
         return true;

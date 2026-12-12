@@ -10,7 +10,7 @@ if(NOT AK_USE_LEGACY_EDITOR)
             --target executable "${dlm_editor}" -o "${editor_binary}"
         DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${dlm_editor}" ${editor_modules}
             "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_font.dlm"
-            "${AK_DLM_LIBRARY}/std/native_binary.dlm" "${AK_DLM_LIBRARY}/std/native_xml.dlm"
+            "${AK_DLM_LIBRARY}/std/native_binary.dlm"
             "${dlm_modules}/ak/assets.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"
             "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
             "${dlm_modules}/ak/scene.dlm" "${dlm_modules}/ak/text.dlm" "${dlm_modules}/ak/transform.dlm"
