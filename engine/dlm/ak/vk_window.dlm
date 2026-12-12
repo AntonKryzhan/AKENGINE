@@ -19,6 +19,7 @@ native {
         swap: Buffer<AkVkWindowSwap>;
         query: AkVkSurfaceQuery;
         wsi: AkVkWsiApi;
+        budget: AkFilmBudget; last_frame: U64;
     }
 
     unsafe fn ak_vk_window_finish(state: &mut AkVkWindow) -> Unit guarantees(NoUnwind) {
@@ -58,7 +59,7 @@ native {
         let wsi: AkVkWsiApi = ak_vk_wsi_api(get_device,resource_get(&owner).logical);
         let missing_device: Utf8 = ak_vk_wsi_missing(wsi);
         if len(utf8_bytes(missing_device)) != 0 { return AkVkStatus(-1004,missing_device); }
-        let state: AkVkWindow = AkVkWindow(move loader,move owner,move surface,buffer<AkVkWindowSwap>(0),query,wsi);
+        let state: AkVkWindow = AkVkWindow(move loader,move owner,move surface,buffer<AkVkWindowSwap>(0),query,wsi,zero<AkFilmBudget>(),0);
         push(out,resource(move state));
         return ak_vk_ok();
     }
@@ -71,7 +72,8 @@ native {
             let active_frame: &AkVkDeferredFrame = resource_get(&current.frame);
             let previous: AkPost = active_frame.post.settings;
             let same_bloom: Bool = (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0);
-            if active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
+            let same_scale: Bool = !ak_film_active(post) || post.film[6] == previous.film[6];
+            if same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
         }
@@ -121,9 +123,12 @@ native {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frame);
         let waited: AkVkStatus = ak_vk_deferred_wait(api,state,0);
         if waited.result != 0 { return waited; }
+        let scale: F32 = state.post.settings.film[6];
         state.post.settings = world.post;
+        state.post.settings.film[6] = scale;
         if swap.reload_textures {
             state.akari.history.frame = 0;
+            state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
             let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
             if refreshed.result != 0 { return refreshed; }
@@ -138,10 +143,12 @@ native {
         let image: &AkVkPresentImage = resource_get(&swap.images[index]);
 
         let mut camera: AkRasterCamera = view;
-        camera.tangent_x = camera.tangent_y * cast<F32>(state.size.width) / cast<F32>(state.size.height);
+        camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
+        camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
         let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
         if scene.status.result != 0 { return scene.status; }
         ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+        if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); }
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
@@ -161,8 +168,16 @@ native {
         library: &AkMeshLibrary, hybrid: Bool) -> AkVkStatus {
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
-        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,world.post,library);
+        let mut post: AkPost = world.post;
+        if !camera.canvas { post.film[6] = ak_film_scale(&mut state.budget,post); }
+        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,post,library);
         if recreated.result != 0 { return recreated; }
-        return ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid);
+        let outcome: AkVkStatus = ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid);
+        if outcome.result == 0 && !camera.canvas && ak_film_active(post) && post.film[8] > 0.0 {
+            let now: U64 = os_monotonic_ns();
+            if state.last_frame != 0 && now-state.last_frame < 250000000 { ak_film_cost(&mut state.budget,now-state.last_frame); }
+            state.last_frame = now;
+        }
+        return outcome;
     }
 }

@@ -3,7 +3,7 @@ import ak.akari_world
 
 native {
     record AkRasterCamera repr(C) {
-        position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool; canvas: Bool;
+        position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool; canvas: Bool; cut: U32;
     }
     record AkAkariTransform repr(C) { q: AkQuat; position: AkVec3; scale: AkVec3; generation: U32; }
     record AkAkariMotion repr(C) { q: AkQuat; offset: AkVec3; valid: Bool; stable: Bool; }
@@ -18,7 +18,7 @@ native {
         let q: AkQuat = ak_geo_quat_multiply(old.view,ak_akari_inverse(camera.view));
         let mut valid: Bool = h.frame != 0 && h.width == w && h.height == height && p.akari[1] > 0.0 &&
             camera.tangent_x == old.tangent_x && camera.tangent_y == old.tangent_y && camera.reversed_z == old.reversed_z &&
-            camera.near == old.near && camera.far == old.far && ak_geo_length_squared(delta) <= 64.0 && abs(q.w) >= 0.8660254;
+            camera.cut == old.cut && camera.near == old.near && camera.far == old.far && ak_geo_length_squared(delta) <= 64.0 && abs(q.w) >= 0.8660254;
         for i in 0..20 { if h.settings.akari[i] != p.akari[i] { valid = false; } }
         for i in 8..13 { if h.settings.values[i] != p.values[i] { valid = false; } }
         h.settings = p; h.width = w; h.height = height; h.next = camera;
@@ -56,7 +56,7 @@ native {
         h.frame = wrapping_add(h.frame,U64(1));
     }
 
-    record AkAkariPixel repr(C) { normal: AkVec3; rho: AkVec3; ambient: AkVec3; z: F32; key: U32; }
+    record AkAkariPixel repr(C) { normal: AkVec3; rho: AkVec3; ambient: AkVec3; z: F32; key: U32; rough: F32; f0: AkVec3; }
     record AkAkariGuide repr(C) { p: AkVec3; n: AkVec3; rho: AkVec3; source: AkVec3; key: U32; }
     record AkAkariSignal repr(C) { light: AkVec3; ao: F32; diffuse: F32; sky: F32; }
     record AkAkariHit repr(C) { id: USize; weight: F32; }

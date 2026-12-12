@@ -2,11 +2,12 @@ module ak.post
 import ak.geometry
 
 native {
-    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; akari: Array<F32,20>; }
+    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; akari: Array<F32,20>; film: Array<F32,16>; }
 
     fn ak_post_defaults() -> AkPost {
         return AkPost(true,array<Array<F32,16>>(0.0,1.0,0.12,1.0,0.5,1.0,1.0,0.12,0.0,1.2,0.0,0.0,32.0,0.0,8.0,0.0),
-            array<Array<F32,20>>(3.0,0.9,1.0,0.0,0.35,3.8,0.4,0.0,0.056,0.65,0.11,0.39,1.0,0.0,0.5,0.95,1.73,1.46,2.1,0.0));
+            array<Array<F32,20>>(3.0,0.9,1.0,0.0,0.35,3.8,0.4,0.0,0.056,0.65,0.11,0.39,1.0,0.0,0.5,0.95,1.73,1.46,2.1,0.0),
+            array<Array<F32,16>>(0.0,0.0,-4.0,4.0,2.5,0.0,1.0,0.5,0.0,0.18,0.8,2.0,12.0,0.0,0.18,0.08));
     }
 
     fn ak_akari_enabled(p: AkPost) -> Bool {
@@ -62,8 +63,76 @@ native {
         return 0.0;
     }
 
+    record AkColorLut repr(C) { edge: USize; low: AkVec3; high: AkVec3; colors: Buffer<AkVec3>; }
+
+    fn ak_film_key(i: USize) -> Utf8 {
+        let keys: Array<Utf8,16> = array<Array<Utf8,16>>("motion","auto","min_ev","max_ev","adapt","lut","scale","min_scale",
+            "target_ms","ssr_depth","ssr_rough","samples","max_blur","sharpen","middle_grey","ssr_edge");
+        return keys[i];
+    }
+
+    fn ak_film_limit(i: USize, upper: Bool) -> F32 {
+        if upper {
+            let high: Array<F32,16> = array<Array<F32,16>>(2.0,1.0,12.0,12.0,20.0,1.0,1.0,1.0,100.0,3.0,1.0,3.0,32.0,1.0,1.0,0.5);
+            return high[i];
+        }
+        let low: Array<F32,16> = array<Array<F32,16>>(0.0,0.0,-12.0,-12.0,0.01,0.0,0.25,0.25,0.0,0.001,0.01,0.0,1.0,0.0,0.01,0.001);
+        return low[i];
+    }
+
+    fn ak_film_custom(p: AkPost) -> Bool {
+        let d: AkPost = ak_post_defaults();
+        for i in 0..16 { if p.film[i] != d.film[i] { return true; } }
+        return false;
+    }
+
+    fn ak_film_active(p: AkPost) -> Bool {
+        return p.enabled && p.akari[7] <= 1.0 && (p.values[11] > 0.0 || p.values[13] > 0.0 || p.values[15] > 0.0 ||
+            p.film[0] > 0.0 || p.film[1] > 0.0 || p.film[5] > 0.0 || p.film[6] < 1.0 || p.film[8] > 0.0 || p.film[13] > 0.0);
+    }
+
+    fn ak_film_lens(p: AkPost) -> Bool {
+        return p.values[15] > 0.0 || p.film[0] > 0.0 || p.film[1] > 0.0;
+    }
+
+    fn ak_lut_valid(lut: &AkColorLut) -> Bool {
+        let n: USize = lut.edge;
+        if n < 2 || n > 33 || len(&lut.colors) != n*n*n || !ak_geo_vec_finite(lut.low) || !ak_geo_vec_finite(lut.high) { return false; }
+        let span: AkVec3 = ak_geo_subtract(lut.high,lut.low);
+        if !ak_geo_vec_finite(span) || span.x < 0.000001 || span.y < 0.000001 || span.z < 0.000001 { return false; }
+        for i in 0..len(&lut.colors) {
+            let c: AkVec3 = lut.colors[i];
+            if !ak_geo_vec_finite(c) || abs(c.x)>65504.0 || abs(c.y)>65504.0 || abs(c.z)>65504.0 { return false; }
+        }
+        return true;
+    }
+
+    fn ak_lut_color(lut: &AkColorLut, color: AkVec3, strength: F32) -> AkVec3 {
+        let n: USize = lut.edge;
+        if strength <= 0.0 || n < 2 { return color; }
+        let d: AkVec3 = ak_geo_subtract(color,lut.low);
+        let span: AkVec3 = ak_geo_subtract(lut.high,lut.low);
+        let p: AkVec3 = ak_geo_scale(AkVec3(ak_math_saturate(d.x/span.x),ak_math_saturate(d.y/span.y),
+            ak_math_saturate(d.z/span.z)),cast<F32>(n-1));
+        let x: USize = cast<USize>(floor(p.x));
+        let y: USize = cast<USize>(floor(p.y));
+        let z: USize = cast<USize>(floor(p.z));
+        let mut sum: AkVec3 = zero<AkVec3>();
+        for i in 0..8 {
+            let a: USize = x+i%2;
+            let b: USize = y+(i/2)%2;
+            let c: USize = z+i/4;
+            if a >= n || b >= n || c >= n { continue; }
+            let w: F32 = (1.0-abs(p.x-cast<F32>(a)))*(1.0-abs(p.y-cast<F32>(b)))*(1.0-abs(p.z-cast<F32>(c)));
+            sum = ak_geo_add(sum,ak_geo_scale(lut.colors[a+n*(b+n*c)],w));
+        }
+        return ak_geo_min(AkVec3(1.0,1.0,1.0),ak_geo_max(zero<AkVec3>(),
+            ak_geo_add(color,ak_geo_scale(ak_geo_subtract(sum,color),strength))));
+    }
+
     fn ak_post_valid(p: AkPost) -> Bool {
         for i in 0..16 {
+            if !(p.film[i] >= ak_film_limit(i,false) && p.film[i] <= ak_film_limit(i,true)) { return false; }
             if !(p.values[i] >= ak_post_limit(i,false) && p.values[i] <= ak_post_limit(i,true)) { return false; }
         }
         for i in 0..20 {
@@ -71,7 +140,7 @@ native {
             if !(v >= ak_akari_limit(i,false) && v <= ak_akari_limit(i,true)) { return false; }
             if (i == 0 || i == 7 || i == 13) && floor(v) != v { return false; }
         }
-        return floor(p.values[1]) == p.values[1];
+        return floor(p.values[1]) == p.values[1] && p.film[2] <= p.film[3] && floor(p.film[11]) == p.film[11];
     }
 
     fn ak_post_gain(p: AkPost) -> F32 { return exp(p.values[0]*0.69314718056); }

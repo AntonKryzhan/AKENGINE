@@ -19,7 +19,7 @@ add_custom_command(
         "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm"
         "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
         "${dlm_modules}/ak/animation.dlm" "${dlm_modules}/ak/motion.dlm" "${dlm_modules}/ak/effects.dlm" "${dlm_modules}/ak/shader_graph.dlm" "${dlm_modules}/ak/terrain.dlm" "${dlm_modules}/ak/atmosphere.dlm" "${dlm_modules}/ak/post.dlm"
-        "${dlm_modules}/ak/akari.dlm" "${dlm_modules}/ak/akari_weights.dlm" "${dlm_modules}/ak/akari_world.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"
+        "${dlm_modules}/ak/film.dlm" "${dlm_modules}/ak/akari.dlm" "${dlm_modules}/ak/akari_weights.dlm" "${dlm_modules}/ak/akari_world.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"
         "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
         "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
         "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
@@ -33,7 +33,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
         "${dlm_modules}/ak/vk_shadow_shaders.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
-        "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm"
+        "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"
         "${dlm_modules}/ak/vk_deferred.dlm" "${dlm_modules}/ak/vk_deferred_pipeline.dlm" "${dlm_modules}/ak/vk_deferred_shaders.dlm"
         "${dlm_modules}/ak/vk_transparency.dlm" "${dlm_modules}/ak/vk_transparent_shaders.dlm"
         "${dlm_modules}/ak/vk_wsi_abi.dlm" "${dlm_modules}/ak/vk_swapchain.dlm" "${dlm_modules}/ak/vk_window.dlm"

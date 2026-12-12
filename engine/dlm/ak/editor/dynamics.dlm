@@ -282,7 +282,7 @@ native {
         session.active = true;
         session.paused = false;
         session.ticks = 0;
-        session.camera = ak_raster_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z);
+        session.camera = ak_shot_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z,0.0);
         session.players = ak_simulation_players(&doc.live.scene.world);
         session.game = ak_scripts_start(&mut doc.live.scene);
         doc.library.canvas_time = 0.0;
@@ -310,11 +310,9 @@ native {
             return ak_edit_fail(doc,"Simulation stopped. Invalid game or physics step",utf8_bytes(""),0);
         }
         if len(&session.game.nodes) == 0 { ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world); }
-        if session.game.camera.index != 0 {
-            session.camera = ak_raster_camera(&doc.live.scene.world,1,1,session.camera.reversed_z);
-        }
         session.ticks = session.ticks+1;
         doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
+        session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.camera.reversed_z,doc.library.canvas_time);
         return true;
     }
 }

@@ -109,3 +109,19 @@ Debug 0 is the composite. Modes 1–17 show source, AO, ambient visibility, sky 
 AKARI runs on perspective views before atmospheric composition, transparency and bloom. Screen history rejects projections, camera cuts, scale or generation changes and deforming geometry. Rigid motion uses entity slots 1–2047. Higher slots retain current-frame lighting. GPU storage uses 224 bytes per low-resolution sample plus 331,776 bytes for the two atlas banks. The initial stride is four pixels per axis and doubles above 524,288 samples.
 
 Use `cmake --build <build-directory> --target ak_akariprobe` with the DLM player enabled and a Vulkan device. Run `python scripts/compile_akari.py` with glslangValidator after editing AKARI shaders to refresh the embedded modules.
+
+## S44–S46 perspective cameras and film
+
+Open **Post FX → Lens / FX** or run `view.lens`. Lens controls TAA, SSR, focus distance in metres, aperture, motion blur, sharpening and LUT strength. Enter a .cube path with Load .cube. Auto controls exposure and internal resolution. SSR controls trace rejection and quality. Shot edits the selected perspective camera. All edits participate in undo and redo.
+
+`post <name> <value>` accepts `ssr range taa focus aperture` and the following AKSCENE 20 `film` values in storage order.
+
+```text
+motion auto min_ev max_ev adapt lut scale min_scale target_ms ssr_depth ssr_rough samples max_blur sharpen middle_grey ssr_edge
+```
+
+A zero frame budget uses fixed scale. A positive budget adjusts scale by 1/16 after 24 samples within the configured bounds. Output dimensions stay fixed. The 2D canvas bypasses film. Reflection hits feed temporal resolve before exposure, lens filtering, bloom, tone mapping and the LUT. History resets on projection or resolution changes, camera cuts and time discontinuities. Motion uses rigid transforms for up to 2047 entity slots.
+
+`shot <start> <blend> <target ID> <x> <y> <z> <orbit>` sets a timed shot in seconds. Use target zero for the camera transform. With a target, a zero offset aims from the camera location. Other offsets orbit in world space at degrees per second. The latest started shot wins. Use `shot off` to remove it. The scene stores camera and target generations.
+
+`lut.load <path>` accepts a 2–33 point RGB cube with optional DOMAIN_MIN and DOMAIN_MAX. `lut.clear` removes it. Scene and package store the red-fastest samples inline. Regenerate the six embedded shaders with `python scripts/compile_film.py` and run the `ak_akariprobe` target.

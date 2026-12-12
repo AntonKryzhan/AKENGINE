@@ -2,7 +2,148 @@ module ak.editor.weather
 import ak.editor.land
 
 native {
+    fn ak_shot_available(doc: &AkDocument) -> Bool {
+        let id: AkEntityId = doc.live.selected;
+        if ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+        let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(id.index)-1];
+        return (e.components & U32(5)) == U32(5) && e.ortho_height == 0.0;
+    }
+
+    fn ak_shot_value(doc: &AkDocument, key: USize) -> F32 {
+        if !ak_shot_available(doc) { return 0.0; }
+        let s: AkShot = doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1].shot;
+        let values: Array<F32,8> = array<Array<F32,8>>(0.0,s.start,s.blend,cast<F32>(s.target.index),
+            s.offset.x,s.offset.y,s.offset.z,s.orbit);
+        if key == 0 && s.enabled { return 1.0; }
+        return values[key];
+    }
+
+    fn ak_shot_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        if !ak_shot_available(&*doc) || !is_finite(value) { return false; }
+        let slot: USize = cast<USize>(doc.live.selected.index)-1;
+        let mut s: AkShot = doc.live.scene.world.entities[slot].shot;
+        s.enabled = true;
+        if key == 0 { s.enabled = value > 0.0; }
+        else if key == 1 { s.start = value; }
+        else if key == 2 { s.blend = value; }
+        else if key == 3 {
+            if value < 0.0 || value > cast<F32>(len(&doc.live.scene.world.slots)) || floor(value) != value { return false; }
+            let index: U32 = cast<U32>(value);
+            s.target = zero<AkEntityId>();
+            if index != 0 {
+                s.target = AkEntityId(index,doc.live.scene.world.slots[cast<USize>(index)-1].generation);
+                if index == doc.live.selected.index || ak_ecs_row(&doc.live.scene.world,s.target) == 0 {
+                    return ak_edit_fail(doc,"Choose another live entity ID",utf8_bytes(""),0);
+                }
+            }
+        }
+        else if key == 4 { s.offset.x = value; }
+        else if key == 5 { s.offset.y = value; }
+        else if key == 6 { s.offset.z = value; }
+        else if key == 7 { s.orbit = value; }
+        else { return false; }
+        if !ak_shot_valid(s) { return ak_edit_fail(doc,"Invalid camera rig value",utf8_bytes(""),0); }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.entities[slot].shot = s;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_shot_step(doc: &AkDocument, value: F32, forward: Bool) -> F32 {
+        let id: USize = cast<USize>(value);
+        let count: USize = len(&doc.live.scene.world.slots)+1;
+        for i in 1..count {
+            let mut j: USize = (id+i)%count;
+            if !forward { j = (id+count-i)%count; }
+            if j == 0 { return 0.0; }
+            if j != cast<USize>(doc.live.selected.index) && doc.live.scene.world.slots[j-1].row != 0 { return cast<F32>(j); }
+        }
+        return 0.0;
+    }
+
+    fn ak_shot_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
+        let id: AkEntityId = doc.live.selected;
+        if !ak_shot_available(&*doc) { return false; }
+        let mut s: AkShot = zero<AkShot>();
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let first: AkSceneSpan = ak_scene_word(input,&mut cursor);
+        if !ak_scene_equals(input,first,utf8_bytes("off")) {
+            cursor.next = 0;
+            s.enabled = true;
+            s.start = ak_scene_f32(input,&mut cursor);
+            s.blend = ak_scene_f32(input,&mut cursor);
+            let index: U32 = ak_scene_u32(input,&mut cursor);
+            if index != 0 {
+                if index == id.index || cast<USize>(index) > len(&doc.live.scene.world.slots) { return false; }
+                s.target = AkEntityId(index,doc.live.scene.world.slots[cast<USize>(index)-1].generation);
+                if ak_ecs_row(&doc.live.scene.world,s.target) == 0 { return false; }
+            }
+            s.offset = ak_scene_read_vec3(input,&mut cursor);
+            s.orbit = ak_scene_f32(input,&mut cursor);
+        }
+        ak_scene_skip_space(input,&mut cursor);
+        if !cursor.valid || cursor.next != len(input) || !ak_shot_valid(s) { return false; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.entities[cast<USize>(id.index)-1].shot = s;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_lut_parse(bytes: &Buffer<U8>, lut: &mut AkColorLut) -> Bool {
+        let mut i: USize = 0;
+        if len(bytes) >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { i = 3; }
+        lut.high = AkVec3(1.0,1.0,1.0);
+        let mut low: Bool = false;
+        let mut high: Bool = false;
+        while i < len(bytes) {
+            let start: USize = i;
+            while i < len(bytes) && bytes[i] != 10 && bytes[i] != 13 && bytes[i] != 35 { i = i+1; }
+            let line: Slice<U8> = slice(bytes,start,i-start);
+            while i < len(bytes) && bytes[i] != 10 && bytes[i] != 13 { i = i+1; }
+            if i < len(bytes) { i = i+1; }
+            let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+            ak_scene_skip_space(line,&mut cursor);
+            if cursor.next == len(line) { continue; }
+            let key: AkSceneSpan = ak_scene_word(line,&mut cursor);
+            if ak_scene_equals(line,key,utf8_bytes("TITLE")) { continue; }
+            if ak_scene_equals(line,key,utf8_bytes("LUT_3D_SIZE")) {
+                if lut.edge != 0 { return false; }
+                lut.edge = cast<USize>(ak_scene_u32(line,&mut cursor));
+                if lut.edge < 2 || lut.edge > 33 { return false; }
+            } else if ak_scene_equals(line,key,utf8_bytes("DOMAIN_MIN")) {
+                if low || len(&lut.colors) != 0 { return false; }
+                low = true; lut.low = ak_scene_read_vec3(line,&mut cursor);
+            } else if ak_scene_equals(line,key,utf8_bytes("DOMAIN_MAX")) {
+                if high || len(&lut.colors) != 0 { return false; }
+                high = true; lut.high = ak_scene_read_vec3(line,&mut cursor);
+            } else {
+                if len(&lut.colors) >= lut.edge*lut.edge*lut.edge { return false; }
+                cursor.next = 0;
+                let rgb: AkVec3 = ak_scene_read_vec3(line,&mut cursor);
+                push(&mut lut.colors,rgb);
+            }
+            ak_scene_skip_space(line,&mut cursor);
+            if !cursor.valid || cursor.next != len(line) { return false; }
+        }
+        return ak_lut_valid(&*lut);
+    }
+
+    fn ak_lut_edit(doc: &mut AkDocument, path: Slice<U8>, clear: Bool) -> Bool {
+        let mut lut: AkColorLut = zero<AkColorLut>();
+        if !clear {
+            let file: OsRead = os_file_read(path,8388608);
+            if file.status != 0 || !ak_lut_parse(&file.bytes,&mut lut) {
+                return ak_edit_fail(doc,"Cannot load 3D .cube LUT",path,file.status);
+            }
+        }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.lut = move lut;
+        if !ak_post_valid(next.scene.world.post) { next.scene.world.post = ak_post_defaults(); }
+        next.scene.world.post.film[5] = 0.0;
+        if !clear { next.scene.world.post.enabled = true; next.scene.world.post.film[5] = 1.0; }
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
     fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        if key >= 54 && key < 62 { return ak_shot_edit(doc,key-54,value); }
         let mut p: AkPost = doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); }
         if key == 16 { p.enabled = value != 0.0; }
@@ -11,6 +152,7 @@ native {
             else { p.values[8] = 0.0; p.values[10] = 0.0; p.akari[7] = 0.0; }
         }
         else if key >= 17 && key < 37 { p.enabled = true; p.akari[key-17] = value; }
+        else if key >= 38 && key < 54 { p.enabled = true; p.film[key-38] = value; }
         else if key < 16 { p.enabled = true; p.values[key] = value; }
         else { return false; }
         if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
@@ -30,8 +172,8 @@ native {
         for i in 0..20 {
             if ak_scene_equals(input,cmd,utf8_bytes(ak_akari_key(i))) { return ak_post_edit(doc,17+i,value); }
         }
-        for i in 0..13 {
-            if i == 11 { continue; }
+        for i in 0..16 {
+            if ak_scene_equals(input,cmd,utf8_bytes(ak_film_key(i))) { return ak_post_edit(doc,38+i,value); }
             if ak_scene_equals(input,cmd,utf8_bytes(ak_post_key(i))) { return ak_post_edit(doc,i,value); }
         }
         return false;

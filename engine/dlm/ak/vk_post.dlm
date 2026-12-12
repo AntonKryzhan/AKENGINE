@@ -2,6 +2,8 @@ module ak.vk_post
 import ak.vk_deferred_pipeline
 import ak.vk_render
 import ak.vk_post_shaders
+import ak.vk_film_shaders
+import ak.vk_akari
 
 native {
     record AkVkPostPass repr(C) {
@@ -10,9 +12,9 @@ native {
         size: VkExtent2D; kind: USize; set: OpaqueHandle;
     }
     record AkVkPostState repr(C) {
-        settings: AkPost; passes: Buffer<AkVkPostPass>;
+        settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>;
     }
-    record AkVkPostPlan repr(C) { ids: Array<USize,7>; }
+    record AkVkPostPlan repr(C) { ids: Array<USize,10>; }
     record AkVkPostPush repr(C) {
         params: Array<F32,16>; projection: Array<F32,4>; size: Array<F32,4>;
         rotation: Array<F32,4>; offset: Array<F32,4>;
@@ -27,6 +29,7 @@ native {
         } else {
             p.params[0] = 1.0; p.params[5] = 1.0; p.params[6] = 1.0;
         }
+        p.offset[0] = camera.near;
         p.projection = ak_vk_camera_projection(camera);
         p.size = array<Array<F32,4>>(1.0/cast<F32>(size.width),1.0/cast<F32>(size.height),cast<F32>(kind),camera.far);
         return p;
@@ -40,19 +43,82 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_vk_film_extent(size: VkExtent2D, scale: F32) -> VkExtent2D {
+        return VkExtent2D(cast<U32>(ak_film_size(cast<USize>(size.width),scale)),cast<U32>(ak_film_size(cast<USize>(size.height),scale)));
+    }
+
+    fn ak_vk_film_compatible(a: AkPost, b: AkPost) -> Bool {
+        if ak_film_active(a) != ak_film_active(b) { return false; }
+        return !ak_film_active(a) || ((a.values[11] > 0.0) == (b.values[11] > 0.0) &&
+            (a.values[13] > 0.0) == (b.values[13] > 0.0) && (a.film[1] > 0.0) == (b.film[1] > 0.0) &&
+            ak_film_lens(a) == ak_film_lens(b));
+    }
+
+    fn ak_vk_film_pack(words: &mut Buffer<U32>, world: &AkWorld, clock: &AkFilmClock) -> Unit {
+        if !ak_film_active(world.post) || clock.history.next.canvas || len(&*words) < 6352 { return; }
+        let start: USize = len(&*words);
+        words[6324] = cast<U32>(start);
+        for i in 0..16 { push(words,bits(world.post.film[i])); }
+        let mut valid: U32 = 0;
+        if clock.valid { valid = 1; }
+        push(words,valid); push(words,bits(clock.dt));
+        let mut edge: USize = 0;
+        if world.post.film[5] > 0.0 { edge = world.lut.edge; }
+        push(words,cast<U32>(edge)); push(words,cast<U32>(len(&clock.history.motion)));
+        ak_vk_akari_append(words,world.lut.low,0);
+        ak_vk_akari_append(words,world.lut.high,0);
+        for i in 0..len(&clock.history.motion) {
+            let m: AkAkariMotion = clock.history.motion[i];
+            ak_vk_akari_append(words,AkVec3(m.q.x,m.q.y,m.q.z),bits(m.q.w));
+            let mut active: F32 = 0.0;
+            if m.valid { active = 1.0; }
+            ak_vk_akari_append(words,m.offset,bits(active));
+        }
+        if edge > 1 {
+            for i in 0..len(&world.lut.colors) { ak_vk_akari_append(words,world.lut.colors[i],0); }
+        }
+    }
+
+    // Stages 5 and 6 have two images. Only one bank is written per submitted frame.
+    fn ak_vk_post_bank(post: &AkVkPostState, i: USize) -> USize {
+        let kind: USize = post.passes[i].kind;
+        if kind != 5 && kind != 6 { return i; }
+        let mut first: USize = i;
+        if i > 0 && post.passes[i-1].kind == kind { first = i-1; }
+        return first+cast<USize>(post.clock.history.frame%2);
+    }
+
+    fn ak_vk_post_other(post: &AkVkPostState, i: USize) -> USize {
+        if i > 0 && post.passes[i-1].kind == post.passes[i].kind { return i-1; }
+        return i+1;
+    }
+
     unsafe fn ak_vk_post_bind(api: &AkVkApi, frame: &AkVkFrame, post: &AkVkPostState, tone: OpaqueHandle,
-        hdr: OpaqueHandle, views: Array<OpaqueHandle,4>) -> Unit {
+        hdr: OpaqueHandle) -> Unit {
         let mut main: OpaqueHandle = hdr;
         let mut prev: OpaqueHandle = main;
+        let mut meter: OpaqueHandle = hdr;
         let mut glow: Array<OpaqueHandle,4> = array<Array<OpaqueHandle,4>>(hdr,hdr,hdr,hdr);
         for i in 0..len(&post.passes) {
+            if ak_vk_post_bank(post,i) != i { continue; }
             let pass_: &AkVkPostPass = &post.passes[i];
             let out: OpaqueHandle = resource_get(&pass_.image).view;
-            for j in 0..5 {
-                ak_vk_write_image_descriptor(api,frame.logical,pass_.set,cast<U32>(j),frame.clamp_sampler,prev,5);
+            let k: USize = pass_.kind;
+            let mut source: OpaqueHandle = main;
+            if k > 0 && k < 4 { source = prev; }
+            let mut old: OpaqueHandle = source;
+            if (k == 5 || k == 6) && post.clock.valid {
+                old = resource_get(&post.passes[ak_vk_post_other(post,i)].image).view;
             }
-            glow[pass_.kind] = out;
-            prev = out;
+            for j in 0..5 {
+                let mut image: OpaqueHandle = source;
+                if j == 1 { image = old; }
+                if j == 2 && k == 7 { image = meter; }
+                ak_vk_write_image_descriptor(api,frame.logical,pass_.set,cast<U32>(j),frame.clamp_sampler,image,5);
+            }
+            if k < 4 { glow[k] = out; prev = out; }
+            else if k == 6 { meter = out; }
+            else { main = out; }
         }
         ak_vk_write_image_descriptor(api,frame.logical,tone,0,frame.clamp_sampler,main,5);
         for i in 0..4 {
@@ -61,24 +127,43 @@ native {
     }
 
     fn ak_vk_post_plan(graph: &mut AkVkGraph, post: &AkVkPostState, hdr: USize, base: USize, normal: USize,
-        depth: USize, emission: USize, display: USize, tone: &mut USize) -> AkVkPostPlan {
+        depth: USize, emission: USize, lights: USize, display: USize, tone: &mut USize) -> AkVkPostPlan {
         let sampled: AkVkAccess = AkVkAccess(0x80,0x20,5,false,true);
+        let storage: AkVkAccess = AkVkAccess(0x80,0x20,0,false,true);
         let color: AkVkAccess = AkVkAccess(0x400,0x100,2,true,false);
         let mut main: USize = hdr;
         let mut prev: USize = main;
+        let mut meter: USize = hdr;
         let mut glow: Array<USize,4> = zero<Array<USize,4>>();
         let mut result: AkVkPostPlan = zero<AkVkPostPlan>();
         for i in 0..len(&post.passes) {
+            if ak_vk_post_bank(post,i) != i { continue; }
             let layer: &AkVkPostPass = &post.passes[i];
+            let k: USize = layer.kind;
             let out: USize = ak_vk_graph_image(graph,resource_get(&layer.image).image,1,1);
             result.ids[i] = ak_vk_graph_pass(graph)+1;
-            ak_vk_graph_use(graph,prev,sampled);
+            if k > 0 && k < 4 { ak_vk_graph_use(graph,prev,sampled); }
+            else { ak_vk_graph_use(graph,main,sampled); }
+            if (k == 5 || k == 6) && post.clock.valid {
+                let image: OpaqueHandle = resource_get(&post.passes[ak_vk_post_other(post,i)].image).image;
+                let prior: USize = ak_vk_graph_image_import(graph,image,1,1,sampled);
+                ak_vk_graph_use(graph,prior,sampled);
+            }
+            if k >= 4 { ak_vk_graph_use(graph,lights,storage); }
+            if k == 4 || k == 5 || k == 7 {
+                if k == 4 { ak_vk_graph_use(graph,base,sampled); ak_vk_graph_use(graph,normal,sampled); }
+                ak_vk_graph_use(graph,emission,sampled);
+                ak_vk_graph_use(graph,depth,AkVkAccess(0x80,0x20,4,false,true));
+            }
+            if k == 7 && post.settings.film[1] > 0.0 { ak_vk_graph_use(graph,meter,sampled); }
             ak_vk_graph_use(graph,out,color);
-            glow[layer.kind] = out;
-            prev = out;
+            if k < 4 { glow[k] = out; prev = out; }
+            else if k == 6 { meter = out; }
+            else { main = out; }
         }
         *tone = ak_vk_graph_pass(graph);
         ak_vk_graph_use(graph,main,sampled);
+        if ak_film_active(post.settings) { ak_vk_graph_use(graph,lights,storage); }
         if post.settings.enabled && post.settings.values[2] > 0.0 {
             for i in 0..4 { ak_vk_graph_use(graph,glow[i],sampled); }
         }

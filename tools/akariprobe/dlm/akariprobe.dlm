@@ -33,22 +33,91 @@ native {
             for k in 0..4 {
                 if k == 2 { camera.position = ak_world_add_offset(camera.position,AkVec3(0.2,0.0,0.0),1024.0); }
                 if k == 3 { camera.position = ak_world_add_offset(camera.position,AkVec3(12.0,0.0,0.0),1024.0); }
-                let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+                let view: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),
+                    cast<USize>(state.size.height),cast<F64>(k)/60.0);
+                let mut scene: AkVkScene = ak_vk_scene(world,view,library,true);
                 if scene.status.result != 0 { return scene.status; }
-                ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,size,&mut state.akari.volume,&mut state.akari.history);
+                ak_vk_akari_pack(&mut scene.gpu.words,world,view,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+                ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
+                if ak_film_active(world.post) {
+                    assert(state.size.width == 121 && state.size.height == 70 && state.post.output.width == 161);
+                    assert(len(&state.post.passes) == 10);
+                    let film: USize = cast<USize>(scene.gpu.words[6324]);
+                    assert(film > 6352 && (scene.gpu.words[film+16] == 1) == (k == 1 || k == 2));
+                    assert(ak_vk_post_bank(&state.post,1) == 1+k%2 && ak_vk_post_bank(&state.post,4) == 3+k%2);
+                }
                 let meta: USize = cast<USize>(scene.gpu.words[6323]);
                 assert((scene.gpu.words[meta+3] != 0) == (k == 1 || k == 2));
-                let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,true);
+                let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
                 let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
-                let status: AkVkStatus = ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,library);
+                let status: AkVkStatus = ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,view,library);
                 if status.result != 0 { return status; }
                 assert(state.akari.history.frame == cast<U64>(k+1));
+                if ak_film_active(world.post) { assert(state.post.clock.history.frame == cast<U64>(k+1)); }
                 let sum: U64 = ak_probe_pixels(&output);
                 if k >= 2 { assert(sum != previous); }
                 previous = sum;
             }
         }
         return AkVkStatus(0,"AKARI");
+    }
+
+    fn ak_probe_film(scene: &mut AkScene, library: &AkMeshLibrary) -> Unit {
+        let mut p: AkPost = scene.world.post;
+        p.values[11] = 0.9; p.values[13] = 0.85; p.values[14] = 4.0; p.values[15] = 6.0;
+        p.film[0] = 0.8; p.film[1] = 1.0; p.film[5] = 0.75; p.film[6] = 0.75;
+        p.film[8] = 16.0; p.film[13] = 0.2;
+        assert(ak_post_valid(p) && ak_film_active(p));
+        let mut b: AkFilmBudget = zero<AkFilmBudget>();
+        assert(ak_film_scale(&mut b,p) == 0.75 && ak_film_size(1,0.25) == 1);
+        for i in 0..24 { ak_film_cost(&mut b,32000000); }
+        assert(ak_film_scale(&mut b,p) == 0.6875);
+        for i in 0..24 { ak_film_cost(&mut b,4000000); }
+        assert(ak_film_scale(&mut b,p) == 0.75);
+        scene.world.post = p;
+        scene.world.lut.edge = 2;
+        scene.world.lut.high = AkVec3(1.0,1.0,1.0);
+        for i in 0..8 {
+            push(&mut scene.world.lut.colors,AkVec3(cast<F32>(i/4),cast<F32>((i/2)%2),cast<F32>(i%2)));
+        }
+        let color: AkVec3 = ak_lut_color(&scene.world.lut,AkVec3(0.25,0.5,0.75),1.0);
+        assert(ak_geo_vec_nearly(color,AkVec3(0.75,0.5,0.25),0.00001,0.00001));
+        let id: AkEntityId = ak_ecs_id_at(&scene.world,2);
+        scene.world.entities[0].shot = AkShot(true,1.0,0.5,id,AkVec3(0.0,1.0,-5.0),90.0);
+        let mut encoded: Buffer<U8> = zero<Buffer<U8>>();
+        assert(ak_scene_encode(&*scene,&mut encoded) == 0);
+        let load: AkSceneLoad = ak_scene_parse(slice(&encoded,0,len(&encoded)));
+        assert(load.status == 0 && ak_lut_valid(&load.scene.world.lut) && load.scene.world.post.film[6] == 0.75);
+        assert(load.scene.world.entities[0].shot.target.index == id.index);
+        let camera: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,0.0);
+        let rig: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,2.0);
+        assert(camera.cut == 0 && rig.cut == 1);
+        let d: AkVec3 = ak_geo_rotate(rig.view,ak_world_relative(ak_ecs_position(&scene.world.entities[2]),rig.position,1024.0));
+        assert(abs(d.x) < 0.001 && abs(d.y) < 0.001 && d.z > 5.0);
+        let mut f: AkFrameBuffer = zero<AkFrameBuffer>();
+        let mut pass_: AkRasterPass = zero<AkRasterPass>();
+        pass_.picking = true;
+        assert(ak_frame_resize(&mut f,161,93));
+        ak_raster_scene_pass(&mut f,&scene.world,camera,library,&mut pass_);
+        assert(f.width == 161 && f.height == 93 && len(&pass_.ids) == 161*93 && len(&f.depth) == 161*93);
+        assert(!f.film.clock.valid && len(&f.film.previous) == 121*70 && is_finite(f.film.ev));
+        ak_raster_scene_pass(&mut f,&scene.world,camera,library,&mut pass_);
+        assert(f.film.clock.valid && f.film.clock.history.motion[2].valid);
+        let mut cut: AkRasterCamera = camera;
+        cut.cut = 1;
+        ak_raster_scene_pass(&mut f,&scene.world,cut,library,&mut pass_);
+        assert(!f.film.clock.valid && !f.film.clock.history.motion[2].valid);
+        for i in 0..len(&f.hdr) { assert(ak_geo_vec_finite(f.hdr[i])); }
+        assert(ak_frame_resize(&mut f,1,1));
+        ak_raster_scene_pass(&mut f,&scene.world,cut,library,&mut pass_);
+        assert(!f.film.clock.valid && len(&f.film.previous) == 1);
+        let mut invalid: AkPost = p;
+        invalid.film[2] = 5.0;
+        assert(!ak_post_valid(invalid));
+        invalid = p; invalid.film[11] = 1.5;
+        assert(!ak_post_valid(invalid));
+        invalid = p; invalid.film[6] = 0.0;
+        assert(!ak_post_valid(invalid));
     }
 
     fn main() -> I32 {
@@ -127,6 +196,13 @@ native {
             if result.result != 0 { os_console(utf8_bytes(result.operation),true); return 1; }
         }
         os_console(utf8_bytes("AKARI Vulkan odd extent, history, pan, cut and both depth conventions passed\n"),false);
+        ak_probe_film(&mut scene,&state.library);
+        os_console(utf8_bytes("Film scene, LUT, camera, scale, CPU history and picking passed\n"),false);
+        for i in 0..2 {
+            let result: AkVkStatus = ak_probe_vulkan(&scene.world,&state.library,i == 0);
+            if result.result != 0 { os_console(utf8_bytes(result.operation),true); return 1; }
+        }
+        os_console(utf8_bytes("Film Vulkan history, exposure banks, pan, cut and both depth conventions passed\n"),false);
         return 0;
     }
 }

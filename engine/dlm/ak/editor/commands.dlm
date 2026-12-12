@@ -150,7 +150,9 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
-        } else if app.field_ >= 168 && app.field_ < 205 {
+        } else if app.field_ == 230 {
+            if !ak_lut_edit(&mut app.doc,slice(&app.text,0,len(&app.text)),false) { return false; }
+        } else if app.field_ >= 168 && app.field_ < 230 {
             let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
             if !ak_post_edit(&mut app.doc,app.field_-168,number) { return false; }
         } else if app.field_ >= 157 && app.field_ <= 167 {
@@ -429,11 +431,18 @@ native {
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("environment")) { return ak_weather_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("shot")) { return ak_shot_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("lut.load")) { return ak_lut_edit(&mut app.doc,arg,false); }
+        if ak_scene_equals(input,command,utf8_bytes("lut.clear")) { return len(arg) == 0 && ak_lut_edit(&mut app.doc,arg,true); }
         if ak_scene_equals(input,command,utf8_bytes("post")) { return ak_post_line(&mut app.doc,arg); }
-        if ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) || ak_scene_equals(input,command,utf8_bytes("view.sky")) {
+        if ak_scene_equals(input,command,utf8_bytes("view.lens")) || ak_scene_equals(input,command,utf8_bytes("view.shot")) ||
+            ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) ||
+            ak_scene_equals(input,command,utf8_bytes("view.sky")) {
             let mut page: USize = 0;
             if ak_scene_equals(input,command,utf8_bytes("view.post")) { page = 1; }
             if ak_scene_equals(input,command,utf8_bytes("view.akari")) { page = 2; }
+            if ak_scene_equals(input,command,utf8_bytes("view.lens")) { page = 5; }
+            if ak_scene_equals(input,command,utf8_bytes("view.shot")) { page = 8; }
             app.sky_panel = !app.sky_panel || app.sky_page != page;
             app.sky_page = page;
             app.material_panel = false; app.graph.open = false; app.land.open = false;

@@ -1,5 +1,12 @@
 # AK Engine State
 
+## S44–S46 DLM cameras and post-processing
+
+- Software and Vulkan perspective views support SSR, TAA, focus and motion blur, metering, 3D LUTs, sharpening and adaptive resolution. Camera shots share the simulation clock across Play, player and export.
+- AKSCENE 20 stores film controls, LUT samples and target references. Scenes without these records retain the previous format. See `docs/AK_Render_Foundation.md`.
+- DLM 0.152.1 Linux builds, headless editor controls, scene and package comparisons, 67 regression renders and the extended `ak_akariprobe` passed. Mesa lavapipe passed Vulkan synchronization validation. Windows x64 editor and player cross-linked.
+- Validate live swapchain resizing and frame pacing on Windows hardware. Screen reflections depend on visible geometry. Deforming surfaces skip rigid reprojection.
+
 ## AKARI lighting on the S43 DLM renderer
 
 - The DLM runtime, software viewport and Post FX controls now share AKARI settings. Vulkan uses five compute pipelines, a bounded two-bank history and an HDR lighting resolve. DLM also implements the software path and optional scene voxel transport.

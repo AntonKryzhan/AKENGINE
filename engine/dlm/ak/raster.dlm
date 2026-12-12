@@ -1,6 +1,6 @@
 module ak.raster
 import ak.ecs
-import ak.akari
+import ak.film
 import ak.canvas
 import ak.mesh
 import ak.mesh_opt
@@ -8,7 +8,7 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; hdr: Buffer<AkVec3>; akari: AkAkariScreen; lighting_workers: AkFrameWorkers; }
+    record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
@@ -63,7 +63,7 @@ native {
         }
         if ortho > 0.0 {
             return AkRasterCamera(position,AkQuat(-0.70710678,0.0,0.0,0.70710678),
-                ortho*0.5*cast<F32>(width)/cast<F32>(height),ortho*0.5,0.01,1000.0,reversed_z,true);
+                ortho*0.5*cast<F32>(width)/cast<F32>(height),ortho*0.5,0.01,1000.0,reversed_z,true,U32(0));
         }
         let radians: F32 = ak_math_clamp(source.fov, 1.0, 179.0) * 0.008726646259971648;
         let tangent: F32 = sin(radians) / cos(radians);
@@ -71,7 +71,64 @@ native {
         let mut far: F32 = source.far;
         if far <= near { far = near + 1000.0; }
         return AkRasterCamera(position, AkQuat(-rotation.x,-rotation.y,-rotation.z,rotation.w),
-            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far, reversed_z,false);
+            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far, reversed_z,false,U32(0));
+    }
+
+    fn ak_camera_rig(world: &AkWorld, index: U32, aspect: F32, reversed: Bool, time: F32) -> AkRasterCamera {
+        let entity: &AkEntity = &world.entities[cast<USize>(index)-1];
+        let s: AkShot = entity.shot;
+        let mut eye: AkWorldPosition = ak_ecs_position(entity);
+        let mut q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
+        if ak_ecs_row(world,s.target) != 0 {
+            let target: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(s.target.index)-1]);
+            if ak_geo_length_squared(s.offset) > 0.000001 {
+                let yaw: F32 = (time-s.start)*s.orbit*0.01745329252;
+                eye = ak_world_add_offset(target,ak_geo_rotate(ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),yaw),s.offset),1024.0);
+            }
+            let d: AkVec3 = ak_world_relative(target,eye,1024.0);
+            if ak_geo_length_squared(d) > 0.000001 {
+                let pitch: F32 = -atan2(d.y,sqrt(d.x*d.x+d.z*d.z));
+                q = ak_transform_quat_from_euler(ak_geo_scale(AkVec3(pitch,atan2(d.x,d.z),0.0),57.295779513));
+            }
+        }
+        let a: F32 = ak_math_clamp(entity.camera.fov,1.0,179.0)*0.00872664626;
+        let t: F32 = sin(a)/cos(a);
+        let near: F32 = ak_math_clamp(entity.camera.near,0.0001,1000000.0);
+        let far: F32 = ak_geo_max_scalar(near+0.001,entity.camera.far);
+        return AkRasterCamera(eye,ak_akari_inverse(q),t*aspect,t,near,far,reversed,false,index);
+    }
+
+    fn ak_shot_camera(world: &AkWorld, width: USize, height: USize, reversed: Bool, seconds: F64) -> AkRasterCamera {
+        let time: F32 = cast<F32>(seconds);
+        let mut current: U32 = 0;
+        let mut previous: U32 = 0;
+        let mut latest: F32 = -1.0;
+        let mut before: F32 = -1.0;
+        for i in 0..len(&world.order) {
+            let id: U32 = world.order[i];
+            let e: &AkEntity = &world.entities[cast<USize>(id)-1];
+            if !e.shot.enabled || e.shot.start > time || (e.components & U32(5)) != U32(5) || e.ortho_height != 0.0 { continue; }
+            if e.shot.start >= latest {
+                previous = current; before = latest; latest = e.shot.start; current = id;
+            } else if e.shot.start >= before { previous = id; before = e.shot.start; }
+        }
+        if current == 0 { return ak_raster_camera(world,width,height,reversed); }
+        let aspect: F32 = cast<F32>(width)/cast<F32>(height);
+        let mut camera: AkRasterCamera = ak_camera_rig(world,current,aspect,reversed,time);
+        let duration: F32 = world.entities[cast<USize>(current)-1].shot.blend;
+        if duration <= 0.0 || time-latest >= duration { return camera; }
+        let mut start: AkRasterCamera = ak_raster_camera(world,width,height,reversed);
+        if previous != 0 { start = ak_camera_rig(world,previous,aspect,reversed,time); }
+        if start.canvas { return camera; }
+        let t: F32 = ak_sky_fade(0.0,duration,time-latest);
+        let d: AkVec3 = ak_world_relative(camera.position,start.position,1024.0);
+        camera.position = ak_world_add_offset(start.position,ak_geo_scale(d,t),1024.0);
+        camera.view = ak_anim_slerp(start.view,camera.view,t);
+        camera.tangent_y = ak_math_lerp(start.tangent_y,camera.tangent_y,t);
+        camera.tangent_x = camera.tangent_y*aspect;
+        camera.near = ak_math_lerp(start.near,camera.near,t);
+        camera.far = ak_math_lerp(start.far,camera.far,t);
+        return camera;
     }
 
     fn ak_raster_lights(world: &AkWorld, origin: AkWorldPosition) -> Buffer<AkRasterLight> {
@@ -462,7 +519,7 @@ native {
         let indirect: AkVec3 = ak_raster_product(ak_geo_subtract(AkVec3(1.0,1.0,1.0),f0),s.base);
         let mut rgb: AkVec3 = ak_geo_add(s.emission,ak_geo_scale(ak_raster_product(indirect,ak_raster_ambient(lights)),s.ao*(1.0-metal)));
         guide.normal = ak_geo_rotate(ak_akari_inverse(basis.inverse),n);
-        guide.rho = ak_geo_scale(s.base,1.0-metal);
+        guide.rho = ak_geo_scale(s.base,1.0-metal); guide.f0 = f0; guide.rough = rough;
         guide.ambient = ak_geo_subtract(rgb,s.emission);
         for i in 0..len(lights) {
             let light: AkRasterLight = lights[i];
@@ -586,7 +643,7 @@ native {
                     if !transparent && pass_.forward { continue; }
                     if !transparent {
                         if !basis.enabled {
-                            guide.normal = basis.tangent;
+                            guide.normal = basis.tangent; guide.rough = 0.6; guide.f0 = ak_akari_grey(0.04);
                             guide.rho = AkVec3(0.72,0.78,0.88);
                             guide.ambient = ak_raster_product(ak_raster_ambient(lights),guide.rho);
                         }
@@ -1098,7 +1155,7 @@ native {
         }
     }
 
-    fn ak_raster_grade(frame: &mut AkFrameBuffer, post: AkPost) -> Unit {
+    fn ak_raster_grade(frame: &mut AkFrameBuffer, post: AkPost, lut: &AkColorLut) -> Unit {
         let mut glow: Buffer<AkGlowLevel> = buffer<AkGlowLevel>(0);
         if post.values[2] > 0.0 {
             push(&mut glow,ak_glow_down(&frame.hdr,frame.width,frame.height,post,true));
@@ -1114,19 +1171,62 @@ native {
             for x in 0..frame.width {
                 let at: USize = y*frame.width+x;
                 let u: F32 = (cast<F32>(x)+0.5)/cast<F32>(frame.width);
-                let mut color: AkVec3 = frame.hdr[at];
+                let mut color: AkVec3 = ak_film_sharp(&frame.hdr,frame.width,frame.height,at,post.film[13]);
                 for j in 0..len(&glow) {
                     color = ak_geo_add(color,ak_geo_scale(ak_glow_sample(&glow[j],u,v),post.values[2]*weights[j]));
                 }
                 let radius: F32 = 2.0*((u-0.5)*(u-0.5)+(v-0.5)*(v-0.5));
-                let rgb: AkVec3 = ak_post_grade(color,post,gain*(1.0-post.values[7]*radius*radius));
+                let rgb: AkVec3 = ak_lut_color(lut,ak_post_grade(color,post,gain*(1.0-post.values[7]*radius*radius)),post.film[5]);
                 frame.pixels[at] = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
             }
         }
     }
 
-    fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
+    fn ak_raster_restore(frame: &mut AkFrameBuffer, pass_: &mut AkRasterPass, width: USize, height: USize) -> Unit {
+        let w: USize = frame.width;
+        let h: USize = frame.height;
+        let mut colors: Buffer<AkVec3> = buffer<AkVec3>(width*height);
+        let mut z: Buffer<F32> = buffer<F32>(width*height);
+        let mut ids: Buffer<U32> = buffer<U32>(0);
+        resize(&mut colors,width*height);
+        resize(&mut z,width*height);
+        if pass_.picking { resize(&mut ids,width*height); }
+        for y in 0..height {
+            let v: F32 = (cast<F32>(y)+0.5)*cast<F32>(h)/cast<F32>(height);
+            let b: I32 = cast<I32>(floor(v-0.5));
+            let fy: F32 = v-0.5-floor(v-0.5);
+            for x in 0..width {
+                let i: USize = x+y*width;
+                let u: F32 = (cast<F32>(x)+0.5)*cast<F32>(w)/cast<F32>(width);
+                let a: I32 = cast<I32>(floor(u-0.5));
+                let fx: F32 = u-0.5-floor(u-0.5);
+                let j: USize = cast<USize>(floor(u))+cast<USize>(floor(v))*w;
+                z[i] = frame.depth[j];
+                if pass_.picking { ids[i] = pass_.ids[j]; }
+                let row0: AkVec3 = ak_akari_mix(ak_glow_fetch(&frame.hdr,w,h,a,b),ak_glow_fetch(&frame.hdr,w,h,a+1,b),fx);
+                let row1: AkVec3 = ak_akari_mix(ak_glow_fetch(&frame.hdr,w,h,a,b+1),ak_glow_fetch(&frame.hdr,w,h,a+1,b+1),fx);
+                colors[i] = ak_akari_mix(row0,row1,fy);
+            }
+        }
+        frame.width = width; frame.height = height;
+        resize(&mut frame.pixels,width*height);
+        frame.hdr = move colors; frame.depth = move z;
+        if pass_.picking { pass_.ids = move ids; }
+    }
+
+    fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, source:  AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
+        let width: USize = frame.width;
+        let height: USize = frame.height;
+        let film: Bool = !source.canvas && !pass_.orthographic && ak_film_active(world.post);
+        let mut camera: AkRasterCamera = source;
+        let mut start: U64 = 0;
+        if film {
+            if world.post.film[8] > 0.0 { start = os_monotonic_ns(); }
+            let scale: F32 = ak_film_scale(&mut frame.film.budget,world.post);
+            if scale < 1.0 { ak_frame_resize(frame,ak_film_size(width,scale),ak_film_size(height,scale)); }
+            camera = ak_film_begin(&mut frame.film.clock,world,source,frame.width,frame.height,library.canvas_time);
+        } else if frame.film.clock.history.frame != 0 { frame.film = zero<AkFilmScreen>(); }
         ak_frame_clear(frame,camera.reversed_z);
         if world.post.enabled && !camera.canvas {
             resize(&mut frame.hdr,len(&frame.pixels));
@@ -1139,7 +1239,8 @@ native {
         }
         let indirect: Bool = !camera.canvas && !pass_.orthographic && ak_akari_enabled(world.post);
         let debug: Bool = indirect && world.post.akari[7] > 1.0;
-        if indirect {
+        if !indirect { frame.akari.history.frame = 0; }
+        if indirect || film {
             resize(&mut frame.akari.pixels,len(&frame.pixels));
             for i in 0..len(&frame.pixels) { frame.akari.pixels[i].z = 0.0; }
         } else if len(&frame.akari.pixels) != 0 {
@@ -1163,7 +1264,7 @@ native {
             if world.weather.enabled && !pass_.orthographic && !debug {
                 ak_raster_atmosphere(frame,camera,ak_sky_frame(world.weather,camera.position,library.canvas_time),&library.linear);
             }
-            if indirect && pass_.has_blend && !debug {
+            if (indirect || film) && pass_.has_blend && !debug {
                 pass_.forward = true;
                 ak_raster_geometry(frame,world,camera,library,pass_);
                 pass_.forward = false;
@@ -1175,8 +1276,16 @@ native {
         }
         if len(&frame.hdr) != 0 {
             let mut grade: AkPost = world.post;
+            if film {
+                if len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
+                    ak_frame_workers(&mut frame.lighting_workers,len(&frame.hdr),256);
+                    ak_film_render(&mut frame.film,&mut frame.hdr,&frame.akari.pixels,&frame.lighting_workers);
+                } else { ak_film_render(&mut frame.film,&mut frame.hdr,&frame.akari.pixels,&library.workers); }
+                if frame.width != width || frame.height != height { ak_raster_restore(frame,pass_,width,height); }
+            } else { grade.film[5] = 0.0; grade.film[13] = 0.0; }
             if debug { grade.values[2] = 0.0; }
-            ak_raster_grade(frame,grade);
+            ak_raster_grade(frame,grade,&world.lut);
+            if start != 0 { ak_film_cost(&mut frame.film.budget,os_monotonic_ns()-start); }
         }
         if (camera.canvas || pass_.orthographic) && len(&library.sprite_slots) != 0 {
             let items: Buffer<AkSpriteQuad> = ak_canvas_quads(world,library,camera.position,camera.tangent_x,camera.tangent_y);

@@ -67,7 +67,7 @@ native {
         for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_edit_copy(&e.maps[i].path))); }
         let mut shader: Buffer<AkShaderNode> = buffer<AkShaderNode>(0);
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain));
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot);
     }
 
     record AkBodyChange repr(C) {
@@ -165,6 +165,9 @@ native {
             dst.free_head = world.free_head;
             dst.weather = world.weather;
             dst.post = world.post;
+            dst.lut.edge = world.lut.edge; dst.lut.low = world.lut.low; dst.lut.high = world.lut.high;
+            resize(&mut dst.lut.colors,len(&world.lut.colors));
+            for i in 0..len(&world.lut.colors) { dst.lut.colors[i] = world.lut.colors[i]; }
             resize(&mut dst.slots,len(&world.slots));
             resize(&mut dst.order,len(&world.order));
             resize(&mut dst.entities,len(&world.entities));
@@ -429,6 +432,7 @@ native {
         if !ak_world_is_finite(point) || point.x >= 512.0 || point.z >= 512.0 { return false; }
         ak_edit_position(&mut item,point);
         item.camera.primary = false;
+        item.shot = zero<AkShot>();
         let copy: AkEntityId = ak_ecs_create(&mut next.scene.world,buffer<U8>(0));
         if copy.index == 0 { return false; }
         next.scene.world.entities[cast<USize>(copy.index)-1] = move item;

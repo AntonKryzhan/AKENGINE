@@ -396,7 +396,7 @@ native {
         } else {
             assert(ak_frame_resize(&mut frame,1280,720));
         }
-        let mut camera: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,settings.reversed_z);
+        let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,settings.reversed_z,state.library.canvas_time);
         let clock: AkClockConfig = ak_clock_config(settings.clock);
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
@@ -408,6 +408,10 @@ native {
         let following: Bool = controlled < len(&scene.physics.bodies);
         let players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
         let initial_time: F64 = state.library.canvas_time;
+        let mut sequence: Bool = false;
+        for i in 0..len(&scene.world.order) {
+            if scene.world.entities[cast<USize>(scene.world.order[i])-1].shot.enabled { sequence = true; break; }
+        }
         while true {
             let frame_start: U64 = os_monotonic_ns();
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
@@ -508,7 +512,16 @@ native {
                 actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
                 state.library.canvas_time = initial_time+timing.simulation_time;
-                if state.library.animated { redraw = true; }
+                if sequence {
+                    let shot: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,settings.reversed_z,state.library.canvas_time);
+                    if shot.cut != 0 {
+                        camera = shot;
+                        if !gpu { camera.tangent_x = camera.tangent_y*cast<F32>(frame.width)/cast<F32>(frame.height); }
+                        redraw = true;
+                    }
+                }
+                if state.library.animated || (ak_film_active(scene.world.post) &&
+                    (scene.world.post.values[13] > 0.0 || scene.world.post.film[1] > 0.0 || scene.world.post.film[8] > 0.0)) { redraw = true; }
             }
         }
     }
@@ -575,7 +588,7 @@ native {
                         ak_player_track_game(&mut state,&scene,&game);
                         ak_player_stream_bodies(&mut state,&scene);
                     }
-                    let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
+                    let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,cast<F64>(tick+1)*config.value.clock.fixed_delta);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     if ak_player_stream_error(&state) { return 1; }
                 }
@@ -609,7 +622,7 @@ native {
         if !args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
         state.library.canvas_time = cast<F64>(args.ticks)*config.value.clock.fixed_delta;
         if summary || save_only || len(&args.image) != 0 {
-            let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
+            let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,state.library.canvas_time);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
             if args.stream_stats && (summary || save_only) { ak_player_stream_info(&state); }
             if ak_player_stream_error(&state) { return 1; }
@@ -618,7 +631,7 @@ native {
         if len(&args.image) != 0 {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
-            let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
+            let camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);
             let frame_start: U64 = os_monotonic_ns();
             if args.renderer >= 3 || (args.renderer == 2 && (camera.canvas || state.library.particles || ak_akari_enabled(scene.world.post))) {
                 let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&state.library,args.renderer == 4);

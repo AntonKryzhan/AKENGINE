@@ -24,6 +24,15 @@ native {
         columns: U32; rows: U32; first: U32; frames: U32; fps: U32; flags: U32;
         speed: F32;
     }
+    record AkShot repr(C) {
+        enabled: Bool; start: F32; blend: F32; target: AkEntityId; offset: AkVec3; orbit: F32;
+    }
+
+    fn ak_shot_valid(s: AkShot) -> Bool {
+        return s.start >= 0.0 && s.start <= 86400.0 && s.blend >= 0.0 && s.blend <= 3600.0 &&
+            abs(s.orbit) <= 720.0 && ak_geo_vec_finite(s.offset) && ak_geo_length_squared(s.offset) < 1.0e12;
+    }
+
     record AkEntity repr(C) {
         name: Buffer<U8>;
         mesh: AkEntityMesh;
@@ -42,6 +51,7 @@ native {
         maps: Buffer<AkMapPath>;
         shader: Buffer<AkShaderNode>;
         terrain: AkTerrain;
+        shot: AkShot;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
@@ -50,6 +60,7 @@ native {
         free_head: U32;
         weather: AkWeather;
         post: AkPost;
+        lut: AkColorLut;
     }
 
     fn ak_ecs_row(world: &AkWorld, id: AkEntityId) -> U32 {
@@ -106,6 +117,10 @@ native {
             world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
         }
         resize(&mut world.order, end);
+        for i in 0..end {
+            let slot: USize = cast<USize>(world.order[i])-1;
+            if world.entities[slot].shot.target.index == id.index { world.entities[slot].shot.target = zero<AkEntityId>(); }
+        }
         let at: USize = cast<USize>(id.index) - 1;
         world.entities[at] = zero<AkEntity>();
         if id.generation == 4294967295 {
@@ -192,7 +207,7 @@ native {
         let removed: U32 = entity.components & mask;
         if removed == 0 { return false; }
         entity.components = entity.components & ~removed;
-        if (removed & U32(4)) != 0 { entity.ortho_height = 0.0; }
+        if (removed & U32(4)) != 0 { entity.ortho_height = 0.0; entity.shot = zero<AkShot>(); }
         if (removed & U32(16)) != 0 || ((removed & U32(64)) != 0 && (entity.components & U32(16)) != 0) {
             entity.components = entity.components & ~U32(80);
             entity.mesh = zero<AkEntityMesh>();
