@@ -46,10 +46,66 @@ native {
         if (e.components & 32) != 0 { bounds = e.bounds.local; }
         if (e.components & 16) != 0 && slot < len(&doc.library.bindings) {
             let mesh: USize = doc.library.bindings[slot].mesh;
-            if mesh != 0 { bounds = ak_geo_union(bounds,doc.library.meshes[mesh].bounds); }
+            if mesh != 0 {
+                let model: &AkMesh = &doc.library.meshes[mesh];
+                if e.emitter.mode != 0 {
+                    let flat: Bool = (e.components & U32(64)) != 0;
+                    let span: AkParticleSpan = ak_emission(e.emitter,doc.library.canvas_time);
+                    bounds = ak_geo_expand(bounds,zero<AkVec3>());
+                    for i in 0..span.count {
+                        let p: AkParticle = ak_particle_sample(e.emitter,span,i,flat);
+                        let mut center: AkVec3 = p.offset;
+                        if flat { center = AkVec3(p.offset.x,0.0,p.offset.y); }
+                        let r: F32 = p.size*0.707107;
+                        bounds = ak_geo_union(bounds,ak_geo_make_aabb_extents(center,AkVec3(r,r,r)));
+                    }
+                } else if len(&model.rig.weights) != 0 {
+                    let pose: AkPose = ak_pose_sample(&model.rig,e.playback,doc.library.canvas_time);
+                    bounds = ak_geo_union(bounds,pose.bounds);
+                } else { bounds = ak_geo_union(bounds,model.bounds); }
+            }
         }
         if !ak_geo_valid_aabb(bounds) { return ak_geo_make_aabb_extents(zero<AkVec3>(),AkVec3(0.2,0.2,0.2)); }
         return bounds;
+    }
+
+    record AkPreview repr(C) { span: F32; skeleton: Bool; clips: USize; }
+    fn ak_view_preview(doc: &AkDocument) -> AkPreview {
+        let mut info: AkPreview = zero<AkPreview>();
+        if ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return info; }
+        let slot: USize = cast<USize>(doc.live.selected.index)-1;
+        let e: &AkEntity = &doc.live.scene.world.entities[slot];
+        if e.emitter.mode != 0 {
+            info.span = e.emitter.lifetime+ak_geo_max_scalar(0.0,e.emitter.delay);
+            if e.emitter.mode == 1 { info.span = info.span+e.emitter.lifetime; }
+        } else if (e.components & U32(64)) != 0 {
+            if e.sprite.frames > 1 && e.sprite.fps != 0 { info.span = cast<F32>(e.sprite.frames)/cast<F32>(e.sprite.fps); }
+        } else {
+            let index: USize = ak_edit_mesh(doc,slot);
+            if index == 0 { return info; }
+            let rig: &AkRig = &doc.library.meshes[index].rig;
+            info.skeleton = len(&rig.bones) != 0;
+            info.clips = len(&rig.clips);
+            let clip: USize = cast<USize>(e.playback.clip);
+            if clip < info.clips {
+                let duration: F32 = rig.clips[clip].duration;
+                info.span = duration;
+                if e.playback.mode != 0 {
+                    let speed: F32 = abs(e.playback.rate);
+                    if e.playback.mode == 3 { info.span = duration*2.0; }
+                    if e.playback.mode == 2 { info.span = duration+abs(e.playback.start); }
+                    if speed > 0.0 { info.span = ak_geo_min_scalar(100000000.0,info.span/speed); }
+                }
+            }
+        }
+        return info;
+    }
+
+    fn ak_view_seek(doc: &mut AkDocument, x: F32, width: F32) -> Unit {
+        let info: AkPreview = ak_view_preview(&*doc);
+        if info.span <= 0.0 || width < 310.0 { return; }
+        let u: F32 = ak_math_saturate((x-144.0)/(width-250.0));
+        doc.library.canvas_time = cast<F64>(u)*cast<F64>(info.span);
     }
 
     fn ak_view_frame(view: &mut AkView, doc: &AkDocument, selected: Bool) -> Bool {
@@ -201,6 +257,7 @@ native {
     }
 
     fn ak_drag_move(drag: &mut AkDrag, view: &mut AkView, doc: &mut AkDocument, x: F32, y: F32, height: F32) -> Unit {
+        if drag.axis == 4 { ak_view_seek(doc,x,drag.handle_.units); return; }
         let dx: F32 = x-drag.x;
         let dy: F32 = y-drag.y;
         if drag.button == 2 || (drag.button == 3 && drag.view.ortho) {
@@ -265,6 +322,10 @@ native {
     fn ak_drag_finish(doc: &mut AkDocument, drag: &mut AkDrag, commit: Bool) -> Bool {
         let old: AkDrag = *drag;
         *drag = zero<AkDrag>();
+        if old.axis == 4 {
+            if !commit { doc.library.canvas_time = cast<F64>(old.x); }
+            return true;
+        }
         if !old.changed || ak_ecs_row(&doc.live.scene.world,old.id) == 0 { return false; }
         let slot: USize = cast<USize>(old.id.index)-1;
         let t: AkEntityTransform = doc.live.scene.world.entities[slot].transform;

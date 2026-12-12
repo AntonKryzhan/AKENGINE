@@ -15,9 +15,12 @@ vec4 jointColumn(uint p) {
 void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
     uint row = data[1] + descriptor;
     uint vertex = uint(gl_VertexIndex) - data[row+1];
-    uint weights = data[1] + data[row] + vertex * 8u;
+    uint sets = data[row+3];
+    uint first = data[1] + data[row] + vertex * (sets * 8u);
     mat4 m = mat4(0.0);
-    for (uint k = 0u; k < 4u; ++k) {
+    for (uint i = 0u; i < sets * 4u; ++i) {
+        uint weights = first + (i / 4u) * 8u;
+        uint k = i & 3u;
         float w = uintBitsToFloat(data[weights+4u+k]);
         uint joint = data[weights+k];
         if (w <= 0.0 || joint >= data[row+2]) continue;

@@ -35,7 +35,7 @@ native {
         resize(&mut result.vertices,len(&mesh.vertices));
         for i in 0..len(&mesh.vertices) {
             let v: AkMeshVertex = mesh.vertices[i];
-            let matrix: AkMat4 = ak_skin_matrix(pose,mesh.rig.weights[i]);
+            let matrix: AkMat4 = ak_skin_matrix(pose,&mesh.rig,i);
             result.vertices[i] = AkMeshVertex(ak_geo_transform_point(matrix,v.position),ak_skin_normal(matrix,v.normal),v.u,v.v);
         }
         resize(&mut result.indices,len(&mesh.indices));

@@ -145,6 +145,51 @@ native {
         ak_rect(frame,AkRect(cast<I32>(floor(point.x+0.5))-2,cast<I32>(floor(point.y+0.5))-2,5,5),0xfff8fbff);
     }
 
+    fn ak_view_skeleton(frame: &mut AkFrameBuffer, doc: &AkDocument, camera: AkRasterCamera, ortho: Bool) -> Unit {
+        let slot: USize = cast<USize>(doc.live.selected.index)-1;
+        let mesh: USize = ak_edit_mesh(doc,slot);
+        if mesh == 0 { return; }
+        let entity: &AkEntity = &doc.live.scene.world.entities[slot];
+        let rig: &AkRig = &doc.library.meshes[mesh].rig;
+        if entity.emitter.mode != 0 || len(&rig.bones) == 0 { return; }
+        let nodes: Buffer<AkMat4> = ak_pose_nodes(rig,entity.playback,doc.library.canvas_time);
+        let mut points: Buffer<AkVec3> = buffer<AkVec3>(len(&nodes));
+        let mut parent: Buffer<USize> = buffer<USize>(len(&nodes));
+        let mut joint: Buffer<U8> = buffer<U8>(len(&nodes));
+        for i in 0..len(&rig.bones) { joint[rig.bones[i].node] = 1; }
+        let mut transform: AkEulerTransform = entity.transform.value;
+        transform.position = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0);
+        let root: AkMat4 = ak_transform_from_euler(transform);
+        let wire: AkWireView = AkWireView(camera,ortho,0xff51f7ca);
+        for i in 0..len(&rig.order) {
+            let at: USize = rig.order[i];
+            let next: USize = rig.nodes[at].parent;
+            if next != 0 { parent[at] = parent[next-1]; }
+            if joint[at] == 0 { continue; }
+            let m: AkMat4 = nodes[at];
+            let local: AkVec3 = AkVec3(m.values[12],m.values[13],m.values[14]);
+            points[at] = ak_geo_transform_point(root,local);
+            if parent[at] != 0 { ak_wire_segment(frame,wire,points[parent[at]-1],points[at]); }
+            parent[at] = at+1;
+        }
+        let w: F32 = cast<F32>(frame.width)*0.5;
+        let h: F32 = cast<F32>(frame.height)*0.5;
+        for i in 0..len(&nodes) {
+            if joint[i] == 0 { continue; }
+            let p: AkVec3 = ak_geo_rotate(camera.view,points[i]);
+            if !ak_geo_vec_finite(p) || p.z < camera.near || p.z > camera.far { continue; }
+            let mut z: F32 = p.z;
+            if ortho { z = 1.0; }
+            let x: F32 = w*(1.0+p.x/(z*camera.tangent_x));
+            let y: F32 = h*(1.0-p.y/(z*camera.tangent_y));
+            if !(x >= 0.0 && y >= 0.0 && x < 2.0*w && y < 2.0*h) { continue; }
+            let ix: I32 = cast<I32>(floor(x+0.5));
+            let iy: I32 = cast<I32>(floor(y+0.5));
+            ak_rect(frame,AkRect(ix-3,iy-3,7,7),0xff133044);
+            ak_rect(frame,AkRect(ix-2,iy-2,5,5),0xfff9d580);
+        }
+    }
+
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
@@ -171,6 +216,7 @@ native {
             if p.visible { ak_view_marker(target,e,index,p,selected == index); }
         }
         if !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 {
+            if app.skeleton { ak_view_skeleton(&mut target.frame,&app.doc,camera,app.view.ortho); }
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
             if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
@@ -182,6 +228,30 @@ native {
         if button == 0 || button > 3 || x < 0 || y < 0 ||
             cast<USize>(x) >= target.frame.width || cast<USize>(y) >= target.frame.height { return; }
         ak_editor_reset_message(app);
+        let width: I32 = cast<I32>(target.frame.width);
+        if button == 1 && width >= 310 && y >= cast<I32>(target.frame.height)-40 {
+            let info: AkPreview = ak_view_preview(&app.doc);
+            if info.skeleton || info.span > 0.0 {
+                if x < 66 {
+                    if info.skeleton { app.skeleton = !app.skeleton; }
+                    else { app.doc.library.canvas_time = 0.0; }
+                } else if x < 134 && info.clips > 1 {
+                    let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+                    let old: USize = cast<USize>(app.doc.live.scene.world.entities[slot].playback.clip)%info.clips;
+                    let mut clip: USize = (old+1)%info.clips;
+                    if x < 100 { clip = (old+info.clips-1)%info.clips; }
+                    let mut name: Buffer<U8> = buffer<U8>(0);
+                    ak_text_unsigned(&mut name,cast<U64>(clip));
+                    if ak_edit_property(&mut app.doc,78,slice(&name,0,len(&name))) { app.doc.library.canvas_time = 0.0; }
+                } else if x >= 134 && x <= width-96 && info.span > 0.0 {
+                    app.drag = ak_drag_begin(app.view,button,cast<F32>(app.doc.library.canvas_time),0.0);
+                    app.drag.axis = 4;
+                    app.drag.handle_.units = cast<F32>(width);
+                    ak_view_seek(&mut app.doc,cast<F32>(x),cast<F32>(width));
+                } else { app.doc.library.canvas_time = 0.0; }
+                return;
+            }
+        }
         app.drag = ak_drag_begin(app.view,button,cast<F32>(x),cast<F32>(y));
         if button != 1 || ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height)) { return; }
         app.drag = zero<AkDrag>();

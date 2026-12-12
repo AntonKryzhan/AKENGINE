@@ -16,6 +16,7 @@ native {
         notice: Buffer<U8>; pending: U32; quit: Bool;
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
+        skeleton: Bool;
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
@@ -404,6 +405,17 @@ native {
             }
             if id.index == 0 { return ak_edit_fail(&mut app.doc,"Entity not found",arg,0); }
             ak_editor_select(app,id);
+            return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("preview")) {
+            let time: F32 = parse_decimal_f32(arg);
+            if !is_finite(time) || time < 0.0 || time > 100000000.0 || app.play.active { return false; }
+            app.doc.library.canvas_time = cast<F64>(time);
+            return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.skeleton")) {
+            if len(arg) != 0 { return false; }
+            app.skeleton = !app.skeleton;
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("simulate")) {

@@ -3,7 +3,8 @@ import ak.gltf_data
 
 native {
     record AkGlMaterials repr(C) { entries: Buffer<AkMeshMaterial>; images: Buffer<AkTexture>; bytes: USize; }
-    record AkGlTextureTable repr(C) { images: Buffer<USize>; textures: Buffer<USize>; samplers: Buffer<USize>; }
+    record AkGlImageSlot repr(C) { opaque: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
+    record AkGlTextureTable repr(C) { images: Buffer<USize>; textures: Buffer<USize>; samplers: Buffer<USize>; cache: Buffer<AkGlImageSlot>; }
 
     fn ak_gl_image(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, id: USize) -> AkImage {
         let uri: USize = ak_gl_get(&file.json,id,"uri");
@@ -17,7 +18,7 @@ native {
         return ak_image_png(slice(&file.blobs[v.blob].bytes,v.start,v.length));
     }
 
-    fn ak_gl_texture(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, table: &AkGlTextureTable,
+    fn ak_gl_texture(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, table: &mut AkGlTextureTable,
         texture: USize, mode: USize, cutoff: F32, alpha: F32, out: &mut AkGlMaterials, item: &mut AkMeshMaterial) -> Bool {
         let index: USize = ak_gl_uint(&file.json,texture,"index",len(&table.textures));
         if index >= len(&table.textures) || ak_gl_uint(&file.json,texture,"texCoord",0) != 0 { return false; }
@@ -29,6 +30,11 @@ native {
             item.texture.clamp_ = ak_gl_uint(&file.json,table.samplers[sampler],"wrapS",10497) == 33071 &&
                 ak_gl_uint(&file.json,table.samplers[sampler],"wrapT",10497) == 33071;
         }
+        let mut slot: AkGlImageSlot = table.cache[image_id];
+        if mode == 0 { item.texture.index = slot.opaque; }
+        else if mode == 2 { item.texture.index = slot.blend; }
+        else if slot.cutoff == cutoff && slot.alpha == alpha { item.texture.index = slot.mask; }
+        if item.texture.index != 0 { return true; }
         let mut image: AkImage = ak_gl_image(file,source,owner,table.images[image_id]);
         if !image.valid || len(&image.pixels)*6 > 268435456-out.bytes { return false; }
         if mode != 2 {
@@ -45,6 +51,10 @@ native {
         if size > 268435456-out.bytes { return false; }
         out.bytes = out.bytes+size;
         item.texture.index = len(&out.images)+1;
+        if mode == 0 { slot.opaque = item.texture.index; }
+        else if mode == 2 { slot.blend = item.texture.index; }
+        else { slot.mask = item.texture.index; slot.cutoff = cutoff; slot.alpha = alpha; }
+        table.cache[image_id] = slot;
         push(&mut out.images,move map);
         return true;
     }
@@ -54,8 +64,11 @@ native {
     fn ak_gl_materials(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, out: &mut AkGlMaterials) -> Bool {
         let root: USize = file.json.root;
         let materials: Buffer<USize> = ak_gl_array(&file.json,ak_gl_get(&file.json,root,"materials"));
-        let table: AkGlTextureTable = AkGlTextureTable(ak_gl_array(&file.json,ak_gl_get(&file.json,root,"images")),
-            ak_gl_array(&file.json,ak_gl_get(&file.json,root,"textures")),ak_gl_array(&file.json,ak_gl_get(&file.json,root,"samplers")));
+        let mut table: AkGlTextureTable = AkGlTextureTable(ak_gl_array(&file.json,ak_gl_get(&file.json,root,"images")),
+            ak_gl_array(&file.json,ak_gl_get(&file.json,root,"textures")),ak_gl_array(&file.json,ak_gl_get(&file.json,root,"samplers")),
+            buffer<AkGlImageSlot>(0));
+        let count: USize = len(&table.images);
+        resize(&mut table.cache,count);
         let mut base: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
         base.surface.roughness = 1.0;
         base.surface.metallic = 1.0;
@@ -79,6 +92,7 @@ native {
             let emission: USize = ak_gl_get(&file.json,id,"emissiveFactor");
             if emission != 0 {
                 if !ak_gl_vector(&file.json,emission,3,&mut v) { return false; }
+                if !ak_gl_unit(v[0]) || !ak_gl_unit(v[1]) || !ak_gl_unit(v[2]) { return false; }
                 item.surface.emission = AkVec3(v[0],v[1],v[2]);
             }
             let mode_id: USize = ak_gl_get(&file.json,id,"alphaMode");
@@ -90,8 +104,8 @@ native {
             if !is_finite(cutoff) || cutoff < 0.0 { return false; }
             let map: USize = ak_gl_get(&file.json,pbr,"baseColorTexture");
             if map != 0 {
-                if !ak_gl_texture(file,source,owner,&table,map,mode,cutoff,alpha,out,&mut item) { return false; }
-            } else if mode == 1 && alpha < cutoff { item.surface.opacity = 0.0; }
+                if !ak_gl_texture(file,source,owner,&mut table,map,mode,cutoff,alpha,out,&mut item) { return false; }
+            } else if mode == 1 && alpha < cutoff { item.surface.opacity = 0.0; item.surface.blend = true; }
             push(&mut out.entries,item);
         }
         return true;

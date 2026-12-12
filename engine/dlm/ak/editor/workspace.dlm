@@ -400,6 +400,38 @@ native {
         else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
     }
 
+    fn ak_workspace_preview(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
+        if app.play.active || vp.w < 310 { return; }
+        let info: AkPreview = ak_view_preview(&app.doc);
+        if !info.skeleton && info.span <= 0.0 { return; }
+        let y: I32 = vp.y+vp.h-40;
+        ak_rect(&mut canvas.frame,AkRect(vp.x,y,vp.w,40),0xff121c27);
+        let toggle: AkRect = AkRect(vp.x+6,y+6,56,28);
+        if info.skeleton { ak_ui_button(canvas,toggle,"Rig",app.skeleton,true); }
+        else { ak_ui_button(canvas,toggle,"Reset",false,true); }
+        if info.clips > 1 {
+            ak_ui_button(canvas,AkRect(vp.x+68,y+6,30,28),"<",false,true);
+            ak_ui_button(canvas,AkRect(vp.x+102,y+6,30,28),">",false,true);
+        } else if info.skeleton { ak_label(canvas,AkRect(vp.x+74,y,62,40),"Pose",0xffaebed0); }
+        else { ak_label(canvas,AkRect(vp.x+74,y,62,40),"Time",0xffaebed0); }
+        let x: I32 = vp.x+144;
+        let width: I32 = vp.w-250;
+        let second: F64 = app.doc.library.canvas_time;
+        let mut fraction: F32 = 0.0;
+        if info.span > 0.0 { fraction = ak_math_saturate(cast<F32>(second)/info.span); }
+        let cursor: I32 = cast<I32>(floor(cast<F32>(width)*fraction+0.5));
+        ak_rect(&mut canvas.frame,AkRect(x,y+18,width,4),0xff334758);
+        ak_rect(&mut canvas.frame,AkRect(x,y+18,cursor,4),0xff49c9ad);
+        for i in 0..11 {
+            let mark: I32 = x+cast<I32>(i)*width/10;
+            ak_rect(&mut canvas.frame,AkRect(mark,y+13,1,14),0xff6d8294);
+        }
+        ak_rect(&mut canvas.frame,AkRect(x+cursor-2,y+9,5,22),0xffa2f6d5);
+        let mut value: Buffer<U8> = ak_property_decimal(floor(second*1000.0+0.5)/1000.0,true);
+        ak_text_append(&mut value,utf8_bytes(" s"));
+        ak_ui_text(canvas,AkRect(x+width+12,y,92,40),slice(&value,0,len(&value)),16,0xffd0edeb);
+    }
+
     fn ak_workspace_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
         ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,layout.height),0xff1a2330);
         let vp: AkRect = layout.viewport;
@@ -421,6 +453,7 @@ native {
             let enabled: Bool = !app.play.active && (id == 29 || ak_command_enabled(&app.doc,cast<U32>(id)));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
+        ak_workspace_preview(canvas,app,vp);
         ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,!app.play.active);
         if app.play.active && !app.play.paused { ak_ui_button(canvas,layout.play[0],"F5  Pause",true,true); }
         else { ak_ui_button(canvas,layout.play[0],"F5  Play",app.play.active,true); }

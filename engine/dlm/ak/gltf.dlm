@@ -9,6 +9,13 @@ native {
     }
     record AkGlAttributes repr(C) {
         position: AkGlAccess; normal: AkGlAccess; uv: AkGlAccess; joints: AkGlAccess; weights: AkGlAccess;
+        joints1: AkGlAccess; weights1: AkGlAccess;
+    }
+
+    fn ak_gl_influence_pair(joints: AkGlAccess, weights: AkGlAccess, n: USize) -> Bool {
+        return joints.count == n && joints.width == 4 && !joints.normalized &&
+            (joints.kind == 5121 || joints.kind == 5123) && weights.count == n && weights.width == 4 &&
+            (weights.kind == 5126 || (weights.normalized && (weights.kind == 5121 || weights.kind == 5123)));
     }
 
     fn ak_gl_attributes(file: &AkGlFile, id: USize, skin: Bool, out: &mut AkGlAttributes) -> Bool {
@@ -26,10 +33,36 @@ native {
         if !skin { return true; }
         out.joints = ak_gl_field(file,id,"JOINTS_0");
         out.weights = ak_gl_field(file,id,"WEIGHTS_0");
-        if out.joints.count != n || out.joints.width != 4 || out.joints.normalized ||
-            (out.joints.kind != 5121 && out.joints.kind != 5123) || out.weights.count != n || out.weights.width != 4 ||
-            ak_gl_get(&file.json,id,"JOINTS_1") != 0 { return false; }
-        return out.weights.kind == 5126 || (out.weights.normalized && (out.weights.kind == 5121 || out.weights.kind == 5123));
+        if !ak_gl_influence_pair(out.joints,out.weights,n) || ak_gl_get(&file.json,id,"JOINTS_2") != 0 ||
+            ak_gl_get(&file.json,id,"WEIGHTS_2") != 0 { return false; }
+        if ak_gl_get(&file.json,id,"JOINTS_1") != 0 || ak_gl_get(&file.json,id,"WEIGHTS_1") != 0 {
+            out.joints1 = ak_gl_field(file,id,"JOINTS_1");
+            out.weights1 = ak_gl_field(file,id,"WEIGHTS_1");
+            if !ak_gl_influence_pair(out.joints1,out.weights1,n) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_gl_influences(file: &AkGlFile, j: AkGlAccess, weights: AkGlAccess, skin: AkGlSkin, vertex: USize,
+        out: &mut AkSkinVertex) -> F32 {
+        let mut total: F32 = 0.0;
+        for k in 0..4 {
+            let joint: USize = cast<USize>(ak_gl_read(file,j,vertex,k));
+            let weight: F32 = ak_gl_float(file,weights,vertex,k);
+            if joint >= skin.count || !ak_gl_unit(weight) { return -1.0; }
+            out.joints[k] = cast<U32>(skin.start+joint);
+            out.weights[k] = weight;
+            total = total+weight;
+        }
+        return total;
+    }
+
+    fn ak_gl_weight_bounds(rig: &mut AkRig, influences: AkSkinVertex, p: AkVec3) -> Unit {
+        for k in 0..4 {
+            if influences.weights[k] == 0.0 { continue; }
+            let index: USize = cast<USize>(influences.joints[k]);
+            rig.bones[index].bounds = ak_geo_expand(rig.bones[index].bounds,p);
+        }
     }
 
     fn ak_gl_vertices(file: &AkGlFile, a: AkGlAttributes, skin: AkGlSkin, mesh: &mut AkMesh) -> Bool {
@@ -42,26 +75,29 @@ native {
             if a.uv.count != 0 { v.u = ak_gl_float(file,a.uv,i,0); v.v = 1.0-ak_gl_float(file,a.uv,i,1); }
             if !ak_geo_vec_finite(p) || !ak_geo_vec_finite(v.normal) || !is_finite(v.u) || !is_finite(v.v) { return false; }
             let mut influences: AkSkinVertex = zero<AkSkinVertex>();
+            let mut extra: AkSkinVertex = zero<AkSkinVertex>();
             if skin.count == 0 {
                 influences.joints[0] = cast<U32>(skin.start);
                 influences.weights[0] = 1.0;
             } else {
-                let mut total: F32 = 0.0;
-                for k in 0..4 {
-                    let joint: USize = cast<USize>(ak_gl_read(file,a.joints,i,k));
-                    let weight: F32 = ak_gl_float(file,a.weights,i,k);
-                    if joint >= skin.count || !ak_gl_unit(weight) { return false; }
-                    influences.joints[k] = cast<U32>(skin.start+joint);
-                    influences.weights[k] = weight;
-                    total = total+weight;
+                let mut total: F32 = ak_gl_influences(file,a.joints,a.weights,skin,i,&mut influences);
+                if total < 0.0 { return false; }
+                if a.joints1.count != 0 {
+                    let additional: F32 = ak_gl_influences(file,a.joints1,a.weights1,skin,i,&mut extra);
+                    if additional < 0.0 { return false; }
+                    total = total+additional;
                 }
                 if total < 0.000001 { return false; }
-                for k in 0..4 { influences.weights[k] = influences.weights[k]/total; }
+                for k in 0..4 {
+                    influences.weights[k] = influences.weights[k]/total;
+                    extra.weights[k] = extra.weights[k]/total;
+                }
             }
-            for k in 0..4 {
-                if influences.weights[k] == 0.0 { continue; }
-                let index: USize = cast<USize>(influences.joints[k]);
-                mesh.rig.bones[index].bounds = ak_geo_expand(mesh.rig.bones[index].bounds,p);
+            ak_gl_weight_bounds(&mut mesh.rig,influences,p);
+            if a.joints1.count != 0 || len(&mesh.rig.extra) != 0 {
+                if len(&mesh.rig.extra) == 0 { resize(&mut mesh.rig.extra,len(&mesh.rig.weights)); }
+                ak_gl_weight_bounds(&mut mesh.rig,extra,p);
+                push(&mut mesh.rig.extra,extra);
             }
             push(&mut mesh.rig.weights,influences);
             push(&mut mesh.vertices,v);
@@ -146,7 +182,7 @@ native {
         let pose: AkPose = ak_pose_sample(&mesh.rig,zero<AkPlayback>(),0.0);
         if !ak_geo_valid_aabb(pose.bounds) { return false; }
         mesh.bounds = pose.bounds;
-        if len(&mesh.rig.clips) == 0 {
+        if len(&mesh.rig.clips) == 0 && len(&tree.skins) == 0 {
             let baked: AkMesh = ak_mesh_deform(&*mesh,&pose);
             *mesh = move baked;
         }
@@ -176,7 +212,7 @@ native {
 
     fn ak_gl_rig_size(rig: &AkRig) -> USize {
         let mut bytes: USize = len(&rig.nodes)*size_of<AkRigNode>()+len(&rig.order)*size_of<USize>()+
-            len(&rig.bones)*size_of<AkBone>()+len(&rig.weights)*size_of<AkSkinVertex>()+len(&rig.clips)*size_of<AkClip>();
+            len(&rig.bones)*size_of<AkBone>()+(len(&rig.weights)+len(&rig.extra))*size_of<AkSkinVertex>()+len(&rig.clips)*size_of<AkClip>();
         for i in 0..len(&rig.clips) {
             let clip: &AkClip = &rig.clips[i];
             bytes = bytes+len(&clip.name)+len(&clip.tracks)*size_of<AkTrack>();

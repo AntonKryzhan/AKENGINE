@@ -7,7 +7,7 @@ native {
         rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
-    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; }
+    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
         geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
@@ -114,16 +114,20 @@ native {
         words[6224+at] = cast<U32>(offset);
     }
 
-    fn ak_gpu_weights(words: &mut Buffer<U32>, rig: &AkRig) -> USize {
+    fn ak_gpu_weights(words: &mut Buffer<U32>, rig: &AkRig, sets: USize) -> USize {
         let start: USize = len(&*words);
-        if start > 268435455 || len(&rig.weights) > (268435455-start)/8 { return 0; }
-        resize(words,start+len(&rig.weights)*8);
+        let stride: USize = sets*8;
+        if start > 268435455 || len(&rig.weights) > (268435455-start)/stride { return 0; }
+        resize(words,start+len(&rig.weights)*stride);
         for i in 0..len(&rig.weights) {
-            let vertex: AkSkinVertex = rig.weights[i];
-            let at: USize = start+i*8;
-            for k in 0..4 {
-                words[at+k] = vertex.joints[k];
-                words[at+k+4] = bits(vertex.weights[k]);
+            for j in 0..sets {
+                let mut vertex: AkSkinVertex = rig.weights[i];
+                if j == 1 { vertex = rig.extra[i]; }
+                let at: USize = start+i*stride+j*8;
+                for k in 0..4 {
+                    words[at+k] = vertex.joints[k];
+                    words[at+k+4] = bits(vertex.weights[k]);
+                }
             }
         }
         return start;
@@ -137,6 +141,7 @@ native {
         words[row] = cast<U32>(geometry.skin);
         words[row+1] = cast<U32>(geometry.ranges[0].base);
         words[row+2] = cast<U32>(len(&pose.joints));
+        words[row+3] = cast<U32>(geometry.sets);
         for i in 0..len(&pose.joints) {
             let m: AkMat4 = pose.joints[i];
             for k in 0..16 { words[row+4+i*16+k] = bits(m.values[k]); }

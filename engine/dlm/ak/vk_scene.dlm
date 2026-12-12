@@ -219,7 +219,9 @@ native {
                 geometry.ranges[0] = ak_gpu_copy_mesh(&mut scene.vertices,&mut scene.indices,mesh,&mut scene.index_type);
                 if geometry.ranges[0].count == 0 { return AkVkStatus(-1003,"Vulkan geometry range"); }
                 if len(&mesh.rig.weights) != 0 {
-                    geometry.skin = ak_gpu_weights(&mut scene.gpu.words,&mesh.rig);
+                    geometry.sets = 1;
+                    if len(&mesh.rig.extra) != 0 { geometry.sets = 2; }
+                    geometry.skin = ak_gpu_weights(&mut scene.gpu.words,&mesh.rig,geometry.sets);
                     if geometry.skin == 0 { return AkVkStatus(-1003,"Vulkan skin weights"); }
                 }
                 if index >= 4 && index <= 6 {

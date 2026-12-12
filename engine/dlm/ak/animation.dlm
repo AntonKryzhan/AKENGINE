@@ -12,7 +12,7 @@ native {
     record AkClip repr(C) { name: Buffer<U8>; duration: F32; tracks: Buffer<AkTrack>; }
     record AkRig repr(C) {
         nodes: Buffer<AkRigNode>; order: Buffer<USize>; bones: Buffer<AkBone>;
-        weights: Buffer<AkSkinVertex>; clips: Buffer<AkClip>;
+        weights: Buffer<AkSkinVertex>; extra: Buffer<AkSkinVertex>; clips: Buffer<AkClip>;
     }
     record AkPose repr(C) { joints: Buffer<AkMat4>; bounds: AkAabb; }
 
@@ -87,9 +87,7 @@ native {
         return ak_geo_make_aabb_extents(center,extent);
     }
 
-    fn ak_pose_sample(rig: &AkRig, p: AkPlayback, seconds: F64) -> AkPose {
-        let mut pose: AkPose = zero<AkPose>();
-        pose.bounds = ak_geo_empty_aabb();
+    fn ak_pose_nodes(rig: &AkRig, p: AkPlayback, seconds: F64) -> Buffer<AkMat4> {
         let count: USize = len(&rig.nodes);
         let mut locals: Buffer<AkJointLocal> = buffer<AkJointLocal>(count);
         let mut global: Buffer<AkMat4> = buffer<AkMat4>(count);
@@ -116,6 +114,13 @@ native {
             if node.parent != 0 { parent = global[node.parent-1]; }
             global[i] = ak_geo_mat_multiply(parent,local);
         }
+        return move global;
+    }
+
+    fn ak_pose_sample(rig: &AkRig, p: AkPlayback, seconds: F64) -> AkPose {
+        let mut pose: AkPose = zero<AkPose>();
+        pose.bounds = ak_geo_empty_aabb();
+        let global: Buffer<AkMat4> = ak_pose_nodes(rig,p,seconds);
         resize(&mut pose.joints,len(&rig.bones));
         for i in 0..len(&rig.bones) {
             let bone: AkBone = rig.bones[i];
@@ -126,14 +131,19 @@ native {
         return move pose;
     }
 
-    fn ak_skin_matrix(pose: &AkPose, skin: AkSkinVertex) -> AkMat4 {
-        let mut result: AkMat4 = zero<AkMat4>();
+    fn ak_skin_accumulate(pose: &AkPose, skin: AkSkinVertex, result: &mut AkMat4) -> Unit {
         for i in 0..4 {
             let w: F32 = skin.weights[i];
             if w <= 0.0 { continue; }
             let joint: AkMat4 = pose.joints[cast<USize>(skin.joints[i])];
             for j in 0..16 { result.values[j] = result.values[j]+joint.values[j]*w; }
         }
+    }
+
+    fn ak_skin_matrix(pose: &AkPose, rig: &AkRig, vertex: USize) -> AkMat4 {
+        let mut result: AkMat4 = zero<AkMat4>();
+        ak_skin_accumulate(pose,rig.weights[vertex],&mut result);
+        if vertex < len(&rig.extra) { ak_skin_accumulate(pose,rig.extra[vertex],&mut result); }
         return result;
     }
 
