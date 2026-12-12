@@ -101,7 +101,7 @@ native {
         if seconds > 0.0 && seconds <= max {
             let dt: F32 = cast<F32>(seconds);
             if ak_character_advance(&mut scene.characters,&mut scene.physics,command,dt) &&
-                ak_physics_step(&mut scene.physics,dt) {
+                ak_physics_step(&mut scene.physics,dt) && ak_character_carry(&mut scene.characters,&mut scene.physics) {
                 ak_simulation_poses(scene,seconds);
                 return true;
             }

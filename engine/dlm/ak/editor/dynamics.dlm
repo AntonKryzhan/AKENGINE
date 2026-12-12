@@ -10,13 +10,30 @@ native {
         players: Buffer<AkEntityId>; camera: AkRasterCamera; game: AkGameState;
     }
 
+    fn ak_body_controller(scene: &AkScene, body: USize) -> USize {
+        for i in 0..len(&scene.characters.controllers) {
+            if scene.characters.controllers[i].body == body { return i; }
+        }
+        return len(&scene.characters.controllers);
+    }
+
     fn ak_body_label(field_: USize) -> Utf8 {
+        if field_ >= 132 {
+            let names: Array<Utf8,15> = array<Array<Utf8,15>>("Character","Speed","Jump m/s","Ground acc","Air acc",
+                "Gravity","Step","Snap","Slope deg","Move X","Move Y","Move Z","Radius","Half shaft","Skin");
+            return names[field_-132];
+        }
         let labels: Array<Utf8,12> = array<Array<Utf8,12>>("Body","Collider","Mass","Damping","Gravity",
             "Friction","Bounce","Velocity X","Velocity Y","Velocity Z","Sleep","CCD");
         return labels[field_-37];
     }
 
     fn ak_body_key(field_: USize) -> Utf8 {
+        if field_ >= 132 {
+            let names: Array<Utf8,15> = array<Array<Utf8,15>>("character","char.speed","char.jump","char.accel","char.air",
+                "char.gravity","char.step","char.snap","char.slope","char.x","char.y","char.z","char.radius","char.half","char.skin");
+            return names[field_-132];
+        }
         let keys: Array<Utf8,12> = array<Array<Utf8,12>>("body.type","body.shape","body.mass","body.damping",
             "body.gravity","body.friction","body.restitution","velocity.x","velocity.y","velocity.z","body.sleep","body.ccd");
         return keys[field_-37];
@@ -45,6 +62,21 @@ native {
         let slot: USize = ak_physics_body_slot(world,doc.live.selected);
         if slot == len(&world.bodies) { return ak_text_copy(utf8_bytes("none")); }
         let body: AkPhysicsBody = world.bodies[slot];
+        if field_ >= 132 {
+            let at: USize = ak_body_controller(&doc.live.scene,slot);
+            if at == len(&doc.live.scene.characters.controllers) { return ak_text_copy(utf8_bytes("none")); }
+            let c: AkCharacterController = doc.live.scene.characters.controllers[at];
+            if field_ == 132 {
+                if c.flags == 3 { return ak_text_copy(utf8_bytes("player")); }
+                if c.flags == 1 { return ak_text_copy(utf8_bytes("npc")); }
+                return ak_text_copy(utf8_bytes("disabled"));
+            }
+            let cfg: AkCharacterConfig = c.config;
+            let hull: AkPhysicsCollider = world.colliders[c.collider];
+            let props: Array<F32,14> = array<Array<F32,14>>(cfg.speed,cfg.jump_speed,cfg.acceleration,cfg.air_acceleration,
+                cfg.gravity_scale,cfg.step,cfg.snap,cfg.slope_degrees,c.desired.x,c.desired.y,c.desired.z,hull.radius,hull.half_height,cfg.skin);
+            return ak_property_decimal(cast<F64>(props[field_-133]),compact);
+        }
         if field_ == 37 { return ak_text_copy(utf8_bytes(ak_body_kind(body.kind))); }
         if field_ == 38 {
             let at: USize = ak_body_collider(world,slot);
@@ -84,7 +116,7 @@ native {
         let physics: &AkPhysicsWorld = &doc.live.scene.physics;
         let slot: USize = ak_physics_body_slot(physics,doc.live.selected);
         let existing: Bool = slot < len(&physics.bodies);
-        if !existing && field_ != 37 { return false; }
+        if !existing && field_ != 37 && field_ != 132 { return false; }
         let mut body: AkPhysicsBody = zero<AkPhysicsBody>();
         let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
         let shape: USize = ak_body_collider(physics,slot);
@@ -107,7 +139,58 @@ native {
             c.contact_offset = 0.01;
             c.material = AkPhysicsMaterial(0.6,body.friction,body.restitution,0.0,1000.0,1.0,0,0);
         }
-        if field_ == 37 {
+        if field_ >= 132 {
+            let at: USize = ak_body_controller(&doc.live.scene,slot);
+            let mut item: AkCharacterController = zero<AkCharacterController>();
+            let present: Bool = at < len(&doc.live.scene.characters.controllers);
+            if present { item = doc.live.scene.characters.controllers[at]; }
+            else if field_ != 132 { return false; }
+            change.control = true;
+            if field_ == 132 {
+                if ak_text_equal(text,utf8_bytes("none")) {
+                    if !present { return false; }
+                    item.flags = 0;
+                    body.velocity = zero<AkVec3>();
+                } else {
+                    if ak_text_equal(text,utf8_bytes("player")) { item.flags = 3; }
+                    else if ak_text_equal(text,utf8_bytes("npc")) { item.flags = 1; }
+                    else { return false; }
+                    if !present {
+                        body.kind = 1;
+                        body.force = zero<AkVec3>();
+                        body.velocity = zero<AkVec3>();
+                        if shape == len(&physics.colliders) || c.kind != 3 {
+                            c = ak_body_fit(doc,3,c);
+                            c.radius = ak_pc_max(0.125,c.radius);
+                            change.replace_shape = true;
+                        }
+                        let height: F32 = c.radius+c.half_height;
+                        item.config = AkCharacterConfig(ak_pc_min(0.02,c.radius*0.15),ak_pc_min(0.35,height*0.45),
+                            ak_pc_min(0.20,height*0.35),48.0,5.0,30.0,9.0,1.0,5.2,6,14);
+                    }
+                }
+            } else {
+                let v: F32 = parse_decimal_f32(text);
+                if !is_finite(v) { return false; }
+                if field_ == 133 { item.config.speed = v; }
+                else if field_ == 134 { item.config.jump_speed = v; }
+                else if field_ == 135 { item.config.acceleration = v; }
+                else if field_ == 136 { item.config.air_acceleration = v; }
+                else if field_ == 137 { item.config.gravity_scale = v; }
+                else if field_ == 138 { item.config.step = v; }
+                else if field_ == 139 { item.config.snap = v; }
+                else if field_ == 140 { item.config.slope_degrees = v; }
+                else if field_ <= 143 { ak_edit_set_axis(&mut item.desired,field_-141,v); }
+                else if field_ == 146 { item.config.skin = v; }
+                else {
+                    if shape != item.collider { return false; }
+                    if field_ == 144 { c.radius = v; }
+                    else { c.half_height = v; }
+                    change.replace_shape = true;
+                }
+            }
+            change.controller = item;
+        } else if field_ == 37 {
             if ak_text_equal(text,utf8_bytes("none")) { change.remove = true; }
             else {
                 let mut kind: U32 = 0;
@@ -170,7 +253,7 @@ native {
     }
 
     fn ak_body_edit(doc: &mut AkDocument, field_: USize, text: Slice<U8>) -> Bool {
-        if field_ < 37 || field_ > 48 || ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
+        if field_ < 37 || (field_ > 48 && field_ < 132) || field_ > 146 || ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
         let mut change: AkBodyChange = zero<AkBodyChange>();
         if !ak_body_change(&*doc,field_,text,&mut change) {
             return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_body_key(field_)),0);

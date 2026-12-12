@@ -211,9 +211,13 @@ native {
                     for key in 49..67 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                     }
+                    if (world.entities[slot].components & U32(64)) == 0 { push(&mut rows.fields,USize(132)); }
                     push(&mut rows.fields,USize(37));
                     let body: USize = ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected);
                     if body < len(&app.doc.live.scene.physics.bodies) {
+                        if ak_body_controller(&app.doc.live.scene,body) < len(&app.doc.live.scene.characters.controllers) {
+                            for id in 133..147 { push(&mut rows.fields,id); }
+                        }
                         for id in 38..49 { push(&mut rows.fields,id); }
                     }
                 }
@@ -320,12 +324,12 @@ native {
             let y: I32 = r.y+cast<I32>(i)*29;
             let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
             let label: AkRect = AkRect(r.x+4,y,85,26);
-            if field_ >= 37 && field_ <= 48 { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
+            if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
             else { ak_label(canvas,label,ak_property_label(field_),0xffaebed0); }
             if app.field_ == field_ { ak_ui_field(canvas,box_,app); }
             else {
                 let mut value: Buffer<U8> = buffer<U8>(0);
-                if field_ >= 37 && field_ <= 48 { value = ak_body_text(&app.doc,field_,true); }
+                if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { value = ak_body_text(&app.doc,field_,true); }
                 else { value = ak_property_text(entity,field_,true); }
                 if field_ == 78 {
                     let mesh: USize = ak_edit_mesh(&app.doc,cast<USize>(app.doc.live.selected.index)-1);
@@ -396,6 +400,8 @@ native {
             ak_ui_text(canvas,status,slice(&names,0,len(&names)),16,0xff83e7cd);
         } else if app.field_ == 69 {
             ak_label(canvas,status,"none   spin   patrol   player   pickup   gate   goal   hazard   follow   seek   checkpoint",0xff83e7cd);
+        } else if app.field_ == 132 {
+            ak_label(canvas,status,"Character   none   /   player   /   npc      Uses a kinematic capsule",0xff83e7cd);
         } else if app.field_ == 37 {
             ak_label(canvas,status,"Body    none   /   static   /   kinematic   /   dynamic",0xff83e7cd);
         } else if app.field_ == 38 {

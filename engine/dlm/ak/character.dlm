@@ -16,6 +16,7 @@ native {
         ground: AkPhysicsHit;
         ground_state: U32;
         collisions: U32;
+        grace: F32; queued: F32; support_origin: AkWorldPosition;
     }
     record AkCharacterInput repr(C) { direction: AkVec3; jump: Bool; active: Bool; }
     record AkCharacterStats repr(C) { updated: USize; grounded: USize; sliding: USize; sweeps: U64; hits: U64; steps: U64; }
@@ -59,7 +60,7 @@ native {
             if other.body == body || ((other.flags & 3) == 3 && (flags & 3) == 3) { return false; }
         }
         world.bodies[body].driven = (flags & U32(1)) != 0;
-        push(&mut system.controllers,AkCharacterController(body,collider,flags,config,desired,zero<AkPhysicsHit>(),0,0));
+        push(&mut system.controllers,AkCharacterController(body,collider,flags,config,desired,zero<AkPhysicsHit>(),0,0,0.0,0.0,zero<AkWorldPosition>()));
         return true;
     }
 
@@ -174,16 +175,25 @@ native {
         let mut acceleration: F32 = c.air_acceleration;
         if grounded { acceleration = c.acceleration; }
         let horizontal: AkVec3 = ak_geo_add(current,ak_character_limit(ak_geo_subtract(requested,current),acceleration*dt));
-        let jumped: Bool = grounded && command.active && command.jump && (controller.flags & U32(2)) != 0 && c.jump_speed > 0.0;
+        let jumped: Bool = (grounded || controller.grace > 0.0) && controller.queued > 0.0 &&
+            (controller.flags & U32(2)) != 0 && c.jump_speed > 0.0;
         if grounded && vertical < 0.0 { vertical = 0.0; }
         if jumped { vertical = c.jump_speed; }
         else { vertical = vertical + ak_geo_dot(world.config.gravity,up)*c.gravity_scale*dt; }
         let mut lateral: AkVec3 = horizontal;
         if grounded && !jumped { lateral = ak_character_project(horizontal,ground.normal); }
         let mut velocity: AkVec3 = ak_geo_add(lateral,ak_geo_scale(up,vertical));
+        if jumped && controller.ground.hit && controller.ground.collider < len(&world.colliders) {
+            let platform: USize = world.colliders[controller.ground.collider].body;
+            if world.bodies[platform].kind != 0 && !world.bodies[platform].driven {
+                velocity = ak_geo_add(velocity,world.bodies[platform].velocity);
+            }
+        }
         let mut position: AkWorldPosition = start;
         let mut remaining: AkVec3 = ak_geo_scale(velocity,dt);
         let mut collisions: U32 = 0;
+        if jumped { collisions = collisions | U32(16); }
+        let mut prior: AkVec3 = zero<AkVec3>();
         for i in 0..cast<USize>(c.iterations) {
             let distance: F32 = ak_geo_length(remaining);
             if distance <= 0.00001 { break; }
@@ -216,6 +226,12 @@ native {
             if !walkable && u > 0.0 { plane = ak_geo_normalize(ak_character_project(hit.normal,up),hit.normal); }
             remaining = ak_geo_scale(ak_character_project(remaining,plane),1.0-hit.time);
             if ak_geo_dot(velocity,plane) < 0.0 { velocity = ak_character_project(velocity,plane); }
+            if ak_geo_dot(remaining,prior) < -0.000001 {
+                let edge: AkVec3 = ak_geo_normalize(ak_geo_cross(prior,plane),zero<AkVec3>());
+                remaining = ak_geo_scale(edge,ak_geo_dot(remaining,edge));
+                velocity = ak_geo_scale(edge,ak_geo_dot(velocity,edge));
+            }
+            prior = plane;
         }
 
         let final_ground: AkCharacterGround = ak_character_probe(world,context,position,stats);
@@ -223,7 +239,7 @@ native {
         let mut state: U32 = 0;
         if ak_character_walkable(context,support) &&
             (!jumped && (grounded || ak_geo_dot(velocity,support.normal) <= 0.00001)) {
-            let correction: F32 = c.skin - (c.snap + c.skin + 0.00002)*final_ground.first.time;
+            let correction: F32 = c.skin - (c.snap + c.skin + 0.00002)*support.time;
             position = ak_world_add_offset(position,ak_geo_scale(up,correction),1024.0);
             velocity = ak_character_project(velocity,support.normal);
             state = 1;
@@ -235,14 +251,50 @@ native {
         return AkCharacterMove(position,velocity,final_ground.first,state,collisions);
     }
 
+    fn ak_character_carry(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld) -> Bool {
+        for i in 0..len(&system.controllers) {
+            let c: AkCharacterController = system.controllers[i];
+            if (c.flags & U32(1)) == 0 || c.ground_state != 1 || !c.ground.hit ||
+                !ak_physics_enabled(world.bodies[c.body]) || c.ground.collider >= len(&world.colliders) { continue; }
+            let support: USize = world.colliders[c.ground.collider].body;
+            if world.bodies[support].kind == 0 || world.bodies[support].driven { continue; }
+            let movement: AkVec3 = ak_world_relative(world.bodies[support].position,c.support_origin,1024.0);
+            let distance: F32 = ak_geo_length(movement);
+            if !is_finite(distance) { return false; }
+            if distance < 0.000001 { continue; }
+            let origin: AkWorldPosition = world.bodies[c.body].position;
+            let hull: AkPhysicsCollider = world.colliders[c.collider];
+            let hit: AkPhysicsCapsuleSweep = ak_physics_sweep_except(&*world,hull,origin,movement,c.config.query_flags,
+                zero<AkVec3>(),0.0,support);
+            system.stats.sweeps = saturating_add(system.stats.sweeps,U64(1));
+            let mut travel: F32 = 1.0;
+            if hit.value.hit {
+                system.stats.hits = saturating_add(system.stats.hits,U64(1));
+                travel = ak_pc_max(0.0,hit.value.time-c.config.skin/distance);
+                let up: AkVec3 = ak_character_context(&*world,c).up;
+                let mut flag: U32 = 1;
+                if ak_geo_dot(hit.value.normal,up) < -0.35 { flag = 2; }
+                system.controllers[i].collisions = c.collisions | flag;
+            }
+            let offset: AkVec3 = ak_geo_scale(movement,travel);
+            let next: AkWorldPosition = ak_world_add_offset(origin,offset,1024.0);
+            if !ak_world_is_finite(next) { return false; }
+            world.bodies[c.body].position = next;
+            system.controllers[i].ground.point = ak_world_add_offset(c.ground.point,offset,1024.0);
+            system.controllers[i].support_origin = world.bodies[support].position;
+        }
+        return true;
+    }
+
     fn ak_character_advance(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld, command: AkCharacterInput, dt: F32) -> Bool {
         if !is_finite(dt) || dt <= 0.0 { return false; }
         system.stats.updated = 0;
         system.stats.grounded = 0;
         system.stats.sliding = 0;
         for i in 0..len(&system.controllers) {
-            let c: AkCharacterController = system.controllers[i];
+            let mut c: AkCharacterController = system.controllers[i];
             if (c.flags & U32(1)) == 0 || !ak_physics_enabled(world.bodies[c.body]) { continue; }
+            if command.active && command.jump && (c.flags & U32(2)) != 0 { c.queued = 0.14; }
             let moved: AkCharacterMove = ak_character_move(&*world,c,command,dt,&mut system.stats);
             if !ak_world_is_finite(moved.position) || !ak_geo_vec_finite(moved.velocity) { return false; }
             world.bodies[c.body].position = moved.position;
@@ -250,6 +302,16 @@ native {
             system.controllers[i].ground = moved.ground;
             system.controllers[i].ground_state = moved.state;
             system.controllers[i].collisions = moved.collisions;
+            let mut grace: F32 = ak_pc_max(0.0,c.grace-dt);
+            let mut queued: F32 = ak_pc_max(0.0,c.queued-dt);
+            if (moved.collisions & U32(16)) != 0 { grace = 0.0; queued = 0.0; }
+            if moved.state == 1 {
+                grace = 0.10;
+                let platform: USize = world.colliders[moved.ground.collider].body;
+                system.controllers[i].support_origin = world.bodies[platform].position;
+            }
+            system.controllers[i].grace = grace;
+            system.controllers[i].queued = queued;
             system.stats.updated = system.stats.updated + 1;
             if moved.state == 1 { system.stats.grounded = system.stats.grounded + 1; }
             if moved.state == 2 { system.stats.sliding = system.stats.sliding + 1; }

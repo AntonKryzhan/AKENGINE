@@ -364,6 +364,11 @@ native {
 
     fn ak_physics_sweep_capsule(world: &AkPhysicsWorld, source: AkPhysicsCollider, origin: AkWorldPosition,
         travel: AkVec3, flags: U32, support_axis: AkVec3, minimum_dot: F32) -> AkPhysicsCapsuleSweep {
+        return ak_physics_sweep_except(world,source,origin,travel,flags,support_axis,minimum_dot,len(&world.bodies));
+    }
+
+    fn ak_physics_sweep_except(world: &AkPhysicsWorld, source: AkPhysicsCollider, origin: AkWorldPosition,
+        travel: AkVec3, flags: U32, support_axis: AkVec3, minimum_dot: F32, skip: USize) -> AkPhysicsCapsuleSweep {
         let own: AkPhysicsShape = ak_physics_shape(world.bodies[source.body],source,zero<AkVec3>());
         let bounds: AkAabb = ak_pc_bounds(own);
         let low: AkVec3 = ak_geo_add(bounds.minimum,AkVec3(ak_pc_min(0.0,travel.x),ak_pc_min(0.0,travel.y),ak_pc_min(0.0,travel.z)));
@@ -373,7 +378,7 @@ native {
         best.value.time = 1.0;
         for i in 0..len(&world.colliders) {
             let c: AkPhysicsCollider = world.colliders[i];
-            if c.body == source.body || !ak_physics_collision_enabled(c) || !ak_physics_filter(source,c) ||
+            if c.body == skip || c.body == source.body || !ak_physics_collision_enabled(c) || !ak_physics_filter(source,c) ||
                 ((c.flags & U32(2)) != 0 && (flags & U32(1)) == 0) { continue; }
             let b: AkPhysicsBody = world.bodies[c.body];
             if !ak_physics_enabled(b) || (flags & (U32(2) << b.kind)) == 0 { continue; }

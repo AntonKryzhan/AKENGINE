@@ -108,7 +108,7 @@ native {
 
     fn ak_editor_begin_text(app: &mut AkEditor, field_: USize) -> Bool {
         if app.play.active { return false; }
-        if field_ >= 37 && field_ <= 48 {
+        if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) {
             if !ak_command_enabled(&app.doc,17) { return false; }
             app.text = ak_body_text(&app.doc,field_,false);
         } else if field_ == 36 { resize(&mut app.text,0); }
@@ -146,7 +146,7 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
-        } else if app.field_ >= 37 && app.field_ <= 48 {
+        } else if (app.field_ >= 37 && app.field_ <= 48) || (app.field_ >= 132 && app.field_ <= 146) {
             if !ak_body_edit(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
         } else if !ak_edit_property(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) {
             if len(&app.doc.error) == 0 { app.doc.error = ak_text_copy(utf8_bytes("Invalid property value")); }
@@ -426,6 +426,11 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("set")) {
             let field_: AkSceneSpan = ak_scene_word(input,&mut cursor);
             ak_scene_skip_space(input,&mut cursor);
+            for f in 132..147 {
+                if ak_scene_equals(input,field_,utf8_bytes(ak_body_key(f))) {
+                    return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
+                }
+            }
             for f in 37..49 {
                 if ak_scene_equals(input,field_,utf8_bytes(ak_body_key(f))) {
                     return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));

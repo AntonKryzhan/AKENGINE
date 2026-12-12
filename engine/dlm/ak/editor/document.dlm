@@ -69,6 +69,7 @@ native {
     record AkBodyChange repr(C) {
         enabled: Bool; remove: Bool; body: AkPhysicsBody; replace_shape: Bool;
         drop_shape: Bool; collider: AkPhysicsCollider;
+        control: Bool; controller: AkCharacterController;
     }
 
     fn ak_edit_physics(dst: &mut AkScene, src: &AkScene, duplicate: AkEntityId, copy: AkEntityId) -> Bool {
@@ -134,11 +135,16 @@ native {
         }
         for i in 0..len(&src.characters.controllers) {
             let c: AkCharacterController = src.characters.controllers[i];
-            if map_[c.body] == 0 { continue; }
+            if map_[c.body] == 0 || (change.control && c.body == edited) { continue; }
             if !ak_character_add(&mut dst.characters,&mut dst.physics,map_[c.body]-1,c.flags,c.config,c.desired) { return false; }
             if c.body == copied && !ak_character_add(&mut dst.characters,&mut dst.physics,extra,c.flags & U32(1),c.config,c.desired) {
                 return false;
             }
+        }
+        if change.control && change.controller.flags != 0 {
+            let at: USize = ak_physics_body_slot(&dst.physics,change.body.entity);
+            let c: AkCharacterController = change.controller;
+            if !ak_character_add(&mut dst.characters,&mut dst.physics,at,c.flags,c.config,c.desired) { return false; }
         }
         ak_physics_sync_transforms(&mut dst.physics,&dst.world);
         return true;
