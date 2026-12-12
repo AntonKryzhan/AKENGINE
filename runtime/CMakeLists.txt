@@ -10,7 +10,7 @@ add_custom_command(
     DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_library.dlm"
         "${dlm_player}"
         "${dlm_modules}/ak/clock.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"
-        "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
+        "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/mesh_opt.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
         "${dlm_modules}/ak/scene.dlm" "${dlm_modules}/ak/text.dlm" "${dlm_modules}/ak/transform.dlm"
         "${dlm_modules}/ak/visibility.dlm" "${dlm_modules}/ak/world.dlm"
         "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"

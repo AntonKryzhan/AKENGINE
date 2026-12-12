@@ -8,10 +8,61 @@ native {
     }
     record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; }
     record AkVkScene repr(C) {
-        vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; status: AkVkStatus;
+        vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
     }
     record AkVkUpload repr(C) {
-        index_offset: U64; geometry: U64; offsets: Buffer<U64>; lights_offset: U64; lights_bytes: U64; size: U64; max_texture: U32;
+        index_offset: U64; index_type: U32; geometry: U64; offsets: Buffer<U64>; lights_offset: U64; lights_bytes: U64; size: U64; max_texture: U32;
+    }
+
+    fn ak_vk_append_geometry(scene: &mut AkVkScene, mesh: &AkMesh, instance: AkRasterInstance, camera: AkRasterCamera,
+        library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>, deferred: Bool) -> Bool {
+        let white: AkVec3 = AkVec3(1.0,1.0,1.0);
+        let base: USize = len(&scene.vertices);
+        let start: USize = len(&scene.indices);
+        let vertices: USize = len(&mesh.vertices);
+        let indices: USize = len(&mesh.indices);
+        if indices == 0 { return true; }
+        if vertices > USize(2147483647)-base || indices > USize(4294967295)-start {
+            scene.status = AkVkStatus(-1003,"Vulkan vertex and index limits");
+            return false;
+        }
+        let material: USize = instance.binding.material;
+        let ranges: Bool = material == 0 && len(&mesh.ranges) != 0;
+        let mut shading: AkRasterObject = instance.object;
+        if ranges { shading.color = white; }
+        else if material != 0 { shading.color = library.materials[material].diffuse; }
+        resize(&mut scene.vertices,base+vertices);
+        for i in 0..vertices {
+            let vertex: AkMeshVertex = mesh.vertices[i];
+            if deferred {
+                let position: AkVec3 = ak_geo_rotate(camera.view,ak_raster_position(vertex,shading));
+                let normal: AkVec3 = ak_geo_rotate(camera.view,ak_raster_normal(vertex,shading));
+                scene.vertices[base+i] = AkVkVertex(position,normal,vertex.u,vertex.v);
+            } else {
+                let v: AkRasterVertex = ak_raster_vertex(vertex,shading,camera,lights);
+                scene.vertices[base+i] = AkVkVertex(v.p,v.light,vertex.u,vertex.v);
+            }
+        }
+        resize(&mut scene.indices,start+indices);
+        for i in 0..indices {
+            let index: U32 = mesh.indices[i];
+            if index > 65535 { scene.index_type = 1; }
+            scene.indices[start+i] = index;
+        }
+        let vertex_offset: I32 = cast<I32>(base);
+        if ranges {
+            for i in 0..len(&mesh.ranges) {
+                let range: AkMeshRange = mesh.ranges[i];
+                let call: AkVkDraw = AkVkDraw(cast<U32>(start+range.first),cast<U32>(range.count),vertex_offset,
+                    library.materials[range.material]);
+                push(&mut scene.draws,call);
+            }
+        } else {
+            let mut surface: AkMeshMaterial = library.materials[material];
+            if !deferred { surface.diffuse = white; }
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>(indices),vertex_offset,surface));
+        }
+        return true;
     }
 
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
@@ -35,53 +86,15 @@ native {
         }
         let frustum: AkFrustum = ak_raster_frustum(camera);
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
-        let white: AkVec3 = AkVec3(1.0,1.0,1.0);
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;
             let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
             if !instance.visible { continue; }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
-            let base: USize = len(&scene.vertices);
-            let start: USize = len(&scene.indices);
-            let vertices: USize = len(&mesh.vertices);
-            let indices: USize = len(&mesh.indices);
-            if indices == 0 { continue; }
-            if vertices > USize(2147483647)-base || indices > USize(4294967295)-start {
-                scene.status = AkVkStatus(-1003,"Vulkan vertex and index limits");
-                return move scene;
-            }
-            let material: USize = instance.binding.material;
-            let ranges: Bool = material == 0 && len(&mesh.ranges) != 0;
-            let mut shading: AkRasterObject = instance.object;
-            if ranges { shading.color = white; }
-            else if material != 0 { shading.color = library.materials[material].diffuse; }
-            resize(&mut scene.vertices,base+vertices);
-            for i in 0..vertices {
-                let vertex: AkMeshVertex = mesh.vertices[i];
-                if deferred {
-                    let position: AkVec3 = ak_geo_rotate(camera.view,ak_raster_position(vertex,shading));
-                    let normal: AkVec3 = ak_geo_rotate(camera.view,ak_raster_normal(vertex,shading));
-                    scene.vertices[base+i] = AkVkVertex(position,zero<AkVec3>(),vertex.u,vertex.v,normal);
-                } else {
-                    let v: AkRasterVertex = ak_raster_vertex(vertex,shading,camera,&lights);
-                    scene.vertices[base+i] = AkVkVertex(v.p,v.light,vertex.u,vertex.v,zero<AkVec3>());
-                }
-            }
-            resize(&mut scene.indices,start+indices);
-            for i in 0..indices { scene.indices[start+i] = mesh.indices[i]; }
-            let vertex_offset: I32 = cast<I32>(base);
-            if ranges {
-                for i in 0..len(&mesh.ranges) {
-                    let range: AkMeshRange = mesh.ranges[i];
-                    let call: AkVkDraw = AkVkDraw(cast<U32>(start+range.first),cast<U32>(range.count),vertex_offset,
-                        library.materials[range.material]);
-                    push(&mut scene.draws,call);
-                }
-            } else {
-                let mut surface: AkMeshMaterial = library.materials[material];
-                if !deferred { surface.diffuse = white; }
-                push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>(indices),vertex_offset,surface));
-            }
+            let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);
+            if subset.filtered {
+                if !ak_vk_append_geometry(&mut scene,&subset.data_,instance,camera,library,&lights,deferred) { return move scene; }
+            } else if !ak_vk_append_geometry(&mut scene,mesh,instance,camera,library,&lights,deferred) { return move scene; }
         }
         scene.status = ak_vk_ok();
         return move scene;
@@ -99,8 +112,11 @@ native {
 
     fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool) -> AkVkUpload {
         let index_offset: U64 = cast<U64>(len(&scene.vertices))*cast<U64>(size_of<AkVkVertex>());
-        let geometry: U64 = index_offset+cast<U64>(len(&scene.indices))*4;
-        let mut plan: AkVkUpload = AkVkUpload(index_offset,geometry,buffer<U64>(0),0,0,geometry,1);
+        let mut element: U64 = 2;
+        if scene.index_type != 0 { element = 4; }
+        let bytes: U64 = cast<U64>(len(&scene.indices))*element;
+        let geometry: U64 = index_offset+((bytes+3)/4)*4;
+        let mut plan: AkVkUpload = AkVkUpload(index_offset,scene.index_type,geometry,buffer<U64>(0),0,0,geometry,1);
         if textures {
             plan.max_texture = ak_vk_max_texture(library);
             resize(&mut plan.offsets,len(&library.textures));
@@ -129,9 +145,16 @@ native {
         if plan.geometry != 0 {
             let mut vertices: ForeignBuffer<AkVkVertex> = foreign(handle_ptr<AkVkVertex>(mapped),len(&scene.vertices));
             let index_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.index_offset)));
-            let mut indices: ForeignBuffer<U32> = foreign(handle_ptr<U32>(index_address),len(&scene.indices));
             for i in 0..len(&scene.vertices) { vertices[i] = scene.vertices[i]; }
-            for i in 0..len(&scene.indices) { indices[i] = scene.indices[i]; }
+            let count: USize = len(&scene.indices);
+            if plan.index_type == 0 {
+                let mut narrow: ForeignBuffer<U16> = foreign(handle_ptr<U16>(index_address),count+count%2);
+                for i in 0..count { narrow[i] = cast<U16>(scene.indices[i]); }
+                if count%2 != 0 { narrow[count] = 0; }
+            } else {
+                let mut indices: ForeignBuffer<U32> = foreign(handle_ptr<U32>(index_address),count);
+                for i in 0..count { indices[i] = scene.indices[i]; }
+            }
         }
         if len(&plan.offsets) != 0 {
             let white_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[0])));

@@ -9,7 +9,11 @@ native {
     record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
-    record AkMesh repr(C) { vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb; ranges: Buffer<AkMeshRange>; }
+    record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
+    record AkMesh repr(C) {
+        vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb;
+        ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>;
+    }
     record AkMeshLibrary repr(C) {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>;

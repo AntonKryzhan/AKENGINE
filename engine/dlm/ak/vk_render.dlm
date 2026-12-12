@@ -81,7 +81,7 @@ native {
             let zero_offset: U64 = 0;
             call_trusted(vkCmdBindVertexBuffers,api.cmdBindVertexBuffers,command,0,1,as_raw(borrowed_ptr(&geometry)),
                 as_raw(borrowed_ptr(&zero_offset)));
-            call_trusted(vkCmdBindIndexBuffer,api.cmdBindIndexBuffer,command,geometry,plan.index_offset,1);
+            call_trusted(vkCmdBindIndexBuffer,api.cmdBindIndexBuffer,command,geometry,plan.index_offset,plan.index_type);
             let projection: Array<F32,4> = ak_vk_camera_projection(camera);
             let mut active: USize = len(sets);
             for i in 0..len(&scene.draws) {

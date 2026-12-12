@@ -4,6 +4,7 @@ import ak.ecs
 import ak.obj
 import ak.material
 import ak.image_png
+import ak.mesh_opt
 
 native {
     record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; }
@@ -193,6 +194,9 @@ native {
             let material: USize = ak_render_material_reference(&mut store_,source,slice(&entity.mesh.material,0,len(&entity.mesh.material)));
             if store_.issue.status != 0 { return move store_; }
             store_.library.bindings[slot] = AkMeshBinding(mesh,material);
+        }
+        if !ak_mesh_prepare(&mut store_.library) {
+            ak_render_fail(&mut store_,utf8_bytes("Invalid indexed geometry"),0,-19);
         }
         return move store_;
     }

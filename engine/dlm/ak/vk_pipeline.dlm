@@ -4,7 +4,8 @@ import ak.vk_shaders
 import ak.geometry
 
 native {
-    record AkVkVertex repr(C) { p: AkVec3; light: AkVec3; u: F32; v: F32; normal: AkVec3; }
+    // Vertex mode 1 consumes lighting at location 1, mode 2 consumes a normal at location 3.
+    record AkVkVertex repr(C) { p: AkVec3; light_or_normal: AkVec3; u: F32; v: F32; }
     record AkVkGraphicsInfo repr(C) {
         size: VkExtent2D; pass_: OpaqueHandle; layout: OpaqueHandle; vertex: OpaqueHandle; fragment: OpaqueHandle;
         vertex_mode: U8; colors: U32; depth_test: Bool; depth_write: Bool; blend: Bool; reversed: Bool;
@@ -206,7 +207,7 @@ native {
         let mut attributes: Array<VkVertexInputAttributeDescription,3> = array<Array<VkVertexInputAttributeDescription,3>>(
             VkVertexInputAttributeDescription(0,0,106,0),VkVertexInputAttributeDescription(1,0,106,12),
             VkVertexInputAttributeDescription(2,0,103,24));
-        if target.vertex_mode == 2 { attributes[1] = VkVertexInputAttributeDescription(3,0,106,32); }
+        if target.vertex_mode == 2 { attributes[1] = VkVertexInputAttributeDescription(3,0,106,12); }
         let mut vertices: VkPipelineVertexInputStateCreateInfo = zero<VkPipelineVertexInputStateCreateInfo>();
         vertices.sType = 19;
         if target.vertex_mode != 0 {

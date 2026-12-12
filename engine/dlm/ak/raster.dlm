@@ -1,6 +1,7 @@
 module ak.raster
 import ak.ecs
 import ak.mesh
+import ak.mesh_opt
 import ak.visibility
 import std.native_os
 
@@ -391,6 +392,12 @@ native {
         return AkRasterInstance(binding,AkRasterObject(position,rotation,t.scale,AkVec3(0.72,0.78,0.88)),true);
     }
 
+    fn ak_raster_subset(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4) -> AkMeshSubset {
+        if len(&mesh.meshlets) <= 1 { return zero<AkMeshSubset>(); }
+        let model: AkMat4 = ak_transform_trs(object.translation,object.rotation,object.scale);
+        return ak_mesh_visible(mesh,frustum,ak_geo_mat_multiply(view,model));
+    }
+
     fn ak_raster_scene(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Unit {
         let mut pass_: AkRasterPass = zero<AkRasterPass>();
         ak_raster_scene_pass(frame,world,camera,library,&mut pass_);
@@ -416,8 +423,16 @@ native {
             let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
             if !instance.visible { continue; }
             pass_.entity = world.order[row];
-            ak_raster_mesh_pass(frame,camera,&library.meshes[instance.binding.mesh],instance.object,library,
-                instance.binding.material,&lights,&mut vertices,pass_);
+            let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
+            let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);
+            if subset.filtered {
+                if len(&subset.data_.indices) != 0 {
+                    ak_raster_mesh_pass(frame,camera,&subset.data_,instance.object,library,
+                        instance.binding.material,&lights,&mut vertices,pass_);
+                }
+            } else {
+                ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+            }
         }
     }
 
