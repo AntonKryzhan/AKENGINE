@@ -36,6 +36,10 @@ native {
     }
 
     unsafe fn ak_vk_queues(api: &AkVkApi, physical: OpaqueHandle, query: AkVkSurfaceQuery) -> AkVkQueues {
+        return ak_vk_queues_for(api,physical,query,false);
+    }
+
+    unsafe fn ak_vk_queues_for(api: &AkVkApi, physical: OpaqueHandle, query: AkVkSurfaceQuery, compute: Bool) -> AkVkQueues {
         let missing: U32 = 4294967295;
         let mut queues: AkVkQueues = AkVkQueues(missing,missing);
         let mut count: U32 = 0;
@@ -48,7 +52,8 @@ native {
         for i in 0..cast<USize>(count) {
             if families[i].queueCount == 0 { continue; }
             let index: U32 = cast<U32>(i);
-            let graphics: Bool = (families[i].queueFlags & U32(3)) == U32(3);
+            let graphics: Bool = (families[i].queueFlags & U32(1)) != 0 &&
+                (!compute || (families[i].queueFlags & U32(2)) != 0);
             if query.surface == ak_vk_null() {
                 if graphics { return AkVkQueues(index,index); }
                 continue;
@@ -138,10 +143,12 @@ native {
             let features: U32 = U32(0x1081);
             if (ak_vk_format_features(api,physical,43) & features) != features { continue; }
             if lights_size != 0 {
-                if limits.maxColorAttachments < 3 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
+                if limits.maxColorAttachments < 3 || limits.maxImageDimension2D < 2048 || limits.maxFramebufferWidth < 2048 ||
+                    limits.maxFramebufferHeight < 1024 || limits.maxViewportDimensions[0] < 2048 ||
+                    limits.maxViewportDimensions[1] < 1024 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
                     (ak_vk_format_features(api,physical,97) & U32(0x181)) != U32(0x181) { continue; }
             }
-            let queues: AkVkQueues = ak_vk_queues(api,physical,query);
+            let queues: AkVkQueues = ak_vk_queues_for(api,physical,query,lights_size != 0);
             if queues.graphics == U32(4294967295) || queues.present == U32(4294967295) { continue; }
             if query.surface != ak_vk_null() && !ak_vk_has_swapchain(physical,query.device_extensions) { continue; }
             let depth: U32 = ak_vk_depth_format(api,physical,lights_size != 0);

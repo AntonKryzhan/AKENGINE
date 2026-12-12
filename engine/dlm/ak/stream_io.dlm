@@ -4,6 +4,7 @@ import ak.obj
 import ak.material
 import ak.image_png
 import ak.mesh_opt
+import ak.mesh_lod
 
 native {
     record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; }
@@ -103,6 +104,7 @@ native {
             } else { order.indices = buffer<U32>(0); }
         }
         ak_mesh_partition(mesh);
+        ak_mesh_lods(mesh);
     }
 
     fn ak_stream_mesh_size(model: &AkObjModel) -> U64 {
@@ -110,6 +112,10 @@ native {
         let mut size: USize = len(&mesh.vertices)*size_of<AkMeshVertex>() + len(&mesh.indices)*size_of<U32>() +
             len(&mesh.ranges)*(size_of<AkMeshRange>()+size_of<USize>()) + len(&mesh.meshlets)*size_of<AkMeshlet>() +
             (len(&model.libraries)+len(&model.names))*size_of<AkObjName>();
+        for i in 0..len(&mesh.levels) {
+            let lod: &AkMeshLod = &mesh.levels[i];
+            size = size+size_of<AkMeshLod>()+len(&lod.indices)*size_of<U32>()+len(&lod.ranges)*size_of<AkMeshRange>();
+        }
         for i in 0..len(&model.libraries) { size = size+len(&model.libraries[i].text); }
         for i in 0..len(&model.names) { size = size+len(&model.names[i].text); }
         return cast<U64>(size);

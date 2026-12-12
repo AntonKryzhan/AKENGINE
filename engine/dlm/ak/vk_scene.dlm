@@ -110,7 +110,7 @@ native {
     }
 
     fn ak_vk_gpu_group(scene: &mut AkVkScene, group: USize, objects: USize, count: USize, geometry: AkGpuGeometry,
-        section_: AkMeshRange, material: AkMeshMaterial) -> Unit {
+        mesh: &AkMesh, section_id: USize, material: AkMeshMaterial) -> Unit {
         let header: USize = 6288+group*16;
         let output: USize = len(&scene.gpu.words);
         let levels: USize = geometry.levels;
@@ -119,11 +119,17 @@ native {
         scene.gpu.words[header+1] = cast<U32>(count);
         scene.gpu.words[header+2] = cast<U32>(levels);
         scene.gpu.words[header+3] = cast<U32>(output);
+        if section_id == 0 || section_id == len(&mesh.ranges) { scene.gpu.words[header+15] = 1; }
         for lod in 0..levels {
             let mut range: AkGpuRange = geometry.ranges[lod];
-            if section_.count != 0 {
-                range.first = range.first+cast<U32>(section_.first);
-                range.count = cast<U32>(section_.count);
+            if section_id < len(&mesh.ranges) {
+                let mut span: AkMeshRange = mesh.ranges[section_id];
+                if lod != 0 && lod <= len(&mesh.levels) { span = mesh.levels[lod-1].ranges[section_id]; }
+                range.first = range.first+cast<U32>(span.first);
+                range.count = cast<U32>(span.count);
+            }
+            if lod != 0 && lod <= len(&mesh.levels) {
+                scene.gpu.words[header+12+lod] = bits(mesh.levels[lod-1].error);
             }
             let at: USize = header+4+lod*3;
             scene.gpu.words[at] = range.first;
@@ -218,6 +224,16 @@ native {
                         if geometry.ranges[lod].count == 0 { return AkVkStatus(-1003,"Vulkan LOD range"); }
                     }
                     geometry.levels = 3;
+                } else {
+                    for lod in 0..len(&mesh.levels) {
+                        let level: &AkMeshLod = &mesh.levels[lod];
+                        let start: USize = len(&scene.indices);
+                        if lod >= 2 || len(&level.indices) > USize(4294967295)-start { break; }
+                        resize(&mut scene.indices,start+len(&level.indices));
+                        for j in 0..len(&level.indices) { scene.indices[start+j] = level.indices[j]; }
+                        geometry.ranges[lod+1] = AkGpuRange(cast<U32>(start),cast<U32>(len(&level.indices)),geometry.ranges[0].base);
+                        geometry.levels = lod+2;
+                    }
                 }
                 collector.geometry[index] = geometry;
             }
@@ -231,18 +247,19 @@ native {
                 for k in 0..count {
                     let item: AkGpuObject = bucket.objects[first+k];
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
-                    if index == 3 && library.materials[material].texture.index == 0 {
+                    if index >= 2 && index <= 7 && library.materials[material].texture.index == 0 {
+                        scene.gpu.words[objects+k*16+11] = cast<U32>(index);
                         ak_gpu_occluder(&mut occluders,&mut scene.gpu.words,item,objects+k*16,camera);
                     }
                 }
                 if material == 0 && len(&mesh.ranges) != 0 {
                     for j in 0..len(&mesh.ranges) {
                         let section_: AkMeshRange = mesh.ranges[j];
-                        ak_vk_gpu_group(scene,group,objects,count,geometry,section_,library.materials[section_.material]);
+                        ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,j,library.materials[section_.material]);
                         group = group+1;
                     }
                 } else {
-                    ak_vk_gpu_group(scene,group,objects,count,geometry,zero<AkMeshRange>(),library.materials[material]);
+                    ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,len(&mesh.ranges),library.materials[material]);
                     group = group+1;
                 }
                 first = first+count;

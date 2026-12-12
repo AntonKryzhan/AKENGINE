@@ -11,9 +11,12 @@ native {
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
+    record AkMeshLod repr(C) {
+        indices: Buffer<U32>; ranges: Buffer<AkMeshRange>; error: F32;
+    }
     record AkMesh repr(C) {
         vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb;
-        ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>;
+        ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>; levels: Buffer<AkMeshLod>;
     }
     record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
     record AkMeshLibrary repr(C) {

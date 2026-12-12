@@ -14,6 +14,39 @@ vec3 inverseRotate(vec4 q, vec3 v) {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) - q.w * v);
 }
 
+// Inscribed sections of the coarsest opaque lathe meshes remain valid at every LOD.
+float primitiveDepth(uint at, uint kind, vec2 lo, vec2 hi) {
+    vec4 q = vec4(vector3(at),scalar(at+3));
+    vec3 scale = abs(vector3(at+8));
+    vec3 center = vector3(at+4);
+    vec3 origin = inverseRotate(q,-center);
+    bool plane = kind == 2u || kind == 7u;
+    if (min(scale.x,scale.z) <= 1e-5 || (!plane && scale.y <= 1e-5)) return 1e30;
+    float worst = 0.0;
+    for (uint corner = 0; corner < 4; ++corner) {
+        vec2 xy = mix(lo,hi,bvec2((corner & 1u) != 0u,(corner & 2u) != 0u));
+        vec3 ray = inverseRotate(q,vec3(xy,1.0));
+        if (plane) {
+            if (abs(ray.y) < 1e-5) return 1e30;
+            float depth = -origin.y/ray.y;
+            if (depth <= scalar(6) || depth >= scalar(7)) return 1e30;
+            vec2 point = abs(origin.xz+depth*ray.xz);
+            if (any(greaterThanEqual(point,scale.xz*0.4995-vec2(0.00001)))) return 1e30;
+            worst = max(worst,depth);
+        } else {
+            vec3 point = abs(inverseRotate(q,vec3(xy*center.z-center.xy,0.0)))/scale;
+            if (kind == 5u) {
+                if (point.y >= 0.4995 || dot(point.xz,point.xz) >= 0.455*0.455) return 1e30;
+            } else {
+                if (kind == 6u) point.y = max(0.0,point.y-0.4995);
+                if (dot(point,point) >= 0.438*0.438) return 1e30;
+            }
+            worst = center.z;
+        }
+    }
+    return worst*1.0001+0.0001;
+}
+
 // A tile is covered only if all four corner rays hit the same inset convex box.
 float boxDepth(uint at, vec2 lo, vec2 hi) {
     vec4 q = vec4(vector3(at), scalar(at+3));
@@ -76,7 +109,9 @@ void coverage(uint lane, vec2 tangent) {
     float z = 1e30;
     for (uint j = 0; j < word(1); ++j) {
         uint at = word(word(2)+j);
-        z = min(z,boxDepth(at,lo,hi));
+        uint kind = word(at+11u);
+        float depth = kind == 3u ? boxDepth(at,lo,hi) : primitiveDepth(at,kind,lo,hi);
+        z = min(z,depth);
     }
     data[data[1]+3104+tile.y*64+tile.x] = floatBitsToUint(z);
     depthTile[lane] = z;
@@ -111,14 +146,22 @@ bool hidden(vec3 p, float r, vec2 tangent) {
     return true;
 }
 
-uint classify(uint at, uint levels, vec2 tangent) {
+uint classify(uint at, uint levels, vec2 tangent, uint meta) {
     vec3 p = vector3(at+12);
     float r = scalar(at+7);
     if (p.z+r < scalar(6) || p.z-r > scalar(7) ||
         any(greaterThan(abs(p.xy),p.z*tangent+r*sqrt(1.0+tangent*tangent)))) return 3;
     if (hidden(p,r,tangent)) return 4;
     if (levels < 2 || p.z-r <= scalar(6)) return 0;
-    float radiusPx = r * 0.5 * float(work.height) / (tangent.y*(p.z-r));
+    float pxPerUnit = 0.5 * float(work.height) / (tangent.y*(p.z-r));
+    if (word(meta+13) != 0u) {
+        vec3 scale = abs(vector3(at+8));
+        float offAxis = (length(p.xy)+r)/(p.z-r);
+        float px = pxPerUnit*sqrt(1.0+offAxis*offAxis)*max(scale.x,max(scale.y,scale.z));
+        if (levels == 3 && scalar(meta+14)*px <= 1.5) return 2;
+        return scalar(meta+13)*px <= 1.5 ? 1 : 0;
+    }
+    float radiusPx = r * pxPerUnit;
     return radiusPx < 8.0 ? 2 : (radiusPx < 20.0 ? 1 : 0);
 }
 
@@ -133,7 +176,7 @@ void main() {
     uint levels = word(meta+2);
     uint dst = data[1] + word(meta+3);
     uint lod = 5;
-    if (lane < count) lod = classify(at,levels,tangent);
+    if (lane < count) lod = classify(at,levels,tangent,meta);
     choice[lane] = lod;
     barrier();
     if (lod < levels) {
@@ -144,7 +187,7 @@ void main() {
     if (lane < 5) {
         uint n = 0;
         for (uint i = 0; i < count; ++i) if (choice[i] == lane) ++n;
-        if (n != 0) atomicAdd(data[data[1]+24+lane],n);
+        if (n != 0 && word(meta+15) != 0) atomicAdd(data[data[1]+24+lane],n);
         if (lane < levels) {
             uint cmd = dst + lane*5;
             uint src = meta + 4 + lane*3;
