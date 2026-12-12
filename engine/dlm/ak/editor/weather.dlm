@@ -6,6 +6,11 @@ native {
         let mut p: AkPost = doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); }
         if key == 16 { p.enabled = value != 0.0; }
+        else if key == 37 {
+            if value != 0.0 { p.enabled = true; p.values[8] = 1.0; p.values[10] = 1.0; }
+            else { p.values[8] = 0.0; p.values[10] = 0.0; p.akari[7] = 0.0; }
+        }
+        else if key >= 17 && key < 37 { p.enabled = true; p.akari[key-17] = value; }
         else if key < 16 { p.enabled = true; p.values[key] = value; }
         else { return false; }
         if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
@@ -21,7 +26,12 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         if !cursor.valid || !is_finite(value) || cursor.next != len(input) { return false; }
         if ak_scene_equals(input,cmd,utf8_bytes("enabled")) { return ak_post_edit(doc,16,value); }
-        for i in 0..8 {
+        if ak_scene_equals(input,cmd,utf8_bytes("akari")) { return ak_post_edit(doc,37,value); }
+        for i in 0..20 {
+            if ak_scene_equals(input,cmd,utf8_bytes(ak_akari_key(i))) { return ak_post_edit(doc,17+i,value); }
+        }
+        for i in 0..13 {
+            if i == 11 { continue; }
             if ak_scene_equals(input,cmd,utf8_bytes(ak_post_key(i))) { return ak_post_edit(doc,i,value); }
         }
         return false;

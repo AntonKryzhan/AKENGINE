@@ -18,29 +18,21 @@ layout(push_constant) uniform Camera {
     vec4 background;
 } camera;
 
-vec3 decodeNormal(vec2 oct) {
-    vec3 n = vec3(oct, 1.0 - abs(oct.x) - abs(oct.y));
-    vec2 side = mix(vec2(-1.0), vec2(1.0), greaterThanEqual(n.xy, vec2(0.0)));
-    n.xy -= max(-n.z, 0.0) * side;
-    return normalize(n);
-}
-
-float akViewZ(ivec2 pixel) {
-    float delta=texelFetch(depthMap,pixel,0).r-camera.projection.z;
-    float z=abs(delta)>1e-12 ? camera.projection.w/delta : camera.dimensions.z;
-    return clamp(z,camera.dimensions.w,camera.dimensions.z);
-}
-
-vec3 akViewDir(vec2 pixel) {
-    vec2 ndc=pixel*camera.dimensions.xy*2.0-1.0;
-    return vec3(vec2(ndc.x,-ndc.y)/camera.projection.xy,1.0);
-}
+#include "ak_akari_view.glsl"
+#ifdef AK_AKARI
+#include "ak_akari.glsl"
+#endif
 
 vec3 akOpaque(ivec2 pixel,vec3 position) {
     vec4 albedo=texelFetch(baseMetalMap,pixel,0);
     vec4 material=texelFetch(normalMap,pixel,0);
     vec3 glow=texelFetch(emissiveMap,pixel,0).rgb;
-    return akRadiance(position,decodeNormal(material.xy),albedo.rgb,material.z,albedo.a,material.w,glow);
+    vec3 n=decodeNormal(material.xy);
+    vec3 light=akRadiance(position,n,albedo.rgb,material.z,albedo.a,material.w,glow);
+#ifdef AK_AKARI
+    light=akariResolve(pixel,position,n,albedo,material.w,light);
+#endif
+    return light;
 }
 
 vec4 akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave) {
@@ -88,6 +80,21 @@ void main() {
     vec4 emission = texelFetch(emissiveMap, pixel, 0);
     vec3 direction = akViewDir(gl_FragCoord.xy);
     float z = emission.a == 0.0 ? camera.dimensions.z : akViewZ(pixel);
+#ifdef AK_AKARI
+    int mode=int(option(7));
+    if (mode==11 || mode==12 || mode==17) {
+        ivec2 coord=ivec2(uvOf(pixel)*vec2(64,54));
+        AkariProbe probe=atlas[bank()*3456+coord.x+64*coord.y];
+        vec3 color=probe.light.rgb*exp2(option(19));
+        if (mode==12) color=vec3(probe.axis.z);
+        radiance=vec4(color*(mode==17?probe.axis.w:probe.light.w),1.0);
+        return;
+    }
+    if (option(7)>1.0) {
+        radiance=vec4(emission.a==0.0?vec3(0):akOpaque(pixel,direction*z),1.0);
+        return;
+    }
+#endif
     if (akWord(6290u)==0u) {
         radiance=vec4(emission.a==0.0 ? camera.background.rgb : akOpaque(pixel,direction*z),1.0);
         return;

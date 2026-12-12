@@ -109,7 +109,7 @@ void coverage(uint lane, vec2 tangent) {
     float z = 1e30;
     for (uint j = 0; j < word(1); ++j) {
         uint at = word(word(2)+j);
-        uint kind = word(at+11u);
+        uint kind = word(at+11u)&255u;
         float depth = kind == 3u ? boxDepth(at,lo,hi) : primitiveDepth(at,kind,lo,hi);
         z = min(z,depth);
     }

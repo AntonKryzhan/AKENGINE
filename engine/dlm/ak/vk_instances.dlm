@@ -4,7 +4,7 @@ import ak.vk_pipeline
 
 native {
     record AkGpuObject repr(C) {
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
@@ -58,7 +58,9 @@ native {
             if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
             collector.groups = collector.groups+sections;
         }
-        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center,pose));
+        let mut key: U32 = 0;
+        if slot < 2047 { key = cast<U32>(slot+2); }
+        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center,pose,key));
         return true;
     }
 
@@ -180,6 +182,7 @@ native {
         words[at+4] = bits(o.position.x); words[at+5] = bits(o.position.y); words[at+6] = bits(o.position.z);
         words[at+7] = bits(o.radius);
         words[at+8] = bits(o.scale.x); words[at+9] = bits(o.scale.y); words[at+10] = bits(o.scale.z);
+        words[at+11] = o.key << 8;
         words[at+12] = bits(o.center.x); words[at+13] = bits(o.center.y); words[at+14] = bits(o.center.z);
     }
 

@@ -1,6 +1,13 @@
 # AK Engine State
 
-Last updated by Codex patch: post-v10.8 architecture/state sync after latest five one-file Scene View yaw/navigation, command-palette bounds, and panel-search hardening commits.
+## AKARI lighting on the S43 DLM renderer
+
+- The DLM runtime, software viewport and Post FX controls now share AKARI settings. Vulkan uses five compute pipelines, a bounded two-bank history and an HDR lighting resolve. DLM also implements the software path and optional scene voxel transport.
+- The integration touches the renderer and scene modules in `engine/dlm/ak`, the editor, player, GLSL and embedded SPIR-V, and adds `scripts/compile_akari.py` and the `ak_akariprobe` CMake target. See [the rendering contract](docs/AK_Render_Foundation.md#akari-in-the-dlm-renderer).
+- Verified with DLM 0.152.1 on Linux and Mesa lavapipe. Editor, player and asset compiler built. The AKARI probe and six legacy command, editor, render, RHI and Vulkan probes passed. Disabled captures matched S43 on the test scene. The editor package round-trip preserved custom lighting settings.
+- Windows x64 player and editor cross-linked. Native Visual Studio and physical GPU testing remain open. Check frame time, disocclusion and transparent edges on Windows before accepting performance or image quality.
+
+## Historical C++ state
 
 ## Current repository baseline
 

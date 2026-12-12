@@ -91,3 +91,21 @@ Expected result:
 
 Renderer code must not create arbitrary pass order or raw GPU lifetime ownership outside the graph/resource systems.
 Vulkan integration should implement these contracts, not bypass them.
+
+## AKARI in the DLM renderer
+
+Open **Post FX → AKARI**, or use `view.akari` and `post akari 1`. The switch sets GTAO and GI gains to one. `post akari 0` clears both and exits debug view. `post ao`, `post radius`, `post gi` and `post range` use the existing HDR settings. All post commands take one number. The Light and World tabs expose the remaining controls.
+
+The writer keeps AKSCENE 18 for default AKARI settings. Non-default controls use AKSCENE 19 with one `akari` record after `post`. Its 20 numeric fields follow `ak_akari_key` in order.
+
+```text
+quality history bounce world sky limit thickness debug bias softness near wide chroma grid cell shadow near_gain wide_gain directional debug_ev
+```
+
+Quality 0–3 selects 4, 6, 8 or 10 screen rays. The 24×6×24 surface cache retains camera-relative donors across frames. Positive world gain also enables voxel transport on resident meshes. Grid 0–2 selects 64, 96 or 128 cells per side. Cell size and trace distances use metres.
+
+Debug 0 is the composite. Modes 1–17 show source, AO, ambient visibility, sky visibility, first, second and higher bounces, cached light, sky light, combined indirect, radiance and visibility atlases, world normals, diffuse response, coverage, donor lighting and newly captured donors.
+
+AKARI runs on perspective views before atmospheric composition, transparency and bloom. Screen history rejects projections, camera cuts, scale or generation changes and deforming geometry. Rigid motion uses entity slots 1–2047. Higher slots retain current-frame lighting. GPU storage uses 224 bytes per low-resolution sample plus 331,776 bytes for the two atlas banks. The initial stride is four pixels per axis and doubles above 524,288 samples.
+
+Use `cmake --build <build-directory> --target ak_akariprobe` with the DLM player enabled and a Vulkan device. Run `python scripts/compile_akari.py` with glslangValidator after editing AKARI shaders to refresh the embedded modules.

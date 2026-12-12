@@ -1,0 +1,553 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define AK_LIGHT_SET 0
+#define AKARI_COMPUTE
+#include "ak_pbr.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D baseMetalMap;
+layout(set=0,binding=1) uniform sampler2D normalMap;
+layout(set=0,binding=2) uniform sampler2D emissiveMap;
+layout(set=0,binding=3) uniform sampler2D depthMap;
+layout(push_constant) uniform Camera { vec4 projection; vec4 dimensions; vec4 background; } camera;
+#include "ak_akari_view.glsl"
+#include "ak_akari.glsl"
+
+float phase() { return option(1)>0.0 && option(0)<2.0?float(meta(2)%8u):0.0; }
+int rayCount() { return 4+2*int(option(0)); }
+bool surface(ivec2 p) { return texelFetch(emissiveMap,p,0).w!=0.0; }
+vec3 receiver(ivec2 p) { return positionAt(p,akViewZ(p)); }
+
+#ifdef AKARI_PREPARE
+float primitive(float angle,vec2 n) {
+    float s=sin(angle);
+    return sign(angle)*0.5*(n.x*s*s+n.y*(angle-s*cos(angle)));
+}
+float arc(float a,float b,vec2 n) {
+    return b>a?max(0.0,primitive(b,n)-primitive(a,n)):0.0;
+}
+float skyArc(float a,float b,vec2 n,float angle) {
+    float sum=0.0;
+    for(int i=-1;i<=1;i++) {
+        float center=angle+float(i)*(2.0*PI);
+        sum+=arc(max(a,center-0.5*PI),min(b,center+0.5*PI),n);
+    }
+    return sum;
+}
+vec2 horizon(ivec2 pixel,vec3 p,vec3 n,vec3 v,float radius,float base) {
+    if(!inside(pixel,textureSize(depthMap,0)) || !surface(pixel)) return vec2(base);
+    vec3 d=receiver(pixel)-p;
+    float dist=length(d);
+    if(dist<1e-4 || dist>=radius || dot(n,d)<=dist*1e-4) return vec2(base);
+    float a=clamp(dot(v,d)/dist,-1.0,1.0);
+    float bias=option(8), cb=sqrt(1.0-bias*bias);
+    float corrected=a < -cb?-1.0:a*cb-bias*sqrt(max(0.0,1.0-a*a));
+    float radial=1.0-dist*dist/(radius*radius);
+    float thickness=option(6);
+    float thin=1.0-smoothstep(thickness,thickness+radius*0.65,-dot(d,v));
+    return mix(vec2(base),vec2(corrected,a),radial*mix(radial,1.0,option(9))*thin);
+}
+vec3 gtao(ivec2 q,ivec2 pixel,vec3 p,vec3 n) {
+    vec3 v=normalize(-p),up=toView(vec3(0,1,0));
+    float radius=param(5);
+    int slices=option(0)==0.0?1:2;
+    int steps=option(0)<2.0 || textureSize(depthMap,0).y>=2160?3:4;
+    float jitter=fract(float(q.x&3)*0.25+float(q.y&3)*0.0625+phase()*0.61803399);
+    vec2 projected=0.5*radius*camera.projection.xy/(p.z*camera.dimensions.xy);
+    vec2 visible=vec2(0);
+    float full=0.0,skyFull=0.0,sky=0.0;
+    for(int i=0;i<slices;i++) {
+        float ang=(float(i)+jitter)*PI/float(slices);
+        vec3 axis=vec3(cos(ang),sin(ang),0);
+        vec3 t=normalize(axis-v*dot(v,axis));
+        vec2 pn=vec2(max(dot(n,v),1e-5),dot(n,t));
+        float alpha=atan(pn.y,pn.x);
+        float lo=alpha-PI*0.5,hi=alpha+PI*0.5;
+        vec2 left=vec2(cos(lo)),right=vec2(cos(hi));
+        for(int j=0;j<steps;j++) {
+            float s=(float(j)+0.5)/float(steps);
+            ivec2 offset=ivec2(round(axis.xy*vec2(1,-1)*projected*s*s));
+            left=max(left,horizon(pixel-offset,p,n,v,radius,cos(lo)));
+            right=max(right,horizon(pixel+offset,p,n,v,radius,cos(hi)));
+        }
+        vec2 l=max(vec2(lo),-acos(clamp(left,-1.0,1.0)));
+        vec2 h=min(vec2(hi),acos(clamp(right,-1.0,1.0)));
+        visible+=vec2(arc(l.x,h.x,pn),arc(l.y,h.y,pn));
+        full+=arc(lo,hi,pn);
+        vec2 sun=vec2(dot(up,v),dot(up,t));
+        float sa=dot(sun,sun)<1e-9?0.0:atan(sun.y,sun.x);
+        skyFull+=skyArc(lo,hi,pn,sa);
+        sky+=skyArc(l.y,h.y,pn,sa);
+    }
+    vec2 blocked=clamp(1.0-visible/max(full,1e-5),0.0,1.0);
+    float aperture=clamp(0.5+0.5*dot(n,up),0.0,1.0)*(skyFull>1e-5?clamp(sky/skyFull,0.0,1.0):1.0);
+    return vec3(1.0-clamp(blocked.x*param(4),0.0,1.0),1.0-blocked.y,aperture);
+}
+vec4 readCache(vec3 p,vec3 n,inout vec3 vis,out float open) {
+    open=1.0;
+    int size=int(meta(44));
+    if(size==0) return vec4(0);
+    vec3 gridP=(toWorld(p)-row(40).xyz)/option(14);
+    if(any(lessThan(gridP,vec3(-1))) || any(greaterThan(gridP,vec3(size+1)))) return vec4(0);
+    ivec3 base=ivec3(floor(gridP-0.5));
+    vec3 normal=toWorld(n),incident=vec3(0);
+    uvec2 d=uvec2(clamp((encode(normal+vec3(0,1,0))+1.0)*vec2(4,2),vec2(0),vec2(7,3)));
+    uint cone=1u<<(d.x+8u*d.y);
+    float sum=0.0,sky=0.0,ambient=0.0;
+    for(int k=0;k<8;k++) {
+        ivec3 c=base+ivec3(k&1,(k>>1)&1,k>>2);
+        if(any(lessThan(c,ivec3(0))) || any(greaterThanEqual(c,ivec3(size)))) continue;
+        uint at=akWord(meta(45)+uint(c.x+size*(c.y+size*c.z)));
+        if(at==0u) continue;
+        vec4 geo=akRead4(lightHeader.y-4u+at);
+        vec3 dp=gridP-geo.xyz;
+        float plane=abs(dot(dp,normal));
+        float cosine=dot(normal,decodeNormal(unpackSnorm2x16(floatBitsToUint(geo.w))));
+        if(plane>=0.4 || cosine<0.6) continue;
+        vec3 kernel=max(vec3(0),1.0-abs(gridP-(vec3(c)+0.5)));
+        float w=(1.0-plane*2.5)*cosine*cosine*kernel.x*kernel.y*kernel.z;
+        vec4 light=akRead4(lightHeader.y+at);
+        incident+=w*light.rgb;
+        vec2 visibility=unpackUnorm2x16(floatBitsToUint(light.w));
+        sky+=w*visibility.x*((akWord(at+8u)&cone)==0u?1.0:0.75);
+        ambient+=w*visibility.y;
+        sum+=w;
+    }
+    if(sum<=1e-5) return vec4(0);
+    float weight=clamp(sum*2.0,0.0,1.0);
+    open=clamp(1.0-option(15)*(1.0-ambient/sum)*weight,0.0,1.0);
+    vis.z=mix(vis.z,min(vis.z,sky/sum),weight);
+    vis.y=min(vis.y,open);
+    return vec4(incident/sum,weight);
+}
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(!inside(q,grid())) return;
+    int i=indexOf(q);
+    ivec2 pixel=anchor(q);
+    vec4 glow=texelFetch(emissiveMap,pixel,0);
+    field[i].guide[bank()]=vec4(0);
+    field[i].donor=vec4(0);
+    field[i].visibility=vec4(1);
+    field[i].cache=vec4(0);
+    if(glow.a==0.0) return;
+    vec3 p=receiver(pixel);
+    if(p.z>400.0) return;
+    vec4 m=texelFetch(normalMap,pixel,0);
+    vec3 n=decodeNormal(m.xy);
+    if(dot(p,n)>0.0) n=-n;
+    field[i].guide[bank()]=vec4(encode(n),p.z,glow.a);
+    vec3 vis=gtao(q,pixel,p,n);
+    float open;
+    vec4 cached=readCache(p,n,vis,open);
+    field[i].cache=cached;
+    field[i].visibility=vec4(vis,open);
+    if(param(6)>0.0 || option(7)>4.0) {
+        vec4 a=texelFetch(baseMetalMap,pixel,0);
+        vec3 color=akRadiance(p,n,a.rgb,m.z,a.a,m.w,glow.rgb);
+        field[i].donor=vec4(color,1.0);
+    }
+}
+#endif
+
+#ifdef AKARI_ATLAS
+// One invocation owns one persistent cell. Gather rather than atomically scatter
+// so concurrent pixels can never mix positions, radiance and normals.
+void main() {
+    ivec2 tile=ivec2(gl_GlobalInvocationID.xy);
+    if(tile.y>=54) return;
+    int i=tile.x+tile.y*64;
+    ivec3 cell=ivec3(i%24,(i/24)%6,i/144);
+    vec3 center=row(48).xyz+vec3(cell)*2.0+1.0;
+    AkariProbe probe=AkariProbe(vec4(0),vec4(0),vec4(0));
+    ivec3 old=cell+ivec3(row(56).xyz);
+    if(meta(3)!=0u && validCell(old)) {
+        AkariProbe last=atlas[(1-bank())*3456+probeIndex(old)];
+        if(last.surface.w>=2.0 && last.surface.w-2.0<float(meta(55)) && last.light.a>0.02) {
+            uint at=meta(47)+uint(last.surface.w-2.0)*8u;
+            if(uintBitsToFloat(akWord(at+7u))>1.5) {
+                probe=last;
+                probe.surface.xyz-=row(52).xyz;
+                probe.light.a*=0.95;
+                probe.axis.w=0.0;
+            }
+        }
+    }
+    vec3 eye=toView(center);
+    float best=3.0;
+    if(eye.z>-1.74 && (param(6)>0.0 || option(7)>=5.0)) {
+        for(int k=0;k<9;k++) {
+            vec3 offset=k==0?vec3(0):vec3((k-1)&1,((k-1)>>1)&1,(k-1)>>2)*1.24-0.62;
+            vec3 target=eye+toView(offset);
+            if(target.z<=camera.dimensions.w) continue;
+            vec2 uv=project(target);
+            if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) continue;
+            ivec2 q=ivec2(uv*vec2(grid()));
+            int j=indexOf(q);
+            vec4 g=field[j].guide[bank()];
+            if(g.z<=0.0 || g.w<2.0) continue;
+            vec3 point=toWorld(positionAt(anchor(q),g.z));
+            vec3 d=point-center;
+            float cost=dot(d,d);
+            if(cost>=best || peak(abs(d))>1.001) continue;
+            best=cost;
+            vec3 n=toWorld(decodeNormal(g.xy));
+            vec3 source=field[j].donor.rgb;
+            source/=1.0+dot(source,Y)/(option(5)*2.0);
+            float open=field[j].visibility.y;
+            if(probe.surface.w==g.w && probe.axis.w==0.0 && distance(probe.surface.xyz,point)<0.6
+                && dot(decodeNormal(probe.axis.xy),n)>0.92) {
+                float diff=abs(dot(source-probe.light.rgb,Y))/max(0.01,dot(source,Y));
+                float a=0.85*probe.light.w*(1.0-smoothstep(0.1,0.5,diff));
+                source=mix(source,probe.light.rgb,a);
+                open=mix(open,probe.axis.z,a);
+            }
+            probe=AkariProbe(vec4(point,g.w),vec4(source,1),vec4(encode(n),open,1));
+        }
+    }
+    atlas[bank()*3456+i]=probe;
+}
+#endif
+
+#ifdef AKARI_TRACE
+void spatialCache(int i,vec3 p,vec3 n) {
+    vec3 point=toWorld(p),normal=toWorld(n);
+    vec3 uv=(point+normal*1.1-row(48).xyz)*0.5-0.5;
+    ivec3 base=ivec3(floor(uv));
+    vec3 color=vec3(0);
+    float shadow=0.0;
+    for(int k=0;k<8;k++) {
+        ivec3 c=base+ivec3(k&1,(k>>1)&1,k>>2);
+        if(!validCell(c)) continue;
+        AkariProbe probe=atlas[bank()*3456+probeIndex(c)];
+        if(probe.light.a<=0.0) continue;
+        vec3 delta=probe.surface.xyz-point;
+        float range2=dot(delta,delta);
+        if(range2<0.0001 || range2>param(7)*param(7)) continue;
+        vec3 kernel=max(vec3(0),1.0-abs(uv-vec3(c)));
+        float w=kernel.x*kernel.y*kernel.z*probe.light.a;
+        vec3 axis=decodeNormal(probe.axis.xy);
+        float plane=dot(normal,delta);
+        shadow+=w*(1.0-probe.axis.z)*normal12(dot(normal,axis))*(1.0-smoothstep(0.02,0.2,abs(plane)));
+        if(plane<=0.025 || dot(axis,delta)>=-0.025) continue;
+        float form=plane*(-dot(axis,delta))/range2;
+        color+=w*form*probe.light.rgb/(1.0+range2);
+    }
+    vec4 vis=field[i].visibility;
+    vis.y*=1.0-clamp(shadow*option(15)*(1.0-vis.y),0.0,1.0);
+    field[i].visibility=vis;
+    vec4 v=field[i].cache;
+    vec3 captured=mix(vec3(dot(color,Y)),color,0.43)*1.6;
+    field[i].cache=vec4(mix(captured,v.rgb*option(3),v.a),1.0);
+}
+#endif
+
+#ifdef AKARI_TRACE
+// The same 573-word DLM tables drive CPU inference and this shader.
+vec3 network(uint net,vec4 a,vec4 b,vec4 c,float d) {
+    uint start=lightHeader.y-4u+meta(46)+net*573u;
+    vec4 x=(a-akRead4(start))*akRead4(start+13u);
+    vec4 y=(b-akRead4(start+4u))*akRead4(start+17u);
+    vec4 z=(c-akRead4(start+8u))*akRead4(start+21u);
+    float w=(d-uintBitsToFloat(sceneWords[start+12u]))*uintBitsToFloat(sceneWords[start+25u]);
+    vec4 first[4],second[4];
+    uint p=start+26u;
+    for(int i=0;i<16;i++,p+=14u) {
+        float v=dot(x,akRead4(p))+dot(y,akRead4(p+4u))+dot(z,akRead4(p+8u))
+            +w*uintBitsToFloat(sceneWords[p+12u])+uintBitsToFloat(sceneWords[p+13u]);
+        first[i>>2][i&3]=v>0.0?v*v:0.0;
+    }
+    for(int i=0;i<16;i++,p+=17u) {
+        float v=dot(first[0],akRead4(p))+dot(first[1],akRead4(p+4u))+dot(first[2],akRead4(p+8u))
+            +dot(first[3],akRead4(p+12u))+uintBitsToFloat(sceneWords[p+16u]);
+        second[i>>2][i&3]=v>0.0?v*v:0.0;
+    }
+    vec3 outValue;
+    for(int i=0;i<3;i++,p+=17u) {
+        outValue[i]=dot(second[0],akRead4(p))+dot(second[1],akRead4(p+4u))+dot(second[2],akRead4(p+8u))
+            +dot(second[3],akRead4(p+12u))+uintBitsToFloat(sceneWords[p+16u]);
+    }
+    return outValue;
+}
+vec3 continuation(vec3 a,vec3 b,vec3 c,vec3 albedo) {
+    float scale=max(peak(a),max(peak(b),peak(c)));
+    if(scale<=1e-5 || peak(c)<=scale*1e-5) return vec3(0);
+    scale=max(1e-4,scale);
+    float ratio=clamp(dot(c,vec3(1))/max(dot(b,vec3(1)),1e-6*scale),0.0,0.95);
+    vec3 residual=network(1u,vec4(a,b.r)/scale,vec4(b.gb,c.rg)/scale,vec4(c.b/scale,albedo),ratio);
+    float r=clamp(min(ratio,dot(b,Y)/max(1e-6,dot(a,Y))),0.0,0.85);
+    float r2=r*r,r4=r2*r2;
+    vec3 tail=c*r*(1.0-r4*r4*r4*r)/max(1.0-r,0.15);
+    return tail+clamp(residual*scale,-tail*0.35,tail*0.35);
+}
+
+bool crossing(vec2 uv,float z) {
+    ivec2 pixel=ivec2(uv*vec2(textureSize(depthMap,0)));
+    return inside(pixel,textureSize(depthMap,0)) && z>=akViewZ(pixel) && surface(pixel);
+}
+
+// Perspective-correct first crossing, with a bounded silhouette error. An
+// uncertain crossing terminates the ray, never exposing the wall behind it.
+bool traceSurface(vec3 p,vec3 n,vec3 dir,float radius,out int donor,out float dist,out float confidence) {
+    float footprint=2.0*p.z*camera.dimensions.y/camera.projection.y;
+    float bias=clamp(footprint*0.5,0.002,0.052);
+    vec3 origin=p+bias*n;
+    float reach=dir.z<0.0?min(radius,(camera.dimensions.w-origin.z)/dir.z):radius;
+    if(reach<=bias || origin.z<=camera.dimensions.w) return false;
+    vec3 end=origin+dir*reach;
+    vec2 a=project(origin),delta=project(end)-a;
+    if(any(lessThanEqual(a,vec2(0))) || any(greaterThanEqual(a,vec2(1)))) return false;
+    vec2 inv=1.0/max(abs(delta),vec2(1e-7));
+    vec2 margin=mix(a,1.0-a,greaterThan(delta,vec2(0)))-camera.dimensions.xy*0.5;
+    float clip=min(1.0,min(margin.x*inv.x,margin.y*inv.y));
+    if(clip<=1e-4) return false;
+    float span=length(delta*clip/camera.dimensions.xy);
+    int steps=int(clamp(ceil(span*0.25),option(0)==0.0?6.0:(option(0)==1.0?8.0:9.0),32.0));
+    float front=0.0;
+    vec2 reciprocal=1.0/vec2(origin.z,end.z);
+    for(int s=1;s<=steps;s++) {
+        float back=clip*float(s)/float(steps);
+        if(!crossing(a+delta*back,1.0/mix(reciprocal.x,reciprocal.y,back))) { front=back; continue; }
+        for(int j=0;j<4;j++) {
+            float mid=(front+back)*0.5;
+            if(crossing(a+delta*mid,1.0/mix(reciprocal.x,reciprocal.y,mid))) back=mid;
+            else front=mid;
+        }
+        vec2 uv=a+delta*back;
+        ivec2 px=ivec2(uv*vec2(textureSize(depthMap,0)));
+        vec3 hit=receiver(px);
+        vec3 dn=decodeNormal(texelFetch(normalMap,px,0).xy);
+        if(dot(dn,hit)>0.0) dn=-dn;
+        float travel=dot(hit-origin,dir);
+        float error=length(hit-origin-travel*dir);
+        float width=2.0*hit.z*camera.dimensions.y/camera.projection.y;
+        float tol=min(option(6),max(1.515*width,2.0*bias));
+        if(travel<=bias || travel>radius || error>=tol || dot(dn,-dir)<=0.001 || dot(n,hit-p)<=0.0) return false;
+        vec2 cell=uv*vec2(grid())-0.5;
+        float best=0.0;
+        for(int k=0;k<4;k++) {
+            ivec2 q=ivec2(floor(cell))+ivec2(k&1,k>>1);
+            if(!inside(q,grid())) continue;
+            int id=indexOf(q);
+            float w=planeWeight(hit,dn,field[id].guide[bank()],q,1.0)/(1.0+length(cell-vec2(q)));
+            if(w>best) { best=w; donor=id; }
+        }
+        if(best<0.01) return false;
+        dist=length(hit-p);
+        vec2 edge=min(uv,1.0-uv)/camera.dimensions.xy;
+        confidence=pow(1.0-smoothstep(0.25*tol,tol,error),1.52)*smoothstep(1.0,8.0,min(edge.x,edge.y))*min(best*3.0,1.0);
+        // Only use a finite-disc estimate for subpixel/partial surface support.
+        if(best<0.35 && confidence>0.001) {
+            vec3 up=toView(vec3(0,1,0));
+            float cosine=clamp(dot(n,dir),0.0,1.0);
+            float r=clamp(width/max(dist,1e-3),0.0625,2.0);
+            float projected=r*r/(1.0+r*r);
+            vec3 net=network(0u,vec4(cosine,clamp(-dot(dn,dir),0.0,1.0),dot(n,dn),dot(n,up)),
+                vec4(dot(up,dir),dot(up,dn),r,log2(r)),vec4(0.025,0.056,2.0,projected),sqrt(1.0-cosine*cosine));
+            confidence*=mix(0.5,1.0,clamp(net.y*net.y/projected,0.0,1.0));
+        }
+        return confidence>1e-4;
+    }
+    return false;
+}
+vec3 reflectance(int i) {
+    vec4 a=texelFetch(baseMetalMap,anchor(cellOf(i)),0);
+    return clamp(a.rgb*(1.0-a.a),0.0,0.9);
+}
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(!inside(q,grid())) return;
+    int i=indexOf(q),order=int(camera.background.w);
+    vec4 g=field[i].guide[bank()];
+    if(g.z<=0.0 || (param(6)==0.0 && option(7)<5.0)) {
+        if(order==1) {
+            field[i].cache=vec4(0);
+            field[i].first=vec4(0);
+            field[i].second=vec4(0);
+            field[i].light=vec4(0,0,0,field[i].visibility.x);
+        }
+        return;
+    }
+    int rays=rayCount();
+    float contact=field[i].visibility.x;
+    vec3 sum=vec3(0);
+    if(order==1) {
+        vec3 p=positionAt(anchor(q),g.z),n=decodeNormal(g.xy);
+        spatialCache(i,p,n);
+        vec3 helper=abs(n.z)<0.99?vec3(0,0,1):vec3(0,1,0);
+        vec3 tangent=normalize(cross(helper,n)),bitangent=cross(n,tangent);
+        float angle=6.28318530718*(phase()/8.0+fract(52.9829189*fract(dot(vec2(q),vec2(0.06711056,0.00583715)))));
+        vec3 radii=min(vec3(param(7)),vec3(option(10),option(11),max(param(5)*2.0,option(11))));
+        vec3 strengths=vec3(option(16)*mix(0.5,1.0,pow(1.0-contact,3.49)),
+            option(17)*mix(0.25,1.0,pow(1.0-contact,2.66)),option(18));
+        float radius=peak(radii*step(vec3(1e-4),strengths));
+        float coverage=0.0;
+        uvec4 hits[3]=uvec4[3](uvec4(0),uvec4(0),uvec4(0));
+        for(int k=0;k<rays;k++) {
+            float radial=(float(k)+0.5)/float(rays),phi=angle+float(k)*2.39996323;
+            vec3 dir=(cos(phi)*tangent+sin(phi)*bitangent)*sqrt(radial)+n*sqrt(1.0-radial);
+            int j; float distance,weight;
+            if(!traceSurface(p,n,dir,radius,j,distance,weight) || j==i) continue;
+            vec3 falloff=max(vec3(0),1.0-distance*distance/(radii*radii));
+            falloff*=falloff;
+            float w=weight*peak(falloff*step(vec3(1e-4),strengths));
+            if(w<=1e-4) continue;
+            vec3 donor=field[j].donor.rgb;
+            float lum=dot(Y,donor);
+            donor/=1.0+lum/(option(5)*2.0);
+            vec3 layers=falloff*strengths;
+            float saturation=dot(layers,vec3(1.52,1.91,1.52))*option(12);
+            vec3 light=dot(Y,donor)*vec3(dot(layers,vec3(1))-saturation)+donor*saturation;
+            sum+=weight*max(light,vec3(0));
+            coverage+=w;
+            hits[k>>2][k&3]=(uint(j)+1u)|(uint(round(w*4095.0))<<20);
+        }
+        field[i].hits=hits;
+        field[i].first=vec4(sum,coverage)/float(rays);
+        field[i].second=vec4(0);
+        field[i].light=vec4(sum/float(rays),contact);
+    } else {
+        for(int k=0;k<rays;k++) {
+            uint hit=field[i].hits[k>>2][k&3];
+            if(hit==0u) continue;
+            int j=int(hit&0xfffffu)-1;
+            vec3 incoming=order==2?field[j].first.rgb:field[j].second.rgb;
+            sum+=incoming*reflectance(j)*(float(hit>>20)/4095.0);
+        }
+        sum/=float(rays);
+        if(order==2) { field[i].second=vec4(sum,0); return; }
+        vec3 a=field[i].first.rgb,b=field[i].second.rgb;
+        vec3 higher=sum+continuation(a,b,sum,reflectance(i));
+        field[i].light=vec4(a+option(2)*(b+higher),contact);
+    }
+}
+#endif
+
+#ifdef AKARI_DENOISE
+// 8x8 output, radius 1 then 2. All lanes load the halo, including edge groups.
+// Half rounding between stages matches an RGBA16F intermediate without a blit.
+shared vec4 guides[196];
+shared vec4 sourceTile[196];
+shared vec4 middleTile[144];
+shared vec2 skyTile[196];
+shared vec2 skyMiddle[144];
+vec4 filterPixel(ivec2 src,ivec2 group,int stepSize,out vec2 sky) {
+    sky=vec2(0);
+    ivec2 q=group+src;
+    vec4 g=guides[src.y*14+src.x];
+    if(g.z<=0.0) return vec4(0,0,0,1);
+    vec3 n=decodeNormal(g.xy);
+    vec3 p=positionAt(anchor(q),g.z);
+    vec4 total=vec4(0);
+    float sum=0.0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        ivec2 offset=ivec2(x,y)*stepSize;
+        ivec2 tap=src+offset;
+        int idx=tap.y*14+tap.x;
+        float w=float((2-abs(x))*(2-abs(y)))*planeWeight(p,n,guides[idx],q+offset,float(stepSize));
+        vec4 v=stepSize==1?sourceTile[idx]:middleTile[(tap.y-1)*12+tap.x-1];
+        sky+=w*(stepSize==1?skyTile[idx]:skyMiddle[(tap.y-1)*12+tap.x-1]);
+        total+=w*v;
+        sum+=w;
+    }
+    sky/=max(sum,1e-6);
+    return total/max(sum,1e-6);
+}
+void main() {
+    ivec2 group=ivec2(gl_WorkGroupID.xy)*8-3;
+    int lane=int(gl_LocalInvocationIndex);
+    for(int j=lane;j<196;j+=64) {
+        ivec2 q=group+ivec2(j%14,j/14);
+        bool valid=inside(q,grid());
+        int id=valid?indexOf(q):0;
+        guides[j]=valid?field[id].guide[bank()]:vec4(0);
+        skyTile[j]=valid?field[id].visibility.yz:vec2(0);
+        sourceTile[j]=valid?field[id].light:vec4(0);
+    }
+    barrier();
+    for(int j=lane;j<144;j+=64) {
+        vec2 sky;
+        vec4 value=clamp(filterPixel(ivec2(j%12,j/12)+1,group,1,sky),0.0,65504.0);
+        skyMiddle[j]=sky;
+        middleTile[j]=vec4(unpackHalf2x16(packHalf2x16(value.xy)),unpackHalf2x16(packHalf2x16(value.zw)));
+    }
+    barrier();
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(inside(q,grid())) {
+        int i=indexOf(q);
+        vec2 sky;
+        field[i].filtered=filterPixel(ivec2(gl_LocalInvocationID.xy)+3,group,2,sky);
+        // Links are dead after bounce three. Keep visibility immutable until
+        // every group has read its halo, then publish in the temporal pass.
+        field[i].hits[0].x=packUnorm2x16(sky);
+    }
+}
+#endif
+
+#ifdef AKARI_TEMPORAL
+vec4 temporal(ivec2 q,int i) {
+    vec4 current=field[i].filtered;
+    int side=bank();
+    vec4 g=field[i].guide[side];
+    if(meta(3)==0u || g.z<=0.0 || g.w<0.0 || option(1)==0.0) return current;
+    ivec2 pixel=anchor(q);
+    vec3 p=positionAt(pixel,g.z),n=decodeNormal(g.xy);
+    vec3 previous=turn(row(32),toWorld(p))+row(36).xyz;
+    vec3 previousNormal=turn(row(32),toWorld(n));
+    if(g.w>=2.0) {
+        uint at=lightHeader.y-4u+meta(47)+uint(g.w-2.0)*8u;
+        vec4 rotation=akRead4(at);
+        vec4 position=akRead4(at+4u);
+        if(position.w<0.5) return current;
+        previous=turn(rotation,p)+position.xyz;
+        previousNormal=turn(rotation,n);
+    }
+    if(previous.z<=camera.dimensions.w || previous.z>=camera.dimensions.z) return current;
+    vec2 shift=project(previous)-uvOf(pixel);
+    vec2 cell=vec2(q)+shift*vec2(grid());
+    vec2 f=fract(cell);
+    vec4 history=vec4(0);
+    float weight=0.0;
+    for(int k=0;k<4;k++) {
+        ivec2 o=ivec2(k&1,k>>1);
+        ivec2 tap=ivec2(floor(cell))+o;
+        if(!inside(tap,grid())) continue;
+        int j=indexOf(tap);
+        vec4 old=field[j].guide[1-side];
+        if(old.z<=0.0 || old.w!=g.w) continue;
+        float error=abs(old.z-previous.z)/max(previous.z,1e-4);
+        float normal=normal12(dot(previousNormal,decodeNormal(old.xy)));
+        vec2 kernel=mix(1.0-f,f,vec2(o));
+        float w=(1.0-smoothstep(0.02,0.04,error))*normal*normal*kernel.x*kernel.y;
+        history+=w*field[j].history[1-side];
+        weight+=w;
+    }
+    if(weight<1e-5) return current;
+    history/=weight;
+    vec4 lo=current,hi=current;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        ivec2 s=q+ivec2(x,y);
+        if(!inside(s,grid())) continue;
+        int j=indexOf(s);
+        if(planeWeight(p,n,field[j].guide[side],s,1.0)<=0.1) continue;
+        lo=min(lo,field[j].filtered);
+        hi=max(hi,field[j].filtered);
+    }
+    vec4 extent=0.245*(hi-lo);
+    if(option(0)<2.0) {
+        extent+=vec4(max(current.rgb,hi.rgb*0.5)+0.02,sqrt(max(0.0,current.a*(1.0-current.a))))*inversesqrt(float(rayCount()));
+    }
+    history=clamp(history,lo-extent,hi+extent);
+    float delta=peak(abs(history.rgb-current.rgb))/max(peak(current.rgb),0.05);
+    float reactive=max(smoothstep(0.15,0.65,delta),smoothstep(0.05,0.35,abs(current.a-history.a)));
+    float movement=clamp(length(shift*vec2(grid()))/3.0,0.0,1.0);
+    float trust=min(option(1),1.0-max(0.04+0.11*movement,0.35*reactive));
+    return mix(current,history,trust*clamp(weight,0.0,1.0));
+}
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(!inside(q,grid())) return;
+    int i=indexOf(q);
+    field[i].history[bank()]=temporal(q,i);
+    field[i].visibility.yz=unpackUnorm2x16(field[i].hits[0].x);
+}
+#endif

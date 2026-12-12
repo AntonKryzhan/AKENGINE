@@ -150,7 +150,7 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
-        } else if app.field_ >= 168 && app.field_ < 184 {
+        } else if app.field_ >= 168 && app.field_ < 205 {
             let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
             if !ak_post_edit(&mut app.doc,app.field_-168,number) { return false; }
         } else if app.field_ >= 157 && app.field_ <= 167 {
@@ -430,9 +430,10 @@ native {
         }
         if ak_scene_equals(input,command,utf8_bytes("environment")) { return ak_weather_line(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("post")) { return ak_post_line(&mut app.doc,arg); }
-        if ak_scene_equals(input,command,utf8_bytes("view.post")) || ak_scene_equals(input,command,utf8_bytes("view.sky")) {
+        if ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) || ak_scene_equals(input,command,utf8_bytes("view.sky")) {
             let mut page: USize = 0;
             if ak_scene_equals(input,command,utf8_bytes("view.post")) { page = 1; }
+            if ak_scene_equals(input,command,utf8_bytes("view.akari")) { page = 2; }
             app.sky_panel = !app.sky_panel || app.sky_page != page;
             app.sky_page = page;
             app.material_panel = false; app.graph.open = false; app.land.open = false;

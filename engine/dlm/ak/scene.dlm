@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 19 && ak_scene_equals(input,command,utf8_bytes("akari")) { return 27; }
         if version >= 18 && ak_scene_equals(input,command,utf8_bytes("post")) { return 26; }
         if version >= 17 && ak_scene_equals(input,command,utf8_bytes("environment")) { return 25; }
         if version >= 16 && ak_scene_equals(input,command,utf8_bytes("terrain")) { return 24; }
@@ -201,7 +202,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 18 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 19 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -212,7 +213,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 18 { return result; }
+        if start > count || version < 1 || version > 19 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -675,6 +676,7 @@ native {
         if header.version == 0 { return AkSceneLoad(zero<AkScene>(), -2, 0); }
         let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
         let mut map: AkSceneMap = zero<AkSceneMap>();
+        let mut has_akari: Bool = false;
         let mut offset: USize = header.next;
         while true {
             let record_: AkSceneRead = ak_scene_read_record(input,offset,header.version,strict);
@@ -686,7 +688,12 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 26 {
+                if kind == 27 {
+                    if has_akari || !scene.world.post.enabled { return AkSceneLoad(zero<AkScene>(),-3,record_.next); }
+                    for i in 0..20 { scene.world.post.akari[i] = ak_scene_f32(input,&mut cursor); }
+                    if !cursor.valid || !ak_post_valid(scene.world.post) { return AkSceneLoad(zero<AkScene>(),-3,record_.next); }
+                    has_akari = true;
+                } else if kind == 26 {
                     let mut p: AkPost = ak_post_defaults();
                     for i in 0..16 { p.values[i] = ak_scene_f32(input,&mut cursor); }
                     if scene.world.post.enabled || !cursor.valid || !ak_post_valid(p) { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
@@ -1079,7 +1086,10 @@ native {
             }
         }
         if scene.world.weather.enabled { version = 17; }
-        if scene.world.post.enabled { version = 18; }
+        if scene.world.post.enabled {
+            version = 18;
+            if ak_akari_custom(scene.world.post) { version = 19; }
+        }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1092,6 +1102,11 @@ native {
             ak_text_append(output,utf8_bytes("post"));
             for i in 0..16 { if !ak_scene_emit_real(output,cast<F64>(world.post.values[i])) { return -5; } }
             push(output,U8(10));
+            if version == 19 {
+                ak_text_append(output,utf8_bytes("akari"));
+                for i in 0..20 { if !ak_scene_emit_real(output,cast<F64>(world.post.akari[i])) { return -5; } }
+                push(output,U8(10));
+            }
         }
         if world.weather.enabled {
             let w: AkWeather = world.weather;
