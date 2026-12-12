@@ -217,6 +217,10 @@ native {
                 geometry.levels = 1;
                 geometry.ranges[0] = ak_gpu_copy_mesh(&mut scene.vertices,&mut scene.indices,mesh,&mut scene.index_type);
                 if geometry.ranges[0].count == 0 { return AkVkStatus(-1003,"Vulkan geometry range"); }
+                if len(&mesh.rig.weights) != 0 {
+                    geometry.skin = ak_gpu_weights(&mut scene.gpu.words,&mesh.rig);
+                    if geometry.skin == 0 { return AkVkStatus(-1003,"Vulkan skin weights"); }
+                }
                 if index >= 4 && index <= 6 {
                     for lod in 1..3 {
                         let coarse: AkMesh = ak_mesh_detail(cast<U32>(index),lod);
@@ -247,6 +251,9 @@ native {
                 for k in 0..count {
                     let item: AkGpuObject = bucket.objects[first+k];
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
+                    if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
+                        return AkVkStatus(-1003,"Vulkan joint palette");
+                    }
                     if index >= 2 && index <= 7 && library.materials[material].texture.index == 0 {
                         scene.gpu.words[objects+k*16+11] = cast<U32>(index);
                         ak_gpu_occluder(&mut occluders,&mut scene.gpu.words,item,objects+k*16,camera);

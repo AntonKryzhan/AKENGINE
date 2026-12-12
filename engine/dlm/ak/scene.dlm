@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 10 && ak_scene_equals(input,command,utf8_bytes("anim")) { return 16; }
         if version >= 9 && ak_scene_equals(input,command,utf8_bytes("script")) { return 15; }
         if version >= 8 {
             if ak_scene_equals(input,command,utf8_bytes("sprite")) { return 13; }
@@ -190,7 +191,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 9 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 10 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -201,7 +202,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 9 { return result; }
+        if start > count || version < 1 || version > 10 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -422,6 +423,17 @@ native {
         let id: AkEntityId = ak_scene_read_id(input,cursor,map);
         if !cursor.valid || ak_ecs_row(&*world,id) == 0 { return false; }
         let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+        if kind == 16 {
+            if entity.playback.mode != 0 || (entity.components & U32(16)) == 0 { return false; }
+            let mut p: AkPlayback = zero<AkPlayback>();
+            p.clip = ak_scene_u32(input,cursor);
+            p.rate = ak_scene_f32(input,cursor);
+            p.start = ak_scene_f32(input,cursor);
+            p.mode = ak_scene_u32(input,cursor);
+            if !cursor.valid || p.mode == 0 || !ak_playback_valid(p) { return false; }
+            entity.playback = p;
+            return true;
+        }
         if kind == 15 {
             if entity.script.kind != 0 { return false; }
             let name: AkSceneSpan = ak_scene_word(input,cursor);
@@ -634,6 +646,16 @@ native {
                 b.maximum.z, 0.0, 0.0, 0.0);
             if !ak_scene_emit_record(output, fields, empty, empty) { return false; }
         }
+        if entity.playback.mode != 0 {
+            let p: AkPlayback = entity.playback;
+            if !ak_playback_valid(p) || (entity.components & U32(16)) == 0 { return false; }
+            ak_text_append(output,utf8_bytes("anim"));
+            ak_scene_emit_id(output,id);
+            ak_scene_emit_signed(output,cast<I64>(p.clip));
+            if !ak_scene_emit_real(output,cast<F64>(p.rate)) || !ak_scene_emit_real(output,cast<F64>(p.start)) { return false; }
+            ak_scene_emit_signed(output,cast<I64>(p.mode));
+            push(output,U8(10));
+        }
         if entity.script.kind != 0 {
             let s: AkScript = entity.script;
             if !ak_script_valid(s) { return false; }
@@ -786,20 +808,17 @@ native {
     fn ak_scene_encode(scene: &AkScene, output: &mut Buffer<U8>) -> I32 {
         let g: AkVec3 = scene.physics.config.gravity;
         let extended: Bool = len(&scene.physics.bodies) != 0 || g.x != 0.0 || g.y != -9.80665 || g.z != 0.0;
-        *output = ak_text_copy(utf8_bytes("AKSCENE 6\n"));
-        if extended { *output = ak_text_copy(utf8_bytes("AKSCENE 7\n")); }
-        let mut canvas: Bool = false;
+        let mut version: U32 = 6;
+        if extended { version = 7; }
         for i in 0..len(&scene.world.order) {
             let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
-            if item.script.kind != 0 {
-                *output = ak_text_copy(utf8_bytes("AKSCENE 9\n"));
-                break;
-            }
-            if !canvas && ((item.components & U32(64)) != 0 || item.ortho_height != 0.0) {
-                canvas = true;
-                *output = ak_text_copy(utf8_bytes("AKSCENE 8\n"));
-            }
+            if version < 8 && ((item.components & U32(64)) != 0 || item.ortho_height != 0.0) { version = 8; }
+            if version < 9 && item.script.kind != 0 { version = 9; }
+            if version < 10 && item.playback.mode != 0 { version = 10; }
         }
+        *output = ak_text_copy(utf8_bytes("AKSCENE "));
+        ak_text_unsigned(output,cast<U64>(version));
+        push(output,U8(10));
         let mut fields: AkSceneFields = zero<AkSceneFields>();
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }

@@ -8,7 +8,33 @@ vec3 rotateInstance(vec4 q, vec3 v) {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
+vec4 jointColumn(uint p) {
+    return uintBitsToFloat(uvec4(data[p],data[p+1],data[p+2],data[p+3]));
+}
+
+void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
+    uint row = data[1] + descriptor;
+    uint vertex = uint(gl_VertexIndex) - data[row+1];
+    uint weights = data[1] + data[row] + vertex * 8u;
+    mat4 m = mat4(0.0);
+    for (uint k = 0u; k < 4u; ++k) {
+        float w = uintBitsToFloat(data[weights+4u+k]);
+        uint joint = data[weights+k];
+        if (w <= 0.0 || joint >= data[row+2]) continue;
+        uint a = row + 4u + joint * 16u;
+        m += w * mat4(jointColumn(a),jointColumn(a+4u),jointColumn(a+8u),jointColumn(a+12u));
+    }
+    p = (m * vec4(p,1.0)).xyz;
+    vec3 a = m[0].xyz, b = m[1].xyz, c = m[2].xyz;
+    vec3 cofactor = cross(b,c);
+    n = mat3(cofactor,cross(c,a),cross(a,b)) * n;
+    if (dot(cofactor,a) < 0.0) n = -n;
+    if (dot(n,n) < 1e-12) n = vec3(0,1,0);
+}
+
 void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
+    uint descriptor = data[at+15];
+    if (descriptor != 0u) skinVertex(descriptor,p,n);
     vec4 q = vec4(instanceVector(at),uintBitsToFloat(data[at+3]));
     vec3 scale = instanceVector(at+8);
     p = rotateInstance(q,p*scale)+instanceVector(at+4);

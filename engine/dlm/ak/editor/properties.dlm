@@ -2,7 +2,26 @@ module ak.editor.properties
 import ak.editor.document
 
 native {
+    fn ak_edit_anim_name(mode: U32) -> Utf8 {
+        if mode == 1 { return "loop"; }
+        if mode == 2 { return "once"; }
+        if mode == 3 { return "pingpong"; }
+        if mode == 4 { return "bind"; }
+        return "auto";
+    }
+
+    fn ak_edit_mesh(doc: &AkDocument, slot: USize) -> USize {
+        if slot >= len(&doc.library.bindings) { return 0; }
+        let index: USize = doc.library.bindings[slot].mesh;
+        if index >= len(&doc.library.meshes) { return 0; }
+        return index;
+    }
+
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 77 && field_ <= 80 {
+            let names: Array<Utf8,4> = array<Array<Utf8,4>>("Playback","Clip","Rate","Offset s");
+            return names[field_-77];
+        }
         if field_ >= 69 && field_ <= 76 {
             let names: Array<Utf8,8> = array<Array<Utf8,8>>("Script","Axis X","Axis Y","Axis Z","Speed","Range","Channel","Points");
             return names[field_-69];
@@ -20,6 +39,10 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 77 && field_ <= 80 {
+            let names: Array<Utf8,4> = array<Array<Utf8,4>>("anim.mode","anim.clip","anim.speed","anim.start");
+            return names[field_-77];
+        }
         if field_ >= 69 && field_ <= 76 {
             let names: Array<Utf8,8> = array<Array<Utf8,8>>("script","script.x","script.y","script.z","script.speed",
                 "script.range","script.channel","script.value");
@@ -40,6 +63,7 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ >= 77 && field_ <= 80 { return (entity.components & U32(16)) != 0; }
         if field_ == 69 { return (entity.components & U32(1)) != 0; }
         if field_ >= 70 && field_ <= 76 {
             let k: U32 = entity.script.kind;
@@ -77,6 +101,12 @@ native {
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
         let point: AkWorldPosition = ak_ecs_position(entity);
         if field_ >= 70 && field_ <= 72 { return cast<F64>(ak_edit_axis(entity.script.axis,field_-70)); }
+        if field_ == 78 { return cast<F64>(entity.playback.clip); }
+        if field_ == 79 {
+            if entity.playback.mode == 0 { return 1.0; }
+            return cast<F64>(entity.playback.rate);
+        }
+        if field_ == 80 { return cast<F64>(entity.playback.start); }
         if field_ == 73 { return cast<F64>(entity.script.speed); }
         if field_ == 74 { return cast<F64>(entity.script.range); }
         if field_ == 75 { return cast<F64>(entity.script.channel); }
@@ -140,6 +170,7 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 77 { return ak_text_copy(utf8_bytes(ak_edit_anim_name(entity.playback.mode))); }
         if field_ == 69 { return ak_text_copy(utf8_bytes(ak_script_name(entity.script.kind))); }
         if field_ == 1 { return ak_edit_copy(&entity.name); }
         if field_ == 26 { return ak_edit_copy(&entity.mesh.mesh); }
@@ -167,6 +198,25 @@ native {
     }
 
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ >= 77 && field_ <= 80 {
+            let mut p: AkPlayback = entity.playback;
+            if p.mode == 0 { p.mode = 1; p.rate = 1.0; }
+            if field_ == 77 {
+                p.mode = 5;
+                for i in 0..5 {
+                    if ak_text_equal(text,utf8_bytes(ak_edit_anim_name(cast<U32>(i)))) { p.mode = cast<U32>(i); break; }
+                }
+                if p.mode == 0 { p = zero<AkPlayback>(); }
+            } else if field_ == 78 {
+                let v: AkTextNumber = ak_text_number(text,10);
+                if !v.valid || v.value >= 65536 { return false; }
+                p.clip = cast<U32>(v.value);
+            } else if field_ == 79 { p.rate = parse_decimal_f32(text); }
+            else { p.start = parse_decimal_f32(text); }
+            if !ak_playback_valid(p) { return false; }
+            entity.playback = p;
+            return true;
+        }
         if field_ == 69 {
             let kind: U32 = ak_script_kind(text);
             if kind == U32(4294967295) { return false; }
@@ -323,6 +373,13 @@ native {
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         if !ak_property_write(&mut next.scene.world.entities[slot],field_,text) {
             return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_property_key(field_)),0);
+        }
+        if field_ >= 77 && field_ <= 80 {
+            let index: USize = ak_edit_mesh(&*doc,slot);
+            let p: AkPlayback = next.scene.world.entities[slot].playback;
+            if p.mode != 0 && p.mode != 4 && (index == 0 || cast<USize>(p.clip) >= len(&doc.library.meshes[index].rig.clips)) {
+                return ak_edit_fail(doc,"Missing animation clip",text,0);
+            }
         }
         let value: Buffer<U8> = ak_property_text(&next.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,slice(&value,0,len(&value))) &&

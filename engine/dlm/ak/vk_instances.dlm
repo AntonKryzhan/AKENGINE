@@ -4,13 +4,13 @@ import ak.vk_pipeline
 
 native {
     record AkGpuObject repr(C) {
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
-    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; }
+    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
-        geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize;
+        geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
     }
     record AkGpuCall repr(C) { command: USize; visible: USize; source: USize; casters: U32; }
     record AkGpuOccluders repr(C) { weights: Array<F32,64>; count: USize; }
@@ -25,15 +25,23 @@ native {
         let index: USize = binding.mesh;
         if index == 0 || index >= len(&library.meshes) { return true; }
         let mesh: &AkMesh = &library.meshes[index];
-        if len(&mesh.rig.weights) != 0 { return false; }
         if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return true; }
         if ak_material_blends(library.materials[binding.material].surface) ||
             (binding.material == 0 && collector.geometry[index].mixed) { return false; }
+        let mut bounds: AkAabb = mesh.bounds;
+        let mut pose: USize = 0;
+        if len(&mesh.rig.weights) != 0 {
+            let skin: AkPose = ak_pose_sample(&mesh.rig,entity.playback,library.canvas_time);
+            if !ak_geo_valid_aabb(skin.bounds) { return true; }
+            bounds = skin.bounds;
+            push(&mut collector.poses,move skin);
+            pose = len(&collector.poses);
+        }
         let t: AkEulerTransform = entity.transform.value;
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
         let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
-        let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(mesh.bounds),t.scale)));
-        let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(mesh.bounds),t.scale))*1.00001+0.00001;
+        let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
+        let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return true; }
         let mut bucket: USize = collector.geometry[index].bucket;
         while bucket != 0 && collector.buckets[bucket-1].binding.material != binding.material {
@@ -50,7 +58,7 @@ native {
             if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
             collector.groups = collector.groups+sections;
         }
-        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center));
+        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center,pose));
         return true;
     }
 
@@ -104,6 +112,36 @@ native {
         } else { list.count = list.count+1; }
         list.weights[at] = score;
         words[6224+at] = cast<U32>(offset);
+    }
+
+    fn ak_gpu_weights(words: &mut Buffer<U32>, rig: &AkRig) -> USize {
+        let start: USize = len(&*words);
+        if start > 268435455 || len(&rig.weights) > (268435455-start)/8 { return 0; }
+        resize(words,start+len(&rig.weights)*8);
+        for i in 0..len(&rig.weights) {
+            let vertex: AkSkinVertex = rig.weights[i];
+            let at: USize = start+i*8;
+            for k in 0..4 {
+                words[at+k] = vertex.joints[k];
+                words[at+k+4] = bits(vertex.weights[k]);
+            }
+        }
+        return start;
+    }
+
+    fn ak_gpu_palette(words: &mut Buffer<U32>, at: USize, geometry: AkGpuGeometry, pose: &AkPose) -> Bool {
+        let row: USize = len(&*words);
+        if row > 268435451 || len(&pose.joints) > (268435451-row)/16 || geometry.skin == 0 { return false; }
+        resize(words,row+4+len(&pose.joints)*16);
+        words[at+15] = cast<U32>(row);
+        words[row] = cast<U32>(geometry.skin);
+        words[row+1] = cast<U32>(geometry.ranges[0].base);
+        words[row+2] = cast<U32>(len(&pose.joints));
+        for i in 0..len(&pose.joints) {
+            let m: AkMat4 = pose.joints[i];
+            for k in 0..16 { words[row+4+i*16+k] = bits(m.values[k]); }
+        }
+        return true;
     }
 
     fn ak_gpu_write_object(words: &mut Buffer<U32>, at: USize, o: AkGpuObject) -> Unit {

@@ -187,6 +187,10 @@ native {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             for f in 1..34 {
                 if f == 11 {
+                    let mesh: USize = ak_edit_mesh(&app.doc,slot);
+                    if mesh != 0 && len(&app.doc.library.meshes[mesh].rig.clips) != 0 {
+                        for key in 77..81 { push(&mut rows.fields,key); }
+                    }
                     for key in 69..77 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                     }
@@ -309,6 +313,19 @@ native {
                 let mut value: Buffer<U8> = buffer<U8>(0);
                 if field_ >= 37 && field_ <= 48 { value = ak_body_text(&app.doc,field_,true); }
                 else { value = ak_property_text(entity,field_,true); }
+                if field_ == 78 {
+                    let mesh: USize = ak_edit_mesh(&app.doc,cast<USize>(app.doc.live.selected.index)-1);
+                    let clip: USize = cast<USize>(entity.playback.clip);
+                    if mesh != 0 && clip < len(&app.doc.library.meshes[mesh].rig.clips) {
+                        let track: &AkClip = &app.doc.library.meshes[mesh].rig.clips[clip];
+                        ak_text_append(&mut value,utf8_bytes("  "));
+                        ak_text_append(&mut value,slice(&track.name,0,len(&track.name)));
+                        ak_text_append(&mut value,utf8_bytes("  "));
+                        let duration: Buffer<U8> = ak_property_decimal(cast<F64>(track.duration),true);
+                        ak_text_append(&mut value,slice(&duration,0,len(&duration)));
+                        push(&mut value,U8(115));
+                    }
+                }
                 ak_rect(&mut canvas.frame,box_,0xff111a25);
                 ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffecf2fa);
             }
@@ -333,6 +350,22 @@ native {
             ak_ui_text(canvas,status,slice(&app.doc.error,0,len(&app.doc.error)),16,0xffff998b);
         } else if len(&app.notice) != 0 {
             ak_ui_text(canvas,status,slice(&app.notice,0,len(&app.notice)),16,0xffffd285);
+        } else if app.field_ == 77 {
+            ak_label(canvas,status,"Playback    auto   /   loop   /   once   /   pingpong   /   bind",0xff83e7cd);
+        } else if app.field_ == 78 && app.doc.live.selected.index != 0 {
+            let mesh: USize = ak_edit_mesh(&app.doc,cast<USize>(app.doc.live.selected.index)-1);
+            let mut names: Buffer<U8> = buffer<U8>(0);
+            if mesh != 0 {
+                for i in 0..len(&app.doc.library.meshes[mesh].rig.clips) {
+                    let name: &Buffer<U8> = &app.doc.library.meshes[mesh].rig.clips[i].name;
+                    ak_text_unsigned(&mut names,cast<U64>(i));
+                    push(&mut names,U8(32));
+                    ak_text_append(&mut names,slice(name,0,len(name)));
+                    ak_text_append(&mut names,utf8_bytes("    "));
+                    if len(&names) > 1024 { break; }
+                }
+            }
+            ak_ui_text(canvas,status,slice(&names,0,len(&names)),16,0xff83e7cd);
         } else if app.field_ == 69 {
             ak_label(canvas,status,"none   spin   patrol   player   pickup   gate   goal   hazard   follow   seek   checkpoint",0xff83e7cd);
         } else if app.field_ == 37 {
