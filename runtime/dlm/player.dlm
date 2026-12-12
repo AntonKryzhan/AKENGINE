@@ -5,7 +5,7 @@ import ak.input
 import ak.settings
 import ak.scene
 import ak.raster
-import ak.asset_render
+import ak.residency
 import ak.vk_render
 import ak.vk_window
 import std.native_os
@@ -23,6 +23,7 @@ native {
         has_ticks: Bool;
         renderer: U8;
         headless: Bool;
+        stream_stats: Bool;
         help: Bool;
         valid: Bool;
     }
@@ -40,6 +41,8 @@ native {
                 args.help = true;
             } else if ak_text_equal(text, utf8_bytes("--headless")) {
                 args.headless = true;
+            } else if ak_text_equal(text,utf8_bytes("--stream-stats")) {
+                args.stream_stats = true;
             } else if ak_text_equal(text,utf8_bytes("--ticks")) {
                 if i == count || args.has_ticks { return move args; }
                 let raw: Buffer<U8> = os_arg(i);
@@ -130,6 +133,8 @@ native {
         else if status == -18 { ak_text_append(&mut message,utf8_bytes(" uses an unsupported mesh format")); }
         else if status == -19 { ak_text_append(&mut message,utf8_bytes(" has invalid texture data")); }
         else if status == -20 { ak_text_append(&mut message,utf8_bytes(" uses an unsupported texture format")); }
+        else if status == -22 { ak_text_append(&mut message,utf8_bytes(" exceeds the available streaming budget")); }
+        else if status == -23 { ak_text_append(&mut message,utf8_bytes(" failed in the streaming worker")); }
         else if status == -1 { ak_text_append(&mut message, utf8_bytes(" exceeds the file size limit")); }
         else {
             ak_text_append(&mut message, utf8_bytes(" returned OS error "));
@@ -271,7 +276,57 @@ native {
         return true;
     }
 
-    fn ak_player_run(scene: &mut AkScene, library: &AkMeshLibrary, settings: &AkProjectSettings, renderer: U8) -> I32 {
+    fn ak_player_stream_error(state: &AkResidency) -> Bool {
+        if state.issue.status == 0 { return false; }
+        ak_player_error(utf8_bytes("Asset"),slice(&state.issue.path,0,len(&state.issue.path)),
+            state.issue.status,state.issue.offset);
+        return true;
+    }
+
+    fn ak_player_stream_bodies(state: &mut AkResidency, scene: &AkScene) -> Unit {
+        for i in 0..len(&scene.physics.bodies) {
+            let body: AkPhysicsBody = scene.physics.bodies[i];
+            if body.kind != 0 && ak_physics_enabled(body) {
+                ak_partition_track(&mut state.grid,&scene.world,body.entity);
+            }
+        }
+    }
+
+    fn ak_player_metric(message: &mut Buffer<U8>, label: Slice<U8>, value: U64) -> Unit {
+        ak_text_append(message,label);
+        ak_text_unsigned(message,value);
+    }
+
+    fn ak_player_stream_info(state: &AkResidency) -> Unit {
+        let grid: AkPartitionStats = state.grid.stats;
+        let io: AkStreamingStats = state.stream.stats;
+        let resources: AkResourceStats = state.stream.manager.stats;
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("WorldPartition"));
+        ak_player_metric(&mut line,utf8_bytes(" populated="),cast<U64>(grid.populated));
+        ak_player_metric(&mut line,utf8_bytes(" active="),cast<U64>(grid.active));
+        ak_player_metric(&mut line,utf8_bytes(" preloaded="),cast<U64>(grid.resident));
+        ak_player_metric(&mut line,utf8_bytes(" queued="),cast<U64>(grid.queued));
+        ak_player_metric(&mut line,utf8_bytes(" meshes="),cast<U64>(len(&state.bound)));
+        ak_player_metric(&mut line,utf8_bytes("\nStreaming updates="),state.stream.frame);
+        ak_player_metric(&mut line,utf8_bytes(" loaded="),io.loaded);
+        ak_player_metric(&mut line,utf8_bytes(" shared="),io.shared);
+        ak_player_metric(&mut line,utf8_bytes(" cancelled="),io.cancelled);
+        ak_player_metric(&mut line,utf8_bytes(" failed="),io.failed);
+        ak_player_metric(&mut line,utf8_bytes(" blocked="),cast<U64>(io.blocked));
+        ak_player_metric(&mut line,utf8_bytes(" readBytes="),io.read);
+        ak_player_metric(&mut line,utf8_bytes("\nResources live="),cast<U64>(resources.live));
+        ak_player_metric(&mut line,utf8_bytes(" pending="),cast<U64>(resources.pending));
+        ak_player_metric(&mut line,utf8_bytes(" released="),resources.released);
+        ak_player_metric(&mut line,utf8_bytes(" residentBytes="),resources.bytes);
+        ak_player_metric(&mut line,utf8_bytes(" peakBytes="),resources.peak);
+        ak_player_metric(&mut line,utf8_bytes(" stagingPeakBytes="),state.stream.manager.memory.stats.peak);
+        ak_player_metric(&mut line,utf8_bytes(" arenaPeakBytes="),cast<U64>(state.scratch.peak));
+        push(&mut line,U8(10));
+        os_console(slice(&line,0,len(&line)),false);
+    }
+
+    fn ak_player_run(scene: &mut AkScene, source: &AkAssetSource, state: &mut AkResidency,
+        settings: &AkProjectSettings, renderer: U8, report: Bool) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
         window_key_events(&window);
         let gpu: Bool = renderer >= 3;
@@ -281,7 +336,7 @@ native {
         if gpu {
             unsafe {
                 let surface: Array<USize,5> = window_surface(&window);
-                let opened: AkVkStatus = ak_vk_window_open(&mut swap,surface,library);
+                let opened: AkVkStatus = ak_vk_window_open(&mut swap,surface,&state.library);
                 if opened.result != 0 { ak_player_vulkan_error(opened); return 1; }
                 size = VkExtent2D(cast<U32>(surface[3]),cast<U32>(surface[4]));
             }
@@ -299,10 +354,21 @@ native {
         let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
         let following: Bool = controlled < len(&scene.physics.bodies);
         while true {
+            if ak_residency_update(state,source,&scene.world,camera.position,false) {
+                redraw = true;
+                if gpu && state.textures_changed {
+                    unsafe {
+                        let device: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
+                        if len(&device.swap) != 0 { device.swap[0].reload_textures = true; }
+                    }
+                }
+                if report { ak_player_stream_info(state); }
+            }
+            if ak_player_stream_error(state) { return 1; }
             if redraw && visible {
                 if gpu {
                     unsafe {
-                        let drawn: AkVkStatus = ak_vk_window_draw(resource_get_mut(&mut swap[0]),size,&scene.world,camera,library,renderer == 4);
+                        let drawn: AkVkStatus = ak_vk_window_draw(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4);
                         if drawn.result == 0 { redraw = false; }
                         else if drawn.result != 1 && drawn.result != 2 && drawn.result != 1000001003 && drawn.result != -1000001004 {
                             ak_player_vulkan_error(drawn);
@@ -310,7 +376,7 @@ native {
                         }
                     }
                 } else {
-                    ak_raster_scene(&mut frame,&scene.world,camera,library);
+                    ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
                     window_pixels(&window,&frame.pixels,frame.width,frame.height);
                     redraw = false;
                 }
@@ -357,7 +423,10 @@ native {
                         let offset: AkVec3 = ak_world_relative(scene.physics.bodies[controlled].position,before,1024.0);
                         camera.position = ak_world_add_offset(camera.position,offset,1024.0);
                     }
-                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) { redraw = true; }
+                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                        ak_player_stream_bodies(state,&*scene);
+                        redraw = true;
+                    }
                 }
                 if ak_player_move(&mut camera,motion) { redraw = true; }
                 ak_input_finish(&mut input);
@@ -387,7 +456,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -406,9 +475,17 @@ native {
             return 1;
         }
         let mut scene: AkScene = move loaded.scene;
+        let mut state: AkResidency = zero<AkResidency>();
+        if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
         if args.ticks != 0 && len(&scene.physics.bodies) != 0 {
             for tick in 0..args.ticks {
                 if !ak_player_physics_step(&mut scene,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { return 1; }
+                if args.stream_stats {
+                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) { ak_player_stream_bodies(&mut state,&scene); }
+                    let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
+                    ak_residency_update(&mut state,&source,&scene.world,view.position,false);
+                    if ak_player_stream_error(&state) { return 1; }
+                }
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
         }
@@ -426,40 +503,41 @@ native {
             let status: I32 = ak_scene_save(&scene,path);
             if status != 0 { ak_player_error(utf8_bytes("Scene save"),path,status,0); return 1; }
         }
-        if len(&args.image) == 0 {
-            if args.headless {
-                ak_player_scene_info(&scene);
-                ak_player_physics_info(&scene.physics);
-                ak_player_character_info(&scene.characters);
-                return 0;
-            }
-            if len(&args.save) != 0 || len(&args.save_settings) != 0 { return 0; }
+        let summary: Bool = args.headless && len(&args.image) == 0;
+        if summary {
+            ak_player_scene_info(&scene);
+            ak_player_physics_info(&scene.physics);
+            ak_player_character_info(&scene.characters);
+            if !args.stream_stats { return 0; }
         }
-        let render: AkRenderStore = ak_render_load(&scene.world,&mut source);
-        if render.issue.status != 0 {
-            ak_player_error(utf8_bytes("Asset"),slice(&render.issue.path,0,len(&render.issue.path)),
-                render.issue.status,render.issue.offset);
-            return 1;
+        let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
+        if save_only && !args.stream_stats { return 0; }
+        if !args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+        if summary || save_only || len(&args.image) != 0 {
+            let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
+            ak_residency_drain(&mut state,&source,&scene.world,view.position);
+            if args.stream_stats { ak_player_stream_info(&state); }
+            if ak_player_stream_error(&state) { return 1; }
+            if summary || save_only { return 0; }
         }
-        let library: AkMeshLibrary = move render.library;
         if len(&args.image) != 0 {
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
             if args.renderer >= 3 {
-                let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&library,args.renderer == 4);
+                let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&state.library,args.renderer == 4);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else if args.renderer == 2 {
-                let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&library);
+                let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&state.library);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else {
-                ak_raster_scene(&mut frame,&scene.world,camera,&library);
+                ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
             }
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&mut scene,&library,&config.value,args.renderer);
+        return ak_player_run(&mut scene,&source,&mut state,&config.value,args.renderer,args.stream_stats);
     }
 }

@@ -13,6 +13,8 @@ add_custom_command(
         "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/mesh_opt.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
         "${dlm_modules}/ak/scene.dlm" "${dlm_modules}/ak/text.dlm" "${dlm_modules}/ak/transform.dlm"
         "${dlm_modules}/ak/visibility.dlm" "${dlm_modules}/ak/world.dlm"
+        "${dlm_modules}/ak/memory.dlm" "${dlm_modules}/ak/resources.dlm" "${dlm_modules}/ak/world_partition.dlm"
+        "${dlm_modules}/ak/stream_io.dlm" "${dlm_modules}/ak/streaming.dlm" "${dlm_modules}/ak/residency.dlm"
         "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"
         "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm"
         "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"

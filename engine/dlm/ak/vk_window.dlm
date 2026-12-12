@@ -9,6 +9,7 @@ native {
         images: Buffer<Resource<AkVkPresentImage,ak_vk_present_image_destroy>>;
         requested: VkExtent2D;
         dirty: Bool;
+        reload_textures: Bool;
     }
 
     record AkVkWindow repr(C) {
@@ -103,7 +104,7 @@ native {
             if created.result != 0 { return created; }
             push(&mut images,move image);
         }
-        push(live,AkVkWindowSwap(move chain,move frame,move images,requested,false));
+        push(live,AkVkWindowSwap(move chain,move frame,move images,requested,false,false));
         return ak_vk_ok();
     }
 
@@ -112,6 +113,11 @@ native {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frame);
         let waited: AkVkStatus = ak_vk_deferred_wait(api,state,0);
         if waited.result != 0 { return waited; }
+        if swap.reload_textures {
+            let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
+            if refreshed.result != 0 { return refreshed; }
+            swap.reload_textures = false;
+        }
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut swap.chain);
         let acquired: AkVkAcquiredImage = ak_vk_acquire(api,wsi,chain);
         if acquired.status.result == -1000001004 { swap.dirty = true; }

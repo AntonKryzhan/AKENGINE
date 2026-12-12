@@ -306,6 +306,13 @@ native {
 
     unsafe fn ak_vk_deferred_setup(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         library: &AkMeshLibrary) -> AkVkStatus {
+        let status: AkVkStatus = ak_vk_deferred_targets(api,device,state,library);
+        if status.result != 0 { return status; }
+        return ak_vk_deferred_descriptors(api,state);
+    }
+
+    unsafe fn ak_vk_deferred_targets(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        library: &AkMeshLibrary) -> AkVkStatus {
         let size: VkExtent2D = state.size;
         let extent: VkExtent3D = VkExtent3D(size.width,size.height,1);
         let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
@@ -343,9 +350,15 @@ native {
             status = ak_vk_screen_target(api,resource_get_mut(&mut state.tone),size,output_format,
                 resource_get(&state.images.display).view,frame.set_layout,slice(&mapped,0,len(&mapped)),0);
         }
-        if status.result != 0 { return status; }
+        return status;
+    }
+
+    unsafe fn ak_vk_deferred_descriptors(api: &AkVkApi, state: &mut AkVkDeferredFrame) -> AkVkStatus {
+        let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
+        let bindings: &mut AkVkLightDescriptors = resource_get_mut(&mut state.descriptors);
+        let views: Array<OpaqueHandle,4> = ak_vk_gbuffer_views(&state.images);
         let count: USize = len(&state.textures)*2;
-        status = ak_vk_descriptor_pool(api,frame,cast<U32>(count+2),cast<U32>(count+5),1);
+        let mut status: AkVkStatus = ak_vk_descriptor_pool(api,frame,cast<U32>(count+2),cast<U32>(count+5),1);
         if status.result != 0 { return status; }
         status = ak_vk_descriptor_sets(api,frame,&mut state.sets,count);
         if status.result != 0 { return status; }
@@ -355,6 +368,25 @@ native {
             ak_vk_update_texture(api,frame,state.sets[i*2+1],view,true);
         }
         return ak_vk_set_screen_descriptors(api,frame,bindings,views,resource_get(&state.images.hdr).view);
+    }
+
+    unsafe fn ak_vk_deferred_textures(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        library: &AkMeshLibrary) -> AkVkStatus {
+        if state.pending { return AkVkStatus(1,"Vulkan texture upload pending"); }
+        if len(&library.textures) > 2147483645 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
+        {
+            let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
+            if frame.descriptors != ak_vk_null() {
+                call_trusted(vkDestroyDescriptorPool,frame.drop_descriptorPool,frame.logical,frame.descriptors,null<U8>());
+                frame.descriptors = ak_vk_null();
+            }
+        }
+        state.resident = false;
+        state.light_range = 0;
+        state.textures = buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0);
+        let status: AkVkStatus = ak_vk_texture_images(api,device,library,&mut state.textures);
+        if status.result != 0 { return status; }
+        return ak_vk_deferred_descriptors(api,state);
     }
 
     unsafe fn ak_vk_frame_reserve(api: &AkVkApi, device: &AkVkDevice, owner: &mut Resource<AkVkMemory,ak_vk_memory_destroy>,

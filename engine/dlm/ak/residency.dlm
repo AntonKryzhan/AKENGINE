@@ -1,0 +1,341 @@
+module ak.residency
+import ak.world_partition
+import ak.streaming
+import ak.asset_render
+import ak.settings
+
+native {
+    record AkDrawLink repr(C) { index: USize; resolved: Bool; visible: Bool; }
+    record AkCellDemand repr(C) { priority: U32; draw: Bool; }
+    record AkResidency repr(C) {
+        grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
+        links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>;
+        texture_ids: Buffer<AkResourceHandle>; scratch: AkArena;
+        textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
+    }
+
+    fn ak_residency_create(world: &AkWorld, settings: &AkProjectSettings) -> AkResidency {
+        let mut state: AkResidency = zero<AkResidency>();
+        let mut budget: AkStreamingBudget = ak_stream_default();
+        budget.bytes = settings.streaming_update;
+        budget.resident = settings.streaming_resident;
+        budget.critical_override = false;
+        let mut lag: U64 = cast<U64>(settings.frames_in_flight);
+        if lag < 1 { lag = 1; }
+        if lag > 4 { lag = 4; }
+        state.stream = ak_stream_create(budget,lag);
+        state.grid = ak_partition_create(ak_partition_default());
+        ak_partition_sync(&mut state.grid,world);
+        state.library = ak_mesh_library();
+        for i in 1..len(&state.library.meshes) {
+            ak_mesh_weld(&mut state.library.meshes[i]);
+            ak_mesh_partition(&mut state.library.meshes[i]);
+        }
+        state.scratch = ak_arena_create(4096);
+        return move state;
+    }
+
+    fn ak_residency_error(state: &mut AkResidency, demand: AkCellDemand, path: Slice<U8>, status: I32,
+        offset: USize) -> USize {
+        if demand.draw && state.issue.status == 0 { state.issue = AkRenderIssue(ak_text_copy(path),offset,status); }
+        return 0;
+    }
+
+    fn ak_residency_need(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        path: Slice<U8>, kind: U32) -> USize {
+        let mut limit: U64 = 268435456;
+        if kind == 3 { limit = 16777216; }
+        let id: USize = ak_stream_request(&mut state.stream,source,path,kind,demand.priority,limit);
+        if id == 0 { return ak_residency_error(state,demand,path,-14,0); }
+        if id > len(&state.links) { resize(&mut state.links,id); }
+        let status: I32 = state.stream.jobs[id-1].status;
+        if status != 0 {
+            let at: USize = state.stream.jobs[id-1].error_at;
+            return ak_residency_error(state,demand,path,status,at);
+        }
+        if !state.stream.jobs[id-1].ready { return 0; }
+        return id;
+    }
+
+    fn ak_residency_asset(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        reference: Slice<U8>, kind: U32) -> USize {
+        let path: Buffer<U8> = ak_asset_reference(utf8_bytes(""),reference);
+        if len(&path) == 0 { return ak_residency_error(state,demand,reference,-14,0); }
+        return ak_residency_need(state,source,demand,slice(&path,0,len(&path)),kind);
+    }
+
+    fn ak_residency_take_mesh(model: &mut AkObjModel) -> AkMesh { return move model.mesh; }
+    fn ak_residency_take_texture(asset: &mut AkDecodedAsset) -> AkTexture { return move asset.texture; }
+
+    fn ak_residency_return_mesh(asset: &mut AkDecodedAsset, mesh: &mut AkMesh) -> Unit {
+        asset.model.mesh = move *mesh;
+    }
+
+    fn ak_residency_return_texture(asset: &mut AkDecodedAsset, texture: &mut AkTexture) -> Unit {
+        asset.texture = move *texture;
+    }
+
+    fn ak_residency_park(state: &mut AkResidency, slots: USize) -> Unit {
+        for i in 0..len(&state.meshes) {
+            let at: USize = state.meshes[i];
+            ak_residency_return_mesh(&mut state.stream.jobs[at].decoded,&mut state.library.meshes[i+8]);
+        }
+        for i in 0..len(&state.textures) {
+            let at: USize = state.textures[i];
+            ak_residency_return_texture(&mut state.stream.jobs[at].decoded,&mut state.library.textures[i+1]);
+        }
+        for i in 0..len(&state.bound) { state.library.bindings[state.bound[i]] = zero<AkMeshBinding>(); }
+        resize(&mut state.library.bindings,slots);
+        resize(&mut state.library.meshes,8);
+        resize(&mut state.library.textures,1);
+        resize(&mut state.library.materials,1);
+        resize(&mut state.bound,0);
+        resize(&mut state.meshes,0);
+        resize(&mut state.textures,0);
+        resize(&mut state.links,0);
+        resize(&mut state.links,len(&state.stream.jobs));
+        ak_arena_reset(&mut state.scratch);
+    }
+
+    fn ak_residency_texture(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        logical: Slice<U8>) -> USize {
+        let id: USize = ak_residency_need(state,source,demand,logical,2);
+        if id == 0 { return 0; }
+        if !demand.draw { return 1; }
+        let at: USize = id-1;
+        if state.links[at].index != 0 { return state.links[at].index; }
+        let index: USize = len(&state.library.textures);
+        let texture: AkTexture = ak_residency_take_texture(&mut state.stream.jobs[at].decoded);
+        push(&mut state.library.textures,move texture);
+        push(&mut state.textures,at);
+        state.links[at].index = index;
+        return index;
+    }
+
+    fn ak_residency_map(job: &AkStreamJob, entry: USize) -> Buffer<U8> {
+        let reference: &Buffer<U8> = &job.decoded.materials.entries[entry].texture;
+        return ak_asset_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
+    }
+
+    fn ak_residency_material(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        file: USize, entry: USize) -> USize {
+        let mut texture: USize = 0;
+        if len(&state.stream.jobs[file].decoded.materials.entries[entry].texture) != 0 {
+            let logical: Buffer<U8> = ak_residency_map(&state.stream.jobs[file],entry);
+            texture = ak_residency_texture(state,source,demand,slice(&logical,0,len(&logical)));
+            if texture == 0 { return 0; }
+        }
+        if !demand.draw { return 1; }
+        if state.links[file].index == 0 {
+            state.links[file].index = len(&state.library.materials);
+            let materials: &AkMtlData = &state.stream.jobs[file].decoded.materials;
+            for i in 0..len(&materials.entries) { push(&mut state.library.materials,materials.entries[i].value); }
+        }
+        let index: USize = state.links[file].index+entry;
+        state.library.materials[index].texture.index = texture;
+        return index;
+    }
+
+    fn ak_residency_named(file: &AkMtlData, name: Slice<U8>) -> USize {
+        for i in 0..len(&file.entries) {
+            let candidate: &Buffer<U8> = &file.entries[i].name;
+            if ak_text_equal(slice(candidate,0,len(candidate)),name) { return i+1; }
+        }
+        return 0;
+    }
+
+    fn ak_residency_override(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        reference: Slice<U8>) -> USize {
+        if len(reference) == 0 || ak_text_equal(reference,utf8_bytes("builtin:default")) { return 1; }
+        let mut end: USize = 0;
+        while end < len(reference) && reference[end] != 35 { end = end+1; }
+        let id: USize = ak_residency_asset(state,source,demand,slice(&reference,0,end),3);
+        if id == 0 { return 0; }
+        let mut slot: USize = 0;
+        if end == len(reference) {
+            if len(&state.stream.jobs[id-1].decoded.materials.entries) == 1 { slot = 1; }
+        } else {
+            slot = ak_residency_named(&state.stream.jobs[id-1].decoded.materials,slice(&reference,end+1,len(reference)-end-1));
+        }
+        if slot == 0 { return ak_residency_error(state,demand,reference,-17,0); }
+        let index: USize = ak_residency_material(state,source,demand,id-1,slot-1);
+        if index == 0 { return 0; }
+        return index+1;
+    }
+
+    fn ak_residency_mtl_path(job: &AkStreamJob, library: USize) -> Buffer<U8> {
+        let reference: &Buffer<U8> = &job.decoded.model.libraries[library].text;
+        return ak_asset_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
+    }
+
+    fn ak_residency_section(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        files: &Buffer<USize>, mesh: USize, name: USize) -> USize {
+        let mut file: USize = 0;
+        let mut entry: USize = 0;
+        {
+            let text: &Buffer<U8> = &state.stream.jobs[mesh].decoded.model.names[name].text;
+            for i in 0..len(files) {
+                file = files[i];
+                entry = ak_residency_named(&state.stream.jobs[file].decoded.materials,slice(text,0,len(text)));
+                if entry != 0 { break; }
+            }
+        }
+        if entry == 0 {
+            let bytes: &Buffer<U8> = &state.stream.jobs[mesh].decoded.model.names[name].text;
+            let missing: Buffer<U8> = ak_text_copy(slice(bytes,0,len(bytes)));
+            return ak_residency_error(state,demand,slice(&missing,0,len(&missing)),-17,0);
+        }
+        return ak_residency_material(state,source,demand,file,entry-1);
+    }
+
+    fn ak_residency_sections(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        at: USize) -> Bool {
+        let count: USize = len(&state.stream.jobs[at].decoded.model.libraries);
+        let mut files: Buffer<USize> = buffer<USize>(0);
+        for i in 0..count {
+            let path: Buffer<U8> = ak_residency_mtl_path(&state.stream.jobs[at],i);
+            let id: USize = ak_residency_need(state,source,demand,slice(&path,0,len(&path)),3);
+            if id != 0 { push(&mut files,id-1); }
+        }
+        if len(&files) != count { return false; }
+        let names: USize = len(&state.stream.jobs[at].decoded.model.names);
+        let bytes: USize = (names+1)*size_of<USize>();
+        if bytes > len(&state.scratch.bytes) { state.scratch = ak_arena_create(bytes); }
+        let marker: USize = state.scratch.used;
+        let table: AkArenaRange = ak_arena_alloc(&mut state.scratch,bytes,align_of<USize>());
+        if table.size == 0 { ak_residency_error(state,demand,utf8_bytes("Mesh materials"),-22,0); return false; }
+        for i in 0..names+1 { write_le<USize>(&mut state.scratch.bytes,table.offset+i*size_of<USize>(),USize(0)); }
+        let mut ready: Bool = true;
+        let sections: USize = len(&state.stream.jobs[at].decoded.sections);
+        for i in 0..sections {
+            let slot: USize = state.stream.jobs[at].decoded.sections[i];
+            let mut index: USize = 0;
+            if slot != 0 && count != 0 {
+                let offset: USize = table.offset+slot*size_of<USize>();
+                index = read_le<USize>(&state.scratch.bytes,offset);
+                if index == 0 {
+                    index = ak_residency_section(state,source,demand,&files,at,slot-1);
+                    write_le<USize>(&mut state.scratch.bytes,offset,index);
+                }
+                if index == 0 { ready = false; }
+            }
+            if demand.draw { state.stream.jobs[at].decoded.model.mesh.ranges[i].material = index; }
+        }
+        ak_arena_rewind(&mut state.scratch,marker);
+        return ready;
+    }
+
+    fn ak_residency_mesh(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        reference: Slice<U8>) -> USize {
+        let builtin: U32 = ak_mesh_kind(reference);
+        if builtin != 0 { return cast<USize>(builtin); }
+        let id: USize = ak_residency_asset(state,source,demand,reference,1);
+        if id == 0 { return 0; }
+        let at: USize = id-1;
+        let link: AkDrawLink = state.links[at];
+        if link.resolved && (link.visible || !demand.draw) { return link.index; }
+        let ready: Bool = ak_residency_sections(state,source,demand,at);
+        let mut index: USize = 0;
+        if ready && demand.draw {
+            index = len(&state.library.meshes);
+            let mesh: AkMesh = ak_residency_take_mesh(&mut state.stream.jobs[at].decoded.model);
+            push(&mut state.library.meshes,move mesh);
+            push(&mut state.meshes,at);
+        } else if ready { index = 1; }
+        state.links[at] = AkDrawLink(index,true,demand.draw);
+        return index;
+    }
+
+    fn ak_residency_cell(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld, at: USize) -> Bool {
+        let demand: AkCellDemand = AkCellDemand(state.grid.cells[at].priority,state.grid.cells[at].active);
+        if state.pressure && !demand.draw { return false; }
+        let mut ready: Bool = true;
+        let count: USize = len(&state.grid.cells[at].members);
+        for i in 0..count {
+            let id: AkEntityId = state.grid.cells[at].members[i];
+            if ak_ecs_row(world,id) == 0 { continue; }
+            let slot: USize = cast<USize>(id.index)-1;
+            let entity: &AkEntityMesh = &world.entities[slot].mesh;
+            let mesh: USize = ak_residency_mesh(state,source,demand,slice(&entity.mesh,0,len(&entity.mesh)));
+            let material: USize = ak_residency_override(state,source,demand,slice(&entity.material,0,len(&entity.material)));
+            if state.issue.status != 0 { return false; }
+            if mesh == 0 || material == 0 { ready = false; }
+            else if demand.draw {
+                state.library.bindings[slot] = AkMeshBinding(mesh,material-1);
+                push(&mut state.bound,slot);
+            }
+        }
+        return ready;
+    }
+
+    fn ak_residency_textures(state: &mut AkResidency) -> Unit {
+        let count: USize = len(&state.textures);
+        if len(&state.texture_ids) != count { state.textures_changed = true; }
+        resize(&mut state.texture_ids,count);
+        for i in 0..count {
+            let id: AkResourceHandle = state.stream.jobs[state.textures[i]].handle_;
+            if state.texture_ids[i].index != id.index || state.texture_ids[i].generation != id.generation {
+                state.textures_changed = true;
+            }
+            state.texture_ids[i] = id;
+        }
+    }
+
+    fn ak_residency_bind(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld) -> Unit {
+        ak_residency_park(state,len(&world.entities));
+        ak_stream_begin(&mut state.stream);
+        state.waiting = false;
+        let count: USize = len(&state.grid.live);
+        for i in 0..count {
+            let at: USize = state.grid.live[i];
+            let ready: Bool = ak_residency_cell(state,source,world,at);
+            if state.issue.status != 0 { return; }
+            state.grid.cells[at].ready = ready;
+            if !ready && state.grid.cells[at].active { state.waiting = true; }
+        }
+        ak_partition_summary(&mut state.grid);
+        ak_residency_textures(state);
+        ak_stream_sweep(&mut state.stream);
+    }
+
+    fn ak_residency_blocked(state: &mut AkResidency) -> Unit {
+        if !state.pressure {
+            state.pressure = true;
+            state.refresh = true;
+            return;
+        }
+        if state.stream.manager.stats.pending != 0 { return; }
+        for i in 0..len(&state.stream.order) {
+            let job: &AkStreamJob = &state.stream.jobs[state.stream.order[i]];
+            if !job.ready && job.status == 0 {
+                state.issue = AkRenderIssue(ak_text_copy(slice(&job.path,0,len(&job.path))),0,-22);
+                return;
+            }
+        }
+    }
+
+    fn ak_residency_update(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld,
+        camera: AkWorldPosition, wait: Bool) -> Bool {
+        let completed: Bool = ak_stream_poll(&mut state.stream,wait);
+        let moved: Bool = ak_partition_update(&mut state.grid,camera,state.stream.frame);
+        if moved { state.pressure = false; }
+        let changed: Bool = completed || moved || state.refresh;
+        state.refresh = false;
+        state.textures_changed = false;
+        if changed { ak_residency_bind(state,source,world); }
+        if state.issue.status != 0 { return false; }
+        if ak_stream_dispatch(&mut state.stream) { state.refresh = true; }
+        if state.waiting && !state.refresh && state.stream.stats.in_flight == 0 && !state.grid.stats.limited {
+            ak_residency_blocked(state);
+        }
+        return changed;
+    }
+
+    fn ak_residency_drain(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld,
+        camera: AkWorldPosition) -> Unit {
+        while state.issue.status == 0 {
+            ak_residency_update(state,source,world,camera,true);
+            if !state.waiting && !state.grid.stats.limited && !state.refresh && state.stream.stats.in_flight == 0 { return; }
+        }
+    }
+}

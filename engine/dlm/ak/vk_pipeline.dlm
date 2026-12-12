@@ -283,10 +283,14 @@ native {
     }
 
     unsafe fn ak_vk_descriptor_pool(api: &AkVkApi, frame: &mut AkVkFrame, sets: U32, combined: U32, storage: U32) -> AkVkStatus {
-        let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,1,&mut frame.repeat_sampler);
-        if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
-        let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,1,&mut frame.clamp_sampler);
-        if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
+        if frame.repeat_sampler == ak_vk_null() {
+            let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,1,&mut frame.repeat_sampler);
+            if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
+        }
+        if frame.clamp_sampler == ak_vk_null() {
+            let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,1,&mut frame.clamp_sampler);
+            if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
+        }
         let sizes: Array<VkDescriptorPoolSize,2> = array<Array<VkDescriptorPoolSize,2>>(
             VkDescriptorPoolSize(1,combined),VkDescriptorPoolSize(7,storage));
         let mut count: U32 = 1;
