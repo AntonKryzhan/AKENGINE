@@ -10,7 +10,7 @@ native {
     record AkResidency repr(C) {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>;
-        texture_ids: Buffer<AkResourceHandle>; scratch: AkArena;
+        texture_ids: Buffer<AkResourceHandle>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
     }
 
@@ -25,14 +25,76 @@ native {
         if lag > 4 { lag = 4; }
         state.stream = ak_stream_create(budget,lag);
         state.grid = ak_partition_create(ak_partition_default());
-        ak_partition_sync(&mut state.grid,world);
         state.library = ak_mesh_library();
+        ak_residency_sync(&mut state,world);
+        let mut overrides: Array<U8,8> = zero<Array<U8,8>>();
+        state.stream.overrides = false;
+        for row in 0..len(&world.order) {
+            let entity: &AkEntity = &world.entities[cast<USize>(world.order[row])-1];
+            if (entity.components & U32(17)) != U32(17) { continue; }
+            let material: Slice<U8> = slice(&entity.mesh.material,0,len(&entity.mesh.material));
+            if len(material) == 0 || ak_text_equal(material,utf8_bytes("builtin:default")) { continue; }
+            let builtin: USize = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh))));
+            if builtin == 0 { state.stream.overrides = true; }
+            else { overrides[builtin] = 1; }
+        }
+        resize(&mut state.builtin_orders,len(&state.library.meshes));
         for i in 1..len(&state.library.meshes) {
-            ak_mesh_weld(&mut state.library.meshes[i]);
-            ak_mesh_partition(&mut state.library.meshes[i]);
+            ak_stream_prepare_mesh(&mut state.library.meshes[i],&mut state.builtin_orders[i],overrides[i] != 0);
         }
         state.scratch = ak_arena_create(4096);
         return move state;
+    }
+
+    fn ak_residency_sync(state: &mut AkResidency, world: &AkWorld) -> Unit {
+        ak_partition_sync(&mut state.grid,world);
+        state.library.selection.enabled = true;
+        resize(&mut state.library.selection.lights,0);
+        for i in 0..len(&world.order) {
+            let id: U32 = world.order[i];
+            if (world.entities[cast<USize>(id)-1].components & U32(9)) == U32(9) {
+                push(&mut state.library.selection.lights,id);
+            }
+        }
+    }
+
+    fn ak_residency_radix(input: &Buffer<U32>, output: &mut Buffer<U32>, shift: U32) -> Unit {
+        let mut bins: Array<USize,256> = zero<Array<USize,256>>();
+        for i in 0..len(input) {
+            let key: USize = cast<USize>((input[i] >> shift) & U32(255));
+            bins[key] = bins[key]+1;
+        }
+        let mut pos: USize = 0;
+        for i in 0..256 {
+            let count: USize = bins[i];
+            bins[i] = pos;
+            pos = pos+count;
+        }
+        for i in 0..len(input) {
+            let key: USize = cast<USize>((input[i] >> shift) & U32(255));
+            output[bins[key]] = input[i];
+            bins[key] = bins[key]+1;
+        }
+    }
+
+    fn ak_residency_draw_list(world: &AkWorld, bound: &Buffer<USize>, meshes: &mut Buffer<U32>) -> Unit {
+        let count: USize = len(bound);
+        resize(meshes,count);
+        let mut sorted: Bool = true;
+        for i in 0..count {
+            meshes[i] = world.slots[bound[i]].row;
+            if i != 0 && meshes[i-1] > meshes[i] { sorted = false; }
+        }
+        if !sorted {
+            let mut work: Buffer<U32> = buffer<U32>(count);
+            ak_residency_radix(&*meshes,&mut work,0);
+            ak_residency_radix(&work,meshes,8);
+            if len(&world.order) > 65535 {
+                ak_residency_radix(&*meshes,&mut work,16);
+                ak_residency_radix(&work,meshes,24);
+            }
+        }
+        for i in 0..count { meshes[i] = world.order[cast<USize>(meshes[i])-1]; }
     }
 
     fn ak_residency_error(state: &mut AkResidency, demand: AkCellDemand, path: Slice<U8>, status: I32,
@@ -47,7 +109,12 @@ native {
         if kind == 3 { limit = 16777216; }
         let id: USize = ak_stream_request(&mut state.stream,source,path,kind,demand.priority,limit);
         if id == 0 { return ak_residency_error(state,demand,path,-14,0); }
-        if id > len(&state.links) { resize(&mut state.links,id); }
+        if id > len(&state.links) {
+            let mut size: USize = len(&state.links)*2;
+            if size < 16 { size = 16; }
+            if size < id { size = id; }
+            resize(&mut state.links,size);
+        }
         let status: I32 = state.stream.jobs[id-1].status;
         if status != 0 {
             let at: USize = state.stream.jobs[id-1].error_at;
@@ -268,6 +335,33 @@ native {
         return ready;
     }
 
+    fn ak_residency_order(state: &mut AkResidency) -> Unit {
+        let count: USize = len(&state.library.meshes);
+        if count > len(&state.scratch.bytes) { state.scratch = ak_arena_create(count); }
+        let flags: AkArenaRange = ak_arena_alloc(&mut state.scratch,count,1);
+        for i in 0..count { state.scratch.bytes[flags.offset+i] = 0; }
+        for i in 0..len(&state.bound) {
+            let binding: AkMeshBinding = state.library.bindings[state.bound[i]];
+            if state.library.materials[binding.material].surface.opacity < 1.0 {
+                state.scratch.bytes[flags.offset+binding.mesh] = 1;
+            }
+        }
+        for i in 1..count {
+            let mut original: Bool = state.scratch.bytes[flags.offset+i] != 0;
+            for j in 0..len(&state.library.meshes[i].ranges) {
+                let material: USize = state.library.meshes[i].ranges[j].material;
+                if state.library.materials[material].surface.opacity < 1.0 { original = true; break; }
+            }
+            if i < 8 {
+                ak_stream_choose_order(&mut state.library.meshes[i],&mut state.builtin_orders[i],original);
+            } else {
+                let at: USize = state.meshes[i-8];
+                ak_stream_choose_order(&mut state.library.meshes[i],&mut state.stream.jobs[at].decoded.order,original);
+            }
+        }
+        ak_arena_rewind(&mut state.scratch,0);
+    }
+
     fn ak_residency_textures(state: &mut AkResidency) -> Unit {
         let count: USize = len(&state.textures);
         if len(&state.texture_ids) != count { state.textures_changed = true; }
@@ -294,6 +388,8 @@ native {
             if !ready && state.grid.cells[at].active { state.waiting = true; }
         }
         ak_partition_summary(&mut state.grid);
+        ak_residency_draw_list(world,&state.bound,&mut state.library.selection.meshes);
+        ak_residency_order(state);
         ak_residency_textures(state);
         ak_stream_sweep(&mut state.stream);
     }

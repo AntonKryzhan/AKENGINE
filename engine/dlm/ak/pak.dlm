@@ -17,6 +17,7 @@ native {
     record AkPak repr(C) {
         file: OsReader;
         entries: Buffer<AkPakEntry>;
+        buckets: Buffer<USize>; links: Buffer<USize>;
         payload: U64;
         status: I32;
     }
@@ -137,7 +138,7 @@ native {
     }
 
     fn ak_pak_open(path: Slice<U8>) -> AkPak {
-        let mut pak: AkPak = AkPak(os_open_reader(path),buffer<AkPakEntry>(0),0,0);
+        let mut pak: AkPak = AkPak(os_open_reader(path),buffer<AkPakEntry>(0),buffer<USize>(0),buffer<USize>(0),0,0);
         let size: OsFileSize = os_read_size(&pak.file);
         pak.status = size.status;
         if pak.status != 0 { return move pak; }
@@ -186,15 +187,36 @@ native {
             return move pak;
         }
         pak.payload = lines.total;
+        let n: USize = len(&pak.entries);
+        if n != 0 {
+            resize(&mut pak.buckets,n);
+            resize(&mut pak.links,n);
+            let mut i: USize = n;
+            while i != 0 {
+                i = i-1;
+                let path_: &Buffer<U8> = &pak.entries[i].source;
+                let bucket: USize = ak_pak_bucket(slice(path_,0,len(path_)),n);
+                pak.links[i] = pak.buckets[bucket];
+                pak.buckets[bucket] = i+1;
+            }
+        }
         return move pak;
+    }
+
+    fn ak_pak_bucket(path: Slice<U8>, count: USize) -> USize {
+        let hash: U64 = ak_asset_hash(path,U64(14695981039346656037));
+        return cast<USize>(hash % cast<U64>(count));
     }
 
     fn ak_pak_find(pak: &AkPak, path: Slice<U8>) -> USize {
         let normalized: Buffer<U8> = ak_asset_root(path);
         let target: Slice<U8> = slice(&normalized,0,len(&normalized));
-        for i in 0..len(&pak.entries) {
-            let entry: &AkPakEntry = &pak.entries[i];
-            if ak_text_equal(slice(&entry.source,0,len(&entry.source)),target) { return i; }
+        if len(&pak.buckets) == 0 { return len(&pak.entries); }
+        let mut cursor: USize = pak.buckets[ak_pak_bucket(target,len(&pak.buckets))];
+        while cursor != 0 {
+            let entry: &AkPakEntry = &pak.entries[cursor-1];
+            if ak_text_equal(slice(&entry.source,0,len(&entry.source)),target) { return cursor-1; }
+            cursor = pak.links[cursor-1];
         }
         return len(&pak.entries);
     }

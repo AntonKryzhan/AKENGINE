@@ -6,13 +6,15 @@ import ak.image_png
 import ak.mesh_opt
 
 native {
+    record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; }
     record AkDecodedAsset repr(C) {
+        order: AkMeshOrder;
         model: AkObjModel; materials: AkMtlData; texture: AkTexture; sections: Buffer<USize>;
     }
     record AkStreamTransfer repr(C) {
         path: Buffer<U8>; offset: U64; size: U64; expected: U64; hash: U64;
         bytes: Buffer<U8>; start: USize; done: USize; count: USize;
-        kind: U32; format: U32; probe: Bool;
+        kind: U32; format: U32; probe: Bool; header: Bool; overrides: Bool;
     }
     record AkStreamResult repr(C) {
         transfer: AkStreamTransfer; decoded: AkDecodedAsset; resident: U64;
@@ -27,6 +29,42 @@ native {
         return 0;
     }
 
+    fn ak_stream_header_size(format: U32) -> USize {
+        if format == 1 { return 33; }
+        if format == 2 { return 54; }
+        return 18;
+    }
+
+    fn ak_stream_texture_size(bytes: Slice<U8>, format: U32) -> U64 {
+        if len(bytes) < ak_stream_header_size(format) { return 0; }
+        let mut width: USize = 0;
+        let mut height: USize = 0;
+        if format == 1 {
+            if ak_png_word(bytes,0) != U32(0x89504e47) || ak_png_word(bytes,4) != U32(0x0d0a1a0a) ||
+                ak_png_word(bytes,8) != 13 || ak_png_word(bytes,12) != U32(0x49484452) { return 0; }
+            let header: AkPngHeader = ak_png_header(slice(&bytes,16,13));
+            width = header.width;
+            height = header.height;
+        } else if format == 2 {
+            if bytes[0] != 66 || bytes[1] != 77 { return 0; }
+            width = cast<USize>(ak_image_le32(bytes,18));
+            let h: U32 = ak_image_le32(bytes,22);
+            height = cast<USize>(h);
+            if (h & U32(2147483648)) != 0 { height = cast<USize>((~h)+1); }
+        } else {
+            width = cast<USize>(ak_image_le16(bytes,12));
+            height = cast<USize>(ak_image_le16(bytes,14));
+        }
+        if !ak_image_size(width,height) { return 0; }
+        let mut total: USize = 0;
+        while true {
+            total = total+width*height*size_of<U32>()+size_of<AkTextureLevel>();
+            if width == 1 && height == 1 { return cast<U64>(total); }
+            width = ak_texture_down_size(width);
+            height = ak_texture_down_size(height);
+        }
+    }
+
     fn ak_stream_texture(input: Slice<U8>, format: U32) -> AkTexture {
         let mut image: AkImage = zero<AkImage>();
         if format == 1 { image = ak_image_png(input); }
@@ -35,6 +73,36 @@ native {
         if !image.valid { return zero<AkTexture>(); }
         let linear: Array<F32,256> = ak_texture_linear();
         return ak_texture_build(move image,&linear);
+    }
+
+    fn ak_stream_choose_order(mesh: &mut AkMesh, order: &mut AkMeshOrder, original: Bool) -> Unit {
+        if original == order.original || len(&order.indices) == 0 { return; }
+        let indices: Buffer<U32> = move mesh.indices;
+        let clusters: Buffer<AkMeshlet> = move mesh.meshlets;
+        mesh.indices = move order.indices;
+        mesh.meshlets = move order.meshlets;
+        order.indices = move indices;
+        order.meshlets = move clusters;
+        order.original = original;
+    }
+
+    fn ak_stream_prepare_mesh(mesh: &mut AkMesh, order: &mut AkMeshOrder, keep_original: Bool) -> Unit {
+        ak_mesh_weld(mesh);
+        if len(&mesh.indices) > 96 && len(&mesh.vertices) > 32 {
+            if keep_original {
+                resize(&mut order.indices,len(&mesh.indices));
+                for i in 0..len(&mesh.indices) { order.indices[i] = mesh.indices[i]; }
+            }
+            if ak_mesh_reorder(mesh) {
+                ak_mesh_fetch_pair(mesh,&mut order.indices);
+                if keep_original {
+                    ak_stream_choose_order(mesh,order,true);
+                    ak_mesh_partition(mesh);
+                    ak_stream_choose_order(mesh,order,false);
+                }
+            } else { order.indices = buffer<U32>(0); }
+        }
+        ak_mesh_partition(mesh);
     }
 
     fn ak_stream_mesh_size(model: &AkObjModel) -> U64 {
@@ -64,12 +132,13 @@ native {
                 result.error_at = model.offset;
                 return;
             }
-            ak_mesh_weld(&mut model.mesh);
-            ak_mesh_partition(&mut model.mesh);
+            let keep: Bool = result.transfer.overrides || len(&model.libraries) != 0;
+            ak_stream_prepare_mesh(&mut model.mesh,&mut result.decoded.order,keep);
             for i in 0..len(&model.mesh.ranges) {
                 push(&mut result.decoded.sections,model.mesh.ranges[i].material);
             }
-            result.resident = ak_stream_mesh_size(&model);
+            result.resident = ak_stream_mesh_size(&model)+cast<U64>(
+                len(&result.decoded.order.indices)*size_of<U32>()+len(&result.decoded.order.meshlets)*size_of<AkMeshlet>());
             result.decoded.model = move model;
         } else if result.transfer.kind == 2 {
             let texture: AkTexture = ak_stream_texture(input,result.transfer.format);
@@ -113,8 +182,13 @@ native {
         let step: OsReadStep = ak_stream_read_step(&mut result.transfer);
         result.status = step.status;
         result.read = step.count;
-        if step.status == 0 && !result.transfer.probe && cast<U64>(result.transfer.done) == result.transfer.size {
-            ak_stream_decode(&mut result);
+        if step.status == 0 && !result.transfer.probe {
+            if result.transfer.header {
+                if result.transfer.done == len(&result.transfer.bytes) {
+                    result.resident = ak_stream_texture_size(slice(&result.transfer.bytes,0,result.transfer.done),result.transfer.format);
+                    if result.resident == 0 { result.status = -19; }
+                }
+            } else if cast<U64>(result.transfer.done) == result.transfer.size { ak_stream_decode(&mut result); }
         }
         return move result;
     }

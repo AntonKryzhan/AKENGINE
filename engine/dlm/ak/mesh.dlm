@@ -14,9 +14,10 @@ native {
         vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb;
         ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>;
     }
+    record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
     record AkMeshLibrary repr(C) {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
-        textures: Buffer<AkTexture>; linear: Array<F32,256>;
+        textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
     }
 
     fn ak_mesh_kind(name: Slice<U8>) -> U32 {

@@ -71,18 +71,24 @@ native {
         return AkResourceHandle(index,manager.slots[cast<USize>(index)-1].generation);
     }
 
-    fn ak_resource_commit_decoded(manager: &mut AkResourceManager, id: AkResourceHandle, size: U64) -> Bool {
+    fn ak_resource_set_size(manager: &mut AkResourceManager, id: AkResourceHandle, size: U64) -> Bool {
         if !ak_resource_alive(&*manager,id) { return false; }
         let slot: &mut AkResourceSlot = &mut manager.slots[cast<USize>(id.index)-1];
         let other: U64 = manager.stats.bytes-slot.desc.size;
         if size > wrapping_sub(U64(0),U64(1))-other { return false; }
+        slot.desc.size = size;
+        manager.stats.bytes = other+size;
+        if manager.stats.bytes > manager.stats.peak { manager.stats.peak = manager.stats.bytes; }
+        return true;
+    }
+
+    fn ak_resource_commit_decoded(manager: &mut AkResourceManager, id: AkResourceHandle, size: U64) -> Bool {
+        if !ak_resource_set_size(manager,id,size) { return false; }
+        let slot: &mut AkResourceSlot = &mut manager.slots[cast<USize>(id.index)-1];
         if slot.allocation.index != 0 {
             if !ak_memory_free(&mut manager.memory,slot.allocation) { return false; }
             slot.allocation = zero<AkAllocation>();
         }
-        slot.desc.size = size;
-        manager.stats.bytes = other+size;
-        if manager.stats.bytes > manager.stats.peak { manager.stats.peak = manager.stats.bytes; }
         return true;
     }
 

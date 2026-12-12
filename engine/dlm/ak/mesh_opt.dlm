@@ -158,6 +158,11 @@ native {
     }
 
     fn ak_mesh_fetch_order(mesh: &mut AkMesh) -> Unit {
+        let mut other: Buffer<U32> = buffer<U32>(0);
+        ak_mesh_fetch_pair(mesh,&mut other);
+    }
+
+    fn ak_mesh_fetch_pair(mesh: &mut AkMesh, other: &mut Buffer<U32>) -> Unit {
         let mut remap: Buffer<U32> = buffer<U32>(len(&mesh.vertices));
         let mut vertices: Buffer<AkMeshVertex> = buffer<AkMeshVertex>(0);
         for i in 0..len(&mesh.indices) {
@@ -168,6 +173,7 @@ native {
             }
             mesh.indices[i] = remap[v]-1;
         }
+        for i in 0..len(other) { other[i] = remap[cast<USize>(other[i])]-1; }
         mesh.vertices = move vertices;
     }
 

@@ -17,7 +17,7 @@ native {
     record AkStreaming repr(C) {
         workers: Buffer<Executor>; manager: AkResourceManager; jobs: Buffer<AkStreamJob>;
         buckets: Buffer<USize>; free_head: USize; order: Buffer<USize>;
-        budget: AkStreamingBudget; stats: AkStreamingStats; frame: U64;
+        budget: AkStreamingBudget; stats: AkStreamingStats; frame: U64; runnable: Bool; overrides: Bool;
     }
 
     fn ak_stream_default() -> AkStreamingBudget {
@@ -28,6 +28,7 @@ native {
         let mut stream: AkStreaming = zero<AkStreaming>();
         stream.manager = ak_resources_create(lag);
         stream.budget = budget;
+        stream.overrides = true;
         if stream.budget.loads == 0 { stream.budget.loads = 1; }
         if stream.budget.loads > 1048576 { stream.budget.loads = 1048576; }
         return move stream;
@@ -56,6 +57,7 @@ native {
         }
         resize(&mut stream.order,0);
         stream.stats.shared = 0;
+        stream.stats.blocked = 0;
     }
 
     fn ak_stream_mount(job: &mut AkStreamJob, source: &AkAssetSource) -> I32 {
@@ -66,6 +68,7 @@ native {
         if job.kind == 1 && !ak_asset_has_extension(path,utf8_bytes(".obj")) { return -18; }
         if job.kind == 2 {
             job.transfer.format = ak_stream_format(path);
+            job.transfer.header = true;
             if job.transfer.format == 0 { return -20; }
         }
         if len(&source.packages) != 0 {
@@ -112,6 +115,7 @@ native {
         job.guid = key;
         job.kind = kind;
         job.limit = limit;
+        job.transfer.overrides = stream.overrides;
         let status: I32 = ak_stream_mount(&mut job,source);
         job.status = status;
         if status != 0 { stream.stats.failed = stream.stats.failed+1; }
@@ -132,6 +136,7 @@ native {
         if job.kind != kind { return 0; }
         if job.refs == 0 {
             push(&mut stream.order,id-1);
+            if !job.ready && job.status == 0 { stream.runnable = true; }
             if job.ready { ak_resource_retain(&mut stream.manager,job.handle_); }
         } else { stream.stats.shared = stream.stats.shared+1; }
         job.refs = job.refs+1;
@@ -204,6 +209,7 @@ native {
     }
 
     fn ak_stream_take(block: &mut AkMemoryBlock, transfer: &mut AkStreamTransfer) -> Unit {
+        for i in 0..transfer.done { block.bytes[block.offset+i] = transfer.bytes[i]; }
         transfer.start = block.offset;
         transfer.bytes = move block.bytes;
     }
@@ -214,6 +220,7 @@ native {
         let id: AkResourceHandle = ak_resource_create(manager,move desc,frame,true);
         if id.index == 0 { return false; }
         job.handle_ = id;
+        if job.required > job.transfer.size && !ak_resource_set_size(manager,id,job.required) { return false; }
         let block: AkAllocation = manager.slots[cast<USize>(id.index)-1].allocation;
         if block.index != 0 { ak_stream_take(&mut manager.memory.blocks[block.index-1],&mut job.transfer); }
         return true;
@@ -231,8 +238,15 @@ native {
             job.transfer.probe = false;
             return false;
         }
+        if job.transfer.header {
+            if result.resident != 0 {
+                job.required = result.resident;
+                job.transfer.header = false;
+            }
+            return false;
+        }
         if cast<U64>(job.transfer.done) < job.transfer.size { return false; }
-        let other: U64 = manager.stats.bytes-job.transfer.size;
+        let other: U64 = manager.stats.bytes-manager.slots[cast<USize>(job.handle_.index)-1].desc.size;
         if !ak_stream_fits(budget,other,result.resident,job.priority) {
             ak_resource_release(manager,job.handle_);
             job.handle_ = zero<AkResourceHandle>();
@@ -273,14 +287,16 @@ native {
                 if status != 2 || !try_receive(&job.flight[0].result,&mut result) { result.status = -23; }
                 job.flight = buffer<AkStreamFlight>(0);
                 stream.stats.in_flight = stream.stats.in_flight-1;
+                stream.runnable = true;
                 if job.refs == 0 {
+                    stream.stats.read = saturating_add(stream.stats.read,cast<U64>(result.read));
                     collected = true;
                     continue;
                 }
                 if ak_stream_finish(job,&mut stream.manager,stream.budget,&mut stream.stats,move result) { changed = true; }
             }
         }
-        if collected { ak_stream_sweep(stream); }
+        if collected { ak_stream_sweep(stream); stream.runnable = true; }
         return changed;
     }
 
@@ -293,6 +309,8 @@ native {
         let budget: AkStreamingBudget = stream.budget;
         stream.stats.submitted = 0;
         stream.stats.scheduled = 0;
+        if !stream.runnable { return false; }
+        stream.runnable = false;
         stream.stats.blocked = 0;
         let mut changed: Bool = false;
         let mut lane: U32 = 4;
@@ -310,13 +328,23 @@ native {
                         continue;
                     }
                     let mut count: U64 = size-cast<U64>(job.transfer.done);
+                    if job.transfer.header {
+                        let head: USize = ak_stream_header_size(job.transfer.format);
+                        if size < cast<U64>(head) {
+                            ak_stream_fail(job,&mut stream.manager,&mut stream.stats,-19,0);
+                            changed = true;
+                            continue;
+                        }
+                        if len(&job.transfer.bytes) == 0 { job.transfer.bytes = buffer<U8>(head); }
+                        count = cast<U64>(head-job.transfer.done);
+                    }
                     let left: U64 = saturating_sub(budget.bytes,stream.stats.scheduled);
                     if count > left { count = left; }
-                    if count == 0 && size != 0 {
+                    if count == 0 && cast<U64>(job.transfer.done) != size {
                         stream.stats.blocked = stream.stats.blocked+1;
                         continue;
                     }
-                    if job.handle_.index == 0 {
+                    if !job.transfer.header && job.handle_.index == 0 {
                         let mut needed: U64 = size;
                         if job.required > needed { needed = job.required; }
                         if !ak_stream_fits(budget,stream.manager.stats.bytes,needed,lane) {

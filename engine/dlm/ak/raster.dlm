@@ -63,9 +63,28 @@ native {
     }
 
     fn ak_raster_lights(world: &AkWorld, origin: AkWorldPosition) -> Buffer<AkRasterLight> {
+        return ak_raster_light_list(world,origin,&world.order);
+    }
+
+    fn ak_raster_selected_lights(world: &AkWorld, origin: AkWorldPosition, selection: &AkMeshSelection) -> Buffer<AkRasterLight> {
+        if selection.enabled { return ak_raster_light_list(world,origin,&selection.lights); }
+        return ak_raster_lights(world,origin);
+    }
+
+    fn ak_raster_instance_count(world: &AkWorld, selection: &AkMeshSelection) -> USize {
+        if selection.enabled { return len(&selection.meshes); }
+        return len(&world.order);
+    }
+
+    fn ak_raster_instance_id(world: &AkWorld, selection: &AkMeshSelection, row: USize) -> U32 {
+        if selection.enabled { return selection.meshes[row]; }
+        return world.order[row];
+    }
+
+    fn ak_raster_light_list(world: &AkWorld, origin: AkWorldPosition, order: &Buffer<U32>) -> Buffer<AkRasterLight> {
         let mut lights: Buffer<AkRasterLight> = zero<Buffer<AkRasterLight>>();
-        for row in 0..len(&world.order) {
-            let entity: &AkEntity = &world.entities[cast<USize>(world.order[row]) - 1];
+        for row in 0..len(order) {
+            let entity: &AkEntity = &world.entities[cast<USize>(order[row]) - 1];
             if (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
                 let p: AkVec3 = ak_world_relative(ak_ecs_position(entity), origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
@@ -406,7 +425,7 @@ native {
     fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
         ak_frame_clear(frame,camera.reversed_z);
-        let lights: Buffer<AkRasterLight> = ak_raster_lights(world,camera.position);
+        let lights: Buffer<AkRasterLight> = ak_raster_selected_lights(world,camera.position,&library.selection);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
         let mut frustum: AkFrustum = ak_raster_frustum(camera);
         if pass_.orthographic {
@@ -418,11 +437,13 @@ native {
             for i in 0..len(&pass_.ids) { pass_.ids[i] = 0; }
         }
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
-        for row in 0..len(&world.order) {
-            let slot: USize = cast<USize>(world.order[row])-1;
+        let count: USize = ak_raster_instance_count(world,&library.selection);
+        for row in 0..count {
+            let id: U32 = ak_raster_instance_id(world,&library.selection,row);
+            let slot: USize = cast<USize>(id)-1;
             let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
             if !instance.visible { continue; }
-            pass_.entity = world.order[row];
+            pass_.entity = id;
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
             let subset: AkMeshSubset = ak_raster_subset(mesh,instance.object,frustum,view);
             if subset.filtered {

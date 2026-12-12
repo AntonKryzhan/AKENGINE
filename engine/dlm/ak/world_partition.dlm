@@ -164,6 +164,7 @@ native {
                 ak_partition_detach(grid,slot);
             }
         }
+        if len(&world.entities) != count { resize(&mut grid.members,len(&world.entities)); }
         for row in 0..len(&world.order) { ak_partition_track(grid,world,ak_ecs_id_at(world,row)); }
         grid.dirty = true;
     }

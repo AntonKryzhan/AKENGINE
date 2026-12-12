@@ -67,7 +67,7 @@ native {
 
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
         let mut scene: AkVkScene = zero<AkVkScene>();
-        let lights: Buffer<AkRasterLight> = ak_raster_lights(world,camera.position);
+        let lights: Buffer<AkRasterLight> = ak_raster_selected_lights(world,camera.position,&library.selection);
         if deferred {
             for i in 0..len(&lights) {
                 let light: AkRasterLight = lights[i];
@@ -86,8 +86,10 @@ native {
         }
         let frustum: AkFrustum = ak_raster_frustum(camera);
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
-        for row in 0..len(&world.order) {
-            let slot: USize = cast<USize>(world.order[row])-1;
+        let count: USize = ak_raster_instance_count(world,&library.selection);
+        for row in 0..count {
+            let id: U32 = ak_raster_instance_id(world,&library.selection,row);
+            let slot: USize = cast<USize>(id)-1;
             let instance: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
             if !instance.visible { continue; }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
