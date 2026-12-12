@@ -25,16 +25,17 @@ if(NOT CMAKE_ARCHIVE_OUTPUT_DIRECTORY)
 endif()
 
 option(AK_BUILD_EDITOR "Build AK Engine editor" ON)
+option(AK_USE_LEGACY_EDITOR "Build the previous C++ editor instead of the DLM editor" OFF)
 option(AK_BUILD_PLAYER "Build AK Engine player/runtime executable" ON)
-option(AK_BUILD_TOOLS "Build AK Engine command line tools" ON)
-option(AK_BUILD_ASSETC "Build the native DLM asset compiler" ${AK_BUILD_TOOLS})
+option(AK_BUILD_TOOLS "Build the C++ command line probes" OFF)
+option(AK_BUILD_ASSETC "Build the native DLM asset compiler" ON)
 option(AK_ENABLE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 
-if(AK_BUILD_PLAYER OR AK_BUILD_ASSETC)
+if(AK_BUILD_PLAYER OR AK_BUILD_ASSETC OR (AK_BUILD_EDITOR AND NOT AK_USE_LEGACY_EDITOR))
     include(cmake/AKNativeDLM.cmake)
 endif()
 
-if(AK_BUILD_EDITOR OR AK_BUILD_TOOLS)
+if((AK_BUILD_EDITOR AND AK_USE_LEGACY_EDITOR) OR AK_BUILD_TOOLS)
     enable_language(CXX)
     add_compile_definitions(
         AK_ENGINE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}

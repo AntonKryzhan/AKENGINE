@@ -7,6 +7,16 @@
   },
   "configurePresets": [
     {
+      "name": "dlm-engine",
+      "inherits": "dlm-runtime",
+      "displayName": "Native DLM editor, player and asset compiler",
+      "binaryDir": "${sourceDir}/build/dlm-engine",
+      "cacheVariables": {
+        "AK_BUILD_EDITOR": "ON",
+        "AK_USE_LEGACY_EDITOR": "OFF"
+      }
+    },
+    {
       "name": "dlm-runtime",
       "displayName": "Native DLM runtime",
       "binaryDir": "${sourceDir}/build/dlm-runtime",
@@ -45,6 +55,11 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "dlm-engine",
+      "configurePreset": "dlm-engine",
+      "configuration": "Release"
+    },
     {
       "name": "dlm-runtime",
       "configurePreset": "dlm-runtime",

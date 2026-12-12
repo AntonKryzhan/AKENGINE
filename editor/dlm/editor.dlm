@@ -1,0 +1,226 @@
+module ak.editor
+import ak.editor.workspace
+import std.native_os
+
+native {
+    record AkEditorArgs repr(C) {
+        scene: Buffer<U8>; assets: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
+        edits: Buffer<USize>; headless: Bool; help: Bool; valid: Bool;
+    }
+
+    fn ak_editor_args() -> AkEditorArgs {
+        let mut args: AkEditorArgs = zero<AkEditorArgs>();
+        let mut i: USize = 0;
+        while i < os_arg_count() {
+            let item: Buffer<U8> = os_arg(i);
+            i = i+1;
+            if ak_edit_equal(&item,utf8_bytes("--help")) { args.help = true; break; }
+            if ak_edit_equal(&item,utf8_bytes("--headless")) { args.headless = true; continue; }
+            if len(&item) != 0 && item[0] != 45 && len(&args.scene) == 0 { args.scene = move item; continue; }
+            if i == os_arg_count() { return move args; }
+            let value: Buffer<U8> = os_arg(i);
+            if len(&value) == 0 { return move args; }
+            if ak_edit_equal(&item,utf8_bytes("--edit")) { push(&mut args.edits,i); }
+            else if ak_edit_equal(&item,utf8_bytes("--assets")) && len(&args.assets) == 0 { args.assets = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--render")) && len(&args.image) == 0 { args.image = move value; }
+            else { return move args; }
+            i = i+1;
+        }
+        if len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene")); }
+        if len(&args.assets) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
+        args.valid = true;
+        return move args;
+    }
+
+    fn ak_editor_asset_click(app: &mut AkEditor, key: USize) -> Unit {
+        ak_editor_reset_message(app);
+        if key < 7 {
+            ak_editor_command(app,2,utf8_bytes(ak_asset_primitive(key)),true);
+            return;
+        }
+        let asset: &AkAsset = &app.manifest.records[key-7];
+        let path: Slice<U8> = slice(&asset.source,0,len(&asset.source));
+        if ak_asset_has_extension(path,utf8_bytes(".obj")) {
+            ak_edit_create(&mut app.doc,2,app.view.focus,path);
+            app.inspector = 0;
+            app.reveal = true;
+        } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) {
+            if !ak_edit_property(&mut app.doc,27,path) && len(&app.doc.error) == 0 {
+                app.doc.error = ak_text_copy(utf8_bytes("Select a mesh to apply this material"));
+            }
+        } else {
+            ak_text_append(&mut app.notice,path);
+            ak_text_append(&mut app.notice,utf8_bytes("   /   "));
+            ak_text_unsigned(&mut app.notice,asset.bytes);
+            ak_text_append(&mut app.notice,utf8_bytes(" bytes"));
+        }
+    }
+
+    fn ak_editor_press(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
+        if app.drag.button != 0 { return; }
+        if app.field_ != 0 {
+            if !ak_editor_commit_text(app) { return; }
+            if ak_rect_hit(layout.viewport,x,y) { return; }
+        }
+        if ak_rect_hit(layout.viewport,x,y) {
+            ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
+            return;
+        }
+        if button != 1 { return; }
+        for i in 1..30 {
+            if !ak_rect_hit(layout.buttons[i],x,y) { continue; }
+            if i == 29 { ak_editor_begin_text(app,35); }
+            else if ak_command_enabled(&app.doc,cast<U32>(i)) { ak_editor_command(app,cast<U32>(i),utf8_bytes(""),true); }
+            return;
+        }
+        ak_editor_reset_message(app);
+        if ak_rect_hit(layout.path,x,y) { ak_editor_begin_text(app,35); return; }
+        if ak_rect_hit(layout.search,x,y) { ak_editor_begin_text(app,34); return; }
+        if ak_rect_hit(layout.scene,x,y) || ak_rect_hit(layout.files,x,y) {
+            app.files = ak_rect_hit(layout.files,x,y);
+            app.hierarchy = 0;
+            app.reveal = true;
+            resize(&mut app.filter,0);
+            if app.files && !app.scanned { ak_editor_scan(app); }
+            return;
+        }
+        let rows: AkPanelRows = ak_panel_rows(app);
+        if ak_rect_hit(layout.list,x,y) {
+            let row: USize = cast<USize>((y-layout.list.y)/29);
+            if row >= ak_panel_capacity(layout.list) || row+app.hierarchy >= len(&rows.entries) { return; }
+            let key: USize = rows.entries[row+app.hierarchy];
+            if app.files { ak_editor_asset_click(app,key); }
+            else {
+                let id: AkEntityId = ak_ecs_id_at(&app.doc.live.scene.world,key);
+                ak_editor_select(app,id);
+            }
+        } else if ak_rect_hit(layout.properties,x,y) {
+            let row: USize = cast<USize>((y-layout.properties.y)/29);
+            if row >= ak_panel_capacity(layout.properties) || row+app.inspector >= len(&rows.fields) { return; }
+            let field_: USize = rows.fields[row+app.inspector];
+            ak_editor_begin_text(app,field_);
+        }
+    }
+
+    fn ak_editor_pointer(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, event: &Array<U64,4>) -> Bool {
+        let vp: AkRect = layout.viewport;
+        if vp.h < 125 || vp.w < 150 || event[1] > 2147483647 || event[2] > 2147483647 { return false; }
+        let x: I32 = cast<I32>(event[1]);
+        let y: I32 = cast<I32>(event[2]);
+        let dx: F32 = cast<F32>(x-vp.x);
+        let dy: F32 = cast<F32>(y-vp.y);
+        if event[0] == 2 {
+            ak_editor_press(app,layout,target,x,y,cast<U32>(event[3]));
+            return true;
+        }
+        if app.drag.button != 0 && (event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.drag.button))) {
+            ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,dx,dy,cast<F32>(vp.h));
+            if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
+            return true;
+        }
+        if event[0] != 8 || app.drag.button != 0 || app.field_ != 0 { return false; }
+        let up: Bool = event[3] == 1;
+        if ak_rect_hit(layout.list,x,y) {
+            if up { app.hierarchy = saturating_sub(app.hierarchy,USize(3)); }
+            else { app.hierarchy = app.hierarchy+3; }
+        } else if ak_rect_hit(layout.properties,x,y) {
+            if up { app.inspector = saturating_sub(app.inspector,USize(3)); }
+            else { app.inspector = app.inspector+3; }
+        } else if ak_rect_hit(vp,x,y) {
+            ak_view_zoom(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up);
+        }
+        return true;
+    }
+
+    fn ak_editor_window(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport) -> I32 {
+        let window: Window = window_open("AK Engine   /   Scene Editor",canvas.frame.width,canvas.frame.height);
+        window_key_events(&window);
+        let mut layout: AkWorkspace = ak_workspace(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height));
+        let mut visible: Bool = true;
+        let mut redraw: Bool = true;
+        while !app.quit {
+            if redraw && visible {
+                if !ak_workspace_draw(canvas,target,app,layout) { return 1; }
+                window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                redraw = false;
+            }
+            let mut timeout: USize = 100;
+            for batch in 0..64 {
+                let event: Array<U64,4> = window_poll(&window,timeout);
+                timeout = 0;
+                let kind: U64 = event[0];
+                if kind == 0 { break; }
+                if kind == 1 {
+                    ak_editor_cancel_drag(app);
+                    ak_editor_command(app,0,utf8_bytes(""),true);
+                    redraw = true;
+                } else if kind == 6 {
+                    ak_editor_cancel_drag(app);
+                    visible = event[1] > 0 && event[2] > 0;
+                    if visible {
+                        if !ak_frame_resize(&mut canvas.frame,cast<USize>(event[1]),cast<USize>(event[2])) { return 1; }
+                        layout = ak_workspace(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height));
+                    }
+                    redraw = true;
+                } else if kind == 7 { redraw = true; }
+                else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
+                    if visible && kind == 2 && redraw && !ak_workspace_draw(canvas,target,app,layout) { return 1; }
+                    if visible && ak_editor_pointer(app,layout,target,&event) { redraw = true; }
+                } else if ak_editor_key(app,&event) { redraw = true; }
+                if app.quit { break; }
+            }
+        }
+        return 0;
+    }
+
+    fn ak_editor_error(doc: &AkDocument, context: Slice<U8>) -> I32 {
+        os_console(context,true);
+        if len(&doc.error) != 0 {
+            os_console(utf8_bytes("  "),true);
+            os_console(slice(&doc.error,0,len(&doc.error)),true);
+        }
+        os_console(utf8_bytes("\n"),true);
+        return 1;
+    }
+
+    fn main() -> I32 {
+        let args: AkEditorArgs = ak_editor_args();
+        if args.help || !args.valid {
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--assets directory] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
+            if args.help { return 0; }
+            return 2;
+        }
+        let mut app: AkEditor = zero<AkEditor>();
+        app.doc.path = move args.scene;
+        app.doc.root = ak_asset_root(slice(&args.assets,0,len(&args.assets)));
+        app.bindings = ak_input_defaults();
+        app.view = ak_view_default();
+        let layout: AkWorkspace = ak_workspace(1280,800);
+        app.view.aspect = cast<F32>(layout.viewport.w)/cast<F32>(layout.viewport.h);
+        if !ak_edit_reload(&mut app.doc) { return ak_editor_error(&app.doc,slice(&app.doc.path,0,len(&app.doc.path))); }
+        ak_view_frame(&mut app.view,&app.doc,false);
+        for i in 0..len(&args.edits) {
+            let line: Buffer<U8> = os_arg(args.edits[i]);
+            if app.quit || !ak_editor_line(&mut app,&line) { return ak_editor_error(&app.doc,slice(&line,0,len(&line))); }
+        }
+        if len(&args.save) != 0 && !ak_edit_save(&mut app.doc,slice(&args.save,0,len(&args.save))) {
+            return ak_editor_error(&app.doc,utf8_bytes("Cannot save scene"));
+        }
+        if len(&args.image) == 0 && (args.headless || app.quit) { return 0; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        if !ak_frame_resize(&mut canvas.frame,1280,800) { return 1; }
+        if len(&args.image) != 0 {
+            if !ak_workspace_draw(&mut canvas,&mut target,&mut app,layout) { return 1; }
+            let image: Slice<U8> = slice(&args.image,0,len(&args.image));
+            let result: I32 = ak_raster_save(&canvas.frame,image);
+            if result != 0 {
+                ak_edit_fail(&mut app.doc,"Cannot write viewport",image,result);
+                return ak_editor_error(&app.doc,utf8_bytes("Render failed"));
+            }
+        }
+        if args.headless || app.quit { return 0; }
+        return ak_editor_window(&mut app,&mut canvas,&mut target);
+    }
+}

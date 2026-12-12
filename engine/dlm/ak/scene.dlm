@@ -190,6 +190,10 @@ native {
     }
 
     fn ak_scene_read_next(input: Slice<U8>, start: USize, version: U32) -> AkSceneRead {
+        return ak_scene_read_record(input,start,version,false);
+    }
+
+    fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
         if start > count || version < 1 || version > 7 { return result; }
@@ -203,6 +207,7 @@ native {
                 result.fields.kind = kind;
                 break;
             }
+            if strict { return result; }
             while cursor.next < count && input[cursor.next] != 10 { cursor.next = cursor.next + 1; }
             ak_scene_skip_space(input, &mut cursor);
         }
@@ -231,6 +236,7 @@ native {
             let light: AkSceneSpan = ak_scene_word(input, &mut cursor);
             if ak_scene_equals(input, light, utf8_bytes("point")) { result.fields.light = 1; }
             if ak_scene_equals(input, light, utf8_bytes("spot")) { result.fields.light = 2; }
+            if strict && result.fields.light == 0 && !ak_scene_equals(input,light,utf8_bytes("directional")) { return result; }
         }
         for i in 0..ak_scene_float_count(kind) { result.fields.values[i] = ak_scene_f32(input, &mut cursor); }
         if kind == 3 || kind == 4 { result.fields.flag = ak_scene_flag(input, &mut cursor); }
@@ -476,13 +482,17 @@ native {
     }
 
     fn ak_scene_parse(input: Slice<U8>) -> AkSceneLoad {
+        return ak_scene_parse_mode(input,false);
+    }
+
+    fn ak_scene_parse_mode(input: Slice<U8>, strict: Bool) -> AkSceneLoad {
         let header: AkSceneHeader = ak_scene_read_header(input);
         if header.version == 0 { return AkSceneLoad(zero<AkScene>(), -2, 0); }
         let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
         let mut map: AkSceneMap = zero<AkSceneMap>();
         let mut offset: USize = header.next;
         while true {
-            let record_: AkSceneRead = ak_scene_read_next(input, offset, header.version);
+            let record_: AkSceneRead = ak_scene_read_record(input,offset,header.version,strict);
             if !record_.valid { return AkSceneLoad(zero<AkScene>(), -3, offset); }
             let kind: U32 = record_.fields.kind;
             if kind == 0 {
@@ -503,11 +513,13 @@ native {
                 let file_id: AkEntityId = record_.fields.id;
                 let mut id: AkEntityId = zero<AkEntityId>();
                 if kind == 2 {
+                    if strict && ak_scene_map_get(&map,file_id).index != 0 { return AkSceneLoad(zero<AkScene>(),-6,offset); }
                     id = ak_ecs_create(&mut scene.world, ak_scene_decode_text(input, record_.first));
                     if id.index == 0 { return AkSceneLoad(zero<AkScene>(), -4, offset); }
                     ak_scene_map_set(&mut map, file_id, id);
                 } else {
                     id = ak_scene_map_get(&map, file_id);
+                    if strict && id.index == 0 { return AkSceneLoad(zero<AkScene>(),-7,offset); }
                 }
                 if id.index != 0 {
                     ak_scene_apply(&mut scene.world.entities[cast<USize>(id.index) - 1], input, record_);

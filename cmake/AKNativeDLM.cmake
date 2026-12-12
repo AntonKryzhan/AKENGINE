@@ -25,3 +25,12 @@ set(dlm_suffix "")
 if(WIN32)
     set(dlm_suffix ".exe")
 endif()
+
+if(AK_BUILD_PLAYER OR (AK_BUILD_EDITOR AND NOT AK_USE_LEGACY_EDITOR))
+    set(sandbox_dir "${dlm_binary_directory}/projects/Sandbox")
+    add_custom_target(ak_sandbox_files
+        COMMAND "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}/projects/Sandbox"
+            "-Ddestination=${sandbox_dir}" -P "${PROJECT_SOURCE_DIR}/cmake/AKSeedSandbox.cmake"
+        VERBATIM
+    )
+endif()

@@ -1,0 +1,6 @@
+file(MAKE_DIRECTORY "${destination}")
+foreach(name IN ITEMS scene.akscene project.aksettings)
+    if(NOT EXISTS "${destination}/${name}")
+        file(COPY_FILE "${source}/${name}" "${destination}/${name}")
+    endif()
+endforeach()

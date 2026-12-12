@@ -1,0 +1,259 @@
+module ak.editor.view
+import ak.editor.properties
+import ak.raster
+
+native {
+    record AkView repr(C) {
+        focus: AkWorldPosition; yaw: F32; pitch: F32; distance: F32; aspect: F32;
+        ortho: Bool; local: Bool; snap: Bool; tool: U32;
+    }
+    record AkViewPoint repr(C) { x: F32; y: F32; depth: F32; visible: Bool; }
+    record AkHandle repr(C) { x: F32; y: F32; direction: AkVec3; units: F32; }
+    record AkDrag repr(C) {
+        button: U32; axis: USize; x: F32; y: F32;
+        handle_: AkHandle; view: AkView; id: AkEntityId;
+        transform: AkEntityTransform; position: AkEntityPosition; bounds: AkEntityBounds; components: U32;
+        origin: AkWorldPosition; changed: Bool;
+    }
+
+    fn ak_view_default() -> AkView {
+        return AkView(zero<AkWorldPosition>(),-24.0,24.0,12.0,1.5,false,false,false,18);
+    }
+
+    fn ak_view_rotation(view: AkView) -> AkQuat {
+        if view.ortho { return ak_geo_axis_angle(AkVec3(1.0,0.0,0.0),1.57079632679); }
+        let yaw: AkQuat = ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),view.yaw*0.0174532925199433);
+        let pitch: AkQuat = ak_geo_axis_angle(AkVec3(1.0,0.0,0.0),view.pitch*0.0174532925199433);
+        return ak_geo_quat_normalize(ak_geo_quat_multiply(yaw,pitch));
+    }
+
+    fn ak_view_camera(view: AkView) -> AkRasterCamera {
+        let q: AkQuat = ak_view_rotation(view);
+        let mut distance: F32 = view.distance;
+        let mut half: F32 = 0.466307658;
+        if view.ortho {
+            half = half*distance;
+            distance = ak_geo_max_scalar(distance,1024.0);
+        }
+        let eye: AkWorldPosition = ak_world_add_offset(view.focus,ak_geo_rotate(q,AkVec3(0.0,0.0,-distance)),1024.0);
+        return AkRasterCamera(eye,AkQuat(-q.x,-q.y,-q.z,q.w),half*view.aspect,half,
+            ak_geo_max_scalar(0.001,distance*0.0001),ak_geo_max_scalar(10000.0,distance*4.0),true);
+    }
+
+    fn ak_view_bounds(doc: &AkDocument, slot: USize) -> AkAabb {
+        let e: &AkEntity = &doc.live.scene.world.entities[slot];
+        let mut bounds: AkAabb = ak_geo_empty_aabb();
+        if (e.components & 32) != 0 { bounds = e.bounds.local; }
+        if (e.components & 16) != 0 && slot < len(&doc.library.bindings) {
+            let mesh: USize = doc.library.bindings[slot].mesh;
+            if mesh != 0 { bounds = ak_geo_union(bounds,doc.library.meshes[mesh].bounds); }
+        }
+        if !ak_geo_valid_aabb(bounds) { return ak_geo_make_aabb_extents(zero<AkVec3>(),AkVec3(0.2,0.2,0.2)); }
+        return bounds;
+    }
+
+    fn ak_view_frame(view: &mut AkView, doc: &AkDocument, selected: Bool) -> Bool {
+        let world: &AkWorld = &doc.live.scene.world;
+        if len(&world.order) == 0 { return false; }
+        let mut first: USize = 0;
+        let mut end: USize = len(&world.order);
+        if selected {
+            let row: U32 = ak_ecs_row(world,doc.live.selected);
+            if row == 0 { return false; }
+            first = cast<USize>(row)-1;
+            end = first+1;
+        }
+        let origin: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(world.order[first])-1]);
+        let mut bounds: AkAabb = ak_geo_empty_aabb();
+        for row in first..end {
+            let slot: USize = cast<USize>(world.order[row])-1;
+            let entity: &AkEntity = &world.entities[slot];
+            let mut t: AkEulerTransform = entity.transform.value;
+            t.position = ak_world_relative(ak_ecs_position(entity),origin,1024.0);
+            let box_: AkAabb = ak_transform_aabb(ak_transform_from_euler(t),ak_view_bounds(doc,slot));
+            if ak_geo_valid_aabb(box_) { bounds = ak_geo_union(bounds,box_); }
+        }
+        if !ak_geo_valid_aabb(bounds) { return false; }
+        let point: AkWorldPosition = ak_world_add_offset(origin,ak_geo_center(bounds),1024.0);
+        let radius: F32 = ak_geo_length(ak_geo_extents(bounds));
+        let half: F32 = 0.466307658 * ak_geo_min_scalar(view.aspect,1.0);
+        let distance: F32 = radius*1.12*sqrt(1.0+half*half)/half;
+        if !ak_edit_position_valid(point) || !is_finite(distance) || distance > 100000000.0 { return false; }
+        view.focus = point;
+        view.distance = ak_geo_max_scalar(1.5,distance);
+        return true;
+    }
+
+    fn ak_view_project(camera: AkRasterCamera, ortho: Bool, width: F32, height: F32, point: AkWorldPosition) -> AkViewPoint {
+        let p: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(point,camera.position,1024.0));
+        if !ak_geo_vec_finite(p) || p.z < camera.near || p.z > camera.far { return zero<AkViewPoint>(); }
+        let mut z: F32 = p.z;
+        if ortho { z = 1.0; }
+        let x: F32 = (1.0+p.x/(camera.tangent_x*z))*width*0.5;
+        let y: F32 = (1.0-p.y/(camera.tangent_y*z))*height*0.5;
+        return AkViewPoint(x,y,p.z,x >= 0.0 && x < width && y >= 0.0 && y < height);
+    }
+
+    fn ak_view_units(view: AkView, height: F32) -> F32 { return 0.932615316*view.distance/height; }
+
+    fn ak_view_pan(view: &mut AkView, dx: F32, dy: F32, height: F32) -> Unit {
+        let units: F32 = ak_view_units(*view,height);
+        let offset: AkVec3 = ak_geo_rotate(ak_view_rotation(*view),AkVec3(-dx*units,dy*units,0.0));
+        let point: AkWorldPosition = ak_world_add_offset(view.focus,offset,1024.0);
+        if ak_edit_position_valid(point) { view.focus = point; }
+    }
+
+    fn ak_view_zoom(view: &mut AkView, x: F32, y: F32, height: F32, closer: Bool) -> Unit {
+        let before: F32 = ak_view_units(*view,height);
+        let mut factor: F32 = 1.2;
+        if closer { factor = 1.0/factor; }
+        view.distance = ak_math_clamp(view.distance*factor,0.01,100000000.0);
+        let delta: F32 = before-ak_view_units(*view,height);
+        let offset: AkVec3 = ak_geo_rotate(ak_view_rotation(*view),AkVec3(x*delta,-y*delta,0.0));
+        let point: AkWorldPosition = ak_world_add_offset(view.focus,offset,1024.0);
+        if ak_edit_position_valid(point) { view.focus = point; }
+    }
+
+    fn ak_view_handle(view: AkView, entity: &AkEntity, axis: USize, point: AkViewPoint, height: F32) -> AkHandle {
+        let mut direction: AkVec3 = zero<AkVec3>();
+        ak_edit_set_axis(&mut direction,axis,1.0);
+        if view.local || view.tool == 20 {
+            direction = ak_geo_rotate(ak_transform_quat_from_euler(entity.transform.value.rotation),direction);
+        }
+        let camera: AkRasterCamera = ak_view_camera(view);
+        let v: AkVec3 = ak_geo_rotate(camera.view,direction);
+        let mut dx: F32 = v.x;
+        let mut dy: F32 = -v.y;
+        let mut units: F32 = ak_view_units(view,height);
+        if !view.ortho {
+            dx = dx-(2.0*point.x/(height*view.aspect)-1.0)*camera.tangent_x*v.z;
+            dy = dy+(1.0-2.0*point.y/height)*camera.tangent_y*v.z;
+            units = 2.0*point.depth*camera.tangent_y/height;
+        }
+        let length: F32 = sqrt(dx*dx+dy*dy);
+        if length < 0.08 {
+            if view.tool == 19 { return AkHandle(-0.70710678,0.70710678,direction,units); }
+            return zero<AkHandle>();
+        }
+        return AkHandle(dx/length,dy/length,direction,units/length);
+    }
+
+    fn ak_view_euler(q: AkQuat) -> AkVec3 {
+        let m: AkMat4 = ak_geo_mat_from_quat(q);
+        let horizontal: F32 = sqrt(m.values[0]*m.values[0]+m.values[1]*m.values[1]);
+        let yaw: F32 = atan2(-m.values[2],horizontal);
+        let mut pitch: F32 = atan2(m.values[6],m.values[10]);
+        let mut roll: F32 = atan2(m.values[1],m.values[0]);
+        if horizontal < 0.000001 {
+            pitch = atan2(-m.values[9],m.values[5]);
+            roll = 0.0;
+        }
+        return ak_geo_scale(AkVec3(pitch,yaw,roll),57.29577951308232);
+    }
+
+    fn ak_drag_begin(view: AkView, button: U32, x: F32, y: F32) -> AkDrag {
+        let mut drag: AkDrag = zero<AkDrag>();
+        drag.button = button;
+        drag.view = view;
+        drag.x = x;
+        drag.y = y;
+        return drag;
+    }
+
+    fn ak_drag_handle(drag: &mut AkDrag, doc: &AkDocument, width: F32, height: F32) -> Bool {
+        let selected: AkEntityId = doc.live.selected;
+        if ak_ecs_row(&doc.live.scene.world,selected) == 0 { return false; }
+        let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(selected.index)-1];
+        let point: AkWorldPosition = ak_ecs_position(e);
+        let p: AkViewPoint = ak_view_project(ak_view_camera(drag.view),drag.view.ortho,width,height,point);
+        if !p.visible { return false; }
+        let dx: F32 = drag.x-p.x;
+        let dy: F32 = drag.y-p.y;
+        let mut best: F32 = 9.0;
+        for axis in 0..3 {
+            let h: AkHandle = ak_view_handle(drag.view,e,axis,p,height);
+            let along: F32 = dx*h.x+dy*h.y;
+            let distance: F32 = abs(dx*h.y-dy*h.x);
+            if along < 10.0 || along > 76.0 || distance >= best { continue; }
+            drag.axis = axis;
+            drag.handle_ = h;
+            drag.id = selected;
+            best = distance;
+        }
+        if drag.id.index == 0 { return false; }
+        drag.transform = e.transform;
+        drag.position = e.position;
+        drag.bounds = e.bounds;
+        drag.components = e.components;
+        drag.origin = point;
+        return true;
+    }
+
+    fn ak_drag_restore(entity: &mut AkEntity, drag: AkDrag) -> Unit {
+        entity.transform = drag.transform;
+        entity.position = drag.position;
+        entity.bounds = drag.bounds;
+        entity.components = drag.components;
+    }
+
+    fn ak_drag_move(drag: &mut AkDrag, view: &mut AkView, doc: &mut AkDocument, x: F32, y: F32, height: F32) -> Unit {
+        let dx: F32 = x-drag.x;
+        let dy: F32 = y-drag.y;
+        if drag.button == 2 || (drag.button == 3 && drag.view.ortho) {
+            *view = drag.view;
+            ak_view_pan(view,dx,dy,height);
+            return;
+        }
+        if drag.button == 3 {
+            view.yaw = ak_math_wrap_angle(drag.view.yaw-dx*0.3);
+            view.pitch = ak_math_clamp(drag.view.pitch+dy*0.3,-89.9,89.9);
+            return;
+        }
+        if drag.button != 1 || ak_ecs_row(&doc.live.scene.world,drag.id) == 0 { return; }
+        let entity: &mut AkEntity = &mut doc.live.scene.world.entities[cast<USize>(drag.id.index)-1];
+        ak_drag_restore(entity,*drag);
+        drag.changed = false;
+        let h: AkHandle = drag.handle_;
+        let pixels: F32 = dx*h.x+dy*h.y;
+        let mut t: AkEulerTransform = drag.transform.value;
+        if view.tool == 18 {
+            let mut step: F32 = pixels*h.units;
+            if view.snap { step = floor(step*2.0+0.5)*0.5; }
+            if abs(step) < 0.000001 { return; }
+            let point: AkWorldPosition = ak_world_add_offset(drag.origin,ak_geo_scale(h.direction,step),1024.0);
+            if !ak_edit_position_valid(point) { return; }
+            ak_edit_position(entity,point);
+        } else if view.tool == 19 {
+            let mut angle: F32 = pixels*0.75;
+            if view.snap { angle = floor(angle/15.0+0.5)*15.0; }
+            angle = ak_math_wrap_angle(angle);
+            if angle == 0.0 { return; }
+            let delta: AkQuat = ak_geo_axis_angle(h.direction,angle*0.0174532925199433);
+            t.rotation = ak_view_euler(ak_geo_quat_multiply(delta,ak_transform_quat_from_euler(t.rotation)));
+            ak_ecs_set_transform(entity,t);
+        } else {
+            let before: F32 = ak_edit_axis(t.scale,drag.axis);
+            let mut value: F32 = before*(1.0+pixels/90.0);
+            if view.snap { value = floor(value*10.0+0.5)*0.1; }
+            if pixels == 0.0 || value == before || abs(value) < 0.0001 || abs(value) > 1000000.0 { return; }
+            ak_edit_set_axis(&mut t.scale,drag.axis,value);
+            ak_ecs_set_transform(entity,t);
+        }
+        drag.changed = true;
+    }
+
+    fn ak_drag_finish(doc: &mut AkDocument, drag: &mut AkDrag, commit: Bool) -> Bool {
+        let old: AkDrag = *drag;
+        *drag = zero<AkDrag>();
+        if !old.changed || ak_ecs_row(&doc.live.scene.world,old.id) == 0 { return false; }
+        let slot: USize = cast<USize>(old.id.index)-1;
+        let t: AkEntityTransform = doc.live.scene.world.entities[slot].transform;
+        let position: AkWorldPosition = ak_ecs_position(&doc.live.scene.world.entities[slot]);
+        ak_drag_restore(&mut doc.live.scene.world.entities[slot],old);
+        if !commit { return false; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if old.view.tool == 18 { ak_edit_position(&mut next.scene.world.entities[slot],position); }
+        else { ak_ecs_set_transform(&mut next.scene.world.entities[slot],t.value); }
+        return ak_edit_apply(doc,move next,false,false);
+    }
+}

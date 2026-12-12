@@ -1,0 +1,186 @@
+module ak.editor.viewport
+import ak.editor.canvas
+import ak.editor.commands
+
+native {
+    record AkViewport repr(C) { frame: AkFrameBuffer; pass_: AkRasterPass; }
+
+    fn ak_grid_edge(value: F32, spacing: F32) -> F32 {
+        return abs(value-floor(value/spacing+0.5)*spacing);
+    }
+
+    fn ak_view_grid(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, view: AkView, camera: AkRasterCamera) -> Unit {
+        let q: AkQuat = ak_view_rotation(view);
+        let right: AkVec3 = ak_geo_rotate(q,AkVec3(1.0,0.0,0.0));
+        let up: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,1.0,0.0));
+        let front: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,0.0,1.0));
+        let width: F32 = cast<F32>(frame.width);
+        let height: F32 = cast<F32>(frame.height);
+        let mut spacing: F32 = 0.015625;
+        let units: F32 = ak_view_units(view,height);
+        while spacing < 24.0*units { spacing = spacing*2.0; }
+        let mut origin: AkVec3 = ak_world_relative(camera.position,view.focus,1024.0);
+        origin.x = origin.x+cast<F32>(view.focus.x);
+        origin.z = origin.z+cast<F32>(view.focus.z);
+        let major_color: U32 = 0xff38495a;
+        for row in 0..frame.height {
+            let fy: F32 = (1.0-(cast<F32>(row)+0.5)*2.0/height)*camera.tangent_y;
+            let mut center: AkVec3 = ak_geo_add(origin,ak_geo_scale(up,fy));
+            let mut step: F32 = units;
+            let mut vertical: F32 = step;
+            if !view.ortho {
+                let ray: AkVec3 = ak_geo_add(front,ak_geo_scale(up,fy));
+                if abs(ray.y) < 0.00001 || abs(origin.y) < 0.00001 { continue; }
+                let depth: F32 = -origin.y/ray.y;
+                if depth < camera.near || depth > camera.far || depth > 7.0*view.distance { continue; }
+                center = ak_geo_add(origin,ak_geo_scale(ray,depth));
+                step = depth*2.0*camera.tangent_y/height;
+                vertical = ak_geo_min_scalar(step/abs(ray.y),spacing*0.2);
+            }
+            let opacity: F32 = ak_math_saturate((spacing*0.18-vertical)/(spacing*0.14));
+            if opacity == 0.0 { continue; }
+            let dx: F32 = right.x*step;
+            let dz: F32 = right.z*step;
+            let wx: F32 = 0.55*(abs(dx)+abs(right.z)*vertical);
+            let wz: F32 = 0.55*(abs(dz)+abs(right.x)*vertical);
+            let base: USize = row*frame.width;
+            for col in 0..frame.width {
+                if pass_.ids[base+col] != 0 { continue; }
+                let t: F32 = cast<F32>(col)+0.5-width*0.5;
+                let x: F32 = center.x+t*dx;
+                let z: F32 = center.z+t*dz;
+                let major: F32 = spacing*4.0;
+                let mut color: U32 = 0xff30445a;
+                let dist_x: F32 = ak_grid_edge(x,spacing);
+                let dist_z: F32 = ak_grid_edge(z,spacing);
+                if dist_x > wx*2.0 && dist_z > wz*2.0 { continue; }
+                if abs(x) <= wx*2.0 { color = 0xff386fa9; }
+                else if abs(z) <= wz*2.0 { color = 0xff995363; }
+                else if ak_grid_edge(x,major) <= wx*2.0 || ak_grid_edge(z,major) <= wz*2.0 { color = major_color; }
+                let intensity: F32 = ak_math_saturate(1.0-0.5*ak_geo_min_scalar(dist_x/wx,dist_z/wz));
+                let alpha: U32 = cast<U32>(floor(opacity*intensity*255.0+0.5));
+                frame.pixels[base+col] = ak_ui_blend(frame.pixels[base+col],color,alpha);
+            }
+        }
+    }
+
+    fn ak_view_outline(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, id: U32) -> Unit {
+        if id == 0 { return; }
+        let w: USize = frame.width;
+        for y in 0..frame.height {
+            for x in 0..w {
+                let i: USize = y*w+x;
+                if pass_.ids[i] != id { continue; }
+                if x == 0 || y == 0 || x+1 == w || y+1 == frame.height ||
+                    pass_.ids[i-1] != id || pass_.ids[i+1] != id || pass_.ids[i-w] != id || pass_.ids[i+w] != id {
+                    frame.pixels[i] = 0xff66f6d2;
+                }
+            }
+        }
+    }
+
+    fn ak_view_marker(target: &mut AkViewport, entity: &AkEntity, id: U32, p: AkViewPoint, selected: Bool) -> Unit {
+        let x: I32 = cast<I32>(floor(p.x+0.5));
+        let y: I32 = cast<I32>(floor(p.y+0.5));
+        if selected { ak_rect(&mut target.frame,AkRect(x-11,y-11,23,23),0xff66f6d2); }
+        ak_rect(&mut target.frame,AkRect(x-10,y-10,21,21),0xff101924);
+        for i in 0..21 {
+            let py: I32 = y-10+cast<I32>(i);
+            if py < 0 || py >= cast<I32>(target.frame.height) { continue; }
+            let base: USize = cast<USize>(py)*target.frame.width;
+            for j in 0..21 {
+                let px: I32 = x-10+cast<I32>(j);
+                if px >= 0 && px < cast<I32>(target.frame.width) { target.pass_.ids[base+cast<USize>(px)] = id; }
+            }
+        }
+        if (entity.components & 4) != 0 {
+            ak_rect(&mut target.frame,AkRect(x-7,y-4,9,9),0xff8ac8ff);
+            for j in 0..5 {
+                let h: I32 = cast<I32>(j);
+                ak_rect(&mut target.frame,AkRect(x+3+h,y-h,1,1+2*h),0xff8ac8ff);
+            }
+            if entity.camera.primary { ak_rect(&mut target.frame,AkRect(x-7,y+7,15,2),0xff66f6d2); }
+        } else if (entity.components & 8) != 0 {
+            for j in 0..8 {
+                let angle: F32 = cast<F32>(j)*0.7853981634;
+                let u: F32 = cos(angle);
+                let v: F32 = sin(angle);
+                ak_line(&mut target.frame,p.x+u*5.0,p.y+v*5.0,p.x+u*8.0,p.y+v*8.0,0xffffc958);
+            }
+            ak_rect(&mut target.frame,AkRect(x-2,y-2,5,5),0xffffd477);
+        } else {
+            ak_line(&mut target.frame,p.x-6.0,p.y,p.x+6.0,p.y,0xffc7d7e8);
+            ak_line(&mut target.frame,p.x,p.y-6.0,p.x,p.y+6.0,0xffc7d7e8);
+        }
+    }
+
+    fn ak_view_axes(frame: &mut AkFrameBuffer, view: AkView, e: &AkEntity, point: AkViewPoint, drag: AkDrag) -> Unit {
+        let colors: Array<U32,3> = array<Array<U32,3>>(0xffff706a,0xff87e888,0xff68aeff);
+        for axis in 0..3 {
+            let h: AkHandle = ak_view_handle(view,e,axis,point,cast<F32>(frame.height));
+            if h.units == 0.0 { continue; }
+            let mut color: U32 = colors[axis];
+            if drag.button == 1 && drag.axis == axis { color = 0xffffe578; }
+            let x: F32 = point.x+68.0*h.x;
+            let y: F32 = point.y+68.0*h.y;
+            ak_line(frame,point.x,point.y,x,y,color);
+            ak_line(frame,point.x+h.y,point.y-h.x,x+h.y,y-h.x,color);
+            if view.tool == 20 { ak_rect(frame,AkRect(cast<I32>(floor(x+0.5))-4,cast<I32>(floor(y+0.5))-4,9,9),color); }
+            else if view.tool == 19 {
+                for j in 0..24 {
+                    let a: F32 = cast<F32>(j)*0.261799388;
+                    let b: F32 = a+0.261799388;
+                    ak_line(frame,x+cos(a)*6.0,y+sin(a)*6.0,x+cos(b)*6.0,y+sin(b)*6.0,color);
+                }
+            } else {
+                for j in 0..10 {
+                    let t: F32 = cast<F32>(j);
+                    let u: F32 = x-h.x*t;
+                    let v: F32 = y-h.y*t;
+                    ak_line(frame,u-h.y*t*0.45,v+h.x*t*0.45,u+h.y*t*0.45,v-h.x*t*0.45,color);
+                }
+            }
+        }
+        ak_rect(frame,AkRect(cast<I32>(floor(point.x+0.5))-2,cast<I32>(floor(point.y+0.5))-2,5,5),0xfff8fbff);
+    }
+
+    fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
+        if !ak_frame_resize(&mut target.frame,width,height) { return false; }
+        let world: &AkWorld = &app.doc.live.scene.world;
+        let camera: AkRasterCamera = ak_view_camera(app.view);
+        target.pass_.orthographic = app.view.ortho;
+        target.pass_.picking = true;
+        ak_raster_scene_pass(&mut target.frame,world,camera,&app.doc.library,&mut target.pass_);
+        ak_view_grid(&mut target.frame,&target.pass_,app.view,camera);
+        let selected: U32 = app.doc.live.selected.index;
+        ak_view_outline(&mut target.frame,&target.pass_,selected);
+        for row in 0..len(&world.order) {
+            let index: U32 = world.order[row];
+            let e: &AkEntity = &world.entities[cast<USize>(index)-1];
+            if (e.components & 16) != 0 { continue; }
+            let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
+            if p.visible { ak_view_marker(target,e,index,p,selected == index); }
+        }
+        if ak_ecs_row(world,app.doc.live.selected) != 0 {
+            let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
+            let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
+            if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
+        }
+        return true;
+    }
+
+    fn ak_view_press(app: &mut AkEditor, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
+        if button == 0 || button > 3 || x < 0 || y < 0 ||
+            cast<USize>(x) >= target.frame.width || cast<USize>(y) >= target.frame.height { return; }
+        ak_editor_reset_message(app);
+        app.drag = ak_drag_begin(app.view,button,cast<F32>(x),cast<F32>(y));
+        if button != 1 || ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height)) { return; }
+        app.drag = zero<AkDrag>();
+        let index: U32 = target.pass_.ids[cast<USize>(y)*target.frame.width+cast<USize>(x)];
+        let mut id: AkEntityId = zero<AkEntityId>();
+        if index != 0 && cast<USize>(index) <= len(&app.doc.live.scene.world.slots) {
+            id = AkEntityId(index,app.doc.live.scene.world.slots[cast<USize>(index)-1].generation);
+        }
+        ak_editor_select(app,id);
+    }
+}

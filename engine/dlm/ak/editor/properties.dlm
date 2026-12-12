@@ -1,0 +1,217 @@
+module ak.editor.properties
+import ak.editor.document
+
+native {
+    fn ak_property_label(field_: USize) -> Utf8 {
+        let labels: Array<Utf8,34> = array<Array<Utf8,34>>("","Name","Local X","Local Y","Local Z","Pitch","Yaw","Roll",
+            "Scale X","Scale Y","Scale Z","Cell X","Cell Y","Cell Z","FOV","Near","Far","Primary","Light type",
+            "Intensity","Red","Green","Blue","Range","Inner cone","Outer cone","Mesh","Material",
+            "Min X","Min Y","Min Z","Max X","Max Y","Max Z");
+        return labels[field_];
+    }
+
+    fn ak_property_key(field_: USize) -> Utf8 {
+        let keys: Array<Utf8,34> = array<Array<Utf8,34>>("","name","position.x","position.y","position.z",
+            "rotation.x","rotation.y","rotation.z","scale.x","scale.y","scale.z","cell.x","cell.y","cell.z",
+            "camera.fov","camera.near","camera.far","camera.primary","light.type","light.intensity",
+            "light.r","light.g","light.b","light.range","light.inner","light.outer","mesh","material",
+            "bounds.min.x","bounds.min.y","bounds.min.z","bounds.max.x","bounds.max.y","bounds.max.z");
+        return keys[field_];
+    }
+
+    fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 0 || field_ >= 34 { return false; }
+        if field_ == 1 { return true; }
+        if field_ <= 13 { return (entity.components & 1) != 0; }
+        if field_ <= 17 { return (entity.components & 4) != 0; }
+        if field_ <= 25 { return (entity.components & 8) != 0; }
+        if field_ <= 27 { return (entity.components & 16) != 0; }
+        return (entity.components & 32) != 0;
+    }
+
+    fn ak_edit_axis(v: AkVec3, index: USize) -> F32 {
+        if index == 0 { return v.x; }
+        if index == 1 { return v.y; }
+        return v.z;
+    }
+
+    fn ak_edit_set_axis(v: &mut AkVec3, index: USize, value: F32) -> Unit {
+        if index == 0 { v.x = value; }
+        else if index == 1 { v.y = value; }
+        else { v.z = value; }
+    }
+
+    fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
+        let point: AkWorldPosition = ak_ecs_position(entity);
+        if field_ == 2 { return point.x; }
+        if field_ == 3 { return point.y; }
+        if field_ == 4 { return point.z; }
+        if field_ >= 5 && field_ <= 7 { return cast<F64>(ak_edit_axis(entity.transform.value.rotation,field_-5)); }
+        if field_ >= 8 && field_ <= 10 { return cast<F64>(ak_edit_axis(entity.transform.value.scale,field_-8)); }
+        if field_ == 14 { return cast<F64>(entity.camera.fov); }
+        if field_ == 15 { return cast<F64>(entity.camera.near); }
+        if field_ == 16 { return cast<F64>(entity.camera.far); }
+        if field_ == 19 { return cast<F64>(entity.light.intensity); }
+        if field_ >= 20 && field_ <= 22 { return cast<F64>(ak_edit_axis(entity.light.color,field_-20)); }
+        if field_ == 23 { return cast<F64>(entity.light.range); }
+        if field_ == 24 { return cast<F64>(entity.light.inner); }
+        if field_ == 25 { return cast<F64>(entity.light.outer); }
+        if field_ >= 28 && field_ <= 30 { return cast<F64>(ak_edit_axis(entity.bounds.local.minimum,field_-28)); }
+        if field_ >= 31 && field_ <= 33 { return cast<F64>(ak_edit_axis(entity.bounds.local.maximum,field_-31)); }
+        return 0.0;
+    }
+
+    fn ak_property_light(kind: U32) -> Utf8 {
+        if kind == 1 { return "point"; }
+        if kind == 2 { return "spot"; }
+        return "directional";
+    }
+
+    fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 1 { return ak_edit_copy(&entity.name); }
+        if field_ == 26 { return ak_edit_copy(&entity.mesh.mesh); }
+        if field_ == 27 { return ak_edit_copy(&entity.mesh.material); }
+        if field_ == 17 {
+            if entity.camera.primary { return ak_text_copy(utf8_bytes("1")); }
+            return ak_text_copy(utf8_bytes("0"));
+        }
+        if field_ == 18 { return ak_text_copy(utf8_bytes(ak_property_light(entity.light.kind))); }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if field_ >= 11 && field_ <= 13 {
+            let cell: AkWorldCell = ak_ecs_position(entity).cell;
+            if field_ == 11 { ak_text_signed(&mut bytes,cell.x); }
+            else if field_ == 12 { ak_text_signed(&mut bytes,cell.y); }
+            else { ak_text_signed(&mut bytes,cell.z); }
+        } else {
+            let value: F64 = ak_property_real(entity,field_);
+            if compact && abs(value) < 10000000.0 && abs(value) >= 0.0001 {
+                let digits: U64 = cast<U64>(floor(abs(value)*10000.0+0.5));
+                if value < 0.0 { push(&mut bytes,U8(45)); }
+                ak_text_unsigned(&mut bytes,digits/10000);
+                let mut fraction: U64 = digits%10000;
+                if fraction > 0 { push(&mut bytes,U8(46)); }
+                let mut divisor: U64 = 1000;
+                while fraction != 0 {
+                    push(&mut bytes,cast<U8>(fraction/divisor)+48);
+                    fraction = fraction%divisor;
+                    divisor = divisor/10;
+                }
+            } else { os_append_decimal(&mut bytes,value); }
+        }
+        return move bytes;
+    }
+
+    fn ak_edit_position_valid(point: AkWorldPosition) -> Bool {
+        return ak_world_is_finite(point) && point.x >= -512.0 && point.x < 512.0 &&
+            point.y >= -512.0 && point.y < 512.0 && point.z >= -512.0 && point.z < 512.0;
+    }
+
+    fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ == 1 { entity.name = ak_text_copy(text); return true; }
+        if field_ == 26 { entity.mesh.mesh = ak_text_copy(text); return true; }
+        if field_ == 27 { entity.mesh.material = ak_text_copy(text); return true; }
+        if field_ == 17 {
+            if !ak_text_equal(text,utf8_bytes("0")) && !ak_text_equal(text,utf8_bytes("1")) { return false; }
+            entity.camera.primary = text[0] == 49;
+            return true;
+        }
+        if field_ == 18 {
+            for i in 0..3 {
+                if ak_text_equal(text,utf8_bytes(ak_property_light(cast<U32>(i)))) {
+                    entity.light.kind = cast<U32>(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (field_ >= 2 && field_ <= 4) || (field_ >= 11 && field_ <= 13) {
+            let mut point: AkWorldPosition = ak_ecs_position(&*entity);
+            if field_ >= 11 {
+                let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+                let cell: I64 = ak_scene_i64(text,&mut cursor);
+                if !cursor.valid || cursor.next != len(text) { return false; }
+                if field_ == 11 { point.cell.x = cell; }
+                if field_ == 12 { point.cell.y = cell; }
+                if field_ == 13 { point.cell.z = cell; }
+            } else {
+                let local: F64 = parse_decimal_f64(text);
+                if !is_finite(local) { return false; }
+                if field_ == 2 { point.x = local; }
+                if field_ == 3 { point.y = local; }
+                if field_ == 4 { point.z = local; }
+                point = ak_world_normalize(point,1024.0);
+            }
+            if !ak_edit_position_valid(point) { return false; }
+            ak_edit_position(entity,point);
+            return true;
+        }
+        let value: F32 = parse_decimal_f32(text);
+        if !is_finite(value) { return false; }
+        if field_ >= 5 && field_ <= 10 {
+            let mut t: AkEulerTransform = entity.transform.value;
+            if field_ <= 7 {
+                if abs(value) > 1000000000.0 { return false; }
+                ak_edit_set_axis(&mut t.rotation,field_-5,ak_math_wrap_angle(value));
+            } else {
+                if abs(value) < 0.0001 || abs(value) > 1000000.0 { return false; }
+                ak_edit_set_axis(&mut t.scale,field_-8,value);
+            }
+            ak_ecs_set_transform(entity,t);
+            return true;
+        }
+        if field_ >= 14 && field_ <= 16 {
+            let mut c: AkEntityCamera = entity.camera;
+            if field_ == 14 { c.fov = ak_math_clamp(value,1.0,179.0); }
+            if field_ == 15 { c.near = value; }
+            if field_ == 16 { c.far = value; }
+            if c.near < 0.0001 || c.far <= c.near { return false; }
+            ak_ecs_set_camera(entity,c);
+            return true;
+        }
+        if field_ >= 19 && field_ <= 25 {
+            if value < 0.0 { return false; }
+            let mut light: AkEntityLight = entity.light;
+            if field_ == 19 { light.intensity = value; }
+            if field_ >= 20 && field_ <= 22 { ak_edit_set_axis(&mut light.color,field_-20,value); }
+            if field_ == 23 { light.range = value; }
+            if field_ == 24 { light.inner = value; }
+            if field_ == 25 { light.outer = value; }
+            if light.outer > 180.0 || light.inner > light.outer || (light.kind != 0 && light.range <= 0.0) { return false; }
+            ak_ecs_set_light(entity,light);
+            return true;
+        }
+        if field_ >= 28 && field_ <= 33 {
+            let mut box_: AkAabb = entity.bounds.local;
+            if field_ <= 30 { ak_edit_set_axis(&mut box_.minimum,field_-28,value); }
+            else { ak_edit_set_axis(&mut box_.maximum,field_-31,value); }
+            if !ak_geo_valid_aabb(box_) { return false; }
+            ak_ecs_set_bounds(entity,box_.minimum,box_.maximum);
+            return true;
+        }
+        return false;
+    }
+
+    fn ak_edit_property(doc: &mut AkDocument, field_: USize, text: Slice<U8>) -> Bool {
+        let id: AkEntityId = doc.live.selected;
+        if ak_ecs_row(&doc.live.scene.world,id) == 0 || !ak_edit_string(text) { return false; }
+        let slot: USize = cast<USize>(id.index)-1;
+        if !ak_property_present(&doc.live.scene.world.entities[slot],field_) { return false; }
+        let old: Buffer<U8> = ak_property_text(&doc.live.scene.world.entities[slot],field_,false);
+        if ak_edit_equal(&old,text) { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if !ak_property_write(&mut next.scene.world.entities[slot],field_,text) {
+            return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_property_key(field_)),0);
+        }
+        let value: Buffer<U8> = ak_property_text(&next.scene.world.entities[slot],field_,false);
+        if ak_edit_equal(&old,slice(&value,0,len(&value))) &&
+            ak_world_cells_equal(ak_ecs_position(&next.scene.world.entities[slot]).cell,
+                ak_ecs_position(&doc.live.scene.world.entities[slot]).cell) { return true; }
+        if field_ == 17 && next.scene.world.entities[slot].camera.primary {
+            for i in 0..len(&next.scene.world.order) {
+                let other: USize = cast<USize>(next.scene.world.order[i])-1;
+                if other != slot { next.scene.world.entities[other].camera.primary = false; }
+            }
+        }
+        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27,false);
+    }
+}
