@@ -191,5 +191,18 @@ native {
             id = AkEntityId(index,app.doc.live.scene.world.slots[cast<USize>(index)-1].generation);
         }
         ak_editor_select(app,id);
+        if app.view.ortho && app.view.tool == 18 && ak_ecs_row(&app.doc.live.scene.world,id) != 0 {
+            let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id.index)-1];
+            if (e.components & U32(64)) != 0 {
+                app.drag = ak_drag_begin(app.view,button,cast<F32>(x),cast<F32>(y));
+                app.drag.axis = 3;
+                app.drag.id = id;
+                app.drag.transform = e.transform;
+                app.drag.position = e.position;
+                app.drag.bounds = e.bounds;
+                app.drag.components = e.components;
+                app.drag.origin = ak_ecs_position(e);
+            }
+        }
     }
 }

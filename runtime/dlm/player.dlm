@@ -96,9 +96,17 @@ native {
                 args.scene = ak_text_copy(text);
             }
         }
+        if len(&args.package_) == 0 && ak_asset_has_extension(slice(&args.scene,0,len(&args.scene)),utf8_bytes(".akpak")) {
+            args.package_ = move args.scene;
+            args.scene = buffer<U8>(0);
+        }
         if len(&args.scene) == 0 {
-            if len(&args.package_) != 0 { return move args; }
-            args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene"));
+            if len(&args.package_) == 0 && len(&args.assets) == 0 && !args.help {
+                let game: OsFileSize = os_file_size(utf8_bytes("game.akpak"));
+                if game.status == 0 { args.package_ = ak_text_copy(utf8_bytes("game.akpak")); }
+            }
+            if len(&args.package_) != 0 { args.scene = ak_text_copy(utf8_bytes("game.akscene")); }
+            else { args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene")); }
         }
         if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
         if args.renderer == 2 && len(&args.image) == 0 { return move args; }
@@ -489,19 +497,31 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
+        let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
+            slice(&args.package_,0,len(&args.package_)));
         let settings_path: Buffer<U8> = ak_player_settings_path(&args);
         let config_path: Slice<U8> = slice(&settings_path,0,len(&settings_path));
         let mut config: AkSettingsLoad = AkSettingsLoad(ak_settings_default(),0,0,zero<AkSettingsReport>());
-        if len(config_path) != 0 { config = ak_settings_load(config_path,len(&args.settings) == 0); }
-        ak_player_settings_diagnostics(config_path,&config);
+        if len(config_path) != 0 {
+            config = ak_settings_load(config_path,len(&args.settings) == 0);
+            ak_player_settings_diagnostics(config_path,&config);
+        } else if len(&source.packages) != 0 && source.packages[0].status == 0 &&
+            ak_text_equal(slice(&args.scene,0,len(&args.scene)),utf8_bytes("game.akscene")) {
+            let path: Slice<U8> = utf8_bytes("project.aksettings");
+            let index: USize = ak_pak_find(&source.packages[0],path);
+            if index < len(&source.packages[0].entries) {
+                let content: OsRead = ak_pak_read(&mut source.packages[0],index,67108864);
+                if content.status != 0 { ak_player_error(utf8_bytes("Packaged settings"),path,content.status,0); return 1; }
+                config = ak_settings_parse(slice(&content.bytes,0,len(&content.bytes)));
+                ak_player_settings_diagnostics(path,&config);
+            }
+        }
         if config.status != 0 { return 1; }
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
-        let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
-            slice(&args.package_,0,len(&args.package_)));
         let loaded: AkSceneLoad = ak_player_load(&args,&mut source);
         if loaded.status != 0 {
             ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);

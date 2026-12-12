@@ -3,7 +3,7 @@ import ak.editor.viewport
 
 native {
     record AkWorkspace repr(C) {
-        width: I32; height: I32; buttons: Array<AkRect,30>;
+        width: I32; height: I32; buttons: Array<AkRect,39>;
         palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
@@ -13,14 +13,16 @@ native {
         let mut layout: AkWorkspace = zero<AkWorkspace>();
         layout.width = width;
         layout.height = height;
-        let ids: Array<USize,29> = array<Array<USize,29>>(6,29,7,9,10,1,2,3,4,11,5,17,8,18,19,20,21,22,14,23,24,12,25,26,27,28,13,15,16);
-        let widths: Array<I32,30> = array<Array<I32,30>>(0,83,74,95,75,68,58,72,78,61,60,88,64,61,58,51,55,80,61,73,61,65,57,41,41,90,45,58,60,83);
+        let ids: Array<USize,35> = array<Array<USize,35>>(36,37,38,6,29,7,35,9,10,1,2,3,4,33,34,11,5,17,8,
+            18,19,20,21,22,14,23,24,12,25,26,27,28,13,15,16);
+        let widths: Array<I32,39> = array<Array<I32,39>>(0,83,74,95,75,68,58,72,78,61,60,88,64,61,58,51,55,80,61,73,61,65,57,41,41,90,45,58,60,83,
+            0,0,0,82,94,62,74,74,60);
         let mut x: I32 = 12;
         let mut y: I32 = 8;
         for i in 0..len(&ids) {
             let id: USize = ids[i];
-            if i == 3 || i == 5 || i == 9 || i == 16 || i == 19 || i == 21 || i == 27 { x = x+9; }
-            if i == 13 || x+widths[id] > width-10 { y = y+33; x = 12; }
+            if i == 3 || i == 7 || i == 9 || i == 15 || i == 22 || i == 25 || i == 27 || i == 33 { x = x+9; }
+            if (i == 19 && y == 8) || x+widths[id] > width-10 { y = y+33; x = 12; }
             layout.buttons[id] = AkRect(x,y,widths[id],28);
             x = x+widths[id]+4;
         }
@@ -53,6 +55,10 @@ native {
     }
 
     fn ak_tool_label(id: USize) -> Utf8 {
+        if id >= 33 && id <= 38 {
+            let extra: Array<Utf8,6> = array<Array<Utf8,6>>("+ Sprite","+ 2D Cam","Build","New 2D","New 3D","Open");
+            return extra[id-33];
+        }
         let labels: Array<Utf8,30> = array<Array<Utf8,30>>("","+ Entity","+ Mesh","+ Camera","+ Light",
             "Delete","Save","Reload","Rescan","Undo","Redo","Duplicate","Focus","Reset","Snap","Prev",
             "Next","Rename","Move","Rotate","Scale","World","Local","2D","3D","Frame all","Top","Front","Right","Save as");
@@ -268,7 +274,8 @@ native {
                     color = 0xffd2fff3;
                 }
                 let icon: AkRect = AkRect(r.x+12,y,18,28);
-                if (e.components & 16) != 0 { ak_label(canvas,icon,"M",0xff7ee8d0); }
+                if (e.components & U32(64)) != 0 { ak_label(canvas,icon,"S",0xffffbc76); }
+                else if (e.components & 16) != 0 { ak_label(canvas,icon,"M",0xff7ee8d0); }
                 else if (e.components & 4) != 0 { ak_label(canvas,icon,"C",0xff94c6ff); }
                 else if (e.components & 8) != 0 { ak_label(canvas,icon,"L",0xffffd477); }
                 else { ak_label(canvas,icon,"+",0xff9aa9be); }
@@ -310,7 +317,7 @@ native {
         let path: AkRect = layout.path;
         let status: AkRect = layout.status;
         ak_rect(&mut canvas.frame,AkRect(0,path.y,layout.width,34),0xff0e1620);
-        if app.field_ == 35 { ak_ui_field(canvas,path,app); }
+        if app.field_ == 35 || app.field_ == 67 || app.field_ == 68 { ak_ui_field(canvas,path,app); }
         else {
             let mut color: U32 = 0xff8fabc2;
             if ak_edit_dirty(&app.doc) {
@@ -329,8 +336,11 @@ native {
             ak_label(canvas,status,"Fit first collider    none   /   box   /   sphere   /   capsule   /   aabb",0xff83e7cd);
         } else if app.play.active {
             ak_label(canvas,status,"WASD   Move      Space   Jump      Esc   Restore scene      F8   Apply simulation",0xff83e7cd);
-        } else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
-        else if app.files { ak_label(canvas,status,"Click OBJ to add a mesh or MTL to assign a material",0xffaebed0); }
+        } else if app.field_ == 67 { ak_label(canvas,status,"Enter   Build AKPAK      Esc   Cancel",0xff83e7cd); }
+        else if app.field_ == 68 { ak_label(canvas,status,"Enter   Open scene      Esc   Cancel",0xff83e7cd); }
+        else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
+        else if app.files { ak_label(canvas,status,"Click PNG, BMP or TGA for a sprite, OBJ for a mesh, MTL for a material",0xffaebed0); }
+        else if app.view.ortho { ak_label(canvas,status,"Drag sprite   Move      MMB   Pan      Wheel   Zoom      G   Snap      F5   Play",0xffaebed0); }
         else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
     }
 
@@ -350,7 +360,8 @@ native {
             for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
         }
         ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,vp.y),0xff0e1620);
-        for id in 1..30 {
+        for id in 1..39 {
+            if id >= 30 && id <= 32 { continue; }
             let enabled: Bool = !app.play.active && (id == 29 || ak_command_enabled(&app.doc,cast<U32>(id)));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }

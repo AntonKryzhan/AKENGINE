@@ -115,6 +115,10 @@ native {
     }
 
     fn ak_view_handle(view: AkView, entity: &AkEntity, axis: USize, point: AkViewPoint, height: F32) -> AkHandle {
+        if view.ortho && (entity.components & U32(64)) != 0 && view.tool == 19 {
+            if axis != 1 { return zero<AkHandle>(); }
+            return AkHandle(0.70710678,-0.70710678,AkVec3(0.0,1.0,0.0),ak_view_units(view,height));
+        }
         let mut direction: AkVec3 = zero<AkVec3>();
         ak_edit_set_axis(&mut direction,axis,1.0);
         if view.local || view.tool == 20 {
@@ -216,7 +220,19 @@ native {
         let h: AkHandle = drag.handle_;
         let pixels: F32 = dx*h.x+dy*h.y;
         let mut t: AkEulerTransform = drag.transform.value;
-        if view.tool == 18 {
+        if view.tool == 18 && drag.axis == 3 {
+            let units: F32 = ak_view_units(drag.view,height);
+            let mut move_x: F32 = dx*units;
+            let mut move_z: F32 = -dy*units;
+            if view.snap {
+                move_x = floor(move_x*2.0+0.5)*0.5;
+                move_z = floor(move_z*2.0+0.5)*0.5;
+            }
+            if move_x == 0.0 && move_z == 0.0 { return; }
+            let point: AkWorldPosition = ak_world_add_offset(drag.origin,AkVec3(move_x,0.0,move_z),1024.0);
+            if !ak_edit_position_valid(point) { return; }
+            ak_edit_position(entity,point);
+        } else if view.tool == 18 {
             let mut step: F32 = pixels*h.units;
             if view.snap { step = floor(step*2.0+0.5)*0.5; }
             if abs(step) < 0.000001 { return; }
@@ -228,8 +244,12 @@ native {
             if view.snap { angle = floor(angle/15.0+0.5)*15.0; }
             angle = ak_math_wrap_angle(angle);
             if angle == 0.0 { return; }
-            let delta: AkQuat = ak_geo_axis_angle(h.direction,angle*0.0174532925199433);
-            t.rotation = ak_view_euler(ak_geo_quat_multiply(delta,ak_transform_quat_from_euler(t.rotation)));
+            if view.ortho && (entity.components & U32(64)) != 0 {
+                t.rotation.y = ak_math_wrap_angle(t.rotation.y+angle);
+            } else {
+                let delta: AkQuat = ak_geo_axis_angle(h.direction,angle*0.0174532925199433);
+                t.rotation = ak_view_euler(ak_geo_quat_multiply(delta,ak_transform_quat_from_euler(t.rotation)));
+            }
             ak_ecs_set_transform(entity,t);
         } else {
             let before: F32 = ak_edit_axis(t.scale,drag.axis);

@@ -5,7 +5,7 @@ import std.native_os
 native {
     record AkEditorArgs repr(C) {
         scene: Buffer<U8>; assets: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
-        edits: Buffer<USize>; interval: U64; create: U32; headless: Bool; help: Bool; valid: Bool;
+        package_: Buffer<U8>; edits: Buffer<USize>; interval: U64; create: U32; headless: Bool; help: Bool; valid: Bool;
     }
 
     fn ak_editor_args() -> AkEditorArgs {
@@ -34,13 +34,22 @@ native {
                 args.interval = seconds.value*1000000000;
             }
             else if ak_edit_equal(&item,utf8_bytes("--assets")) && len(&args.assets) == 0 { args.assets = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--export")) && len(&args.package_) == 0 { args.package_ = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--render")) && len(&args.image) == 0 { args.image = move value; }
             else { return move args; }
             i = i+1;
         }
         if args.create != 0 && len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("Untitled.akscene")); }
-        if len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene")); }
+        if len(&args.scene) == 0 {
+            let sandbox: Slice<U8> = utf8_bytes("projects/Sandbox/scene.akscene");
+            let info: OsFileSize = os_file_size(sandbox);
+            if (info.status == 2 || info.status == 3) && !args.headless && len(&args.edits) == 0 &&
+                len(&args.save) == 0 && len(&args.image) == 0 && len(&args.package_) == 0 {
+                args.create = 3;
+                args.scene = ak_text_copy(utf8_bytes("Untitled.akscene"));
+            } else { args.scene = ak_text_copy(sandbox); }
+        }
         if len(&args.assets) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
         args.valid = true;
         return move args;
@@ -77,6 +86,7 @@ native {
     fn ak_editor_press(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
         if app.drag.button != 0 { return; }
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
+        if app.field_ == 67 || app.field_ == 68 { app.field_ = 0; return; }
         if app.field_ != 0 {
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) { return; }
@@ -97,7 +107,8 @@ native {
         }
         if button != 1 { return; }
         if ak_rect_hit(layout.palette,x,y) { ak_palette_open(app); return; }
-        for i in 1..30 {
+        for i in 1..39 {
+            if i >= 30 && i <= 32 { continue; }
             if !ak_rect_hit(layout.buttons[i],x,y) { continue; }
             if i == 29 { ak_editor_begin_text(app,35); }
             else if ak_command_enabled(&app.doc,cast<U32>(i)) { ak_editor_command(app,cast<U32>(i),utf8_bytes(""),true); }
@@ -222,7 +233,7 @@ native {
     fn main() -> I32 {
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--new-2d|--new-3d] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--new-2d|--new-3d] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--render path.bmp] [--headless]\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -247,6 +258,9 @@ native {
         }
         if len(&args.save) != 0 && !ak_editor_save(&mut app,slice(&args.save,0,len(&args.save))) {
             return ak_editor_error(&app.doc,utf8_bytes("Cannot save scene"));
+        }
+        if len(&args.package_) != 0 && !ak_editor_build_game(&mut app,slice(&args.package_,0,len(&args.package_))) {
+            return ak_editor_error(&app.doc,slice(&args.package_,0,len(&args.package_)));
         }
         if len(&args.image) == 0 && (args.headless || app.quit) { return 0; }
         let mut canvas: AkCanvas = ak_canvas_new();
