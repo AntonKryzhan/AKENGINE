@@ -11,6 +11,50 @@ import ak.post
 
 native {
     record AkEntityId repr(C) { index: U32; generation: U32; }
+    record AkBehaviour repr(C) {
+        name: Array<U8,48>; length: USize; type_id: U64; enabled: Bool; channel: U32;
+        target: AkEntityId; params: Array<F64,8>;
+    }
+
+    fn ak_behaviour_id(name: Slice<U8>) -> U64 {
+        if len(name) == 0 || len(name) > 48 { return 0; }
+        let mut hash: U64 = 14695981039346656037;
+        for i in 0..len(name) {
+            let b: U8 = name[i];
+            if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && !(i > 0 && ((b >= 48 && b <= 57) || b == 95)) { return 0; }
+            hash = wrapping_mul(hash ^ cast<U64>(b),U64(1099511628211));
+        }
+        return hash;
+    }
+
+    fn ak_behaviour_new(name: Slice<U8>) -> AkBehaviour {
+        let mut b: AkBehaviour = zero<AkBehaviour>();
+        b.type_id = ak_behaviour_id(name);
+        if b.type_id != 0 {
+            b.enabled = true; b.length = len(name);
+            for i in 0..len(name) { b.name[i] = name[i]; }
+        }
+        return b;
+    }
+
+    fn ak_behaviour_valid(b: AkBehaviour) -> Bool {
+        if b.type_id == 0 || b.length > 48 || b.channel > 255 || (b.target.index == 0) != (b.target.generation == 0) ||
+            ak_behaviour_id(slice(&b.name,0,b.length)) != b.type_id { return false; }
+        for i in 0..8 { if !is_finite(b.params[i]) { return false; } }
+        return true;
+    }
+
+    fn ak_behaviour_find(items: &Buffer<AkBehaviour>, type_id: U64) -> USize {
+        for i in 0..len(items) { if items[i].type_id == type_id { return i; } }
+        return len(items);
+    }
+
+    fn ak_behaviour_add(items: &mut Buffer<AkBehaviour>, b: AkBehaviour) -> Bool {
+        if !ak_behaviour_valid(b) || len(&*items) >= 32 || ak_behaviour_find(&*items,b.type_id) != len(&*items) { return false; }
+        push(items,b);
+        return true;
+    }
+
     record AkEntitySlot repr(C) { generation: U32; row: U32; next_free: U32; }
     record AkEntityTransform repr(C) { value: AkEulerTransform; dirty: U32; revision: U64; }
     record AkEntityPosition repr(C) { value: AkWorldPosition; authoritative: Bool; }
@@ -52,6 +96,7 @@ native {
         shader: Buffer<AkShaderNode>;
         terrain: AkTerrain;
         shot: AkShot;
+        behaviours: Buffer<AkBehaviour>;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
@@ -119,6 +164,11 @@ native {
         resize(&mut world.order, end);
         for i in 0..end {
             let slot: USize = cast<USize>(world.order[i])-1;
+            for j in 0..len(&world.entities[slot].behaviours) {
+                if world.entities[slot].behaviours[j].target.index == id.index {
+                    world.entities[slot].behaviours[j].target = zero<AkEntityId>();
+                }
+            }
             if world.entities[slot].shot.target.index == id.index { world.entities[slot].shot.target = zero<AkEntityId>(); }
         }
         let at: USize = cast<USize>(id.index) - 1;

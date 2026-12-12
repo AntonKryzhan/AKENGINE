@@ -4,6 +4,7 @@ import ak.raster
 import ak.input
 import ak.clock
 import game.scripts
+import ak.script_runtime
 
 native {
     fn ak_simulation_players(world: &AkWorld) -> Buffer<AkEntityId> {
@@ -58,17 +59,20 @@ native {
     }
 
     fn ak_simulation_frame(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
-        if len(&game.nodes) == 0 { return ak_simulation_tick(scene,command,seconds); }
+        if !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
         if !is_finite(seconds) || seconds <= 0.0 || seconds >= 1.0e30 { return false; }
         let dt: F32 = cast<F32>(seconds);
         if dt <= 0.0 { return false; }
         ak_game_begin(game,&*scene);
-        if !ak_scripts_motion(game,scene,command,dt) { return false; }
+        let custom: Bool = len(&game.host.instances) != 0;
+        if custom && !ak_script_before(game,scene,command,dt) { return false; }
+        if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if len(&scene.physics.bodies) != 0 {
             if !ak_simulation_tick(scene,command,seconds) { return false; }
             if ak_physics_write_transforms(&scene.physics,&mut scene.world) { game.changed = true; }
         }
-        if !ak_scripts_after(game,scene,dt) { return false; }
+        if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
+        if custom && !ak_script_after(game,scene,command,dt) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;
         return true;

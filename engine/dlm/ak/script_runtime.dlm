@@ -1,0 +1,241 @@
+module ak.script_runtime
+import ak.gameplay
+
+native {
+    fn ak_game_active(game: &AkGameState) -> Bool {
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0;
+    }
+
+    fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
+        game.host.path = ak_text_copy(path);
+        ak_script_collect(&mut game.host,&scene.world);
+        if len(&game.host.instances) == 0 { return true; }
+        for i in 0..len(&game.host.instances) {
+            let id: AkEntityId = game.host.instances[i].id;
+            let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+            if (e.components & U32(4)) != 0 && e.camera.primary { game.camera = id; }
+        }
+        let status: I32 = ak_script_poll(&mut game.host,scene,game.ticks,game.elapsed,true);
+        game.host.fault = status;
+        return status == 0;
+    }
+
+    fn ak_script_fault(h: &mut AkScriptHost, i: USize, phase: U32, status: I32) -> Bool {
+        h.fault = status; h.failed = i; h.phase = phase; h.pause = true;
+        return false;
+    }
+
+    fn ak_script_log(h: &mut AkScriptHost, tick: U64, i: USize, phase: U32, tag: U32, value: F64) -> Unit {
+        h.history[cast<USize>(h.written%64)] = AkScriptTrace(tick,i,phase,tag,value);
+        h.written = wrapping_add(h.written,U64(1));
+    }
+
+    fn ak_script_send(h: &mut AkScriptHost, target: AkScriptRef, event: AkMessage) -> Bool {
+        if (target.index == 0) != (target.generation == 0) || len(&h.pending) >= 4096 || event.channel > 255 || !is_finite(event.value) { return false; }
+        push(&mut h.pending,AkScriptPacket(target,event));
+        return true;
+    }
+
+    fn ak_script_output_valid(scene: &AkScene, o: &AkScriptOutput) -> Bool {
+        if o.count > 8 || o.timer_mask > 15 || o.flags > 127 || !is_finite(o.sample) ||
+            !ak_geo_vec_finite(o.delta) || !ak_geo_vec_finite(o.velocity) || !ak_geo_vec_finite(o.spin) ||
+            !ak_geo_vec_finite(o.force) || !ak_geo_vec_finite(o.scale) ||
+            ak_geo_length_squared(o.delta) > 1.0e18 || ak_geo_length_squared(o.velocity) > 1.0e18 ||
+            ak_geo_length_squared(o.spin) > 1.0e18 || ak_geo_length_squared(o.force) > 1.0e30 { return false; }
+        if (o.flags & U32(8)) != 0 && (abs(o.scale.x) < 0.000001 || abs(o.scale.y) < 0.000001 ||
+            abs(o.scale.z) < 0.000001 || ak_geo_length_squared(o.scale) > 1.0e18) { return false; }
+        for i in 0..cast<USize>(o.count) {
+            let signal: AkScriptSignal = o.signals[i];
+            if signal.channel > 255 || !is_finite(signal.value) ||
+                (signal.target.index == 0) != (signal.target.generation == 0) ||
+                (signal.target.index != 0 && ak_ecs_row(&scene.world,ak_script_entity(signal.target)) == 0) { return false; }
+        }
+        for i in 0..4 { if !is_finite(o.timers[i].value) { return false; } }
+        return true;
+    }
+
+    fn ak_script_apply(scene: &mut AkScene, id: AkEntityId, o: &AkScriptOutput, dt: F32) -> Bool {
+        let body: USize = ak_physics_body_slot(&scene.physics,id);
+        if (o.flags & U32(2)) != 0 && body < len(&scene.physics.bodies) {
+            let b: AkPhysicsBody = scene.physics.bodies[body];
+            if b.driven || b.kind == 0 || !ak_physics_enabled(b) { return false; }
+        }
+        if (o.flags & U32(16)) != 0 && !ak_physics_force(&mut scene.physics,id,o.force) { return false; }
+        if (o.flags & U32(1)) != 0 {
+            let pos: AkWorldPosition = ak_world_add_offset(ak_game_position(&*scene,id),o.delta,1024.0);
+            if !ak_game_set_position(scene,id,pos,false) { return false; }
+            if body < len(&scene.physics.bodies) { ak_physics_wake(&mut scene.physics,body); }
+        }
+        if (o.flags & U32(2)) != 0 && !ak_game_drive(scene,id,o.velocity,dt,false) { return false; }
+        if (o.flags & U32(4)) != 0 && !ak_game_spin(scene,id,o.spin,1.0) { return false; }
+        if (o.flags & U32(8)) != 0 {
+            let e: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+            let mut t: AkEulerTransform = e.transform.value;
+            t.scale = o.scale;
+            ak_ecs_set_transform(e,t);
+        }
+        return true;
+    }
+
+    fn ak_script_invoke(game: &mut AkGameState, scene: &mut AkScene, i: USize, phase: U32, input: AkCharacterInput,
+        dt: F32, event: AkMessage) -> Bool {
+        let h: &mut AkScriptHost = &mut game.host;
+        if (h.instances[i].hooks & (U32(1) << phase)) == 0 || !ak_script_present(&*scene,&h.instances[i]) { return true; }
+        let id: AkEntityId = h.instances[i].id;
+        let mut c: AkScriptContext = ak_script_context(&*scene,&h.instances[i],game.ticks,game.elapsed,phase);
+        c.dt = dt; c.direction = input.direction; c.event = event;
+        c.pressed = h.pressed; c.held = h.held; c.score = game.score;
+        if input.jump { c.jump = 1; }
+        h.instances[i].last_phase = phase;
+        let status: I32 = ak_script_call(h.images[0].run,&mut c);
+        h.calls = wrapping_add(h.calls,U64(1));
+        if status != 0 { return ak_script_fault(h,i,phase,status); }
+        if !ak_script_finite(c.state) || !ak_script_output_valid(&*scene,&c.output) { return ak_script_fault(h,i,phase,-27); }
+        if len(&h.pending)+cast<USize>(c.output.count) > 4096 { return ak_script_fault(h,i,phase,-28); }
+        if phase != 6 && (c.output.flags & U32(31)) != 0 {
+            if !ak_script_apply(scene,id,&c.output,dt) { return ak_script_fault(h,i,phase,-29); }
+            h.instances[i].moved = true;
+            game.changed = true;
+        }
+        h.instances[i].state = c.state;
+        let match_event: Bool = phase == 4 && h.break_event && event.code == h.break_code;
+        if !h.pause && (match_event || (h.break_phase == phase && h.break_instance == i) || (c.output.flags & U32(64)) != 0) {
+            h.pause = true; h.hit = i+1; h.hit_phase = phase;
+        }
+        if phase == 4 {
+            h.delivered = wrapping_add(h.delivered,U64(1));
+            if match_event { ak_script_log(h,game.ticks,i,phase,event.code,event.value); }
+        }
+        if (c.output.flags & U32(32)) != 0 { ak_script_log(h,game.ticks,i,phase,c.output.trace,c.output.sample); }
+        if phase == 6 { return true; }
+        if c.output.timer_mask != 0 {
+            for j in 0..4 {
+                if (c.output.timer_mask & (U32(1) << cast<U32>(j))) == 0 { continue; }
+                let mut timer: AkScriptTimer = c.output.timers[j];
+                if timer.delay != 0 { timer.delay = saturating_add(game.ticks,timer.delay); }
+                h.instances[i].timers[j] = timer;
+            }
+        }
+        for j in 0..cast<USize>(c.output.count) {
+            let s: AkScriptSignal = c.output.signals[j];
+            let mut msg: AkMessage = zero<AkMessage>();
+            msg.kind = 1; msg.code = s.code; msg.source = ak_script_ref(id); msg.value = s.value; msg.channel = s.channel;
+            if !ak_script_send(h,s.target,msg) { return ak_script_fault(h,i,phase,-28); }
+        }
+        return true;
+    }
+
+    fn ak_script_before(game: &mut AkGameState, scene: &mut AkScene, input: AkCharacterInput, dt: F32) -> Bool {
+        if game.host.stopped || game.host.fault != 0 || len(&game.host.images) == 0 { return false; }
+        let tick: U64 = game.ticks;
+        let elapsed: F64 = game.elapsed;
+        let old: I32 = game.host.reload_error;
+        ak_script_poll(&mut game.host,&*scene,tick,elapsed,false);
+        if old != game.host.reload_error && game.host.reload_error != 0 {
+            os_console(utf8_bytes(ak_script_reason(game.host.reload_error)),true);
+            os_console(utf8_bytes("\n"),true);
+        }
+        let n: USize = len(&game.host.instances);
+        game.host.pause = false; game.host.hit = 0; game.host.hit_phase = 0;
+        for i in 0..n {
+            game.host.instances[i].moved = false;
+            if game.host.instances[i].started { continue; }
+            if !ak_script_invoke(game,scene,i,1,input,dt,zero<AkMessage>()) { return false; }
+            game.host.instances[i].started = true;
+        }
+        for i in 0..n {
+            for j in 0..4 {
+                let t: AkScriptTimer = game.host.instances[i].timers[j];
+                if t.delay == 0 || t.delay > tick { continue; }
+                let mut due: U64 = 0;
+                if t.period != 0 { due = saturating_add(tick,t.period); }
+                game.host.instances[i].timers[j].delay = due;
+                let mut msg: AkMessage = zero<AkMessage>();
+                msg.kind = 2; msg.code = t.code; msg.value = t.value;
+                msg.source = ak_script_ref(game.host.instances[i].id);
+                if !ak_script_invoke(game,scene,i,4,input,dt,msg) { return false; }
+            }
+            if !ak_script_invoke(game,scene,i,2,input,dt,zero<AkMessage>()) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_script_deliver(game: &mut AkGameState, scene: &mut AkScene, input: AkCharacterInput, dt: F32) -> Bool {
+        let mut old: Buffer<AkScriptPacket> = move game.host.delivery;
+        resize(&mut old,0);
+        game.host.delivery = move game.host.pending;
+        game.host.pending = move old;
+        let mut budget: USize = 65536;
+        for k in 0..len(&game.host.delivery) {
+            let packet: AkScriptPacket = game.host.delivery[k];
+            let target: AkEntityId = ak_script_entity(packet.target);
+            let mut number: USize = game.host.first[cast<USize>(packet.event.channel)];
+            if target.index != 0 {
+                if ak_ecs_row(&scene.world,target) == 0 || cast<USize>(target.index) > len(&game.host.by_entity) { continue; }
+                number = game.host.by_entity[cast<USize>(target.index)-1];
+            }
+            while number != 0 {
+                let i: USize = number-1;
+                if i >= len(&game.host.instances) { break; }
+                if target.index != 0 && (game.host.instances[i].id.index != target.index ||
+                    game.host.instances[i].id.generation != target.generation) { break; }
+                if budget == 0 { return ak_script_fault(&mut game.host,i,4,-28); }
+                budget = budget-1;
+                if !ak_script_invoke(game,scene,i,4,input,dt,packet.event) { return false; }
+                if target.index != 0 { number = number+1; }
+                else { number = game.host.instances[i].next; }
+            }
+        }
+        return true;
+    }
+
+    fn ak_script_after(game: &mut AkGameState, scene: &mut AkScene, input: AkCharacterInput, dt: F32) -> Bool {
+        for i in 0..len(&game.events) {
+            let e: AkGameEvent = game.events[i];
+            let mut msg: AkMessage = zero<AkMessage>();
+            msg.kind = 3; msg.code = e.kind; msg.channel = e.channel; msg.value = cast<F64>(e.value);
+            msg.source = ak_script_ref(e.source); msg.peer = ak_script_ref(e.actor);
+            if !ak_script_send(&mut game.host,zero<AkScriptRef>(),msg) { return ak_script_fault(&mut game.host,0,4,-28); }
+        }
+        for i in 0..len(&scene.physics.events) {
+            let e: AkPhysicsEvent = scene.physics.events[i];
+            for side in 0..2 {
+                let mut id: AkEntityId = e.a;
+                let mut other: AkEntityId = e.b;
+                let mut normal: AkVec3 = e.normal;
+                if side == 1 { id = e.b; other = e.a; normal = ak_geo_scale(normal,-1.0); }
+                let slot: USize = cast<USize>(id.index);
+                if slot == 0 || slot > len(&game.host.by_entity) || game.host.by_entity[slot-1] == 0 ||
+                    ak_ecs_row(&scene.world,id) == 0 { continue; }
+                let mut msg: AkMessage = zero<AkMessage>();
+                msg.kind = 4; msg.code = e.kind; msg.source = ak_script_ref(id); msg.peer = ak_script_ref(other);
+                msg.normal = normal; msg.value = cast<F64>(e.separation); msg.age = e.age;
+                msg.point = ak_world_relative(e.point,ak_game_position(&*scene,id),1024.0);
+                if !ak_script_send(&mut game.host,ak_script_ref(id),msg) { return ak_script_fault(&mut game.host,0,4,-28); }
+            }
+        }
+        if !ak_script_deliver(game,scene,input,dt) { return false; }
+        for i in 0..len(&game.host.instances) {
+            if !ak_script_invoke(game,scene,i,3,input,dt,zero<AkMessage>()) { return false; }
+        }
+        if game.host.break_tick != 0 && game.host.break_tick == game.ticks+1 { game.host.pause = true; }
+        game.host.pressed = 0;
+        return true;
+    }
+
+    fn ak_scripts_close(game: &mut AkGameState, scene: &mut AkScene) -> Bool {
+        if game.host.stopped { return game.host.fault == 0; }
+        game.host.stopped = true;
+        let n: USize = len(&game.host.instances);
+        if len(&game.host.images) != 0 {
+            for j in 0..n {
+                let i: USize = n-1-j;
+                if game.host.instances[i].started && !ak_script_invoke(game,scene,i,6,zero<AkCharacterInput>(),0.0,zero<AkMessage>()) {
+                    game.host.pause = true;
+                }
+            }
+            game.host.images = buffer<AkScriptModule>(0);
+        }
+        return game.host.fault == 0;
+    }
+}

@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.sky_canvas
+import ak.editor.script_canvas
 
 native {
     record AkWorkspace repr(C) {
@@ -501,6 +501,10 @@ native {
                 ak_mat_panel(canvas,app,panel);
                 if app.field_ == 149+app.material_map { ak_ui_field(canvas,ak_mat_input(panel),app); }
             }
+        }
+        ak_component_draw(canvas,&*app,vp);
+        if app.field_ >= 231 && app.field_ < 264 && vp.w >= 388 && vp.h >= 490 {
+            ak_ui_field(canvas,ak_component_field(ak_component_box(vp),app.field_),&*app);
         }
         ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,!app.play.active);
         if app.play.active && !app.play.paused { ak_ui_button(canvas,layout.play[0],"F5  Pause",true,true); }

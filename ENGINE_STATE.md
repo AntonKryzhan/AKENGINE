@@ -1,5 +1,13 @@
 # AK Engine State
 
+## S47–S50 DLM gameplay and editor debugging
+
+- Place native functions named `Type_start`, `Type_fixed`, `Type_event`, `Type_after`, `Type_reload` or `Type_stop` in project modules under `game/`. Import `ak.script_api` and use the signature `(c: &mut AkScriptContext) -> Unit`. Run `python scripts/build_scripts.py <project> -o game.akdlm --watch` with DLM on PATH. Only load trusted native code via `--scripts game.akdlm` in either host.
+- The Scripts panel attaches up to 32 distinct types per entity. AKSCENE 21 stores ordered bindings, channel, target, enabled flag and eight parameters. Older scenes keep their format. The 16 state values, four timers, pending messages and tick survive a successful reload. Reload handlers may only migrate state. A failed build, class check or migration keeps the active module.
+- Fixed steps run start once, due timers, fixed callbacks, built-in gameplay and physics, message delivery and after callbacks. Event kinds 1–4 cover user messages, timers, gameplay and physics. Replies wait for the next step. At most 4,096 messages and 65,536 recipient visits are allowed per delivery. Stop runs in reverse order.
+- Use F5 to play or pause, F6 to step, F7 to revert and F8 to apply. Tick, event and callback breakpoints pause at step boundaries. Click state values to edit on pause. Source locations point to handler declarations. Headless edits include `script.add`, `script.param`, `script.run`, `script.inspect`, `script.state`, `script.on`, `script.break_event`, `script.send`, `script.reload` and `view.scripts`.
+- Ship the exported `.akpak` with its `.akpak.akdlm` and versioned DLL or SO. Pass that manifest explicitly to the player. Build the `ak_scriptprobe` target with Python 3 and both DLM hosts enabled. Linux integration and AKARI probes passed with DLM 0.152.1. Windows x64 cross-linking passed. Native Windows execution remains unverified.
+
 ## S44–S46 DLM cameras and post-processing
 
 - Software and Vulkan perspective views support SSR, TAA, focus and motion blur, metering, 3D LUTs, sharpening and adaptive resolution. Camera shots share the simulation clock across Play, player and export.

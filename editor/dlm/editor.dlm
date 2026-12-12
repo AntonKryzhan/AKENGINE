@@ -4,7 +4,7 @@ import std.native_os
 
 native {
     record AkEditorArgs repr(C) {
-        scene: Buffer<U8>; assets: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
+        scene: Buffer<U8>; assets: Buffer<U8>; scripts: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
         package_: Buffer<U8>; edits: Buffer<USize>; interval: U64; create: U32; headless: Bool; help: Bool; valid: Bool;
     }
 
@@ -33,6 +33,7 @@ native {
                 if !seconds.valid || seconds.value > 86400 { return move args; }
                 args.interval = seconds.value*1000000000;
             }
+            else if ak_edit_equal(&item,utf8_bytes("--scripts")) && len(&args.scripts) == 0 { args.scripts = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--assets")) && len(&args.assets) == 0 { args.assets = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--export")) && len(&args.package_) == 0 { args.package_ = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
@@ -94,6 +95,7 @@ native {
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) { return; }
         }
+        if ak_component_click(app,layout.viewport,x,y,button) { return; }
         if button == 1 {
             if ak_rect_hit(layout.colliders,x,y) { app.colliders = !app.colliders; return; }
             for i in 0..4 {
@@ -242,11 +244,12 @@ native {
     fn main() -> I32 {
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--new-2d|--new-3d] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--render path.bmp] [--headless]\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--render path.bmp] [--headless]\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
         let mut app: AkEditor = zero<AkEditor>();
+        app.play.scripts = move args.scripts;
         app.doc.path = move args.scene;
         app.doc.root = ak_asset_root(slice(&args.assets,0,len(&args.assets)));
         app.bindings = ak_input_defaults();
@@ -271,7 +274,10 @@ native {
         if len(&args.package_) != 0 && !ak_editor_build_game(&mut app,slice(&args.package_,0,len(&args.package_))) {
             return ak_editor_error(&app.doc,slice(&args.package_,0,len(&args.package_)));
         }
-        if len(&args.image) == 0 && (args.headless || app.quit) { return 0; }
+        if len(&args.image) == 0 && (args.headless || app.quit) {
+            if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
+            return 0;
+        }
         let mut canvas: AkCanvas = ak_canvas_new();
         let mut target: AkViewport = zero<AkViewport>();
         if !ak_frame_resize(&mut canvas.frame,1280,800) { return 1; }
@@ -284,7 +290,9 @@ native {
                 return ak_editor_error(&app.doc,utf8_bytes("Render failed"));
             }
         }
-        if args.headless || app.quit { return 0; }
-        return ak_editor_window(&mut app,&mut canvas,&mut target);
+        let mut status: I32 = 0;
+        if !args.headless && !app.quit { status = ak_editor_window(&mut app,&mut canvas,&mut target); }
+        if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
+        return status;
     }
 }

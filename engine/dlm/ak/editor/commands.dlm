@@ -1,7 +1,7 @@
 module ak.editor.commands
+import ak.editor.scripts
 import ak.editor.weather
 import ak.editor.recovery
-import ak.editor.export_game
 import ak.input
 import ak.assets
 import ak.editor.text_input
@@ -53,6 +53,7 @@ native {
 
     fn ak_editor_select(app: &mut AkEditor, id: AkEntityId) -> Unit {
         app.doc.live.selected = id;
+        app.play.focus = 0;
         app.inspector = 0;
         app.reveal = true;
         ak_editor_reset_message(app);
@@ -87,6 +88,7 @@ native {
     }
 
     fn ak_editor_save(app: &mut AkEditor, path: Slice<U8>) -> Bool {
+        if app.play.active { return ak_edit_fail(&mut app.doc,"Stop or apply Play before saving",path,0); }
         let same: Bool = ak_edit_equal(&app.doc.path,path);
         if !ak_edit_save(&mut app.doc,path) { return false; }
         app.notice = ak_text_copy(utf8_bytes("Scene saved"));
@@ -150,6 +152,8 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ >= 231 && app.field_ < 264 {
+            if !ak_component_change(&mut app.doc,&mut app.play,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
         } else if app.field_ == 230 {
             if !ak_lut_edit(&mut app.doc,slice(&app.text,0,len(&app.text)),false) { return false; }
         } else if app.field_ >= 168 && app.field_ < 230 {
@@ -189,7 +193,11 @@ native {
     }
 
     fn ak_editor_build_game(app: &mut AkEditor, path: Slice<U8>) -> Bool {
-        if !ak_edit_export_game(&mut app.doc,path) { return false; }
+        if app.play.active { return ak_edit_fail(&mut app.doc,"Stop or apply Play before export",path,0); }
+        if !ak_edit_string(path) || !ak_asset_has_extension(path,utf8_bytes(".akpak")) {
+            return ak_edit_fail(&mut app.doc,"Expected an .akpak output path",path,0);
+        }
+        if !ak_component_export(&mut app.doc,slice(&app.play.scripts,0,len(&app.play.scripts)),path) { return false; }
         app.notice = ak_text_copy(utf8_bytes("Game built   /   "));
         ak_text_append(&mut app.notice,path);
         return true;
@@ -370,6 +378,7 @@ native {
         ak_editor_reset_message(app);
         if button == 0 {
             if !app.play.active { return ak_play_start(&mut app.play,&mut app.doc); }
+            if app.play.invalid { return ak_edit_fail(&mut app.doc,"Stop the failed simulation first",utf8_bytes(""),0); }
             app.play.paused = !app.play.paused;
             app.play.previous = os_monotonic_ns();
             return true;
@@ -388,7 +397,8 @@ native {
     }
 
     fn ak_editor_play_frame(app: &mut AkEditor, now: U64) -> Bool {
-        if !app.play.active || app.play.paused || app.input.unfocused { return false; }
+        if !app.play.active || app.input.unfocused { return false; }
+        if app.play.paused { return ak_component_refresh(&mut app.doc,&mut app.play,false); }
         let seconds: F64 = cast<F64>(saturating_sub(now,app.play.previous))/1000000000.0;
         app.play.previous = now;
         app.play.timing = ak_clock_begin(app.play.timing,app.play.config,seconds);
@@ -399,8 +409,10 @@ native {
             if app.play.camera.canvas {
                 ak_simulation_sprites(&mut app.doc.live.scene,&app.play.players,actions,app.play.config.fixed_delta);
             }
+            app.play.game.host.pressed = actions.pressed; app.play.game.host.held = actions.active;
             ak_input_finish(&mut app.input);
             if !ak_play_advance(&mut app.play,&mut app.doc,input) { return true; }
+            if app.play.paused { return true; }
             app.play.timing = ak_clock_consume(app.play.timing,app.play.config);
             redraw = true;
         }
@@ -414,6 +426,31 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         let arg: Slice<U8> = slice(line,cursor.next,len(line)-cursor.next);
         ak_editor_reset_message(app);
+        if ak_scene_equals(input,command,utf8_bytes("view.scripts")) {
+            if len(arg) != 0 { return false; }
+            app.play.panel = !app.play.panel;
+            return true;
+        }
+        if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("script.")) {
+            let name: Slice<U8> = slice(&input,command.start+7,command.count-7);
+            if ak_text_equal(name,utf8_bytes("run")) {
+                let count: AkTextNumber = ak_text_number(arg,10);
+                if !count.valid || count.value == 0 || count.value > 10000000 || !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+                app.play.paused = false;
+                for i in 0..cast<USize>(count.value) {
+                    if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
+                    if app.play.paused { break; }
+                }
+                app.play.paused = true;
+                return true;
+            }
+            let keys: Array<Utf8,4> = array<Array<Utf8,4>>("play","step","stop","apply");
+            for i in 0..4 {
+                if ak_text_equal(name,utf8_bytes(keys[i])) { return len(arg) == 0 && ak_editor_play_control(app,i); }
+            }
+            return ak_component_line(&mut app.doc,&mut app.play,name,arg);
+        }
+        if app.play.active { return ak_edit_fail(&mut app.doc,"Stop or apply Play before editing",arg,0); }
         if ak_scene_equals(input,command,utf8_bytes("select")) || ak_scene_equals(input,command,utf8_bytes("select.id")) {
             let by_id: Bool = command.count == 9;
             let number: AkTextNumber = ak_text_number(arg,10);
@@ -623,7 +660,7 @@ native {
             ak_input_finish(&mut app.input);
             return true;
         }
-        if app.play.active {
+        if app.play.active && app.field_ == 0 {
             if event[0] == 13 || (event[0] == 12 && event[1] == 0) { ak_editor_cancel_drag(app); return true; }
             if event[0] == 10 && event[1] == 0x1ff1b && event[2] == 0 {
                 ak_editor_cancel_drag(app);

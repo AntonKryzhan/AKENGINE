@@ -56,3 +56,23 @@ add_custom_target(ak_akariprobe
     VERBATIM
 )
 set_target_properties(ak_akariprobe PROPERTIES FOLDER "Tools")
+
+find_program(AK_SCRIPT_PYTHON NAMES python3 python)
+if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
+    set(script_python "${AK_SCRIPT_PYTHON}")
+    if(AK_DLM_CC)
+        set(script_python "${CMAKE_COMMAND}" -E env "CC=${AK_DLM_CC}" "${AK_SCRIPT_PYTHON}")
+    endif()
+    set(script_probe "${dlm_binary_directory}/ak_scriptprobe${dlm_suffix}")
+    add_custom_target(ak_scriptprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/scriptprobe/dlm/scriptprobe.dlm" -o "${script_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/scriptprobe/test_scripts.py"
+            --dlm "${AK_DLM_EXECUTABLE}" --lib "${AK_DLM_LIBRARY}" --probe "${script_probe}"
+            --editor "${dlm_binary_directory}/ak_editor${dlm_suffix}" --player "${dlm_binary_directory}/ak_player${dlm_suffix}"
+        BYPRODUCTS "${script_probe}" "${script_probe}.c" "${script_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_scriptprobe PROPERTIES FOLDER "Tools")
+endif()

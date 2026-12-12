@@ -25,7 +25,11 @@ endif()
 
 set(dlm_modules "${PROJECT_SOURCE_DIR}/engine/dlm")
 set(AK_GAME_DLM "" CACHE PATH "Project DLM root containing game/scripts.dlm")
-set(dlm_game_modules "${dlm_modules}/ak/gameplay.dlm" "${dlm_modules}/game/bindings.dlm" "${dlm_modules}/game/scripts.dlm")
+set(dlm_game_modules
+    "${AK_DLM_LIBRARY}/std/native_library.dlm"
+    "${dlm_modules}/ak/script_api.dlm" "${dlm_modules}/ak/script_library.dlm"
+    "${dlm_modules}/ak/script_host.dlm" "${dlm_modules}/ak/script_runtime.dlm"
+    "${dlm_modules}/ak/gameplay.dlm" "${dlm_modules}/game/bindings.dlm" "${dlm_modules}/game/scripts.dlm")
 if(AK_GAME_DLM)
     if(NOT EXISTS "${AK_GAME_DLM}/game/scripts.dlm")
         message(FATAL_ERROR "AK_GAME_DLM must contain game/scripts.dlm")

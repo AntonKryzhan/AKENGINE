@@ -67,7 +67,9 @@ native {
         for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_edit_copy(&e.maps[i].path))); }
         let mut shader: Buffer<AkShaderNode> = buffer<AkShaderNode>(0);
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot);
+        let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
+        for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours);
     }
 
     record AkBodyChange repr(C) {
@@ -435,6 +437,9 @@ native {
         item.shot = zero<AkShot>();
         let copy: AkEntityId = ak_ecs_create(&mut next.scene.world,buffer<U8>(0));
         if copy.index == 0 { return false; }
+        for i in 0..len(&item.behaviours) {
+            if item.behaviours[i].target.index == id.index { item.behaviours[i].target = copy; }
+        }
         next.scene.world.entities[cast<USize>(copy.index)-1] = move item;
         next.selected = copy;
         return ak_edit_apply(doc,move next,true,true);

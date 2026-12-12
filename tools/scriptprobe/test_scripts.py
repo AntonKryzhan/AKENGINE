@@ -1,0 +1,153 @@
+"""Integration tests for the DLM module builder and both AKENGINE hosts."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BUILDER = HERE.parents[1] / "scripts/build_scripts.py"
+SCENE = """AKSCENE 6
+name "Mod"
+entity 1 1 "Eye" 0 1 -4 0 0 0 1 1 1
+camera 1 1 55 0.05 150 1
+entity 2 1 "Box" 0 0 0 0 0 0 1 1 1
+mesh 2 1 "builtin:cube" "builtin:default"
+entity 3 1 "Floor" 0 -0.75 0 0 0 0 3 1 3
+mesh 3 1 "builtin:cube" "builtin:default"
+"""
+
+
+def run(*cmd, error=None):
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    log = result.stdout.decode("utf-8", "replace")
+    if (error is None and result.returncode != 0) or (error is not None and
+            (result.returncode != 1 or error not in log)):
+        raise RuntimeError(f"{cmd} returned {result.returncode}\n{log}")
+    return log
+
+
+def require(value, message):
+    if not value:
+        raise AssertionError(message)
+
+
+def verify(args, work):
+    project = work / "project"
+    code = project / "game/logic.dlm"
+    code.parent.mkdir(parents=True)
+    source = (HERE / "game/logic.dlm").read_text(encoding="utf-8")
+    module = work / "logic.akdlm"
+    compiler = [sys.executable, BUILDER, project, "-o", module, "--dlm", args.dlm, "--lib", args.lib]
+
+    def build(tag, text):
+        code.write_text(text, encoding="utf-8")
+        run(*compiler)
+        dest = work / tag
+        dest.write_bytes(module.read_bytes())
+        return dest
+
+    initial = build("initial", source)
+    code.write_text(source + "\nnative { fn Broken_fixed( }", encoding="utf-8")
+    run(*compiler, error="CompileError")
+    require(initial.read_bytes() == module.read_bytes() and Path(f"{module}.error").stat().st_size,
+            "A compiler error replaced the live module or lost diagnostics")
+    missing = build("missing", source.replace("Watch_", "Omitted_"))
+    rejected = build("rejected", source.replace("    fn Watch_after",
+                     "    fn Watch_reload(c: &mut AkScriptContext) -> Unit { ak_fail(c,91); }\n    fn Watch_after"))
+    updated = build("updated", source.replace("c.state[0]+1.0", "c.state[0]+2.0"))
+    module.write_bytes(initial.read_bytes())
+    require(not Path(f"{module}.error").exists(), "Stale compiler error")
+    base = work / "empty.akscene"
+    base.write_text(SCENE, encoding="utf-8")
+    scene = work / "scene.akscene"
+    package = work / "build.akpak"
+    editor = work / "editor.akscene"
+    player = work / "player.akscene"
+
+    def edit(path, *commands, save=None, export=None, error=None):
+        cmd = [args.editor, path, "--scripts", module, "--headless"]
+        for line in commands:
+            cmd.extend(["--edit", line])
+        if save:
+            cmd.extend(["--save", save])
+        if export:
+            cmd.extend(["--export", export])
+        return run(*cmd, error=error)
+
+    edit(base, "select Box", "script.add Motor", "script.param 0 6", "script.target 3", "script.channel 4",
+         "script.add Watch", "script.channel 4", "script.up", "script.down", "script.remove",
+         "edit.undo", "edit.redo", "edit.undo", save=scene, export=package)
+    previous = package.read_bytes()
+    marker = Path(f"{module}.error")
+    marker.write_text("invalid script", encoding="utf-8")
+    edit(scene, "select Box", "script.param 0 999", export=package, error="Fix script build errors")
+    require(package.read_bytes() == previous, "Broken scripts corrupted package")
+    marker.unlink()
+    edit(scene, export=package)
+    data = scene.read_text(encoding="utf-8")
+    require(data.startswith("AKSCENE 21\n") and data.count("behaviour ") == 2 and
+            "behaviour 2 1 Motor 1 4 3 1 6 " in data, "Invalid component round trip")
+    run(args.probe, scene, module, missing, rejected, updated)
+    module.write_bytes(initial.read_bytes())
+    run(args.player, scene, "--headless", error="--scripts")
+    run(args.player, package, "--headless", error="--scripts")
+    edit(scene, "simulate 60", save=editor)
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        stats = run(args.player, path, "--headless", "--ticks", "60", "--scripts", manifest,
+                    "--save", player, "--stream-stats")
+        require("components=2" in stats and "delivered=33" in stats and "traces=120" in stats and
+                player.read_bytes() == editor.read_bytes(), "Player, editor and export diverged")
+    edit(scene, "script.break 3", "script.run 40", "script.apply", save=editor)
+    edit(scene, "script.break_event 33", "script.run 40", "script.apply", save=player)
+    require(player.read_bytes() == editor.read_bytes(), "Timer breakpoint missed")
+    edit(scene, "script.step", "script.reload", "script.run 2", "script.apply", save=player)
+    require(player.read_bytes() == editor.read_bytes(), "Step and run diverged")
+    edit(scene, "script.play", "script.inspect 1", "script.on event", "script.run 30", "script.apply", save=editor)
+    edit(scene, "script.step", "script.apply", save=player)
+    require(player.read_bytes() == editor.read_bytes(), "Callback breakpoint missed")
+    edit(scene, "script.step", "script.inspect 1", "script.state 0 42", "script.step", "script.apply", save=editor)
+    edit(scene, "script.step", "script.inspect 1", "script.state 0 nan", error="")
+    edit(scene, "script.step", "script.inspect 1", "script.state 16 42", error="")
+    edit(scene, "script.step", "script.inspect 3", error="")
+    edit(scene, "script.play", "script.state 0 42", error="")
+    edit(scene, "script.play", "script.inspect 2", "script.on fixed", error="")
+    edit(scene, "script.step", save=player, error="Stop or apply")
+    edit(scene, "select Box", "set script spin", "simulate 3", save=editor)
+    box = next(line for line in editor.read_text(encoding="utf-8").splitlines() if '"Box"' in line)
+    require(float(box.split()[4]) > 0 and float(box.split()[8]) > 0, "Built-in and DLM script did not coexist")
+    edit(scene, "script.step", "script.send 4 22 1", "script.step", "script.stop", save=editor)
+    require(scene.read_bytes() == editor.read_bytes(), "Stop modified the edit world")
+    edit(scene, "select Box", "script.enabled 0", "script.select Watch", "script.enabled 0", save=editor)
+    run(args.player, editor, "--headless", "--ticks", "1")
+    edit(scene, "select Box", "script.target 2", "edit.duplicate_selection", save=editor)
+    require("behaviour 4 1 Motor 1 4 4 1 " in editor.read_text(encoding="utf-8"), "Self-target not remapped")
+    edit(scene, "select Floor", "scene.delete_selection", save=editor)
+    require("behaviour 2 1 Motor 1 4 0 0 " in editor.read_text(encoding="utf-8"), "Dangling target")
+    for bad in ("script.add Motor", "script.add ../Bad", "script.channel 256", "script.target 99",
+                "script.param 8 1", "script.param 1 nan", "script.param 1 2 3"):
+        edit(scene, "select Box", bad, error="")
+    for value, error in ((1, "code=73"), (2, "code=-27"), (3, "code=-2")):
+        edit(scene, "select Box", f"script.param 7 {value}", save=editor)
+        fault = run(args.player, editor, "--headless", "--scripts", module, "--ticks", "1", error=error)
+        fixed_line = source[:source.index("fn Motor_fixed")].count("\n") + 1
+        require(f"game/logic.dlm:{fixed_line} " in fault, "Missing source location")
+    for bad in (data.replace("Motor 1 4", "Motor 1 256"), data.replace("Watch", "Motor"),
+                data.replace("Motor 1 4 3 1", "Motor 1 4 3 9"), data.replace("Watch", "../Watch")):
+        editor.write_text(bad, encoding="utf-8")
+        run(args.player, editor, "--headless", "--scripts", module, error="Scene")
+    edit(base, "select Box", "set body.type dynamic", "set body.shape box", "script.add Watch",
+         "select Floor", "set body.type static", "set body.shape box", save=editor)
+    stats = run(args.player, editor, "--headless", "--scripts", module, "--ticks", "1",
+                "--stream-stats", "--save", player)
+    box = next(line for line in player.read_text(encoding="utf-8").splitlines() if '"Box"' in line)
+    require("delivered=1" in stats and float(box.split()[6]) == 2, "Physics event not delivered")
+    print("S47-S50 script integration passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("dlm", "lib", "editor", "player", "probe"):
+        parser.add_argument("--" + name, required=True)
+    with tempfile.TemporaryDirectory(prefix="ak dlm ") as root:
+        verify(parser.parse_args(), Path(root))

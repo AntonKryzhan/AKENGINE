@@ -5,6 +5,8 @@ import ak.settings
 
 native {
     record AkPlaySession repr(C) {
+        scripts: Buffer<U8>; panel: Bool; focus: USize; inspect: USize;
+        break_tick: U64; break_code: U32; break_event: Bool; invalid: Bool;
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
         config: AkClockConfig; timing: AkFrameTiming; previous: U64;
         players: Buffer<AkEntityId>; camera: AkRasterCamera; game: AkGameState;
@@ -285,6 +287,21 @@ native {
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z,0.0);
         session.players = ak_simulation_players(&doc.live.scene.world);
         session.game = ak_scripts_start(&mut doc.live.scene);
+        session.invalid = false;
+        session.inspect = 0;
+        if !ak_scripts_open(&mut session.game,&doc.live.scene,slice(&session.scripts,0,len(&session.scripts))) {
+            let code: I32 = session.game.host.fault;
+            ak_play_stop(session,doc,false);
+            session.panel = true;
+            return ak_edit_fail(doc,ak_script_reason(code),utf8_bytes(""),code);
+        }
+        session.game.host.break_tick = session.break_tick;
+        session.game.host.break_event = session.break_event;
+        session.game.host.break_code = session.break_code;
+        for i in 0..len(&session.game.host.instances) {
+            let item: AkScriptInstance = session.game.host.instances[i];
+            if item.id.index == doc.live.selected.index && item.slot == session.focus { session.inspect = i; }
+        }
         doc.library.canvas_time = 0.0;
         session.config = ak_clock_config(loaded.value.clock);
         session.timing = ak_clock_reset(session.config);
@@ -294,23 +311,38 @@ native {
 
     fn ak_play_stop(session: &mut AkPlaySession, doc: &mut AkDocument, apply: Bool) -> Bool {
         if !session.active { return false; }
+        let before: I32 = session.game.host.fault;
+        let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
         let mut result: AkEditState = move session.original;
         ak_edit_exchange(&mut doc.live,&mut result);
         session.active = false;
         doc.library.canvas_time = 0.0;
         session.paused = false;
+        if before == 0 && session.game.host.fault != 0 {
+            return ak_edit_fail(doc,ak_script_reason(session.game.host.fault),utf8_bytes(""),session.game.host.fault);
+        }
+        if apply && !valid { return ak_edit_fail(doc,"Discarded invalid simulation",utf8_bytes(""),session.game.host.fault); }
         if apply && session.ticks != 0 { return ak_edit_commit(doc,move result,false); }
         return true;
     }
 
     fn ak_play_advance(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput) -> Bool {
-        if !session.active { return false; }
+        if !session.active || session.invalid { return false; }
         if !ak_simulation_frame(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta) {
-            ak_play_stop(session,doc,false);
-            return ak_edit_fail(doc,"Simulation stopped. Invalid game or physics step",utf8_bytes(""),0);
+            session.invalid = true; session.paused = true;
+            if session.game.host.fault != 0 {
+                session.panel = true; session.inspect = session.game.host.failed;
+                return ak_edit_fail(doc,ak_script_reason(session.game.host.fault),utf8_bytes(""),session.game.host.fault);
+            }
+            return ak_edit_fail(doc,"Simulation paused. Invalid game or physics step",utf8_bytes(""),0);
         }
-        if len(&session.game.nodes) == 0 { ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world); }
+        if !ak_game_active(&session.game) { ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world); }
         session.ticks = session.ticks+1;
+        if session.game.host.pause {
+            session.paused = true; session.panel = true;
+            if session.game.host.hit != 0 { session.inspect = session.game.host.hit-1; }
+            session.timing = ak_clock_reset(session.config);
+        }
         doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.camera.reversed_z,doc.library.canvas_time);
         return true;

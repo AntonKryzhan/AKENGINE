@@ -15,6 +15,7 @@ native {
         scene: Buffer<U8>;
         package_: Buffer<U8>;
         assets: Buffer<U8>;
+        scripts: Buffer<U8>;
         settings: Buffer<U8>;
         save_settings: Buffer<U8>;
         save: Buffer<U8>;
@@ -55,6 +56,11 @@ native {
                 if i == count || len(&args.package_) != 0 { return move args; }
                 args.package_ = os_arg(i);
                 if len(&args.package_) == 0 { return move args; }
+                i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--scripts")) {
+                if i == count || len(&args.scripts) != 0 { return move args; }
+                args.scripts = os_arg(i);
+                if len(&args.scripts) == 0 { return move args; }
                 i = i + 1;
             } else if ak_text_equal(text,utf8_bytes("--assets")) {
                 if i == count || len(&args.assets) != 0 { return move args; }
@@ -211,6 +217,7 @@ native {
 
     fn ak_player_physics_step(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
         if ak_simulation_frame(scene,game,command,seconds) { return true; }
+        if game.host.fault != 0 { ak_player_script_error(&*game); return false; }
         os_console(utf8_bytes("Gameplay or physics could not advance the configured fixed timestep\n"),true);
         return false;
     }
@@ -314,6 +321,9 @@ native {
     }
 
     fn ak_player_track_game(state: &mut AkResidency, scene: &AkScene, game: &AkGameState) -> Unit {
+        for i in 0..len(&game.host.instances) {
+            if game.host.instances[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.host.instances[i].id); }
+        }
         for i in 0..len(&game.nodes) {
             let node: AkGameNode = game.nodes[i];
             if ak_ecs_row(&scene.world,node.id) == 0 { continue; }
@@ -329,10 +339,31 @@ native {
         }
     }
 
+    fn ak_player_script_error(game: &AkGameState) -> Unit {
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes(ak_script_reason(game.host.fault)));
+        if game.host.failed < len(&game.host.instances) {
+            ak_player_metric(&mut line,utf8_bytes(" entity="),cast<U64>(game.host.instances[game.host.failed].id.index));
+        }
+        ak_player_metric(&mut line,utf8_bytes(" tick="),game.ticks);
+        ak_player_metric(&mut line,utf8_bytes(" phase="),cast<U64>(game.host.phase));
+        let source: Buffer<U8> = ak_script_source(&game.host,game.host.failed,game.host.phase);
+        if len(&source) != 0 { push(&mut line,U8(32)); ak_text_append(&mut line,slice(&source,0,len(&source))); }
+        ak_text_append(&mut line,utf8_bytes(" code="));
+        ak_text_signed(&mut line,cast<I64>(game.host.fault));
+        push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),true);
+    }
+
     fn ak_player_game_info(game: &AkGameState) -> Unit {
-        if len(&game.nodes) == 0 { return; }
+        if !ak_game_active(game) { return; }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Game"));
         ak_player_metric(&mut line,utf8_bytes(" scripts="),cast<U64>(len(&game.nodes)));
+        if len(&game.host.instances) != 0 {
+            ak_player_metric(&mut line,utf8_bytes(" components="),cast<U64>(len(&game.host.instances)));
+            ak_player_metric(&mut line,utf8_bytes(" calls="),game.host.calls);
+            ak_player_metric(&mut line,utf8_bytes(" delivered="),game.host.delivered);
+            ak_player_metric(&mut line,utf8_bytes(" reloads="),game.host.reloads);
+            ak_player_metric(&mut line,utf8_bytes(" traces="),game.host.written);
+        }
         ak_player_metric(&mut line,utf8_bytes(" ticks="),game.ticks);
         ak_player_metric(&mut line,utf8_bytes(" score="),game.score);
         ak_player_metric(&mut line,utf8_bytes(" pickups="),game.pickups);
@@ -480,16 +511,17 @@ native {
                         redraw = true;
                     }
                 }
-                if len(&scene.physics.bodies) != 0 || len(&game.nodes) != 0 {
+                if len(&scene.physics.bodies) != 0 || ak_game_active(&*game) {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following { before = scene.physics.bodies[controlled].position; }
-                    if following || game.controlled {
+                    if following || game.controlled || len(&game.host.instances) != 0 {
                         command = ak_simulation_input(camera,actions);
                         motion.x = 0.0;
                         motion.y = 0.0;
                         motion.z = 0.0;
                     }
+                    game.host.pressed = actions.pressed; game.host.held = actions.active;
                     if !ak_player_physics_step(scene,game,command,clock.fixed_delta) { return 1; }
                     if report && len(&game.events) != 0 { ak_player_game_info(&*game); }
                     if game.camera.index != 0 {
@@ -546,7 +578,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--pak path.akpak] [--assets directory] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -580,9 +612,12 @@ native {
         let mut state: AkResidency = zero<AkResidency>();
         if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
         let mut game: AkGameState = ak_scripts_start(&mut scene);
-        if args.ticks != 0 && (len(&scene.physics.bodies) != 0 || len(&game.nodes) != 0) {
+        if !ak_scripts_open(&mut game,&scene,slice(&args.scripts,0,len(&args.scripts))) {
+            ak_player_script_error(&game); return 1;
+        }
+        if args.ticks != 0 && (len(&scene.physics.bodies) != 0 || ak_game_active(&game)) {
             for tick in 0..args.ticks {
-                if !ak_player_physics_step(&mut scene,&mut game,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { return 1; }
+                if !ak_player_physics_step(&mut scene,&mut game,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 if args.stream_stats {
                     if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
                         ak_player_track_game(&mut state,&scene,&game);
@@ -590,10 +625,13 @@ native {
                     }
                     let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,cast<F64>(tick+1)*config.value.clock.fixed_delta);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
-                    if ak_player_stream_error(&state) { return 1; }
+                    if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
+        }
+        if args.headless || len(&args.image) != 0 || len(&args.save) != 0 || len(&args.save_settings) != 0 {
+            if !ak_scripts_close(&mut game,&mut scene) { ak_player_script_error(&game); return 1; }
         }
         if args.stream_stats { ak_player_game_info(&game); }
         if len(&args.save_settings) != 0 {
@@ -658,6 +696,8 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&mut scene,&mut game,&source,&mut state,&config.value,args.renderer,args.stream_stats);
+        let result: I32 = ak_player_run(&mut scene,&mut game,&source,&mut state,&config.value,args.renderer,args.stream_stats);
+        if !ak_scripts_close(&mut game,&mut scene) && result == 0 { ak_player_script_error(&game); return 1; }
+        return result;
     }
 }
