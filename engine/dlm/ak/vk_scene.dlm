@@ -135,6 +135,67 @@ native {
         }
     }
 
+    fn ak_vk_shadow_snap(origin: AkWorldPosition, axis: AkVec3) -> F32 {
+        let p: AkWorldDelta = ak_world_delta(origin,zero<AkWorldPosition>(),1024.0);
+        let coordinate: F64 = p.x*cast<F64>(axis.x)+p.y*cast<F64>(axis.y)+p.z*cast<F64>(axis.z);
+        let grid: F64 = 192.0/1024.0;
+        return cast<F32>(coordinate-floor(coordinate/grid+0.5)*grid);
+    }
+
+    fn ak_vk_shadow_row(packet: &mut AkGpuPacket, start: USize, axis: AkVec3, shift: F32) -> Unit {
+        packet.words[start] = bits(axis.x);
+        packet.words[start+1] = bits(axis.y);
+        packet.words[start+2] = bits(axis.z);
+        packet.words[start+3] = bits(shift);
+    }
+
+    fn ak_vk_sun(scene: &mut AkVkScene, collector: &AkGpuCollector, camera: AkRasterCamera) -> Unit {
+        if collector.groups == 0 { return; }
+        let mut strongest: F32 = 0.0;
+        let mut sun: USize = 0;
+        for i in 0..len(&scene.lights) {
+            let light: AkVkLight = scene.lights[i];
+            if light.direction_kind[3] != 0.0 { continue; }
+            let rgb: Array<F32,4> = light.color_strength;
+            let energy: F32 = rgb[3]*(0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2]);
+            if energy > strongest { strongest = energy; sun = i; }
+        }
+        if strongest == 0.0 { return; }
+        let d: Array<F32,4> = scene.lights[sun].direction_kind;
+        let forward: AkVec3 = ak_geo_normalize(AkVec3(d[0],d[1],d[2]),AkVec3(0.0,-1.0,0.0));
+        let q: AkQuat = camera.view;
+        let inverse: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
+        let world: AkVec3 = ak_geo_rotate(inverse,forward);
+        let mut up: AkVec3 = AkVec3(0.0,1.0,0.0);
+        if abs(world.y) > 0.97 { up = AkVec3(0.0,0.0,1.0); }
+        let right: AkVec3 = ak_geo_normalize(ak_geo_cross(up,world),AkVec3(1.0,0.0,0.0));
+        let vertical: AkVec3 = ak_geo_cross(world,right);
+        let x: AkVec3 = ak_geo_rotate(q,right);
+        let y: AkVec3 = ak_geo_rotate(q,vertical);
+        let mut low: F32 = 1.0e30;
+        let mut high: F32 = -1.0e30;
+        for i in 0..len(&collector.buckets) {
+            let bucket: &AkGpuBucket = &collector.buckets[i];
+            for j in 0..len(&bucket.objects) {
+                let item: AkGpuObject = bucket.objects[j];
+                if abs(ak_geo_dot(x,item.center)) > 96.2+item.radius ||
+                    abs(ak_geo_dot(y,item.center)) > 96.2+item.radius { continue; }
+                let z: F32 = ak_geo_dot(forward,item.center);
+                low = ak_geo_min_scalar(low,z-item.radius);
+                high = ak_geo_max_scalar(high,z+item.radius);
+            }
+        }
+        if high < low || !is_finite(high-low) { return; }
+        let unit: F32 = 1.0/(high-low+2.0);
+        scene.gpu.shadow = cast<U32>(sun+1);
+        ak_vk_shadow_row(&mut scene.gpu,8,x,ak_vk_shadow_snap(camera.position,right));
+        ak_vk_shadow_row(&mut scene.gpu,12,y,ak_vk_shadow_snap(camera.position,vertical));
+        ak_vk_shadow_row(&mut scene.gpu,16,ak_geo_scale(forward,unit),(1.0-low)*unit);
+        scene.gpu.words[20] = bits(unit);
+        scene.gpu.words[21] = bits(F32(12.0));
+        scene.gpu.words[22] = bits(F32(96.0));
+    }
+
     fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
@@ -187,6 +248,15 @@ native {
                 first = first+count;
             }
         }
+        let pages: USize = (len(&scene.lights)+31)/32;
+        if pages > 1 {
+            let mut extra: USize = pages-1;
+            if extra > 31 { extra = 31; }
+            let offset: USize = len(&scene.gpu.words);
+            scene.gpu.words[23] = cast<U32>(offset);
+            resize(&mut scene.gpu.words,offset+3072*extra);
+        }
+        ak_vk_sun(scene,collector,camera);
         scene.gpu.words[1] = cast<U32>(occluders.count);
         scene.gpu.words[29] = cast<U32>(group);
         scene.gpu.words[30] = cast<U32>(len(&scene.draws));

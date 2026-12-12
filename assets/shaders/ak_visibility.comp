@@ -28,7 +28,7 @@ float boxDepth(uint at, vec2 lo, vec2 hi) {
         float leave = 1e30;
         for (int k = 0; k < 3; ++k) {
             if (abs(ray[k]) < 1e-8) {
-                if (abs(origin[k]) >= halfSize[k]) return 1e30;
+                if (abs(origin[k]) + abs(ray[k])*scalar(7) >= halfSize[k]) return 1e30;
             } else {
                 float a = (-halfSize[k]-origin[k])/ray[k];
                 float b = ( halfSize[k]-origin[k])/ray[k];
@@ -42,11 +42,37 @@ float boxDepth(uint at, vec2 lo, vec2 hi) {
     return worst * 1.0001 + 0.0001;
 }
 
+void lightBins(uint index, vec2 lo, vec2 hi) {
+    vec2 l = lo - vec2(0.00002);
+    vec2 h = hi + vec2(0.00002);
+    vec2 normLo = sqrt(1.0+l*l);
+    vec2 normHi = sqrt(1.0+h*h);
+    uint count = min(data[0],1024u);
+    for (uint base = 0u; base < count; base += 32u) {
+        uint mask = 0u;
+        uint end = min(base+32u,count);
+        for (uint i = base; i < end; ++i) {
+            uint at = 4u+i*16u;
+            if (data[at+7u] != 0u) {
+                vec3 p = uintBitsToFloat(uvec3(data[at],data[at+1],data[at+2]));
+                float r = uintBitsToFloat(data[at+3]);
+                if (p.z+r < scalar(6) || p.z-r > scalar(7)) continue;
+                if (any(lessThan(p.xy-l*p.z,-r*normLo)) ||
+                    any(greaterThan(p.xy-h*p.z,r*normHi))) continue;
+            }
+            mask |= 1u << (i-base);
+        }
+        uint start = base == 0u ? 32u : word(23)+(base/32u-1u)*3072u;
+        data[data[1]+start+index] = mask;
+    }
+}
+
 void coverage(uint lane, vec2 tangent) {
     uvec2 tile = gl_WorkGroupID.xy * 8u + uvec2(lane % 8u, lane / 8u);
     vec2 stepSize = 2.0 * tangent / vec2(64.0,48.0);
     vec2 lo = vec2(tile) * stepSize - tangent;
     vec2 hi = lo + stepSize;
+    lightBins(tile.y*64u+tile.x,lo,hi);
     float z = 1e30;
     for (uint j = 0; j < word(1); ++j) {
         uint at = word(word(2)+j);

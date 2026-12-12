@@ -7,7 +7,7 @@ native {
         let sets: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(binding);
         let layout: AkVkStatus = ak_vk_pipeline_layout(api,target.logical,slice(&sets,0,1),32,16,&mut target.layout);
         if layout.result != 0 { return layout; }
-        let code: Array<U32,4014> = ak_vk_visibility_shader();
+        let code: Array<U32,4669> = ak_vk_visibility_shader();
         let shader: AkVkStatus = ak_vk_shader_module(api,target.logical,slice(&code,0,len(&code)),&mut target.vertex);
         if shader.result != 0 { return shader; }
         let name: Slice<U8> = utf8_bytes("main\0");
