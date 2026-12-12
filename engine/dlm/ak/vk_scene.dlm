@@ -70,6 +70,7 @@ native {
     fn ak_vk_canvas_vertex(quad: AkSpriteQuad, camera: AkRasterCamera, u: F32, v: F32) -> AkVkVertex {
         let x: F32 = (quad.x+quad.ux*u+quad.vx*v)/camera.tangent_x;
         let y: F32 = -(quad.y+quad.uy*u+quad.vy*v)/camera.tangent_y;
+        if quad.radial { return AkVkVertex(AkVec3(x,y,quad.opacity),quad.tint,u-2.0,v); }
         return AkVkVertex(AkVec3(x,y,quad.opacity),quad.tint,cast<F32>(quad.u0)+u*cast<F32>(quad.width),
             cast<F32>(quad.v0)+v*cast<F32>(quad.height));
     }
@@ -288,6 +289,53 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_vk_particle_vertex(b: AkBillboard, c: F32, s: F32, u: F32, v: F32, opacity: F32) -> AkVkVertex {
+        let x: F32 = u*2.0-1.0;
+        let y: F32 = 1.0-v*2.0;
+        let point: AkVec3 = AkVec3(b.center.x+c*x-s*y,b.center.y+s*x+c*y,b.center.z);
+        return AkVkVertex(point,b.color,u,opacity+v);
+    }
+
+    fn ak_vk_particles(scene: &mut AkVkScene, items: &Buffer<AkBillboard>, library: &AkMeshLibrary) -> Bool {
+        let base: USize = len(&scene.vertices);
+        let start: USize = len(&scene.indices);
+        let n: USize = len(items);
+        if n*4 > USize(2147483647)-base || n*6 > USize(4294967295)-start { return false; }
+        resize(&mut scene.vertices,base+n*4);
+        resize(&mut scene.indices,start+n*6);
+        let mut first: USize = 0;
+        for i in 0..n {
+            let b: AkBillboard = items[i];
+            if i == 0 || items[first].material != b.material || i-first >= 256 {
+                first = i;
+                let mut m: AkMeshMaterial = library.materials[b.material];
+                m.surface.particle = true;
+                m.surface.blend = true;
+                m.surface.opacity = 1.0;
+                push(&mut scene.draws,AkVkDraw(cast<U32>(start+6*i),0,cast<I32>(base+4*i),m,zero<AkGpuCall>()));
+            }
+            let at: USize = len(&scene.draws)-1;
+            scene.draws[at].count = scene.draws[at].count+6;
+            let c: F32 = b.half*cos(b.angle);
+            let s: F32 = b.half*sin(b.angle);
+            let opacity: F32 = floor(b.alpha*255.0+0.5)*2.0;
+            let vertex: USize = base+i*4;
+            scene.vertices[vertex] = ak_vk_particle_vertex(b,c,s,0.0,0.0,opacity);
+            scene.vertices[vertex+1] = ak_vk_particle_vertex(b,c,s,1.0,0.0,opacity);
+            scene.vertices[vertex+2] = ak_vk_particle_vertex(b,c,s,1.0,1.0,opacity);
+            scene.vertices[vertex+3] = ak_vk_particle_vertex(b,c,s,0.0,1.0,opacity);
+            let index: U32 = cast<U32>((i-first)*4);
+            let offset: USize = start+i*6;
+            scene.indices[offset] = index;
+            scene.indices[offset+1] = index+1;
+            scene.indices[offset+2] = index+2;
+            scene.indices[offset+3] = index;
+            scene.indices[offset+4] = index+2;
+            scene.indices[offset+5] = index+3;
+        }
+        return true;
+    }
+
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
         if camera.canvas && deferred { return ak_vk_canvas_scene(world,camera,library); }
         let mut scene: AkVkScene = zero<AkVkScene>();
@@ -331,6 +379,13 @@ native {
             } else if !ak_vk_append_geometry(&mut scene,mesh,instance,camera,library,&lights,deferred) { return move scene; }
         }
         scene.status = ak_vk_ok();
+        if deferred && library.particles {
+            let particles: Buffer<AkBillboard> = ak_billboards(world,library,camera,false);
+            if !ak_vk_particles(&mut scene,&particles,library) {
+                scene.status = AkVkStatus(-1003,"Vulkan particle range");
+                return move scene;
+            }
+        }
         if deferred { scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library); }
         return move scene;
     }

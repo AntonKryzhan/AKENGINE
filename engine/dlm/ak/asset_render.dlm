@@ -218,7 +218,8 @@ native {
                 material = ak_mesh_sprite(&mut store_.library,texture,entity.sprite.frames > 1 && entity.sprite.fps != 0);
             } else { material = ak_render_material_reference(&mut store_,source,reference); }
             if store_.issue.status != 0 { return move store_; }
-            store_.library.bindings[slot] = AkMeshBinding(mesh,material);
+            let binding: AkMeshBinding = ak_mesh_bind_effects(&mut store_.library,mesh,material,entity.surface,entity.emitter);
+            store_.library.bindings[slot] = binding;
         }
         ak_frame_workers(&mut store_.library.workers,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {

@@ -63,7 +63,7 @@ native {
 
     fn ak_edit_entity_copy(e: &AkEntity) -> AkEntity {
         let mesh: AkEntityMesh = AkEntityMesh(ak_edit_copy(&e.mesh.mesh),ak_edit_copy(&e.mesh.material));
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback);
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface);
     }
 
     record AkBodyChange repr(C) {
@@ -323,6 +323,8 @@ native {
         if kind == 4 { return "Light"; }
         if kind == 5 { return "Sprite"; }
         if kind == 6 { return "Camera2D"; }
+        if kind == 7 { return "Particles2D"; }
+        if kind == 8 { return "Particles3D"; }
         return "Entity";
     }
 
@@ -347,7 +349,7 @@ native {
     }
 
     fn ak_edit_create(doc: &mut AkDocument, kind: U32, point: AkWorldPosition, reference: Slice<U8>) -> Bool {
-        if kind == 0 || kind > 6 || !ak_world_is_finite(point) { return false; }
+        if kind == 0 || kind > 8 || !ak_world_is_finite(point) { return false; }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let name: Buffer<U8> = ak_edit_unique_name(&next.scene.world,utf8_bytes(ak_edit_entity_name(kind)),doc.next+1);
         let id: AkEntityId = ak_ecs_create(&mut next.scene.world,move name);
@@ -359,6 +361,13 @@ native {
         if kind == 2 {
             let mesh: AkEntityMesh = AkEntityMesh(ak_text_copy(reference),ak_text_copy(utf8_bytes("builtin:default")));
             ak_ecs_set_mesh(&mut next.scene.world.entities[slot],move mesh);
+        } else if kind == 7 || kind == 8 {
+            let mesh: AkEntityMesh = AkEntityMesh(ak_text_copy(utf8_bytes("builtin:plane")),ak_text_copy(reference));
+            ak_ecs_set_mesh(&mut next.scene.world.entities[slot],move mesh);
+            if kind == 7 && !ak_ecs_set_sprite(&mut next.scene.world.entities[slot],ak_sprite_default()) { return false; }
+            let mut emitter: AkEmitter = ak_emitter_default();
+            emitter.seed = id.index;
+            next.scene.world.entities[slot].emitter = emitter;
         } else if kind == 5 {
             let mesh: AkEntityMesh = AkEntityMesh(ak_text_copy(utf8_bytes("builtin:plane")),ak_text_copy(reference));
             ak_ecs_set_mesh(&mut next.scene.world.entities[slot],move mesh);
@@ -379,9 +388,9 @@ native {
             ak_ecs_set_light(&mut next.scene.world.entities[slot],AkEntityLight(0,2.5,AkVec3(1.0,0.96,0.86),10.0,20.0,35.0));
             extents = AkVec3(0.35,0.35,0.35);
         }
-        if kind != 2 && kind != 5 { ak_ecs_set_bounds(&mut next.scene.world.entities[slot],ak_geo_scale(extents,-1.0),extents); }
+        if kind != 2 && kind != 5 && kind < 7 { ak_ecs_set_bounds(&mut next.scene.world.entities[slot],ak_geo_scale(extents,-1.0),extents); }
         next.selected = id;
-        return ak_edit_apply(doc,move next,kind == 2 || kind == 5,false);
+        return ak_edit_apply(doc,move next,kind == 2 || kind == 5 || kind >= 7,false);
     }
 
     fn ak_edit_delete(doc: &mut AkDocument) -> Bool {

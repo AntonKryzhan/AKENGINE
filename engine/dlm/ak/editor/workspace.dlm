@@ -191,6 +191,9 @@ native {
                     if mesh != 0 && len(&app.doc.library.meshes[mesh].rig.clips) != 0 {
                         for key in 77..81 { push(&mut rows.fields,key); }
                     }
+                    for key in 81..112 {
+                        if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                    }
                     for key in 69..77 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                     }
@@ -350,6 +353,12 @@ native {
             ak_ui_text(canvas,status,slice(&app.doc.error,0,len(&app.doc.error)),16,0xffff998b);
         } else if len(&app.notice) != 0 {
             ak_ui_text(canvas,status,slice(&app.notice,0,len(&app.notice)),16,0xffffd285);
+        } else if app.field_ == 81 {
+            ak_label(canvas,status,"Particles    off   /   stream   /   burst   /   repeat",0xff83e7cd);
+        } else if app.field_ == 83 {
+            ak_label(canvas,status,"Stream rate per second   /   Burst count per emission",0xff83e7cd);
+        } else if app.field_ == 102 {
+            ak_label(canvas,status,"Surface    asset   /   custom    Apply a single material to this object",0xff83e7cd);
         } else if app.field_ == 77 {
             ak_label(canvas,status,"Playback    auto   /   loop   /   once   /   pingpong   /   bind",0xff83e7cd);
         } else if app.field_ == 78 && app.doc.live.selected.index != 0 {
@@ -386,7 +395,7 @@ native {
         } else if app.field_ == 67 { ak_label(canvas,status,"Enter   Build AKPAK      Esc   Cancel",0xff83e7cd); }
         else if app.field_ == 68 { ak_label(canvas,status,"Enter   Open scene      Esc   Cancel",0xff83e7cd); }
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
-        else if app.files { ak_label(canvas,status,"Click PNG, BMP or TGA for a sprite, OBJ for a mesh, MTL for a material",0xffaebed0); }
+        else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
         else if app.view.ortho { ak_label(canvas,status,"Drag sprite   Move      MMB   Pan      Wheel   Zoom      G   Snap      F5   Play",0xffaebed0); }
         else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
     }

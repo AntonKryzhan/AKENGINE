@@ -4,6 +4,7 @@ import ak.world
 import ak.text
 import game.bindings
 import ak.animation
+import ak.effects
 
 native {
     record AkEntityId repr(C) { index: U32; generation: U32; }
@@ -32,6 +33,8 @@ native {
         ortho_height: F32;
         script: AkScript;
         playback: AkPlayback;
+        emitter: AkEmitter;
+        surface: AkSurfaceEdit;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;

@@ -620,7 +620,7 @@ native {
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
             let frame_start: U64 = os_monotonic_ns();
-            if args.renderer >= 3 || (args.renderer == 2 && camera.canvas) {
+            if args.renderer >= 3 || (args.renderer == 2 && (camera.canvas || state.library.particles)) {
                 let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&state.library,args.renderer == 4);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else if args.renderer == 2 {

@@ -164,6 +164,8 @@ native {
         resize(&mut state.library.materials,1);
         resize(&mut state.library.sprite_slots,0);
         state.library.animated = false;
+        state.library.particles = false;
+        resize(&mut state.library.overrides,0);
         resize(&mut state.bound,0);
         resize(&mut state.meshes,0);
         resize(&mut state.textures,0);
@@ -364,7 +366,9 @@ native {
             if state.issue.status != 0 { return false; }
             if mesh == 0 || material == 0 { ready = false; }
             else if demand.draw {
-                state.library.bindings[slot] = AkMeshBinding(mesh,material-1);
+                let binding: AkMeshBinding = ak_mesh_bind_effects(&mut state.library,mesh,material-1,
+                    world.entities[slot].surface,world.entities[slot].emitter);
+                state.library.bindings[slot] = binding;
                 push(&mut state.bound,slot);
             }
         }

@@ -139,7 +139,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,331> = ak_vk_sprite_vertex_shader();
-        let fragment: Array<U32,544> = ak_vk_sprite_fragment_shader();
+        let fragment: Array<U32,640> = ak_vk_sprite_fragment_shader();
         let sets: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(layout);
         return ak_vk_target_program(api,target,slice(&sets,0,1),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,1,false,false,true,false,16,4));
@@ -153,7 +153,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,498> = ak_vk_forward_vertex_shader();
-        let fragment: Array<U32,4464> = ak_vk_forward_fragment_shader();
+        let fragment: Array<U32,4800> = ak_vk_forward_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,light_layout);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
@@ -314,6 +314,10 @@ native {
             let surface: AkMaterialSurface = draw.material.surface;
             let mut halo: F32 = 0.0;
             if surface.halo { halo = 1.0; }
+            if surface.particle {
+                halo = 2.0;
+                if map.index != 0 { halo = 3.0; }
+            }
             let material: AkVkSurfacePush = AkVkSurfacePush(projection,array<Array<F32,4>>(tint.x,tint.y,tint.z,from_bits<F32>(cast<U32>(list))),
                 array<Array<F32,4>>(map.scale_u,map.scale_v,map.offset_u,map.offset_v),
                 array<Array<F32,4>>(surface.roughness,surface.metallic,surface.opacity,halo),

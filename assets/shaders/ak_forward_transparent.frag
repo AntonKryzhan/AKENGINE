@@ -11,6 +11,21 @@ layout(location = 2) in vec3 viewPosition;
 layout(location = 0) out vec4 hdr;
 
 void main() {
+    if (surface.factors.w >= 2.0) {
+        float packedAlpha = floor(texcoord.y * 0.5);
+        vec2 uv = vec2(texcoord.x,texcoord.y - 2.0 * packedAlpha);
+        float opacity = packedAlpha / 255.0;
+        vec4 sampleColor = vec4(1.0);
+        if (surface.factors.w >= 3.0) {
+            sampleColor = akSampleDiffuse(uv);
+        } else {
+            vec2 d = uv * 2.0 - 1.0;
+            float falloff = max(0.0,1.0 - dot(d,d));
+            opacity *= falloff * falloff;
+        }
+        hdr = vec4(viewNormal * sampleColor.rgb,sampleColor.a) * opacity;
+        return;
+    }
     vec4 texel = akSampleDiffuse(texcoord);
     float dissolve = surface.factors.z;
     if (surface.factors.w != 0.0) {

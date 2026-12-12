@@ -17,7 +17,21 @@ native {
         return index;
     }
 
+    fn ak_edit_emitter_name(mode: U32) -> Utf8 {
+        if mode == 1 { return "stream"; }
+        if mode == 2 { return "burst"; }
+        if mode == 3 { return "repeat"; }
+        return "off";
+    }
+
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 81 && field_ <= 111 {
+            let names: Array<Utf8,31> = array<Array<Utf8,31>>("Particles","Seed","Rate/count","Life s","Delay s",
+                "Speed","Cone deg","Drag","Accel X","Accel Y","Accel Z","Start size","End size","Spin deg/s",
+                "Start R","Start G","Start B","End R","End G","End B","Alpha","Surface","Base R","Base G","Base B",
+                "Roughness","Metallic","Emit R","Emit G","Emit B","Opacity");
+            return names[field_-81];
+        }
         if field_ >= 77 && field_ <= 80 {
             let names: Array<Utf8,4> = array<Array<Utf8,4>>("Playback","Clip","Rate","Offset s");
             return names[field_-77];
@@ -39,6 +53,13 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 81 && field_ <= 111 {
+            let names: Array<Utf8,31> = array<Array<Utf8,31>>("emitter","fx.seed","fx.rate","fx.life","fx.delay",
+                "fx.speed","fx.spread","fx.drag","fx.ax","fx.ay","fx.az","fx.size","fx.end_size","fx.spin",
+                "fx.r","fx.g","fx.b","fx.end_r","fx.end_g","fx.end_b","fx.alpha","surface","surface.r","surface.g",
+                "surface.b","surface.roughness","surface.metallic","surface.emit_r","surface.emit_g","surface.emit_b","surface.opacity");
+            return names[field_-81];
+        }
         if field_ >= 77 && field_ <= 80 {
             let names: Array<Utf8,4> = array<Array<Utf8,4>>("anim.mode","anim.clip","anim.speed","anim.start");
             return names[field_-77];
@@ -63,6 +84,10 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 81 { return (entity.components & U32(16)) != 0; }
+        if field_ >= 82 && field_ <= 101 { return entity.emitter.mode != 0; }
+        if field_ == 102 { return (entity.components & U32(80)) == 16; }
+        if field_ >= 103 && field_ <= 111 { return entity.surface.enabled; }
         if field_ >= 77 && field_ <= 80 { return (entity.components & U32(16)) != 0; }
         if field_ == 69 { return (entity.components & U32(1)) != 0; }
         if field_ >= 70 && field_ <= 76 {
@@ -99,6 +124,30 @@ native {
     }
 
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
+        if field_ >= 83 && field_ <= 101 {
+            let e: AkEmitter = entity.emitter;
+            if field_ == 83 { return cast<F64>(e.rate); }
+            if field_ == 84 { return cast<F64>(e.lifetime); }
+            if field_ == 85 { return cast<F64>(e.delay); }
+            if field_ == 86 { return cast<F64>(e.speed); }
+            if field_ == 87 { return cast<F64>(e.spread); }
+            if field_ == 88 { return cast<F64>(e.drag); }
+            if field_ <= 91 { return cast<F64>(ak_edit_axis(e.acceleration,field_-89)); }
+            if field_ == 92 { return cast<F64>(e.size); }
+            if field_ == 93 { return cast<F64>(e.end_size); }
+            if field_ == 94 { return cast<F64>(e.spin); }
+            if field_ <= 97 { return cast<F64>(ak_edit_axis(e.color,field_-95)); }
+            if field_ <= 100 { return cast<F64>(ak_edit_axis(e.end_color,field_-98)); }
+            return cast<F64>(e.opacity);
+        }
+        if field_ >= 103 && field_ <= 111 {
+            let m: AkSurfaceEdit = entity.surface;
+            if field_ <= 105 { return cast<F64>(ak_edit_axis(m.color,field_-103)); }
+            if field_ == 106 { return cast<F64>(m.roughness); }
+            if field_ == 107 { return cast<F64>(m.metallic); }
+            if field_ <= 110 { return cast<F64>(ak_edit_axis(m.emission,field_-108)); }
+            return cast<F64>(m.opacity);
+        }
         let point: AkWorldPosition = ak_ecs_position(entity);
         if field_ >= 70 && field_ <= 72 { return cast<F64>(ak_edit_axis(entity.script.axis,field_-70)); }
         if field_ == 78 { return cast<F64>(entity.playback.clip); }
@@ -170,6 +219,16 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 81 { return ak_text_copy(utf8_bytes(ak_edit_emitter_name(entity.emitter.mode))); }
+        if field_ == 82 {
+            let mut seed: Buffer<U8> = buffer<U8>(0);
+            ak_text_unsigned(&mut seed,cast<U64>(entity.emitter.seed));
+            return move seed;
+        }
+        if field_ == 102 {
+            if entity.surface.enabled { return ak_text_copy(utf8_bytes("custom")); }
+            return ak_text_copy(utf8_bytes("asset"));
+        }
         if field_ == 77 { return ak_text_copy(utf8_bytes(ak_edit_anim_name(entity.playback.mode))); }
         if field_ == 69 { return ak_text_copy(utf8_bytes(ak_script_name(entity.script.kind))); }
         if field_ == 1 { return ak_edit_copy(&entity.name); }
@@ -197,7 +256,66 @@ native {
             point.y >= -512.0 && point.y < 512.0 && point.z >= -512.0 && point.z < 512.0;
     }
 
+    fn ak_edit_surface_base(library: &AkMeshLibrary, slot: USize) -> AkSurfaceEdit {
+        let binding: AkMeshBinding = library.bindings[slot];
+        let mut source: USize = binding.material;
+        if source == 0 && len(&library.meshes[binding.mesh].ranges) != 0 { source = library.meshes[binding.mesh].ranges[0].material; }
+        let m: AkMeshMaterial = library.materials[source];
+        return AkSurfaceEdit(true,m.diffuse,m.surface.roughness,m.surface.metallic,m.surface.emission,m.surface.opacity);
+    }
+
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ >= 102 && field_ <= 111 {
+            if field_ == 102 {
+                if ak_text_equal(text,utf8_bytes("asset")) { entity.surface = zero<AkSurfaceEdit>(); return true; }
+                return ak_text_equal(text,utf8_bytes("custom")) && entity.surface.enabled && ak_surface_edit_valid(entity.surface);
+            }
+            let mut m: AkSurfaceEdit = entity.surface;
+            let v: F32 = parse_decimal_f32(text);
+            if !is_finite(v) { return false; }
+            if field_ <= 105 { ak_edit_set_axis(&mut m.color,field_-103,v); }
+            else if field_ == 106 { m.roughness = v; }
+            else if field_ == 107 { m.metallic = v; }
+            else if field_ <= 110 { ak_edit_set_axis(&mut m.emission,field_-108,v); }
+            else { m.opacity = v; }
+            if !ak_surface_edit_valid(m) { return false; }
+            entity.surface = m;
+            return true;
+        }
+        if field_ >= 81 && field_ <= 101 {
+            let mut e: AkEmitter = entity.emitter;
+            if field_ == 81 {
+                if e.mode == 0 { e = ak_emitter_default(); }
+                e.mode = 4;
+                for i in 0..4 {
+                    if ak_text_equal(text,utf8_bytes(ak_edit_emitter_name(cast<U32>(i)))) { e.mode = cast<U32>(i); break; }
+                }
+                if e.mode == 0 { entity.emitter = zero<AkEmitter>(); return true; }
+            } else if field_ == 82 {
+                let seed: AkTextNumber = ak_text_number(text,10);
+                if !seed.valid || seed.value > 4294967295 { return false; }
+                e.seed = cast<U32>(seed.value);
+            } else {
+                let v: F32 = parse_decimal_f32(text);
+                if !is_finite(v) { return false; }
+                if field_ == 83 { e.rate = v; }
+                else if field_ == 84 { e.lifetime = v; }
+                else if field_ == 85 { e.delay = v; }
+                else if field_ == 86 { e.speed = v; }
+                else if field_ == 87 { e.spread = v; }
+                else if field_ == 88 { e.drag = v; }
+                else if field_ <= 91 { ak_edit_set_axis(&mut e.acceleration,field_-89,v); }
+                else if field_ == 92 { e.size = v; }
+                else if field_ == 93 { e.end_size = v; }
+                else if field_ == 94 { e.spin = v; }
+                else if field_ <= 97 { ak_edit_set_axis(&mut e.color,field_-95,v); }
+                else if field_ <= 100 { ak_edit_set_axis(&mut e.end_color,field_-98,v); }
+                else { e.opacity = v; }
+            }
+            if !ak_emitter_valid(e) { return false; }
+            entity.emitter = e;
+            return true;
+        }
         if field_ >= 77 && field_ <= 80 {
             let mut p: AkPlayback = entity.playback;
             if p.mode == 0 { p.mode = 1; p.rate = 1.0; }
@@ -371,6 +489,10 @@ native {
         let old: Buffer<U8> = ak_property_text(&doc.live.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,text) { return true; }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if field_ == 102 && ak_text_equal(text,utf8_bytes("custom")) {
+            if ak_edit_mesh(&*doc,slot) == 0 { return false; }
+            next.scene.world.entities[slot].surface = ak_edit_surface_base(&doc.library,slot);
+        }
         if !ak_property_write(&mut next.scene.world.entities[slot],field_,text) {
             return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_property_key(field_)),0);
         }
@@ -391,6 +513,7 @@ native {
                 if other != slot { next.scene.world.entities[other].camera.primary = false; }
             }
         }
-        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61,false);
+        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61 ||
+            field_ == 81 || field_ >= 102,false);
     }
 }

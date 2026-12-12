@@ -63,7 +63,7 @@ native {
         }
         let asset: &AkAsset = &app.manifest.records[key-7];
         let path: Slice<U8> = slice(&asset.source,0,len(&asset.source));
-        if ak_asset_has_extension(path,utf8_bytes(".obj")) {
+        if ak_asset_has_extension(path,utf8_bytes(".obj")) || ak_gl_path(path) {
             ak_edit_create(&mut app.doc,2,app.view.focus,path);
             app.inspector = 0;
             app.reveal = true;

@@ -7,7 +7,7 @@ native {
         id: U32; row: USize; layer: I32; texture: USize;
         x: F32; y: F32; ux: F32; uy: F32; vx: F32; vy: F32;
         u0: USize; v0: USize; width: USize; height: USize;
-        tint: AkVec3; opacity: F32;
+        tint: AkVec3; opacity: F32; radial: Bool;
     }
 
     fn ak_canvas_frame(sprite: AkSprite, seconds: F64) -> U32 {
@@ -51,6 +51,52 @@ native {
         }
     }
 
+    fn ak_canvas_uv(item: &mut AkSpriteQuad, sprite: AkSprite, level: AkTextureLevel, seconds: F64) -> Bool {
+        let frame: U32 = ak_canvas_frame(sprite,seconds);
+        let col: USize = cast<USize>(frame%sprite.columns);
+        let line: USize = cast<USize>(frame/sprite.columns);
+        item.u0 = level.width*col/cast<USize>(sprite.columns);
+        item.v0 = level.height*line/cast<USize>(sprite.rows);
+        item.width = level.width*(col+1)/cast<USize>(sprite.columns)-item.u0;
+        item.height = level.height*(line+1)/cast<USize>(sprite.rows)-item.v0;
+        return item.width != 0 && item.height != 0;
+    }
+
+    fn ak_canvas_particles(items: &mut Buffer<AkSpriteQuad>, entity: &AkEntity, base: AkSpriteQuad, position: AkVec3,
+        half_x: F32, half_y: F32, library: &AkMeshLibrary, budget: USize) -> USize {
+        let e: AkEmitter = entity.emitter;
+        let span: AkParticleSpan = ak_emission(e,library.canvas_time);
+        let sprite: AkSprite = entity.sprite;
+        let mut used: USize = 0;
+        for i in 0..span.count {
+            if used >= budget { break; }
+            let p: AkParticle = ak_particle_sample(e,span,i,true);
+            if p.size <= 0.000001 || p.alpha <= 0.0 { continue; }
+            let mut item: AkSpriteQuad = base;
+            let x: F32 = position.x+base.ux*p.offset.x-base.vx*p.offset.y;
+            let y: F32 = position.z+base.uy*p.offset.x-base.vy*p.offset.y;
+            let c: F32 = cos(p.angle)*p.size;
+            let s: F32 = sin(p.angle)*p.size;
+            item.ux = base.ux*c-base.vx*s; item.uy = base.uy*c-base.vy*s;
+            item.vx = base.vx*c+base.ux*s; item.vy = base.vy*c+base.uy*s;
+            if !is_finite(x) || !is_finite(y) || abs(x) > half_x+(abs(item.ux)+abs(item.vx))*0.5 ||
+                abs(y) > half_y+(abs(item.uy)+abs(item.vy))*0.5 || abs(item.ux*item.vy-item.uy*item.vx) < 0.000000000001 { continue; }
+            if (sprite.flags & U32(2)) != 0 { item.ux = -item.ux; item.uy = -item.uy; }
+            if (sprite.flags & U32(4)) != 0 { item.vx = -item.vx; item.vy = -item.vy; }
+            item.x = x-0.5*(item.ux+item.vx);
+            item.y = y-0.5*(item.uy+item.vy);
+            item.opacity = sprite.opacity*p.alpha;
+            item.tint = AkVec3(sprite.tint.x*p.color.x,sprite.tint.y*p.color.y,sprite.tint.z*p.color.z);
+            item.radial = item.texture == 0;
+            let texture: USize = item.texture;
+            if !item.radial && !ak_canvas_uv(&mut item,sprite,library.textures[texture].levels[0],cast<F64>(p.age)) { continue; }
+            item.row = len(&*items);
+            push(items,item);
+            used = used+1;
+        }
+        return used;
+    }
+
     fn ak_canvas_quads(world: &AkWorld, library: &AkMeshLibrary, eye: AkWorldPosition,
         half_x: F32, half_y: F32) -> Buffer<AkSpriteQuad> {
         let mut items: Buffer<AkSpriteQuad> = buffer<AkSpriteQuad>(0);
@@ -58,6 +104,7 @@ native {
         let mut count: USize = len(&world.order);
         if library.selection.enabled { count = len(&library.selection.meshes); }
         let mut sorted: Bool = true;
+        let mut budget: USize = 65536;
         for row in 0..count {
             let mut id: U32 = 0;
             if library.selection.enabled { id = library.selection.meshes[row]; }
@@ -75,7 +122,7 @@ native {
             let s: F32 = sin(angle);
             let mut item: AkSpriteQuad = zero<AkSpriteQuad>();
             item.id = id;
-            item.row = row;
+            item.row = len(&items);
             item.layer = sprite.layer;
             item.tint = sprite.tint;
             item.opacity = sprite.opacity;
@@ -87,6 +134,17 @@ native {
             item.y = position.z-item.uy*sprite.pivot_x-item.vy*sprite.pivot_y;
             let det: F32 = item.ux*item.vy-item.uy*item.vx;
             if !is_finite(item.x) || !is_finite(item.y) || !is_finite(det) || abs(det) < 0.000000000001 { continue; }
+            item.texture = library.materials[binding.material].texture.index;
+            item.width = 1;
+            item.height = 1;
+            if entity.emitter.mode != 0 {
+                if len(&items) != 0 && items[len(&items)-1].layer > item.layer { sorted = false; }
+                if budget != 0 {
+                    let used: USize = ak_canvas_particles(&mut items,entity,item,position,half_x,half_y,library,budget);
+                    budget = budget-used;
+                }
+                continue;
+            }
             let cx: F32 = item.x+(item.ux+item.vx)*0.5;
             let cy: F32 = item.y+(item.uy+item.vy)*0.5;
             if abs(cx) > half_x+(abs(item.ux)+abs(item.vx))*0.5 ||
@@ -99,20 +157,8 @@ native {
                 item.x = item.x+item.vx; item.y = item.y+item.vy;
                 item.vx = -item.vx; item.vy = -item.vy;
             }
-            item.texture = library.materials[binding.material].texture.index;
-            item.width = 1;
-            item.height = 1;
-            if item.texture != 0 {
-                let level: AkTextureLevel = library.textures[item.texture].levels[0];
-                let frame: U32 = ak_canvas_frame(sprite,library.canvas_time);
-                let col: USize = cast<USize>(frame%sprite.columns);
-                let line: USize = cast<USize>(frame/sprite.columns);
-                item.u0 = level.width*col/cast<USize>(sprite.columns);
-                item.v0 = level.height*line/cast<USize>(sprite.rows);
-                item.width = level.width*(col+1)/cast<USize>(sprite.columns)-item.u0;
-                item.height = level.height*(line+1)/cast<USize>(sprite.rows)-item.v0;
-                if item.width == 0 || item.height == 0 { continue; }
-            }
+            let texture: USize = item.texture;
+            if texture != 0 && !ak_canvas_uv(&mut item,sprite,library.textures[texture].levels[0],library.canvas_time) { continue; }
             if len(&items) != 0 && items[len(&items)-1].layer > item.layer { sorted = false; }
             push(&mut items,item);
         }
@@ -157,6 +203,12 @@ native {
                 let v: F32 = (dy*item.ux-dx*item.uy)*inv;
                 if !(u >= 0.0 && v >= 0.0 && u < 1.0 && v < 1.0) { continue; }
                 let mut color: U32 = 0xffffffff;
+                if item.radial {
+                    let d: F32 = 1.0-4.0*((u-0.5)*(u-0.5)+(v-0.5)*(v-0.5));
+                    if d <= 0.0 { continue; }
+                    color = U32(0xffffff) | (cast<U32>(floor(d*d*255.0+0.5)) << 24);
+                    if (color >> 24) == 0 { continue; }
+                }
                 if item.texture != 0 {
                     let px: USize = cast<USize>(floor(u*cast<F32>(item.width)));
                     let py: USize = cast<USize>(floor(v*cast<F32>(item.height)));

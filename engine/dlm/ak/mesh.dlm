@@ -4,11 +4,12 @@ import ak.text
 import ak.texture
 import ak.afe
 import ak.animation
+import ak.effects
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
-    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; blend: Bool; }
+    record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; blend: Bool; particle: Bool; }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
@@ -24,7 +25,8 @@ native {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
         workers: AkFrameWorkers;
-        sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64;
+        sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
+        overrides: Buffer<AkMeshBinding>;
     }
 
     fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {
@@ -182,7 +184,41 @@ native {
     fn ak_material_blends(s: AkMaterialSurface) -> Bool { return s.opacity < 1.0 || s.blend; }
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
-        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false));
+        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false,false));
+    }
+
+    fn ak_mesh_bind_effects(library: &mut AkMeshLibrary, mesh: USize, material: USize,
+        edit: AkSurfaceEdit, emitter: AkEmitter) -> AkMeshBinding {
+        if emitter.mode != 0 { library.animated = true; library.particles = true; }
+        if !edit.enabled { return AkMeshBinding(mesh,material); }
+        let mut source: USize = material;
+        if source == 0 && len(&library.meshes[mesh].ranges) != 0 { source = library.meshes[mesh].ranges[0].material; }
+        if len(&library.overrides) == 0 { resize(&mut library.overrides,512); }
+        let hash: U32 = wrapping_mul(cast<U32>(source),U32(0x9e3779b9)) ^ bits(edit.color.x) ^
+            (bits(edit.color.y) >> 3) ^ (bits(edit.color.z) >> 6) ^ bits(edit.roughness) ^ (bits(edit.metallic) >> 9) ^
+            bits(edit.emission.x) ^ bits(edit.emission.y) ^ bits(edit.emission.z) ^ bits(edit.opacity);
+        let slot: USize = cast<USize>(wrapping_mul(hash,U32(0x85ebca6b)) >> 23);
+        let hit: AkMeshBinding = library.overrides[slot];
+        if hit.material != 0 && hit.mesh == source {
+            let item: AkMeshMaterial = library.materials[hit.material];
+            let s: AkMaterialSurface = item.surface;
+            if item.diffuse.x == edit.color.x && item.diffuse.y == edit.color.y && item.diffuse.z == edit.color.z &&
+                s.roughness == edit.roughness && s.metallic == edit.metallic && s.opacity == edit.opacity &&
+                s.emission.x == edit.emission.x && s.emission.y == edit.emission.y && s.emission.z == edit.emission.z {
+                return AkMeshBinding(mesh,hit.material);
+            }
+        }
+        let mut m: AkMeshMaterial = library.materials[source];
+        m.diffuse = edit.color;
+        m.surface.roughness = edit.roughness;
+        m.surface.metallic = edit.metallic;
+        m.surface.emission = edit.emission;
+        m.surface.opacity = edit.opacity;
+        m.surface.blend = edit.opacity < 1.0;
+        let index: USize = len(&library.materials);
+        push(&mut library.materials,m);
+        library.overrides[slot] = AkMeshBinding(source,index);
+        return AkMeshBinding(mesh,index);
     }
 
     fn ak_mesh_sprite(library: &mut AkMeshLibrary, texture: USize, animated: Bool) -> USize {
