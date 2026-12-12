@@ -18,7 +18,7 @@ if(NOT AK_USE_LEGACY_EDITOR)
             "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"
             "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/clock.dlm" "${dlm_modules}/ak/settings.dlm"
             "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
-            "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm"
+            "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
             "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
             "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
             "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"

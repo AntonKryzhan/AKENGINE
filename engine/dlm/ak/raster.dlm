@@ -99,7 +99,7 @@ native {
         let mut lights: Buffer<AkRasterLight> = zero<Buffer<AkRasterLight>>();
         for row in 0..len(order) {
             let entity: &AkEntity = &world.entities[cast<USize>(order[row]) - 1];
-            if (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
+            if ak_script_visible(entity.script) && (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
                 let p: AkVec3 = ak_world_relative(ak_ecs_position(entity), origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
                 let forward: AkVec3 = ak_geo_rotate(q, AkVec3(0.0,0.0,1.0));
@@ -413,7 +413,7 @@ native {
 
     fn ak_raster_instance_data(entity: &AkEntity, slot: USize, camera: AkRasterCamera, meshes: &Buffer<AkMesh>,
         bindings: &Buffer<AkMeshBinding>, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
-        if (entity.components & U32(81)) != U32(17) { return zero<AkRasterInstance>(); }
+        if !ak_script_visible(entity.script) || (entity.components & U32(81)) != U32(17) { return zero<AkRasterInstance>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
         if slot < len(bindings) { binding = bindings[slot]; }
         else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }

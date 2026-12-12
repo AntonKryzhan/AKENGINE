@@ -18,7 +18,7 @@ native {
 
     fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
         library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
-        if (entity.components & U32(81)) != U32(17) { return true; }
+        if !ak_script_visible(entity.script) || (entity.components & U32(81)) != U32(17) { return true; }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
         if slot < len(&library.bindings) { binding = library.bindings[slot]; }
         else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }

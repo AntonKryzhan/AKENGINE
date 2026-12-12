@@ -1,0 +1,131 @@
+module ak.gameplay
+import ak.scene
+import ak.input
+
+native {
+    record AkGameNode repr(C) { id: AkEntityId; previous: AkWorldPosition; }
+    record AkGameChannel repr(C) {
+        actor: AkEntityId; checkpoint: AkEntityId; spawn: AkWorldPosition; previous: AkWorldPosition;
+        position: AkWorldPosition; score: U64; complete: Bool; respawned: Bool;
+    }
+    record AkGameEvent repr(C) { kind: U32; source: AkEntityId; actor: AkEntityId; channel: U32; value: U64; }
+    record AkGameState repr(C) {
+        nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
+        elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
+        controlled: Bool; camera: AkEntityId; changed: Bool;
+    }
+
+    fn ak_game_position(scene: &AkScene, id: AkEntityId) -> AkWorldPosition {
+        return ak_ecs_position(&scene.world.entities[cast<USize>(id.index)-1]);
+    }
+
+    fn ak_game_emit(game: &mut AkGameState, id: AkEntityId, s: AkScript, value: U64) -> Unit {
+        let actor: AkEntityId = game.channels[cast<USize>(s.channel)].actor;
+        push(&mut game.events,AkGameEvent(s.kind,id,actor,s.channel,value));
+        game.changed = true;
+    }
+
+    fn ak_game_set_position(scene: &mut AkScene, id: AkEntityId, pos: AkWorldPosition, reset: Bool) -> Bool {
+        if ak_ecs_row(&scene.world,id) == 0 || !ak_world_is_finite(pos) { return false; }
+        let entity: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+        let mut t: AkEulerTransform = entity.transform.value;
+        t.position = ak_world_relative(pos,zero<AkWorldPosition>(),1024.0);
+        if !ak_geo_vec_finite(t.position) { return false; }
+        ak_ecs_set_transform(entity,t);
+        ak_ecs_set_position(entity,pos,true);
+        let b: USize = ak_physics_body_slot(&scene.physics,id);
+        if b < len(&scene.physics.bodies) {
+            let body: &mut AkPhysicsBody = &mut scene.physics.bodies[b];
+            body.position = pos;
+            if reset {
+                body.velocity = zero<AkVec3>();
+                body.force = zero<AkVec3>();
+                body.sleeping = false;
+                body.sleep_time = 0.0;
+            }
+        }
+        return true;
+    }
+
+    fn ak_game_drive(scene: &mut AkScene, id: AkEntityId, velocity: AkVec3, dt: F32, planar: Bool) -> Bool {
+        if !ak_geo_vec_finite(velocity) { return false; }
+        let b: USize = ak_physics_body_slot(&scene.physics,id);
+        if b < len(&scene.physics.bodies) {
+            let body: &mut AkPhysicsBody = &mut scene.physics.bodies[b];
+            if body.driven { return true; }
+            if body.kind != 0 && ak_physics_enabled(*body) {
+                let mut v: AkVec3 = velocity;
+                if planar { v.y = body.velocity.y; }
+                if v.x != body.velocity.x || v.y != body.velocity.y || v.z != body.velocity.z {
+                    body.velocity = v;
+                    body.sleeping = false;
+                    body.sleep_time = 0.0;
+                }
+                return true;
+            }
+        }
+        if ak_geo_length_squared(velocity) == 0.0 { return true; }
+        let pos: AkWorldPosition = ak_world_add_offset(ak_game_position(&*scene,id),ak_geo_scale(velocity,dt),1024.0);
+        return ak_game_set_position(scene,id,pos,false);
+    }
+
+    fn ak_game_spin(scene: &mut AkScene, id: AkEntityId, axis: AkVec3, degrees: F32) -> Bool {
+        let entity: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+        let mut transform: AkEulerTransform = entity.transform.value;
+        let r: AkVec3 = ak_geo_add(transform.rotation,ak_geo_scale(axis,degrees));
+        if !ak_geo_vec_finite(r) { return false; }
+        transform.rotation = AkVec3(r.x-360.0*floor((r.x+180.0)/360.0),r.y-360.0*floor((r.y+180.0)/360.0),
+            r.z-360.0*floor((r.z+180.0)/360.0));
+        ak_ecs_set_transform(entity,transform);
+        let b: USize = ak_physics_body_slot(&scene.physics,id);
+        if b < len(&scene.physics.bodies) { scene.physics.bodies[b].rotation = ak_transform_quat_from_euler(transform.rotation); }
+        return true;
+    }
+
+    fn ak_game_begin(game: &mut AkGameState, scene: &AkScene) -> Unit {
+        resize(&mut game.events,0);
+        game.changed = false;
+        for i in 0..len(&game.channels) {
+            let c: &mut AkGameChannel = &mut game.channels[i];
+            c.respawned = false;
+            c.previous = c.position;
+        }
+        for i in 0..len(&game.nodes) {
+            let id: AkEntityId = game.nodes[i].id;
+            if ak_ecs_row(&scene.world,id) != 0 { game.nodes[i].previous = ak_game_position(scene,id); }
+        }
+    }
+
+    fn ak_game_sync(game: &mut AkGameState, scene: &AkScene) -> Unit {
+        for i in 0..len(&game.channels) {
+            let c: &mut AkGameChannel = &mut game.channels[i];
+            if ak_ecs_row(&scene.world,c.actor) != 0 { c.position = ak_game_position(scene,c.actor); }
+        }
+    }
+
+    fn ak_game_crossed(node: AkGameNode, position: AkWorldPosition, c: AkGameChannel, radius: F32) -> Bool {
+        let a: AkVec3 = ak_world_relative(c.previous,node.previous,1024.0);
+        let b: AkVec3 = ak_world_relative(c.position,position,1024.0);
+        let delta: AkVec3 = ak_geo_subtract(b,a);
+        let d: F32 = ak_geo_length_squared(delta);
+        let mut t: F32 = 0.0;
+        if d > 0.000000000001 && is_finite(d) { t = ak_math_saturate(-ak_geo_dot(a,delta)/d); }
+        let nearest: AkVec3 = ak_geo_add(a,ak_geo_scale(delta,t));
+        return ak_geo_length_squared(nearest) <= radius*radius;
+    }
+
+    fn ak_game_begin_scene(scene: &AkScene) -> AkGameState {
+        let mut game: AkGameState = zero<AkGameState>();
+        let mut count: USize = 1;
+        for i in 0..len(&scene.world.order) {
+            let id: AkEntityId = ak_ecs_id_at(&scene.world,i);
+            let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+            if (e.components & U32(1)) == 0 || e.script.kind == 0 { continue; }
+            let n: USize = cast<USize>(e.script.channel)+1;
+            if count < n { count = n; }
+            push(&mut game.nodes,AkGameNode(id,ak_ecs_position(e)));
+        }
+        if len(&game.nodes) != 0 { resize(&mut game.channels,count); }
+        return move game;
+    }
+}

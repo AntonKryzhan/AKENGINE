@@ -7,7 +7,7 @@ native {
     record AkPlaySession repr(C) {
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
         config: AkClockConfig; timing: AkFrameTiming; previous: U64;
-        players: Buffer<AkEntityId>; camera: AkRasterCamera;
+        players: Buffer<AkEntityId>; camera: AkRasterCamera; game: AkGameState;
     }
 
     fn ak_body_label(field_: USize) -> Utf8 {
@@ -201,6 +201,7 @@ native {
         session.ticks = 0;
         session.camera = ak_raster_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z);
         session.players = ak_simulation_players(&doc.live.scene.world);
+        session.game = ak_scripts_start(&mut doc.live.scene);
         doc.library.canvas_time = 0.0;
         session.config = ak_clock_config(loaded.value.clock);
         session.timing = ak_clock_reset(session.config);
@@ -221,11 +222,14 @@ native {
 
     fn ak_play_advance(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput) -> Bool {
         if !session.active { return false; }
-        if !ak_simulation_tick(&mut doc.live.scene,command,session.config.fixed_delta) {
+        if !ak_simulation_frame(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta) {
             ak_play_stop(session,doc,false);
-            return ak_edit_fail(doc,"Simulation stopped. Invalid physics step",utf8_bytes(""),0);
+            return ak_edit_fail(doc,"Simulation stopped. Invalid game or physics step",utf8_bytes(""),0);
         }
-        ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world);
+        if len(&session.game.nodes) == 0 { ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world); }
+        if session.game.camera.index != 0 {
+            session.camera = ak_raster_camera(&doc.live.scene.world,1,1,session.camera.reversed_z);
+        }
         session.ticks = session.ticks+1;
         doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
         return true;

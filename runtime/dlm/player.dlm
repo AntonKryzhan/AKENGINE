@@ -209,9 +209,9 @@ native {
         os_console(slice(&message,0,len(&message)),false);
     }
 
-    fn ak_player_physics_step(scene: &mut AkScene, command: AkCharacterInput, seconds: F64) -> Bool {
-        if ak_simulation_tick(scene,command,seconds) { return true; }
-        os_console(utf8_bytes("Physics could not advance the configured fixed timestep\n"),true);
+    fn ak_player_physics_step(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
+        if ak_simulation_frame(scene,game,command,seconds) { return true; }
+        os_console(utf8_bytes("Gameplay or physics could not advance the configured fixed timestep\n"),true);
         return false;
     }
 
@@ -313,6 +313,35 @@ native {
         ak_text_unsigned(message,value);
     }
 
+    fn ak_player_track_game(state: &mut AkResidency, scene: &AkScene, game: &AkGameState) -> Unit {
+        for i in 0..len(&game.nodes) {
+            let node: AkGameNode = game.nodes[i];
+            if ak_ecs_row(&scene.world,node.id) == 0 { continue; }
+            let pos: AkWorldPosition = ak_game_position(scene,node.id);
+            if !ak_world_cells_equal(pos.cell,node.previous.cell) || pos.x != node.previous.x ||
+                pos.y != node.previous.y || pos.z != node.previous.z {
+                ak_partition_track(&mut state.grid,&scene.world,node.id);
+            }
+        }
+        for i in 0..len(&game.channels) {
+            let c: AkGameChannel = game.channels[i];
+            if c.respawned { ak_partition_track(&mut state.grid,&scene.world,c.actor); }
+        }
+    }
+
+    fn ak_player_game_info(game: &AkGameState) -> Unit {
+        if len(&game.nodes) == 0 { return; }
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Game"));
+        ak_player_metric(&mut line,utf8_bytes(" scripts="),cast<U64>(len(&game.nodes)));
+        ak_player_metric(&mut line,utf8_bytes(" ticks="),game.ticks);
+        ak_player_metric(&mut line,utf8_bytes(" score="),game.score);
+        ak_player_metric(&mut line,utf8_bytes(" pickups="),game.pickups);
+        ak_player_metric(&mut line,utf8_bytes(" goals="),game.goals);
+        ak_player_metric(&mut line,utf8_bytes(" respawns="),game.respawns);
+        push(&mut line,U8(10));
+        os_console(slice(&line,0,len(&line)),false);
+    }
+
     fn ak_player_stream_info(state: &AkResidency) -> Unit {
         let grid: AkPartitionStats = state.grid.stats;
         let io: AkStreamingStats = state.stream.stats;
@@ -349,7 +378,7 @@ native {
         os_console(slice(&line,0,len(&line)),false);
     }
 
-    fn ak_player_run(scene: &mut AkScene, source: &AkAssetSource, state: &mut AkResidency,
+    fn ak_player_run(scene: &mut AkScene, game: &mut AkGameState, source: &AkAssetSource, state: &mut AkResidency,
         settings: &AkProjectSettings, renderer: U8, report: Bool) -> I32 {
         let window: Window = window_open("AK Engine",1280,720);
         window_key_events(&window);
@@ -447,22 +476,29 @@ native {
                         redraw = true;
                     }
                 }
-                if len(&scene.physics.bodies) != 0 {
+                if len(&scene.physics.bodies) != 0 || len(&game.nodes) != 0 {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
-                    if following {
-                        before = scene.physics.bodies[controlled].position;
+                    if following { before = scene.physics.bodies[controlled].position; }
+                    if following || game.controlled {
                         command = ak_simulation_input(camera,actions);
                         motion.x = 0.0;
                         motion.y = 0.0;
                         motion.z = 0.0;
                     }
-                    if !ak_player_physics_step(scene,command,clock.fixed_delta) { return 1; }
-                    if following {
+                    if !ak_player_physics_step(scene,game,command,clock.fixed_delta) { return 1; }
+                    if report && len(&game.events) != 0 { ak_player_game_info(&*game); }
+                    if game.camera.index != 0 {
+                        let eye: AkRasterCamera = ak_raster_camera(&scene.world,1,1,settings.reversed_z);
+                        camera.position = eye.position;
+                        camera.view = eye.view;
+                        motion = zero<AkPlayerMotion>();
+                    } else if following {
                         let offset: AkVec3 = ak_world_relative(scene.physics.bodies[controlled].position,before,1024.0);
                         camera.position = ak_world_add_offset(camera.position,offset,1024.0);
                     }
-                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                    if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                        ak_player_track_game(state,&*scene,&*game);
                         ak_player_stream_bodies(state,&*scene);
                         redraw = true;
                     }
@@ -530,11 +566,15 @@ native {
         let mut scene: AkScene = move loaded.scene;
         let mut state: AkResidency = zero<AkResidency>();
         if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
-        if args.ticks != 0 && len(&scene.physics.bodies) != 0 {
+        let mut game: AkGameState = ak_scripts_start(&mut scene);
+        if args.ticks != 0 && (len(&scene.physics.bodies) != 0 || len(&game.nodes) != 0) {
             for tick in 0..args.ticks {
-                if !ak_player_physics_step(&mut scene,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { return 1; }
+                if !ak_player_physics_step(&mut scene,&mut game,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { return 1; }
                 if args.stream_stats {
-                    if ak_physics_write_transforms(&scene.physics,&mut scene.world) { ak_player_stream_bodies(&mut state,&scene); }
+                    if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                        ak_player_track_game(&mut state,&scene,&game);
+                        ak_player_stream_bodies(&mut state,&scene);
+                    }
                     let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     if ak_player_stream_error(&state) { return 1; }
@@ -542,6 +582,7 @@ native {
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
         }
+        if args.stream_stats { ak_player_game_info(&game); }
         if len(&args.save_settings) != 0 {
             let path: Slice<U8> = slice(&args.save_settings,0,len(&args.save_settings));
             let status: I32 = ak_settings_save(&config.value,path);
@@ -604,6 +645,6 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        return ak_player_run(&mut scene,&source,&mut state,&config.value,args.renderer,args.stream_stats);
+        return ak_player_run(&mut scene,&mut game,&source,&mut state,&config.value,args.renderer,args.stream_stats);
     }
 }

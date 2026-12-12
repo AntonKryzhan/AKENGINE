@@ -187,6 +187,9 @@ native {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             for f in 1..34 {
                 if f == 11 {
+                    for key in 69..77 {
+                        if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                    }
                     for key in 49..67 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
                     }
@@ -330,10 +333,21 @@ native {
             ak_ui_text(canvas,status,slice(&app.doc.error,0,len(&app.doc.error)),16,0xffff998b);
         } else if len(&app.notice) != 0 {
             ak_ui_text(canvas,status,slice(&app.notice,0,len(&app.notice)),16,0xffffd285);
+        } else if app.field_ == 69 {
+            ak_label(canvas,status,"none   spin   patrol   player   pickup   gate   goal   hazard   follow   seek   checkpoint",0xff83e7cd);
         } else if app.field_ == 37 {
             ak_label(canvas,status,"Body    none   /   static   /   kinematic   /   dynamic",0xff83e7cd);
         } else if app.field_ == 38 {
             ak_label(canvas,status,"Fit first collider    none   /   box   /   sphere   /   capsule   /   aabb",0xff83e7cd);
+        } else if app.play.active && len(&app.play.game.nodes) != 0 {
+            let mut hud: Buffer<U8> = ak_text_copy(utf8_bytes("Score  "));
+            ak_text_unsigned(&mut hud,app.play.game.score);
+            ak_text_append(&mut hud,utf8_bytes("     Goals  "));
+            ak_text_unsigned(&mut hud,app.play.game.goals);
+            ak_text_append(&mut hud,utf8_bytes("     Respawns  "));
+            ak_text_unsigned(&mut hud,app.play.game.respawns);
+            ak_text_append(&mut hud,utf8_bytes("     Esc  Restore    F8  Apply"));
+            ak_ui_text(canvas,status,slice(&hud,0,len(&hud)),16,0xff83e7cd);
         } else if app.play.active {
             ak_label(canvas,status,"WASD   Move      Space   Jump      Esc   Restore scene      F8   Apply simulation",0xff83e7cd);
         } else if app.field_ == 67 { ak_label(canvas,status,"Enter   Build AKPAK      Esc   Cancel",0xff83e7cd); }

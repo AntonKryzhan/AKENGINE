@@ -64,7 +64,7 @@ native {
             else { id = world.order[row]; }
             let slot: USize = cast<USize>(id)-1;
             let entity: &AkEntity = &world.entities[slot];
-            if (entity.components & U32(81)) != U32(81) || slot >= len(&library.bindings) { continue; }
+            if !ak_script_visible(entity.script) || (entity.components & U32(81)) != U32(81) || slot >= len(&library.bindings) { continue; }
             let sprite: AkSprite = entity.sprite;
             let binding: AkMeshBinding = library.bindings[slot];
             if sprite.opacity <= 0.0 || binding.material == 0 || !ak_sprite_valid(sprite) { continue; }

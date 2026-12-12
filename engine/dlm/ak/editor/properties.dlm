@@ -3,6 +3,10 @@ import ak.editor.document
 
 native {
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 69 && field_ <= 76 {
+            let names: Array<Utf8,8> = array<Array<Utf8,8>>("Script","Axis X","Axis Y","Axis Z","Speed","Range","Channel","Points");
+            return names[field_-69];
+        }
         if field_ >= 49 && field_ <= 66 {
             let canvas: Array<Utf8,18> = array<Array<Utf8,18>>("Texture","Layer","Pivot X","Pivot Y","Tint R","Tint G",
                 "Tint B","Opacity","Columns","Rows","First frame","Frames","FPS","Loop","Flip X","Flip Y","Move speed","View height");
@@ -16,6 +20,11 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 69 && field_ <= 76 {
+            let names: Array<Utf8,8> = array<Array<Utf8,8>>("script","script.x","script.y","script.z","script.speed",
+                "script.range","script.channel","script.value");
+            return names[field_-69];
+        }
         if field_ >= 49 && field_ <= 66 {
             let canvas: Array<Utf8,18> = array<Array<Utf8,18>>("sprite.texture","sprite.layer","sprite.pivot.x","sprite.pivot.y",
                 "sprite.r","sprite.g","sprite.b","sprite.opacity","sprite.columns","sprite.rows","sprite.first","sprite.frames",
@@ -31,6 +40,16 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 69 { return (entity.components & U32(1)) != 0; }
+        if field_ >= 70 && field_ <= 76 {
+            let k: U32 = entity.script.kind;
+            if k == 0 { return false; }
+            if field_ <= 72 { return k == 1 || k == 2 || k == 5 || k == 8; }
+            if field_ == 73 { return k <= 3 || k == 5 || k == 8 || k == 9; }
+            if field_ == 74 { return k == 2 || (k >= 4 && k <= 7) || k == 9 || k == 10; }
+            if field_ == 75 { return k >= 3; }
+            return k >= 4 && k <= 6;
+        }
         if field_ == 66 { return (entity.components & 4) != 0; }
         if field_ >= 49 && field_ <= 65 { return (entity.components & U32(64)) != 0; }
         if field_ == 0 || field_ >= 34 { return false; }
@@ -57,6 +76,11 @@ native {
 
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
         let point: AkWorldPosition = ak_ecs_position(entity);
+        if field_ >= 70 && field_ <= 72 { return cast<F64>(ak_edit_axis(entity.script.axis,field_-70)); }
+        if field_ == 73 { return cast<F64>(entity.script.speed); }
+        if field_ == 74 { return cast<F64>(entity.script.range); }
+        if field_ == 75 { return cast<F64>(entity.script.channel); }
+        if field_ == 76 { return cast<F64>(entity.script.value); }
         if field_ == 66 { return cast<F64>(entity.ortho_height); }
         if field_ >= 50 && field_ <= 65 {
             let s: AkSprite = entity.sprite;
@@ -116,6 +140,7 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 69 { return ak_text_copy(utf8_bytes(ak_script_name(entity.script.kind))); }
         if field_ == 1 { return ak_edit_copy(&entity.name); }
         if field_ == 26 { return ak_edit_copy(&entity.mesh.mesh); }
         if field_ == 27 || field_ == 49 { return ak_edit_copy(&entity.mesh.material); }
@@ -142,6 +167,33 @@ native {
     }
 
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ == 69 {
+            let kind: U32 = ak_script_kind(text);
+            if kind == U32(4294967295) { return false; }
+            let mut s: AkScript = ak_script_preset(kind);
+            if kind == 8 && entity.ortho_height > 0.0 { s.axis = AkVec3(0.0,10.0,0.0); }
+            if kind == 5 && (entity.components & U32(64)) != 0 { s.axis = AkVec3(0.0,0.0,1.0); }
+            entity.script = s;
+            return true;
+        }
+        if field_ >= 70 && field_ <= 76 {
+            let mut s: AkScript = entity.script;
+            if field_ >= 75 {
+                let v: AkTextNumber = ak_text_number(text,10);
+                if !v.valid || v.value > 1000000000 { return false; }
+                if field_ == 75 { s.channel = cast<U32>(v.value); }
+                else { s.value = cast<U32>(v.value); }
+            } else {
+                let v: F32 = parse_decimal_f32(text);
+                if !is_finite(v) { return false; }
+                if field_ <= 72 { ak_edit_set_axis(&mut s.axis,field_-70,v); }
+                if field_ == 73 { s.speed = v; }
+                if field_ == 74 { s.range = v; }
+            }
+            if !ak_script_valid(s) { return false; }
+            entity.script = s;
+            return true;
+        }
         if field_ == 1 { entity.name = ak_text_copy(text); return true; }
         if field_ == 26 { entity.mesh.mesh = ak_text_copy(text); return true; }
         if field_ == 27 || field_ == 49 { entity.mesh.material = ak_text_copy(text); return true; }
