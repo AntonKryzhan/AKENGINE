@@ -2,12 +2,15 @@ module ak.asset_source
 import ak.pak
 
 native {
-    record AkAssetSource repr(C) { root: Buffer<U8>; packages: Buffer<AkPak>; }
+    record AkAssetSource repr(C) { root: Buffer<U8>; packages: Buffer<AkPak>; package_path: Buffer<U8>; }
 
     fn ak_asset_source_open(root: Slice<U8>, package_: Slice<U8>) -> AkAssetSource {
         let mut source: AkAssetSource = zero<AkAssetSource>();
         source.root = ak_text_copy(root);
-        if len(package_) != 0 { push(&mut source.packages,ak_pak_open(package_)); }
+        if len(package_) != 0 {
+            source.package_path = ak_text_copy(package_);
+            push(&mut source.packages,ak_pak_open(package_));
+        }
         return move source;
     }
 
