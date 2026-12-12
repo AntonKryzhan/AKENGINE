@@ -35,7 +35,7 @@ native {
         else if material != 0 { shading.color = library.materials[material].diffuse; }
         resize(&mut scene.vertices,base+vertices);
         for i in 0..vertices {
-            let vertex: AkMeshVertex = mesh.vertices[i];
+            let vertex: AkMeshVertex = ak_plant_wind(mesh.vertices[i],library.materials[material].effect,shading.scale.y,library.canvas_time);
             if deferred {
                 let position: AkVec3 = ak_geo_rotate(camera.view,ak_raster_position(vertex,shading));
                 let normal: AkVec3 = ak_geo_rotate(camera.view,ak_raster_normal(vertex,shading));

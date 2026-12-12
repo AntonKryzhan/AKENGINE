@@ -10,6 +10,8 @@ native {
         if !app.land.open { return; }
         ak_ui_button(canvas,ak_land_button(vp,1),"+ Terrain",false,true);
         if !ak_land_selected(&app.doc) { return; }
+        ak_ui_button(canvas,ak_land_button(vp,8),"+ Grass",false,true);
+        ak_ui_button(canvas,ak_land_button(vp,9),"+ Pines",false,true);
         let names: Array<Utf8,4> = array<Array<Utf8,4>>("Raise","Lower","Flatten","Smooth");
         for i in 0..4 {
             ak_ui_button(canvas,ak_land_button(vp,2+i),names[i],app.land.brush == cast<U32>(1+i),true);
@@ -52,6 +54,15 @@ native {
                 if mode == app.land.brush { app.land.brush = 0; } else { app.land.brush = mode; }
                 return true;
             }
+        }
+        let seed: U32 = cast<U32>(app.doc.next%4294967295);
+        if ak_rect_hit(ak_land_button(vp,8),x,y) {
+            ak_land_scatter(&mut app.doc,AkPlantBand(false,480,seed,38.0,-32768.0,32768.0,0.6,1.3));
+            return true;
+        }
+        if ak_rect_hit(ak_land_button(vp,9),x,y) {
+            ak_land_scatter(&mut app.doc,AkPlantBand(true,80,seed,32.0,-32768.0,32768.0,0.65,1.35));
+            return true;
         }
         let mut k: F32 = 1.25;
         if x < vp.x+65 { k = 0.8; }

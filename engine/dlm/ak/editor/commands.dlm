@@ -424,6 +424,7 @@ native {
             let point: AkWorldPosition = app.view.focus;
             return ak_land_line(&mut app.doc,point,arg,true);
         }
+        if ak_scene_equals(input,command,utf8_bytes("foliage")) { return ak_land_foliage(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("terrain")) {
             let point: AkWorldPosition = app.view.focus;
             return ak_land_line(&mut app.doc,point,arg,false);

@@ -14,7 +14,7 @@ native {
     record AkPbrMaps repr(C) {
         images: Array<USize,4>; clamp_mask: U32; normal_scale: F32; occlusion: F32;
     }
-    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; shader: U32; }
+    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; shader: U32; effect: U32; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
     record AkMeshLod repr(C) {
@@ -67,6 +67,8 @@ native {
         if ak_text_equal(name, utf8_bytes("builtin:cylinder")) { return 5; }
         if ak_text_equal(name, utf8_bytes("builtin:capsule")) { return 6; }
         if ak_text_equal(name, utf8_bytes("builtin:grid")) { return 7; }
+        if ak_text_equal(name, utf8_bytes("builtin:grass")) { return 8; }
+        if ak_text_equal(name, utf8_bytes("builtin:pine")) { return 9; }
         return 0;
     }
 
@@ -194,6 +196,82 @@ native {
         }
     }
 
+    fn ak_mesh_grass(mesh: &mut AkMesh) -> Unit {
+        for j in 0..11 {
+            let angle: F32 = cast<F32>(j)*2.39996323;
+            let r: F32 = 0.26*sqrt(cast<F32>(j)/11.0);
+            let dir: AkVec3 = AkVec3(cos(angle),0.0,sin(angle));
+            let right: AkVec3 = AkVec3(dir.z,0.0,-dir.x);
+            let height: F32 = 0.38+ak_shader_hash(cast<I32>(j),1,7)*0.46;
+            let base: U32 = cast<U32>(len(&mesh.vertices));
+            for i in 0..4 {
+                let t: F32 = cast<F32>(i)/3.0;
+                let center: AkVec3 = ak_geo_add(ak_geo_scale(dir,r+0.19*t*t),AkVec3(0.0,t*height-0.045,0.0));
+                let width: AkVec3 = ak_geo_scale(right,0.036*(1.0-t*t));
+                let n: AkVec3 = ak_geo_normalize(AkVec3(-dir.x,0.28+t,-dir.z),AkVec3(0.0,1.0,0.0));
+                ak_mesh_vertex(mesh,ak_geo_subtract(center,width),n,0.0,t);
+                if i < 3 { ak_mesh_vertex(mesh,ak_geo_add(center,width),n,1.0,t); }
+                if i > 0 {
+                    let k: U32 = base+cast<U32>((i-1)*2);
+                    ak_mesh_triangle(mesh,k,k+2,k+1);
+                    if i < 3 { ak_mesh_triangle(mesh,k+1,k+2,k+3); }
+                }
+            }
+        }
+        mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(-0.74,0.0,-0.65));
+        mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(0.74,0.0,0.65));
+    }
+
+    fn ak_mesh_pine(mesh: &mut AkMesh) -> Unit {
+        for layer in 0..8 {
+            let t: F32 = cast<F32>(layer)/8.0;
+            let mut radius: F32 = 1.22*(1.0-t)+0.16;
+            let mut y: F32 = 0.32+t*4.05;
+            let mut height: F32 = 1.56-0.62*t;
+            if layer == 0 { radius = 0.14; y = -0.22; height = 4.65; }
+            let start: U32 = cast<U32>(len(&mesh.vertices));
+            for ring in 0..3 {
+                let f: F32 = cast<F32>(ring)*0.5;
+                for j in 0..15 {
+                    let angle: F32 = cast<F32>(j)*0.4487989505+t*5.0;
+                    let dir: AkVec3 = AkVec3(cos(angle),0.0,sin(angle));
+                    let random: F32 = ak_shader_hash(cast<I32>(j%14),cast<I32>(layer),36);
+                    let mut r: F32 = radius*(1.0-f*0.986)*(0.78+0.32*random);
+                    let mut up: F32 = radius/height;
+                    let mut v: F32 = f;
+                    let mut level: F32 = y+height*f+random*0.24*(1.0-f);
+                    if layer == 0 { r = radius*(1.0-f*0.66); level = y+height*f; v = -1.0; }
+                    let n: AkVec3 = ak_geo_normalize(AkVec3(dir.x,up,dir.z),dir);
+                    ak_mesh_vertex(mesh,AkVec3(dir.x*r,level,dir.z*r),n,cast<F32>(j)/14.0,v);
+                    if ring != 0 && j != 0 {
+                        let k: U32 = start+cast<U32>((ring-1)*15+j-1);
+                        ak_mesh_triangle(mesh,k,k+15,k+1);
+                        ak_mesh_triangle(mesh,k+1,k+15,k+16);
+                    }
+                }
+            }
+        }
+        mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(-1.6,0.0,-1.6));
+        mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(1.6,0.0,1.6));
+    }
+
+    fn ak_plant_wind(v: AkMeshVertex, mode: U32, size: F32, seconds: F64) -> AkMeshVertex {
+        if mode != 1 && mode != 2 { return v; }
+        let time: F32 = cast<F32>(seconds-floor(seconds/65536.0)*65536.0);
+        let mut height: F32 = 0.85;
+        if mode == 2 { height = 5.0; }
+        let f: F32 = ak_math_saturate(v.position.y/height);
+        let t: F32 = time*1.72+size*10.0+f*0.75;
+        let dx: F32 = (sin(t)+0.42*sin(t*2.35))*0.13;
+        let dz: F32 = cos(t*0.83)*0.071;
+        let mut out: AkMeshVertex = v;
+        out.position.x = v.position.x+dx*f*f;
+        out.position.z = v.position.z+dz*f*f;
+        let slope: F32 = 2.0*f*(v.normal.x*dx+v.normal.z*dz)/height;
+        out.normal = ak_geo_normalize(AkVec3(v.normal.x,v.normal.y-slope,v.normal.z),v.normal);
+        return out;
+    }
+
     fn ak_mesh_build(kind: U32) -> AkMesh {
         let mut mesh: AkMesh = zero<AkMesh>();
         mesh.bounds = ak_geo_empty_aabb();
@@ -210,6 +288,8 @@ native {
         else if kind == 4 { ak_mesh_sphere(&mut mesh, 0.5, 0.0, 24, 16); }
         else if kind == 5 { ak_mesh_cylinder(&mut mesh, 24); }
         else if kind == 6 { ak_mesh_sphere(&mut mesh, 0.5, 0.5, 24, 16); }
+        else if kind == 8 { ak_mesh_grass(&mut mesh); }
+        else if kind == 9 { ak_mesh_pine(&mut mesh); }
         return move mesh;
     }
 
@@ -229,7 +309,7 @@ native {
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
         return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false,false),
-            AkPbrMaps(zero<Array<USize,4>>(),0,1.0,1.0),0);
+            AkPbrMaps(zero<Array<USize,4>>(),0,1.0,1.0),0,0);
     }
 
     fn ak_material_image(m: AkMeshMaterial, slot: USize) -> USize {
@@ -274,16 +354,19 @@ native {
     fn ak_mesh_bind_effects(library: &mut AkMeshLibrary, mesh: USize, material: USize,
         edit: AkSurfaceEdit, emitter: AkEmitter, images: Array<USize,5>) -> AkMeshBinding {
         if emitter.mode != 0 { library.animated = true; library.particles = true; }
-        if !edit.enabled { return AkMeshBinding(mesh,material); }
+        let mut mode: U32 = 0;
+        if mesh == 8 || mesh == 9 { mode = cast<U32>(mesh-7); library.animated = true; }
+        if !edit.enabled && mode == 0 { return AkMeshBinding(mesh,material); }
         let mut source: USize = material;
         if source == 0 && len(&library.meshes[mesh].ranges) != 0 { source = library.meshes[mesh].ranges[0].material; }
         if len(&library.overrides) == 0 { resize(&mut library.overrides,512); }
         let mut m: AkMeshMaterial = library.materials[source];
+        m.effect = mode;
         if images[0] != 0 { m.texture.index = images[0]; }
         for j in 0..4 {
             if images[j+1] != 0 { m.maps.images[j] = images[j+1]; }
         }
-        let hash: U32 = wrapping_mul(cast<U32>(source),U32(0x9e3779b9)) ^ bits(edit.color.x) ^
+        let hash: U32 = mode ^ wrapping_mul(cast<U32>(source),U32(0x9e3779b9)) ^ bits(edit.color.x) ^
             (bits(edit.color.y) >> 3) ^ (bits(edit.color.z) >> 6) ^ bits(edit.roughness) ^ (bits(edit.metallic) >> 9) ^
             bits(edit.emission.x) ^ bits(edit.emission.y) ^ bits(edit.emission.z) ^ bits(edit.opacity) ^
             bits(edit.normal_scale) ^ bits(edit.occlusion) ^ cast<U32>(images[0] ^ images[1] ^ images[2] ^ images[3] ^ images[4]);
@@ -292,13 +375,18 @@ native {
         if hit.material != 0 && hit.mesh == source {
             let item: AkMeshMaterial = library.materials[hit.material];
             let s: AkMaterialSurface = item.surface;
-            let mut same: Bool = item.maps.normal_scale == edit.normal_scale && item.maps.occlusion == edit.occlusion;
+            let mut same: Bool = item.effect == mode && item.maps.normal_scale == edit.normal_scale && item.maps.occlusion == edit.occlusion;
             for j in 0..5 { if ak_material_image(m,j) != ak_material_image(item,j) { same = false; } }
             if same && item.diffuse.x == edit.color.x && item.diffuse.y == edit.color.y && item.diffuse.z == edit.color.z &&
                 s.roughness == edit.roughness && s.metallic == edit.metallic && s.opacity == edit.opacity &&
                 s.emission.x == edit.emission.x && s.emission.y == edit.emission.y && s.emission.z == edit.emission.z {
                 return AkMeshBinding(mesh,hit.material);
             }
+        }
+        if !edit.enabled {
+            let fallback: USize = len(&library.materials);
+            push(&mut library.materials,m);
+            return AkMeshBinding(mesh,fallback);
         }
         m.maps.normal_scale = edit.normal_scale;
         m.maps.occlusion = edit.occlusion;
@@ -332,7 +420,7 @@ native {
         library.linear = ak_texture_linear();
         push(&mut library.textures,zero<AkTexture>());
         push(&mut library.materials,ak_mesh_material(AkVec3(0.72,0.78,0.88)));
-        for i in 0..8 { push(&mut library.meshes, ak_mesh_build(cast<U32>(i))); }
+        for i in 0..10 { push(&mut library.meshes, ak_mesh_build(cast<U32>(i))); }
         return move library;
     }
 }

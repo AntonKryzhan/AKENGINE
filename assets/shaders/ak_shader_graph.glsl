@@ -26,6 +26,8 @@ vec3 akGraphTexture(uint op, vec2 coord) {
 }
 
 void akGraph(vec2 uv, vec3 p, inout AkSurfaceSample s, inout vec3 base, inout float opacity) {
+    if (surface.emission.w == 2.0 && uv.y < 0.0) base=vec3(0.19,0.085,0.039);
+    else if (surface.emission.w == 1.0 || surface.emission.w == 2.0) base*=0.46+0.54*uv.y;
     uint program = floatBitsToUint(surface.maps.w);
     if (program == 0u) return;
     uint start = akWord(6288u)+program-1u;

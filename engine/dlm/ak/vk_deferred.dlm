@@ -92,7 +92,7 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,1),slice(&views,0,1),0,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,2198> = ak_vk_shadow_vertex_shader();
+        let vertex: Array<U32,2499> = ak_vk_shadow_vertex_shader();
         let fragment: Array<U32,427> = ak_vk_shadow_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
@@ -107,8 +107,8 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,4),slice(&views,0,4),3,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,2439> = ak_vk_surface_vertex_shader();
-        let fragment: Array<U32,4969> = ak_vk_gbuffer_fragment_shader();
+        let vertex: Array<U32,2775> = ak_vk_surface_vertex_shader();
+        let fragment: Array<U32,5133> = ak_vk_gbuffer_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,3,2,true,true,false,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
@@ -153,7 +153,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,493> = ak_vk_forward_vertex_shader();
-        let fragment: Array<U32,8866> = ak_vk_forward_fragment_shader();
+        let fragment: Array<U32,9030> = ak_vk_forward_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,light_layout);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
@@ -325,7 +325,7 @@ native {
             let material: AkVkSurfacePush = AkVkSurfacePush(projection,array<Array<F32,4>>(tint.x,tint.y,tint.z,from_bits<F32>(cast<U32>(list))),
                 array<Array<F32,4>>(map.scale_u,map.scale_v,map.offset_u,map.offset_v),
                 array<Array<F32,4>>(surface.roughness,surface.metallic,surface.opacity,halo),
-                array<Array<F32,4>>(surface.emission.x,surface.emission.y,surface.emission.z,0.0),
+                array<Array<F32,4>>(surface.emission.x,surface.emission.y,surface.emission.z,cast<F32>(draw.material.effect)),
                 array<Array<F32,4>>(maps.normal_scale,maps.occlusion,cast<F32>(mask),from_bits<F32>(draw.material.shader)));
             call_trusted(vkCmdPushConstants,api.cmdPushConstants,command,layout,17,0,cast<U32>(size_of<AkVkSurfacePush>()),
                 handle_ptr<U8>(handle(as_raw(borrowed_ptr(&material)))));

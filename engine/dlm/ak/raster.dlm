@@ -414,9 +414,12 @@ native {
         let rm: AkVec3 = ak_raster_map(lib,m,1,gradient,u,v,inv_q);
         let ao: F32 = 1.0-m.maps.occlusion*(1.0-ak_raster_map(lib,m,2,gradient,u,v,inv_q).x);
         let emission: AkVec3 = ak_raster_product(m.surface.emission,ak_raster_map(lib,m,3,gradient,u,v,inv_q));
+        let mut tint: AkVec3 = base;
+        if m.effect == 2 && v < 0.0 { tint = AkVec3(0.19,0.085,0.039); }
+        else if m.effect == 1 || m.effect == 2 { tint = ak_geo_scale(tint,0.46+0.54*cast<F32>(v)); }
         let s: AkSurfaceSample = ak_shader_eval(lib,m,AkVec3(cast<F32>(u),cast<F32>(v),0.0),ak_geo_rotate(AkQuat(-basis.inverse.x,
             -basis.inverse.y,-basis.inverse.z,basis.inverse.w),n),ak_geo_rotate(AkQuat(-basis.inverse.x,-basis.inverse.y,
-            -basis.inverse.z,basis.inverse.w),view),AkSurfaceSample(base,emission,m.surface.roughness*rm.y,m.surface.metallic*rm.z,ao,*alpha));
+            -basis.inverse.z,basis.inverse.w),view),AkSurfaceSample(tint,emission,m.surface.roughness*rm.y,m.surface.metallic*rm.z,ao,*alpha));
         *alpha = s.opacity;
         let rough: F32 = ak_math_clamp(s.rough,0.045,1.0);
         let metal: F32 = ak_math_saturate(s.metal);
@@ -609,7 +612,7 @@ native {
         let pbr: Bool = use_ranges || material != 0;
         resize(vertices,count);
         for i in 0..count {
-            let v: AkMeshVertex = mesh.vertices[i];
+            let v: AkMeshVertex = ak_plant_wind(mesh.vertices[i],library.materials[material].effect,object.scale.y,library.canvas_time);
             if pbr {
                 vertices[i] = AkRasterVertex(ak_geo_rotate(camera.view,ak_raster_position(v,object)),
                     ak_raster_normal(v,object),cast<F64>(v.u),cast<F64>(v.v));

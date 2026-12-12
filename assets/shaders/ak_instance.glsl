@@ -52,6 +52,14 @@ void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
     if (descriptor != 0u) skinVertex(descriptor,p,n);
     vec4 q = vec4(instanceVector(at),uintBitsToFloat(data[at+3]));
     vec3 scale = instanceVector(at+8);
+    if (surface.emission.w == 1.0 || surface.emission.w == 2.0) {
+        float height = surface.emission.w == 1.0 ? 0.85 : 5.0;
+        float f = clamp(p.y/height,0.0,1.0);
+        float t = uintBitsToFloat(data[data[1]+6289u])*1.72+scale.y*10.0+f*0.75;
+        vec2 bend = vec2((sin(t)+0.42*sin(t*2.35))*0.13,cos(t*0.83)*0.071);
+        p.xz += bend*f*f;
+        n.y -= 2.0*f*dot(bend,n.xz)/height;
+    }
     p = rotateInstance(q,p*scale)+instanceVector(at+4);
     vec3 inverseScale = vec3(0.0);
     for (int i = 0; i < 3; ++i) if (abs(scale[i]) > 1e-6) inverseScale[i] = 1.0/scale[i];
