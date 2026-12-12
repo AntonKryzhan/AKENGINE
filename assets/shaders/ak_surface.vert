@@ -13,6 +13,7 @@ layout(location = 2) out vec3 viewPosition;
 #include "ak_surface.glsl"
 #ifndef AK_FORWARD
 #include "ak_instance.glsl"
+layout(location = 3) flat out float motionKey;
 #endif
 
 void main() {
@@ -20,7 +21,15 @@ void main() {
     vec3 n = normal;
 #ifndef AK_FORWARD
     uint list = floatBitsToUint(surface.baseColor.w);
-    if (list != 0) instanceTransform(data[1]+data[data[1]+list+gl_InstanceIndex],p,n);
+    motionKey=-1.0;
+    if (list != 0) {
+        uint at=data[1]+data[data[1]+list+gl_InstanceIndex];
+        instanceTransform(at,p,n);
+        uint key=data[at+11]>>8;
+        // Exact integers in the existing FP16 coverage lane. Deforming surfaces
+        // reject history when no rigid transform can describe their motion.
+        if (key>0u && key<=2048u && data[at+15]==0u && surface.emission.w==0.0) motionKey=float(key);
+    }
 #endif
     gl_Position = vec4(p.x * surface.projection.x, -p.y * surface.projection.y,
         p.z * surface.projection.z + surface.projection.w, p.z);

@@ -23,6 +23,7 @@ native {
         if state.settings.enabled {
             p.params = state.settings.values;
             p.params[0] = ak_post_gain(state.settings);
+            if state.settings.akari[7] > 1.0 { p.params[2] = 0.0; }
         } else {
             p.params[0] = 1.0; p.params[5] = 1.0; p.params[6] = 1.0;
         }

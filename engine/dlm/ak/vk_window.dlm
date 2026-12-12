@@ -68,7 +68,10 @@ native {
         if requested.width == 0 || requested.height == 0 { return AkVkStatus(1,"Vulkan window extent"); }
         if len(live) != 0 {
             let current: &AkVkWindowSwap = &live[0];
-            if resource_get(&current.frame).canvas == canvas && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
+            let active_frame: &AkVkDeferredFrame = resource_get(&current.frame);
+            let previous: AkPost = active_frame.post.settings;
+            let same_bloom: Bool = (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0);
+            if active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
         }
@@ -118,7 +121,10 @@ native {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frame);
         let waited: AkVkStatus = ak_vk_deferred_wait(api,state,0);
         if waited.result != 0 { return waited; }
+        state.post.settings = world.post;
         if swap.reload_textures {
+            state.akari.history.frame = 0;
+            state.akari.volume = zero<AkAkariVolume>();
             let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
             if refreshed.result != 0 { return refreshed; }
             swap.reload_textures = false;
@@ -133,9 +139,11 @@ native {
 
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.size.width) / cast<F32>(state.size.height);
-        let scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+        let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
         if scene.status.result != 0 { return scene.status; }
-        let order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid);
+        ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+        let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
+        if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
             image.image,image.framebuffer);

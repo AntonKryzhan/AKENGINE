@@ -10,6 +10,7 @@
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
 layout(location = 2) in vec3 viewPosition;
+layout(location = 3) flat in float motionKey;
 layout(location = 0) out vec4 baseMetal;
 layout(location = 1) out vec4 normalRoughness;
 layout(location = 2) out vec4 emissiveCoverage;
@@ -30,5 +31,5 @@ void main() {
     akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
-    emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), 1.0);
+    emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), motionKey);
 }

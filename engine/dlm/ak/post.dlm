@@ -2,10 +2,47 @@ module ak.post
 import ak.geometry
 
 native {
-    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; }
+    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; akari: Array<F32,20>; }
 
     fn ak_post_defaults() -> AkPost {
-        return AkPost(true,array<Array<F32,16>>(0.0,1.0,0.12,1.0,0.5,1.0,1.0,0.12,0.0,1.2,0.0,0.0,32.0,0.0,8.0,0.0));
+        return AkPost(true,array<Array<F32,16>>(0.0,1.0,0.12,1.0,0.5,1.0,1.0,0.12,0.0,1.2,0.0,0.0,32.0,0.0,8.0,0.0),
+            array<Array<F32,20>>(3.0,0.9,1.0,0.0,0.35,3.8,0.4,0.0,0.056,0.65,0.11,0.39,1.0,0.0,0.5,0.95,1.73,1.46,2.1,0.0));
+    }
+
+    fn ak_akari_enabled(p: AkPost) -> Bool {
+        return p.enabled && (p.values[8] > 0.0 || p.values[10] > 0.0 || p.akari[7] > 0.0);
+    }
+
+    fn ak_akari_key(i: USize) -> Utf8 {
+        let keys: Array<Utf8,20> = array<Array<Utf8,20>>("quality","history","bounce","world","sky","limit","thickness","debug",
+            "bias","softness","near","wide","chroma","grid","cell","shadow","near_gain","wide_gain","directional","debug_ev");
+        return keys[i];
+    }
+
+    fn ak_akari_limit(i: USize, upper: Bool) -> F32 {
+        if upper {
+            let high: Array<F32,20> = array<Array<F32,20>>(3.0,0.97,2.0,2.0,2.0,20.0,2.0,17.0,0.5,1.0,32.0,64.0,2.0,2.0,6.0,2.0,2.0,2.0,4.0,6.0);
+            return high[i];
+        }
+        if i == 19 { return -6.0; }
+        if i == 5 || i == 10 || i == 11 { return 0.05; }
+        if i == 6 { return 0.02; }
+        if i == 14 { return 0.0625; }
+        return 0.0;
+    }
+
+    fn ak_akari_custom(p: AkPost) -> Bool {
+        let d: AkPost = ak_post_defaults();
+        for i in 0..20 { if p.akari[i] != d.akari[i] { return true; } }
+        return false;
+    }
+
+    fn ak_akari_rays(p: AkPost) -> USize { return 4+2*cast<USize>(p.akari[0]); }
+
+    fn ak_akari_stride(w: USize, h: USize) -> USize {
+        let mut stride: USize = 4;
+        while ((w+stride-1)/stride)*((h+stride-1)/stride) > 524288 { stride = stride*2; }
+        return stride;
     }
 
     fn ak_post_key(i: USize) -> Utf8 {
@@ -28,6 +65,11 @@ native {
     fn ak_post_valid(p: AkPost) -> Bool {
         for i in 0..16 {
             if !(p.values[i] >= ak_post_limit(i,false) && p.values[i] <= ak_post_limit(i,true)) { return false; }
+        }
+        for i in 0..20 {
+            let v: F32 = p.akari[i];
+            if !(v >= ak_akari_limit(i,false) && v <= ak_akari_limit(i,true)) { return false; }
+            if (i == 0 || i == 7 || i == 13) && floor(v) != v { return false; }
         }
         return floor(p.values[1]) == p.values[1];
     }

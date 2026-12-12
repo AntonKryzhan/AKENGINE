@@ -1,0 +1,52 @@
+"""Rebuild AKARI and its G-buffer interface with the Vulkan SDK glslangValidator."""
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+dlm = root / "engine/dlm/ak"
+modules = {}
+akari = []
+
+
+def emit(source, name, caller, module=None, define=None):
+    with tempfile.TemporaryDirectory() as work:
+        binary = Path(work) / "shader.spv"
+        flags = ["-D" + define, "-g0"] if define else ["-Os"]
+        subprocess.run(["glslangValidator", "-V", *flags, source, "-o", str(binary)],
+                       cwd=root / "assets/shaders", check=True)
+        data = binary.read_bytes()
+    size = len(data) // 4
+    words = struct.unpack(f"<{size}I", data)
+    assert words[0] == 0x07230203
+    lines = [",".join(f"0x{v:08x}" for v in words[i:i+7]) for i in range(0, size, 7)]
+    kind = f"Array<U32,{size}>"
+    function = f"ak_vk_{name}_shader"
+    code = (f"    fn {function}() -> {kind} {{\n        return array<{kind}>(\n            "
+            + ",\n            ".join(lines) + ");\n    }")
+    if module:
+        path = dlm / (module + ".dlm")
+        text = modules.get(path, path.read_text())
+        modules[path], count = re.subn(r"    fn " + function + r"\(\).*?\n    }", code, text, flags=re.S)
+        assert count == 1
+    else:
+        akari.append(code)
+    path = dlm / (caller + ".dlm")
+    text = modules.get(path, path.read_text())
+    modules[path], count = re.subn(r"Array<U32,\d+>(?= = " + function + r"\(\))", kind, text)
+    assert count == 1
+    print(name, size)
+
+
+for stage in ("prepare", "atlas", "trace", "denoise", "temporal"):
+    emit("ak_akari.comp", "akari_" + stage, "vk_akari", define="AKARI_" + stage.upper())
+emit("ak_deferred.frag", "akari_resolve", "vk_deferred", define="AK_AKARI")
+emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
+emit("ak_surface.vert", "surface_vertex", "vk_deferred", "vk_deferred_shaders")
+emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
+modules[dlm / "vk_akari_shaders.dlm"] = "module ak.vk_akari_shaders\n\nnative {\n" + "\n\n".join(akari) + "\n}\n"
+for path, text in modules.items():
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text, encoding="utf-8", newline="\n")

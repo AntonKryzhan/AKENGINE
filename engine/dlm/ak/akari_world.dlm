@@ -1,0 +1,282 @@
+module ak.akari_world
+import ak.akari_weights
+import ak.ecs
+import ak.mesh
+
+native {
+    record AkAkariVoxel repr(C) {
+        point: AkVec3; normal: AkVec3; rho: AkVec3; direct: AkVec3; incident: AkVec3;
+        sky: F32; visibility: F32; directions: U32; error: F32;
+    }
+    record AkAkariVolume repr(C) {
+        anchor: AkWorldPosition; size: USize; cell: F32; start: AkVec3; seconds: F64; stamp: U64;
+        index: Buffer<U32>; voxels: Buffer<AkAkariVoxel>;
+    }
+    record AkAkariCache repr(C) { light: AkVec3; sky: F32; open: F32; weight: F32; }
+
+    fn ak_akari_inverse(q: AkQuat) -> AkQuat { return AkQuat(-q.x,-q.y,-q.z,q.w); }
+
+    fn ak_akari_direction(n: AkVec3, i: USize, count: USize, angle: F32) -> AkVec3 {
+        let mut helper: AkVec3 = AkVec3(0.0,0.0,1.0);
+        if abs(n.z) >= 0.99 { helper = AkVec3(0.0,1.0,0.0); }
+        let t: AkVec3 = ak_geo_normalize(ak_geo_cross(helper,n),AkVec3(1.0,0.0,0.0));
+        let b: AkVec3 = ak_geo_cross(n,t);
+        let radial: F32 = (cast<F32>(i)+0.5)/cast<F32>(count);
+        let phi: F32 = angle+cast<F32>(i)*2.39996323;
+        return ak_geo_add(ak_geo_scale(n,sqrt(1.0-radial)),
+            ak_geo_scale(ak_geo_add(ak_geo_scale(t,cos(phi)),ak_geo_scale(b,sin(phi))),sqrt(radial)));
+    }
+
+    fn ak_akari_axis(p: AkVec3, k: USize) -> F32 {
+        if k == 0 { return p.x; }
+        if k == 1 { return p.y; }
+        return p.z;
+    }
+
+    fn ak_akari_inside(p: AkVec3, size: F32) -> Bool {
+        return p.x >= 0.0 && p.y >= 0.0 && p.z >= 0.0 && p.x < size && p.y < size && p.z < size;
+    }
+
+    fn ak_akari_index(p: AkVec3, size: USize) -> USize {
+        return cast<USize>(floor(p.x))+size*(cast<USize>(floor(p.y))+size*cast<USize>(floor(p.z)));
+    }
+
+    fn ak_akari_voxelize(g: &mut AkAkariVolume, mesh: &AkMesh, matrix: AkMat4, slot: USize, lib: &AkMeshLibrary) -> Unit {
+        let extent: F32 = cast<F32>(g.size);
+        let inverse: F32 = 1.0/g.cell;
+        let mut section: USize = 0;
+        for tri in 0..len(&mesh.indices)/3 {
+            let at: USize = tri*3;
+            let mut material: USize = slot;
+            if slot == 0 && len(&mesh.ranges) != 0 {
+                while section+1 < len(&mesh.ranges) && at >= mesh.ranges[section+1].first { section = section+1; }
+                material = mesh.ranges[section].material;
+            }
+            let m: AkMeshMaterial = lib.materials[material];
+            if ak_material_blends(m.surface) || m.surface.particle { continue; }
+            let va: AkMeshVertex = mesh.vertices[cast<USize>(mesh.indices[at])];
+            let vb: AkMeshVertex = mesh.vertices[cast<USize>(mesh.indices[at+1])];
+            let vc: AkMeshVertex = mesh.vertices[cast<USize>(mesh.indices[at+2])];
+            let p: AkVec3 = ak_geo_scale(ak_geo_subtract(ak_geo_transform_point(matrix,va.position),g.start),inverse);
+            let q: AkVec3 = ak_geo_scale(ak_geo_subtract(ak_geo_transform_point(matrix,vb.position),g.start),inverse);
+            let r: AkVec3 = ak_geo_scale(ak_geo_subtract(ak_geo_transform_point(matrix,vc.position),g.start),inverse);
+            let low: AkVec3 = ak_geo_min(p,ak_geo_min(q,r));
+            let high: AkVec3 = ak_geo_max(p,ak_geo_max(q,r));
+            if ak_akari_peak(low) >= extent || high.x < 0.0 || high.y < 0.0 || high.z < 0.0 { continue; }
+            let u: AkVec3 = ak_geo_subtract(q,p);
+            let v: AkVec3 = ak_geo_subtract(r,p);
+            let cross_: AkVec3 = ak_geo_cross(u,v);
+            let a: AkVec3 = AkVec3(abs(cross_.x),abs(cross_.y),abs(cross_.z));
+            if ak_akari_peak(a) < 0.0000001 || !ak_geo_vec_finite(a) { continue; }
+            let mut axis: USize = 0;
+            if a.y > a.x { axis = 1; }
+            if a.z > ak_geo_max_scalar(a.x,a.y) { axis = 2; }
+            let x: USize = (axis+1)%3;
+            let y: USize = (axis+2)%3;
+            let normal: AkVec3 = ak_geo_normalize(cross_,zero<AkVec3>());
+            let ref_n: AkVec3 = ak_skin_normal(matrix,ak_geo_add(va.normal,ak_geo_add(vb.normal,vc.normal)));
+            let mut n: AkVec3 = normal;
+            if ak_geo_dot(n,ref_n) < 0.0 { n = ak_geo_scale(n,-1.0); }
+            let inv: F32 = 1.0/ak_akari_axis(cross_,axis);
+            let x0: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(low,x),0.0,extent)));
+            let x1: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(high,x)+1.0,0.0,extent)));
+            let y0: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(low,y),0.0,extent)));
+            let y1: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(high,y)+1.0,0.0,extent)));
+            for j in y0..y1 {
+                for i in x0..x1 {
+                    let dx: F32 = cast<F32>(i)+0.5-ak_akari_axis(p,x);
+                    let dy: F32 = cast<F32>(j)+0.5-ak_akari_axis(p,y);
+                    let mut b: F32 = ak_geo_max_scalar(0.0,(dx*ak_akari_axis(v,y)-dy*ak_akari_axis(v,x))*inv);
+                    let mut c: F32 = ak_geo_max_scalar(0.0,(dy*ak_akari_axis(u,x)-dx*ak_akari_axis(u,y))*inv);
+                    let scale: F32 = 1.0/ak_geo_max_scalar(1.0,b+c);
+                    b = b*scale; c = c*scale;
+                    let hit: AkVec3 = ak_geo_add(p,ak_geo_add(ak_geo_scale(u,b),ak_geo_scale(v,c)));
+                    if !ak_akari_inside(hit,extent) || cast<USize>(floor(ak_akari_axis(hit,x))) != i || cast<USize>(floor(ak_akari_axis(hit,y))) != j { continue; }
+                    let local: AkVec3 = AkVec3(hit.x-floor(hit.x)-0.5,hit.y-floor(hit.y)-0.5,hit.z-floor(hit.z)-0.5);
+                    let error: F32 = ak_geo_length_squared(local);
+                    let id: USize = ak_akari_index(hit,g.size);
+                    let old: USize = cast<USize>(g.index[id]);
+                    if old != 0 && g.voxels[old-1].error <= error { continue; }
+                    let mut base: AkVec3 = m.diffuse;
+                    let s: F64 = cast<F64>((F32(1.0)-b-c)*va.u+b*vb.u+c*vc.u);
+                    let t: F64 = cast<F64>((F32(1.0)-b-c)*va.v+b*vb.v+c*vc.v);
+                    if m.texture.index != 0 {
+                        let texel: AkTextureSample = ak_texture_sample(&lib.textures[m.texture.index],m.texture,s,t,1.0,&lib.linear);
+                        if texel.alpha < 0.5 { continue; }
+                        base = ak_akari_rgb(base,ak_geo_scale(texel.color,1.0/texel.alpha));
+                    }
+                    let rho: AkVec3 = ak_geo_min(ak_akari_grey(0.9),ak_geo_scale(base,1.0-ak_math_saturate(m.surface.metallic)));
+                    let voxel: AkAkariVoxel = AkAkariVoxel(hit,n,rho,m.surface.emission,zero<AkVec3>(),0.0,0.0,0,error);
+                    if old == 0 {
+                        push(&mut g.voxels,voxel);
+                        g.index[id] = cast<U32>(len(&g.voxels));
+                    } else { g.voxels[old-1] = voxel; }
+                }
+            }
+        }
+    }
+
+    // Traverse cells in ray order. A back face blocks the ray even when it cannot supply light.
+    fn ak_akari_dda(g: &AkAkariVolume, origin: AkVec3, ray: AkVec3, limit: F32, skip: USize) -> USize {
+        let s: I32 = cast<I32>(g.size);
+        if !ak_akari_inside(origin,cast<F32>(s)) { return 0; }
+        let mut p: Array<I32,3> = zero<Array<I32,3>>();
+        let mut sign: Array<I32,3> = zero<Array<I32,3>>();
+        let mut delta: Array<F32,3> = zero<Array<F32,3>>();
+        let mut edge: Array<F32,3> = zero<Array<F32,3>>();
+        for k in 0..3 {
+            let start: F32 = ak_akari_axis(origin,k);
+            let d: F32 = ak_akari_axis(ray,k);
+            p[k] = cast<I32>(floor(start));
+            delta[k] = 1.0/ak_geo_max_scalar(abs(d),0.00000001);
+            if d < 0.0 { sign[k] = -1; edge[k] = (start-floor(start))*delta[k]; }
+            else { sign[k] = 1; edge[k] = (floor(start)+1.0-start)*delta[k]; }
+            if abs(d) < 0.00000001 { edge[k] = 1.0e20; }
+        }
+        for i in 0..3*g.size {
+            let cell: USize = cast<USize>(p[0]+s*(p[1]+s*p[2]));
+            let hit: USize = cast<USize>(g.index[cell]);
+            if hit != 0 && hit != skip { return hit; }
+            let mut k: USize = 0;
+            if edge[1] < edge[0] { k = 1; }
+            if edge[2] < edge[k] { k = 2; }
+            if edge[k] >= limit { break; }
+            p[k] = p[k]+sign[k];
+            if p[k] < 0 || p[k] >= s { break; }
+            edge[k] = edge[k]+delta[k];
+        }
+        return 0;
+    }
+
+    fn ak_akari_oct_bit(dir: AkVec3) -> U32 {
+        let inv: F32 = 1.0/ak_geo_max_scalar(0.00001,abs(dir.x)+abs(dir.y)+abs(dir.z));
+        let mut x: F32 = dir.x*inv;
+        let mut y: F32 = dir.y*inv;
+        if dir.z < 0.0 {
+            let px: F32 = x;
+            x = 1.0-abs(y); y = 1.0-abs(px);
+            if dir.x < 0.0 { x = -x; }
+            if dir.y < 0.0 { y = -y; }
+        }
+        let bit: U32 = cast<U32>(floor(ak_math_clamp((x+1.0)*4.0,0.0,7.0)))+8*cast<U32>(floor(ak_math_clamp((y+1.0)*2.0,0.0,3.0)));
+        return U32(1) << bit;
+    }
+
+    fn ak_akari_solve(g: &mut AkAkariVolume, settings: AkPost, net: &AkAkariNet) -> Unit {
+        let count: USize = len(&g.voxels);
+        let rays: USize = 8+cast<USize>(settings.akari[0])*6;
+        let mut orders: Buffer<AkVec3> = buffer<AkVec3>(count*3);
+        let mut links: Buffer<U32> = buffer<U32>(count*rays);
+        for i in 0..count {
+            let v: AkAkariVoxel = g.voxels[i];
+            let start: AkVec3 = ak_geo_add(v.point,ak_geo_scale(v.normal,0.08));
+            let mut open: F32 = 0.0;
+            let mut sky: F32 = 0.0;
+            let mut mask: U32 = 0;
+            let phase: F32 = cast<F32>((ak_akari_index(v.point,g.size)*1597)%4093)*0.00153515;
+            for k in 0..rays {
+                let ray: AkVec3 = ak_akari_direction(v.normal,k,rays,phase);
+                let hit: USize = ak_akari_dda(g,start,ray,settings.values[12]/g.cell,i+1);
+                if hit == 0 {
+                    open = open+1.0;
+                    if ray.y > 0.0 { sky = sky+1.0; }
+                } else {
+                    let other: AkAkariVoxel = g.voxels[hit-1];
+                    mask = mask | ak_akari_oct_bit(ray);
+                    if ak_geo_dot(other.normal,ray) < -0.001 { links[i*rays+k] = cast<U32>(hit); }
+                }
+            }
+            g.voxels[i].visibility = open/cast<F32>(rays);
+            g.voxels[i].sky = sky/cast<F32>(rays);
+            g.voxels[i].directions = mask;
+        }
+        for order in 0..3 {
+            for i in 0..count {
+                let mut incident: AkVec3 = zero<AkVec3>();
+                for k in 0..rays {
+                    let id: USize = cast<USize>(links[i*rays+k]);
+                    if id == 0 { continue; }
+                    let donor: AkAkariVoxel = g.voxels[id-1];
+                    let mut outgoing: AkVec3 = donor.direct;
+                    if order != 0 { outgoing = ak_akari_rgb(orders[(order-1)*count+id-1],donor.rho); }
+                    incident = ak_geo_add(incident,outgoing);
+                }
+                orders[order*count+i] = ak_geo_scale(incident,1.0/cast<F32>(rays));
+            }
+        }
+        for i in 0..count {
+            let a: AkVec3 = orders[i];
+            let b: AkVec3 = orders[count+i];
+            let c: AkVec3 = orders[2*count+i];
+            let tail: AkVec3 = ak_akari_tail(net,a,b,c,g.voxels[i].rho,true);
+            g.voxels[i].incident = ak_geo_add(a,ak_geo_scale(ak_geo_add(ak_geo_add(b,c),tail),settings.akari[2]));
+        }
+        // Filter on the surface, before interpolation. Never average through a thin wall.
+        let mut smoothed: Buffer<AkAkariCache> = buffer<AkAkariCache>(count);
+        let extent: F32 = cast<F32>(g.size);
+        for i in 0..count {
+            let v: AkAkariVoxel = g.voxels[i];
+            let mut avg: AkAkariCache = AkAkariCache(v.incident,v.sky,v.visibility,1.0);
+            for k in 0..27 {
+                if k == 13 { continue; }
+                let offset: AkVec3 = AkVec3(cast<F32>(k%3)-1.0,cast<F32>((k/3)%3)-1.0,cast<F32>(k/9)-1.0);
+                let tap: AkVec3 = ak_geo_add(v.point,offset);
+                if !ak_akari_inside(tap,extent) { continue; }
+                let j: USize = cast<USize>(g.index[ak_akari_index(tap,g.size)]);
+                if j == 0 { continue; }
+                let other: AkAkariVoxel = g.voxels[j-1];
+                let plane: F32 = abs(ak_geo_dot(v.normal,ak_geo_subtract(other.point,v.point)));
+                let normal: F32 = ak_geo_dot(v.normal,other.normal);
+                if plane >= 0.35 || normal <= 0.75 { continue; }
+                let w: F32 = (1.0-plane/0.35)*normal*normal*0.65/ak_geo_length_squared(offset);
+                avg.light = ak_geo_add(avg.light,ak_geo_scale(other.incident,w));
+                avg.open = avg.open+w*other.visibility;
+                avg.sky = avg.sky+w*other.sky;
+                avg.weight = avg.weight+w;
+            }
+            smoothed[i] = avg;
+        }
+        for i in 0..count {
+            let avg: AkAkariCache = smoothed[i];
+            g.voxels[i].incident = ak_geo_scale(avg.light,1.0/avg.weight);
+            g.voxels[i].sky = avg.sky/avg.weight;
+            g.voxels[i].visibility = avg.open/avg.weight;
+        }
+    }
+
+    fn ak_akari_cache(g: &AkAkariVolume, point: AkVec3, n: AkVec3) -> AkAkariCache {
+        let mut result: AkAkariCache = AkAkariCache(zero<AkVec3>(),1.0,1.0,0.0);
+        if g.size == 0 { return result; }
+        let p: AkVec3 = ak_geo_scale(ak_geo_subtract(point,g.start),1.0/g.cell);
+        let base: AkVec3 = AkVec3(floor(p.x-0.5),floor(p.y-0.5),floor(p.z-0.5));
+        let cone: U32 = ak_akari_oct_bit(ak_geo_add(n,AkVec3(0.0,1.0,0.0)));
+        let mut sum: F32 = 0.0;
+        let mut sky: F32 = 0.0;
+        let mut open: F32 = 0.0;
+        for i in 0..8 {
+            let q: AkVec3 = ak_geo_add(base,AkVec3(cast<F32>(i%2),cast<F32>((i/2)%2),cast<F32>(i/4)));
+            if !ak_akari_inside(q,cast<F32>(g.size)) { continue; }
+            let id: USize = cast<USize>(g.index[ak_akari_index(q,g.size)]);
+            if id == 0 { continue; }
+            let v: AkAkariVoxel = g.voxels[id-1];
+            let delta: AkVec3 = ak_geo_subtract(p,v.point);
+            let plane: F32 = abs(ak_geo_dot(n,delta));
+            let facing: F32 = ak_geo_dot(n,v.normal);
+            if facing < 0.6 || plane >= 0.4 { continue; }
+            let d: AkVec3 = ak_geo_subtract(p,ak_geo_add(q,ak_akari_grey(0.5)));
+            let kernel: F32 = ak_math_saturate(1.0-abs(d.x))*ak_math_saturate(1.0-abs(d.y))*ak_math_saturate(1.0-abs(d.z));
+            let w: F32 = (1.0-2.5*plane)*facing*facing*kernel;
+            result.light = ak_geo_add(result.light,ak_geo_scale(v.incident,w));
+            let mut visible: F32 = v.sky;
+            if (v.directions & cone) != 0 { visible = visible*0.75; }
+            sky = sky+visible*w;
+            open = open+v.visibility*w;
+            sum = sum+w;
+        }
+        if sum > 0.00001 {
+            result.light = ak_geo_scale(result.light,1.0/sum);
+            result.open = open/sum; result.sky = sky/sum; result.weight = ak_math_saturate(sum*2.0);
+        }
+        return result;
+    }
+}

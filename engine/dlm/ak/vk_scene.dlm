@@ -262,7 +262,7 @@ native {
                         return AkVkStatus(-1003,"Vulkan joint palette");
                     }
                     if index >= 2 && index <= 7 && library.materials[material].texture.index == 0 {
-                        scene.gpu.words[objects+k*16+11] = cast<U32>(index);
+                        scene.gpu.words[objects+k*16+11] = (item.key << 8) | cast<U32>(index);
                         ak_gpu_occluder(&mut occluders,&mut scene.gpu.words,item,objects+k*16,camera);
                     }
                 }
