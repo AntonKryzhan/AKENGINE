@@ -211,7 +211,11 @@ native {
             let slot: USize = cast<USize>(world.order[row])-1;
             let entity: &AkEntity = &world.entities[slot];
             if (entity.components & U32(17)) != U32(17) { continue; }
-            let mesh: USize = ak_render_mesh_reference(&mut store_,source,slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)));
+            let mut mesh: USize = 0;
+            if entity.terrain.cells != 0 {
+                mesh = len(&store_.library.meshes);
+                push(&mut store_.library.meshes,ak_mesh_terrain(&entity.terrain));
+            } else { mesh = ak_render_mesh_reference(&mut store_,source,slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh))); }
             if mesh == 0 { return move store_; }
             let reference: Slice<U8> = slice(&entity.mesh.material,0,len(&entity.mesh.material));
             let mut material: USize = 0;

@@ -5,7 +5,7 @@ import ak.text
 import game.bindings
 import ak.animation
 import ak.effects
-import ak.shader_graph
+import ak.terrain
 
 native {
     record AkEntityId repr(C) { index: U32; generation: U32; }
@@ -39,6 +39,7 @@ native {
         surface: AkSurfaceEdit;
         maps: Buffer<AkMapPath>;
         shader: Buffer<AkShaderNode>;
+        terrain: AkTerrain;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;

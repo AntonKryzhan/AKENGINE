@@ -100,7 +100,7 @@ native {
         let max: F64 = cast<F64>(from_bits<F32>(U32(2139095039)));
         if seconds > 0.0 && seconds <= max {
             let dt: F32 = cast<F32>(seconds);
-            if ak_character_advance(&mut scene.characters,&mut scene.physics,command,dt) &&
+            if ak_character_advance_scene(&mut scene.characters,&mut scene.physics,command,dt,&scene.world) &&
                 ak_physics_step(&mut scene.physics,dt) && ak_character_carry(&mut scene.characters,&mut scene.physics) {
                 ak_simulation_poses(scene,seconds);
                 return true;

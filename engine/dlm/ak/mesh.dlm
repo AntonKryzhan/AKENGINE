@@ -5,7 +5,7 @@ import ak.texture
 import ak.afe
 import ak.animation
 import ak.effects
-import ak.shader_graph
+import ak.terrain
 
 native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
@@ -73,6 +73,36 @@ native {
     fn ak_mesh_vertex(mesh: &mut AkMesh, p: AkVec3, n: AkVec3, u: F32, v: F32) -> Unit {
         mesh.bounds = ak_geo_expand(mesh.bounds, p);
         push(&mut mesh.vertices, AkMeshVertex(p, n, u, v));
+    }
+
+    fn ak_mesh_terrain(t: &AkTerrain) -> AkMesh {
+        let mut m: AkMesh = zero<AkMesh>();
+        m.bounds = ak_geo_empty_aabb();
+        let side: USize = t.cells+1;
+        for z in 0..side {
+            for x in 0..side {
+                let p: AkVec3 = ak_terrain_at(t,x,z);
+                let mut l: USize = x;
+                let mut r: USize = x;
+                let mut a: USize = z;
+                let mut b: USize = z;
+                if x > 0 { l = x-1; }
+                if x < t.cells { r = x+1; }
+                if z > 0 { a = z-1; }
+                if z < t.cells { b = z+1; }
+                let dx: AkVec3 = ak_geo_subtract(ak_terrain_at(t,r,z),ak_terrain_at(t,l,z));
+                let dz: AkVec3 = ak_geo_subtract(ak_terrain_at(t,x,b),ak_terrain_at(t,x,a));
+                let n: AkVec3 = ak_geo_normalize(ak_geo_cross(dz,dx),AkVec3(0.0,1.0,0.0));
+                ak_mesh_vertex(&mut m,p,n,cast<F32>(x)/cast<F32>(t.cells),1.0-cast<F32>(z)/cast<F32>(t.cells));
+                if z < t.cells && x < t.cells {
+                    let i: U32 = cast<U32>(z*side+x);
+                    let j: U32 = i+cast<U32>(side);
+                    ak_mesh_triangle(&mut m,i,j,i+1);
+                    ak_mesh_triangle(&mut m,i+1,j,j+1);
+                }
+            }
+        }
+        return move m;
     }
 
     fn ak_mesh_triangle(mesh: &mut AkMesh, a: U32, b: U32, c: U32) -> Unit {

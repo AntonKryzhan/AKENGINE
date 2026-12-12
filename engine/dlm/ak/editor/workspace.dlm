@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.shader_canvas
+import ak.editor.land_canvas
 
 native {
     record AkWorkspace repr(C) {
@@ -482,6 +482,7 @@ native {
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
         ak_workspace_preview(canvas,app,vp);
+        ak_land_draw(canvas,&*app,vp);
         let panel: AkRect = ak_mat_layout(vp);
         if panel.w != 0 && ak_mat_visible(&*app) {
             ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);

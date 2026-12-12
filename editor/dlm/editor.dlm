@@ -107,6 +107,7 @@ native {
         if ak_rect_hit(layout.viewport,x,y) {
             if ak_graph_press(app,layout.viewport,x,y,button) { return; }
             if ak_mat_press(app,layout.viewport,x,y,button) { return; }
+            if ak_land_click(app,layout.viewport,x,y,button) { return; }
             ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
             return;
         }

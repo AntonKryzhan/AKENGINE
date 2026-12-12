@@ -1,5 +1,5 @@
 module ak.editor.commands
-import ak.editor.graph
+import ak.editor.land
 import ak.editor.recovery
 import ak.editor.export_game
 import ak.input
@@ -17,6 +17,7 @@ native {
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
+        land: AkLandTools;
         graph: AkGraphUI;
         material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
     }
@@ -417,6 +418,18 @@ native {
             }
             if id.index == 0 { return ak_edit_fail(&mut app.doc,"Entity not found",arg,0); }
             ak_editor_select(app,id);
+            return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("scene.new_terrain")) {
+            let point: AkWorldPosition = app.view.focus;
+            return ak_land_line(&mut app.doc,point,arg,true);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("terrain")) {
+            let point: AkWorldPosition = app.view.focus;
+            return ak_land_line(&mut app.doc,point,arg,false);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.land")) {
+            app.land = AkLandTools(!app.land.open,0,3.0,0.7);
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("graph")) { return ak_graph_line(&mut app.doc,arg); }

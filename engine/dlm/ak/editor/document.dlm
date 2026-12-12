@@ -67,7 +67,7 @@ native {
         for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_edit_copy(&e.maps[i].path))); }
         let mut shader: Buffer<AkShaderNode> = buffer<AkShaderNode>(0);
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader);
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain));
     }
 
     record AkBodyChange repr(C) {
