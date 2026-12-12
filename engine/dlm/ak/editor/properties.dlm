@@ -3,6 +3,11 @@ import ak.editor.document
 
 native {
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 49 && field_ <= 66 {
+            let canvas: Array<Utf8,18> = array<Array<Utf8,18>>("Texture","Layer","Pivot X","Pivot Y","Tint R","Tint G",
+                "Tint B","Opacity","Columns","Rows","First frame","Frames","FPS","Loop","Flip X","Flip Y","Move speed","View height");
+            return canvas[field_-49];
+        }
         let labels: Array<Utf8,34> = array<Array<Utf8,34>>("","Name","Local X","Local Y","Local Z","Pitch","Yaw","Roll",
             "Scale X","Scale Y","Scale Z","Cell X","Cell Y","Cell Z","FOV","Near","Far","Primary","Light type",
             "Intensity","Red","Green","Blue","Range","Inner cone","Outer cone","Mesh","Material",
@@ -11,6 +16,12 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 49 && field_ <= 66 {
+            let canvas: Array<Utf8,18> = array<Array<Utf8,18>>("sprite.texture","sprite.layer","sprite.pivot.x","sprite.pivot.y",
+                "sprite.r","sprite.g","sprite.b","sprite.opacity","sprite.columns","sprite.rows","sprite.first","sprite.frames",
+                "sprite.fps","sprite.loop","sprite.flip.x","sprite.flip.y","sprite.speed","camera.height");
+            return canvas[field_-49];
+        }
         let keys: Array<Utf8,34> = array<Array<Utf8,34>>("","name","position.x","position.y","position.z",
             "rotation.x","rotation.y","rotation.z","scale.x","scale.y","scale.z","cell.x","cell.y","cell.z",
             "camera.fov","camera.near","camera.far","camera.primary","light.type","light.intensity",
@@ -20,7 +31,10 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ == 66 { return (entity.components & 4) != 0; }
+        if field_ >= 49 && field_ <= 65 { return (entity.components & U32(64)) != 0; }
         if field_ == 0 || field_ >= 34 { return false; }
+        if (entity.components & U32(64)) != 0 && field_ >= 26 { return false; }
         if field_ == 1 { return true; }
         if field_ <= 13 { return (entity.components & 1) != 0; }
         if field_ <= 17 { return (entity.components & 4) != 0; }
@@ -43,6 +57,22 @@ native {
 
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
         let point: AkWorldPosition = ak_ecs_position(entity);
+        if field_ == 66 { return cast<F64>(entity.ortho_height); }
+        if field_ >= 50 && field_ <= 65 {
+            let s: AkSprite = entity.sprite;
+            if field_ == 50 { return cast<F64>(s.layer); }
+            if field_ == 51 { return cast<F64>(s.pivot_x); }
+            if field_ == 52 { return cast<F64>(s.pivot_y); }
+            if field_ <= 55 { return cast<F64>(ak_edit_axis(s.tint,field_-53)); }
+            if field_ == 56 { return cast<F64>(s.opacity); }
+            if field_ == 57 { return cast<F64>(s.columns); }
+            if field_ == 58 { return cast<F64>(s.rows); }
+            if field_ == 59 { return cast<F64>(s.first); }
+            if field_ == 60 { return cast<F64>(s.frames); }
+            if field_ == 61 { return cast<F64>(s.fps); }
+            if field_ == 65 { return cast<F64>(s.speed); }
+            return cast<F64>((s.flags >> cast<U32>(field_-62)) & U32(1));
+        }
         if field_ == 2 { return point.x; }
         if field_ == 3 { return point.y; }
         if field_ == 4 { return point.z; }
@@ -88,7 +118,7 @@ native {
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
         if field_ == 1 { return ak_edit_copy(&entity.name); }
         if field_ == 26 { return ak_edit_copy(&entity.mesh.mesh); }
-        if field_ == 27 { return ak_edit_copy(&entity.mesh.material); }
+        if field_ == 27 || field_ == 49 { return ak_edit_copy(&entity.mesh.material); }
         if field_ == 17 {
             if entity.camera.primary { return ak_text_copy(utf8_bytes("1")); }
             return ak_text_copy(utf8_bytes("0"));
@@ -114,7 +144,7 @@ native {
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
         if field_ == 1 { entity.name = ak_text_copy(text); return true; }
         if field_ == 26 { entity.mesh.mesh = ak_text_copy(text); return true; }
-        if field_ == 27 { entity.mesh.material = ak_text_copy(text); return true; }
+        if field_ == 27 || field_ == 49 { entity.mesh.material = ak_text_copy(text); return true; }
         if field_ == 17 {
             if !ak_text_equal(text,utf8_bytes("0")) && !ak_text_equal(text,utf8_bytes("1")) { return false; }
             entity.camera.primary = text[0] == 49;
@@ -150,8 +180,43 @@ native {
             ak_edit_position(entity,point);
             return true;
         }
+        if field_ == 50 || (field_ >= 57 && field_ <= 64) {
+            let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+            let n: I64 = ak_scene_i64(text,&mut cursor);
+            if !cursor.valid || cursor.next != len(text) || n < -2147483648 || n > 2147483647 { return false; }
+            let mut s: AkSprite = entity.sprite;
+            if field_ == 50 { s.layer = cast<I32>(n); }
+            else {
+                if n < 0 { return false; }
+                let v: U32 = cast<U32>(n);
+                if field_ == 57 { s.columns = v; }
+                else if field_ == 58 { s.rows = v; }
+                else if field_ == 59 { s.first = v; }
+                else if field_ == 60 { s.frames = v; }
+                else if field_ == 61 { s.fps = v; }
+                else {
+                    if v > 1 { return false; }
+                    let bit: U32 = U32(1) << cast<U32>(field_-62);
+                    s.flags = (s.flags & ~bit) | (v*bit);
+                }
+            }
+            return ak_ecs_set_sprite(entity,s);
+        }
         let value: F32 = parse_decimal_f32(text);
         if !is_finite(value) { return false; }
+        if field_ == 66 {
+            if value == 0.0 { entity.ortho_height = 0.0; return true; }
+            return ak_ecs_set_camera2d(entity,value);
+        }
+        if (field_ >= 51 && field_ <= 56) || field_ == 65 {
+            let mut s: AkSprite = entity.sprite;
+            if field_ == 51 { s.pivot_x = value; }
+            else if field_ == 52 { s.pivot_y = value; }
+            else if field_ <= 55 { ak_edit_set_axis(&mut s.tint,field_-53,value); }
+            else if field_ == 56 { s.opacity = value; }
+            else { s.speed = value; }
+            return ak_ecs_set_sprite(entity,s);
+        }
         if field_ >= 5 && field_ <= 10 {
             let mut t: AkEulerTransform = entity.transform.value;
             if field_ <= 7 {
@@ -217,6 +282,6 @@ native {
                 if other != slot { next.scene.world.entities[other].camera.primary = false; }
             }
         }
-        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27,false);
+        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61,false);
     }
 }

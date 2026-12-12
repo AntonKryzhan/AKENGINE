@@ -148,6 +148,13 @@ native {
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
+        if app.play.active && !app.colliders {
+            let game: AkRasterCamera = ak_raster_camera(world,width,height,app.play.camera.reversed_z);
+            target.pass_.orthographic = game.canvas;
+            target.pass_.picking = true;
+            ak_raster_scene_pass(&mut target.frame,world,game,&app.doc.library,&mut target.pass_);
+            return true;
+        }
         let camera: AkRasterCamera = ak_view_camera(app.view);
         target.pass_.orthographic = app.view.ortho;
         target.pass_.picking = true;

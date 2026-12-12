@@ -7,6 +7,7 @@ native {
     record AkPlaySession repr(C) {
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
         config: AkClockConfig; timing: AkFrameTiming; previous: U64;
+        players: Buffer<AkEntityId>; camera: AkRasterCamera;
     }
 
     fn ak_body_label(field_: USize) -> Utf8 {
@@ -185,9 +186,6 @@ native {
 
     fn ak_play_start(session: &mut AkPlaySession, doc: &mut AkDocument) -> Bool {
         if session.active { return true; }
-        if len(&doc.live.scene.physics.bodies) == 0 {
-            return ak_edit_fail(doc,"Set Body to static, kinematic or dynamic first",utf8_bytes(""),0);
-        }
         let path: Slice<U8> = slice(&doc.path,0,len(&doc.path));
         let mut settings: Buffer<U8> = ak_text_copy(slice(&path,0,ak_settings_parent(path)));
         ak_text_append(&mut settings,utf8_bytes("project.aksettings"));
@@ -201,6 +199,9 @@ native {
         session.active = true;
         session.paused = false;
         session.ticks = 0;
+        session.camera = ak_raster_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z);
+        session.players = ak_simulation_players(&doc.live.scene.world);
+        doc.library.canvas_time = 0.0;
         session.config = ak_clock_config(loaded.value.clock);
         session.timing = ak_clock_reset(session.config);
         session.previous = os_monotonic_ns();
@@ -212,6 +213,7 @@ native {
         let mut result: AkEditState = move session.original;
         ak_edit_exchange(&mut doc.live,&mut result);
         session.active = false;
+        doc.library.canvas_time = 0.0;
         session.paused = false;
         if apply && session.ticks != 0 { return ak_edit_commit(doc,move result,false); }
         return true;
@@ -225,6 +227,7 @@ native {
         }
         ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world);
         session.ticks = session.ticks+1;
+        doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
         return true;
     }
 }

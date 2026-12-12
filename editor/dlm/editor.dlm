@@ -5,7 +5,7 @@ import std.native_os
 native {
     record AkEditorArgs repr(C) {
         scene: Buffer<U8>; assets: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
-        edits: Buffer<USize>; interval: U64; headless: Bool; help: Bool; valid: Bool;
+        edits: Buffer<USize>; interval: U64; create: U32; headless: Bool; help: Bool; valid: Bool;
     }
 
     fn ak_editor_args() -> AkEditorArgs {
@@ -16,6 +16,12 @@ native {
             let item: Buffer<U8> = os_arg(i);
             i = i+1;
             if ak_edit_equal(&item,utf8_bytes("--help")) { args.help = true; break; }
+            if ak_edit_equal(&item,utf8_bytes("--new-2d")) || ak_edit_equal(&item,utf8_bytes("--new-3d")) {
+                if args.create != 0 { return move args; }
+                args.create = 3;
+                if ak_edit_equal(&item,utf8_bytes("--new-2d")) { args.create = 2; }
+                continue;
+            }
             if ak_edit_equal(&item,utf8_bytes("--headless")) { args.headless = true; continue; }
             if len(&item) != 0 && item[0] != 45 && len(&args.scene) == 0 { args.scene = move item; continue; }
             if i == os_arg_count() { return move args; }
@@ -33,6 +39,7 @@ native {
             else { return move args; }
             i = i+1;
         }
+        if args.create != 0 && len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("Untitled.akscene")); }
         if len(&args.scene) == 0 { args.scene = ak_text_copy(utf8_bytes("projects/Sandbox/scene.akscene")); }
         if len(&args.assets) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
         args.valid = true;
@@ -51,6 +58,10 @@ native {
             ak_edit_create(&mut app.doc,2,app.view.focus,path);
             app.inspector = 0;
             app.reveal = true;
+        } else if ak_asset_has_extension(path,utf8_bytes(".png")) || ak_asset_has_extension(path,utf8_bytes(".bmp")) ||
+            ak_asset_has_extension(path,utf8_bytes(".tga")) {
+            let texture: Buffer<U8> = ak_text_copy(path);
+            ak_editor_command(app,33,slice(&texture,0,len(&texture)),true);
         } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) {
             if !ak_edit_property(&mut app.doc,27,path) && len(&app.doc.error) == 0 {
                 app.doc.error = ak_text_copy(utf8_bytes("Select a mesh to apply this material"));
@@ -211,7 +222,7 @@ native {
     fn main() -> I32 {
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--new-2d|--new-3d] [--assets directory] [--autosave seconds] [--edit command]... [--save path.akscene] [--render path.bmp] [--headless]\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -222,8 +233,13 @@ native {
         app.view = ak_view_default();
         let layout: AkWorkspace = ak_workspace(1280,800);
         app.view.aspect = cast<F32>(layout.viewport.w)/cast<F32>(layout.viewport.h);
-        if !ak_edit_reload(&mut app.doc) { return ak_editor_error(&app.doc,slice(&app.doc.path,0,len(&app.doc.path))); }
-        ak_view_frame(&mut app.view,&app.doc,false);
+        if args.create != 0 {
+            if !ak_edit_new(&mut app.doc,args.create == 2) { return ak_editor_error(&app.doc,utf8_bytes("New scene")); }
+            if args.create == 2 { ak_editor_frame_scene(&mut app); }
+        } else {
+            if !ak_edit_reload(&mut app.doc) { return ak_editor_error(&app.doc,slice(&app.doc.path,0,len(&app.doc.path))); }
+            ak_editor_frame_scene(&mut app);
+        }
         ak_editor_watch(&mut app,args.interval);
         for i in 0..len(&args.edits) {
             let line: Buffer<U8> = os_arg(args.edits[i]);

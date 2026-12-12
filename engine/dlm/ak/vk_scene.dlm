@@ -65,7 +65,50 @@ native {
         return true;
     }
 
+    fn ak_vk_canvas_vertex(quad: AkSpriteQuad, camera: AkRasterCamera, u: F32, v: F32) -> AkVkVertex {
+        let x: F32 = (quad.x+quad.ux*u+quad.vx*v)/camera.tangent_x;
+        let y: F32 = -(quad.y+quad.uy*u+quad.vy*v)/camera.tangent_y;
+        return AkVkVertex(AkVec3(x,y,quad.opacity),quad.tint,cast<F32>(quad.u0)+u*cast<F32>(quad.width),
+            cast<F32>(quad.v0)+v*cast<F32>(quad.height));
+    }
+
+    fn ak_vk_canvas_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkScene {
+        let mut scene: AkVkScene = zero<AkVkScene>();
+        let items: Buffer<AkSpriteQuad> = ak_canvas_quads(world,library,camera.position,camera.tangent_x,camera.tangent_y);
+        if len(&items) > 536870911 {
+            scene.status = AkVkStatus(-1003,"Vulkan sprite count");
+            return move scene;
+        }
+        resize(&mut scene.vertices,len(&items)*4);
+        resize(&mut scene.indices,len(&items)*6);
+        let mut first: USize = 0;
+        for i in 0..len(&items) {
+            let item: AkSpriteQuad = items[i];
+            if i == 0 || item.texture != items[first].texture || i-first == 16384 {
+                first = i;
+                let material: USize = library.sprite_slots[item.texture];
+                push(&mut scene.draws,AkVkDraw(cast<U32>(i*6),0,cast<I32>(i*4),library.materials[material]));
+            }
+            let at: USize = len(&scene.draws)-1;
+            scene.draws[at].count = scene.draws[at].count+6;
+            scene.vertices[i*4] = ak_vk_canvas_vertex(item,camera,0.0,0.0);
+            scene.vertices[i*4+1] = ak_vk_canvas_vertex(item,camera,1.0,0.0);
+            scene.vertices[i*4+2] = ak_vk_canvas_vertex(item,camera,1.0,1.0);
+            scene.vertices[i*4+3] = ak_vk_canvas_vertex(item,camera,0.0,1.0);
+            let base: U32 = cast<U32>((i-first)*4);
+            scene.indices[i*6] = base;
+            scene.indices[i*6+1] = base+1;
+            scene.indices[i*6+2] = base+2;
+            scene.indices[i*6+3] = base;
+            scene.indices[i*6+4] = base+2;
+            scene.indices[i*6+5] = base+3;
+        }
+        scene.status = ak_vk_ok();
+        return move scene;
+    }
+
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
+        if camera.canvas && deferred { return ak_vk_canvas_scene(world,camera,library); }
         let mut scene: AkVkScene = zero<AkVkScene>();
         let lights: Buffer<AkRasterLight> = ak_raster_selected_lights(world,camera.position,&library.selection);
         if deferred {

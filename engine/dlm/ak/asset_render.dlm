@@ -191,7 +191,16 @@ native {
             if (entity.components & U32(17)) != U32(17) { continue; }
             let mesh: USize = ak_render_mesh_reference(&mut store_,source,slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)));
             if mesh == 0 { return move store_; }
-            let material: USize = ak_render_material_reference(&mut store_,source,slice(&entity.mesh.material,0,len(&entity.mesh.material)));
+            let reference: Slice<U8> = slice(&entity.mesh.material,0,len(&entity.mesh.material));
+            let mut material: USize = 0;
+            if (entity.components & U32(64)) != 0 {
+                let mut texture: USize = 0;
+                if len(reference) != 0 && !ak_text_equal(reference,utf8_bytes("builtin:default")) {
+                    texture = ak_render_texture(&mut store_,source,utf8_bytes(""),reference);
+                    if texture == 0 { return move store_; }
+                }
+                material = ak_mesh_sprite(&mut store_.library,texture,entity.sprite.frames > 1 && entity.sprite.fps != 0);
+            } else { material = ak_render_material_reference(&mut store_,source,reference); }
             if store_.issue.status != 0 { return move store_; }
             store_.library.bindings[slot] = AkMeshBinding(mesh,material);
         }

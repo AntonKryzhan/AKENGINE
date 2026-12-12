@@ -20,6 +20,7 @@ native {
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
         workers: AkFrameWorkers;
+        sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64;
     }
 
     fn ak_mesh_kind(name: Slice<U8>) -> U32 {
@@ -148,6 +149,19 @@ native {
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
         return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false));
+    }
+
+    fn ak_mesh_sprite(library: &mut AkMeshLibrary, texture: USize, animated: Bool) -> USize {
+        if animated { library.animated = true; }
+        if len(&library.sprite_slots) <= texture { resize(&mut library.sprite_slots,texture+1); }
+        if library.sprite_slots[texture] == 0 {
+            let mut item: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
+            item.texture.index = texture;
+            item.texture.clamp_ = true;
+            library.sprite_slots[texture] = len(&library.materials);
+            push(&mut library.materials,item);
+        }
+        return library.sprite_slots[texture];
     }
 
     fn ak_mesh_library() -> AkMeshLibrary {

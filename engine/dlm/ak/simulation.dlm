@@ -5,11 +5,54 @@ import ak.input
 import ak.clock
 
 native {
+    fn ak_simulation_players(world: &AkWorld) -> Buffer<AkEntityId> {
+        let mut players: Buffer<AkEntityId> = buffer<AkEntityId>(0);
+        for row in 0..len(&world.order) {
+            let item: &AkEntity = &world.entities[cast<USize>(world.order[row])-1];
+            if (item.components & U32(65)) == U32(65) && item.sprite.speed > 0.0 {
+                push(&mut players,ak_ecs_id_at(world,row));
+            }
+        }
+        return move players;
+    }
+
+    fn ak_simulation_sprites(scene: &mut AkScene, players: &Buffer<AkEntityId>, actions: AkInputActions, seconds: F64) -> Bool {
+        let axis: AkVec3 = ak_character_limit(AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17)),1.0);
+        let mut changed: Bool = false;
+        for i in 0..len(players) {
+            let id: AkEntityId = players[i];
+            if ak_ecs_row(&scene.world,id) == 0 { continue; }
+            let entity: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+            let velocity: AkVec3 = ak_geo_scale(axis,entity.sprite.speed);
+            let slot: USize = ak_physics_body_slot(&scene.physics,id);
+            if slot < len(&scene.physics.bodies) {
+                let body: &mut AkPhysicsBody = &mut scene.physics.bodies[slot];
+                if body.kind == 0 || !ak_physics_enabled(*body) { continue; }
+                if body.velocity.x != velocity.x || body.velocity.z != velocity.z {
+                    body.velocity.x = velocity.x;
+                    body.velocity.z = velocity.z;
+                    body.sleeping = false;
+                    body.sleep_time = 0.0;
+                }
+            } else if (velocity.x != 0.0 || velocity.z != 0.0) && seconds > 0.0 && seconds < 1.0e30 {
+                let pos: AkWorldPosition = ak_world_add_offset(ak_ecs_position(&*entity),ak_geo_scale(velocity,cast<F32>(seconds)),1024.0);
+                if !ak_world_is_finite(pos) { continue; }
+                let mut transform: AkEulerTransform = entity.transform.value;
+                transform.position = ak_world_relative(pos,zero<AkWorldPosition>(),1024.0);
+                ak_ecs_set_transform(entity,transform);
+                ak_ecs_set_position(entity,pos,true);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     fn ak_simulation_input(camera: AkRasterCamera, actions: AkInputActions) -> AkCharacterInput {
         let view: AkQuat = camera.view;
         let basis: AkQuat = AkQuat(-view.x,-view.y,-view.z,view.w);
         let local: AkVec3 = AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17));
-        let direction: AkVec3 = ak_geo_rotate(basis,ak_character_limit(local,1.0));
+        let mut direction: AkVec3 = ak_character_limit(local,1.0);
+        if !camera.canvas { direction = ak_geo_rotate(basis,direction); }
         return AkCharacterInput(direction,ak_input_triggered(actions.pressed,30),true);
     }
 

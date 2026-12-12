@@ -64,11 +64,11 @@ native {
     }
 
     unsafe fn ak_vk_window_chain(api: &AkVkApi, device: &AkVkDevice, wsi: AkVkWsiApi, query: AkVkSurfaceQuery,
-        live: &mut Buffer<AkVkWindowSwap>, requested: VkExtent2D, reversed: Bool, library: &AkMeshLibrary) -> AkVkStatus {
+        live: &mut Buffer<AkVkWindowSwap>, requested: VkExtent2D, reversed: Bool, canvas: Bool, library: &AkMeshLibrary) -> AkVkStatus {
         if requested.width == 0 || requested.height == 0 { return AkVkStatus(1,"Vulkan window extent"); }
         if len(live) != 0 {
             let current: &AkVkWindowSwap = &live[0];
-            if !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
+            if resource_get(&current.frame).canvas == canvas && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
         }
@@ -88,6 +88,10 @@ native {
         if listed.result != 0 { return listed; }
         let mut frame: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> =
             ak_vk_deferred_owner(api,device,desc.extent,reversed,desc.format.format);
+        {
+            let ready: &mut AkVkDeferredFrame = resource_get_mut(&mut frame);
+            ready.canvas = canvas;
+        }
         let setup: AkVkStatus = ak_vk_deferred_setup(api,device,resource_get_mut(&mut frame),library);
         if setup.result != 0 { return setup; }
         let mut pass_: OpaqueHandle = ak_vk_null();
@@ -131,7 +135,7 @@ native {
         let scene: AkVkScene = ak_vk_scene(world,camera,library,true);
         if scene.status.result != 0 { return scene.status; }
         let order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid);
-        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
+        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
             image.image,image.framebuffer);
         if recorded.result != 0 { return recorded; }
@@ -148,7 +152,7 @@ native {
         library: &AkMeshLibrary, hybrid: Bool) -> AkVkStatus {
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
-        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,library);
+        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,library);
         if recreated.result != 0 { return recreated; }
         return ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid);
     }

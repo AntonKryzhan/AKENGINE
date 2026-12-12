@@ -265,6 +265,14 @@ native {
 
     fn ak_player_move(camera: &mut AkRasterCamera, motion: AkPlayerMotion) -> Bool {
         if motion.x == 0.0 && motion.y == 0.0 && motion.z == 0.0 && motion.yaw == 0.0 && motion.pitch == 0.0 { return false; }
+        if camera.canvas {
+            let shift: AkVec3 = AkVec3(motion.x,0.0,motion.z);
+            camera.position = ak_world_add_offset(camera.position,shift,1024.0);
+            let height: F32 = ak_math_clamp(camera.tangent_y-motion.y,0.0005,500000.0);
+            camera.tangent_x = (camera.tangent_x/camera.tangent_y)*height;
+            camera.tangent_y = height;
+            return true;
+        }
         let q: AkQuat = camera.view;
         let mut orientation: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
         let yaw: AkQuat = ak_geo_axis_angle(AkVec3(0.0,1.0,0.0), motion.yaw * 0.0174532925199433);
@@ -361,6 +369,8 @@ native {
         let mut visible: Bool = size.width != 0 && size.height != 0;
         let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
         let following: Bool = controlled < len(&scene.physics.bodies);
+        let players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
+        let initial_time: F64 = state.library.canvas_time;
         while true {
             let frame_start: U64 = os_monotonic_ns();
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
@@ -421,6 +431,14 @@ native {
             timing = ak_clock_begin(timing,clock,delta);
             while timing.pending > 0 {
                 let mut motion: AkPlayerMotion = ak_player_motion(actions,clock.fixed_delta);
+                if camera.canvas && len(&players) != 0 {
+                    motion.x = 0.0;
+                    motion.z = 0.0;
+                    if ak_simulation_sprites(scene,&players,actions,clock.fixed_delta) {
+                        for i in 0..len(&players) { ak_partition_track(&mut state.grid,&scene.world,players[i]); }
+                        redraw = true;
+                    }
+                }
                 if len(&scene.physics.bodies) != 0 {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
@@ -445,6 +463,8 @@ native {
                 ak_input_finish(&mut input);
                 actions = ak_input_evaluate(&input,&bindings,4);
                 timing = ak_clock_consume(timing,clock);
+                state.library.canvas_time = initial_time+timing.simulation_time;
+                if camera.canvas && state.library.animated { redraw = true; }
             }
         }
     }
@@ -526,6 +546,7 @@ native {
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
         if save_only && !args.stream_stats { return 0; }
         if !args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+        state.library.canvas_time = cast<F64>(args.ticks)*config.value.clock.fixed_delta;
         if summary || save_only || len(&args.image) != 0 {
             let view: AkRasterCamera = ak_raster_camera(&scene.world,1280,720,config.value.reversed_z);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
@@ -538,7 +559,7 @@ native {
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_raster_camera(&scene.world,frame.width,frame.height,config.value.reversed_z);
             let frame_start: U64 = os_monotonic_ns();
-            if args.renderer >= 3 {
+            if args.renderer >= 3 || (args.renderer == 2 && camera.canvas) {
                 let rendered: AkVkStatus = ak_vk_render_deferred(&mut frame,&scene.world,camera,&state.library,args.renderer == 4);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else if args.renderer == 2 {

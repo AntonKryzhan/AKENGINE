@@ -157,6 +157,8 @@ native {
         resize(&mut state.library.meshes,8);
         resize(&mut state.library.textures,1);
         resize(&mut state.library.materials,1);
+        resize(&mut state.library.sprite_slots,0);
+        state.library.animated = false;
         resize(&mut state.bound,0);
         resize(&mut state.meshes,0);
         resize(&mut state.textures,0);
@@ -210,6 +212,19 @@ native {
             if ak_text_equal(slice(candidate,0,len(candidate)),name) { return i+1; }
         }
         return 0;
+    }
+
+    fn ak_residency_sprite(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        reference: Slice<U8>, sprite: AkSprite) -> USize {
+        let mut texture: USize = 0;
+        if len(reference) != 0 && !ak_text_equal(reference,utf8_bytes("builtin:default")) {
+            let path: Buffer<U8> = ak_asset_reference(utf8_bytes(""),reference);
+            if len(&path) == 0 { return ak_residency_error(state,demand,reference,-14,0); }
+            texture = ak_residency_texture(state,source,demand,slice(&path,0,len(&path)));
+            if texture == 0 { return 0; }
+        }
+        if !demand.draw { return 1; }
+        return ak_mesh_sprite(&mut state.library,texture,sprite.frames > 1 && sprite.fps != 0)+1;
     }
 
     fn ak_residency_override(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
@@ -325,7 +340,11 @@ native {
             let slot: USize = cast<USize>(id.index)-1;
             let entity: &AkEntityMesh = &world.entities[slot].mesh;
             let mesh: USize = ak_residency_mesh(state,source,demand,slice(&entity.mesh,0,len(&entity.mesh)));
-            let material: USize = ak_residency_override(state,source,demand,slice(&entity.material,0,len(&entity.material)));
+            let reference: Slice<U8> = slice(&entity.material,0,len(&entity.material));
+            let mut material: USize = 0;
+            if (world.entities[slot].components & U32(64)) != 0 {
+                material = ak_residency_sprite(state,source,demand,reference,world.entities[slot].sprite);
+            } else { material = ak_residency_override(state,source,demand,reference); }
             if state.issue.status != 0 { return false; }
             if mesh == 0 || material == 0 { ready = false; }
             else if demand.draw {

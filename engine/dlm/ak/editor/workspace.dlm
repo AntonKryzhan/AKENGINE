@@ -181,6 +181,9 @@ native {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             for f in 1..34 {
                 if f == 11 {
+                    for key in 49..67 {
+                        if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                    }
                     push(&mut rows.fields,USize(37));
                     let body: USize = ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected);
                     if body < len(&app.doc.live.scene.physics.bodies) {
@@ -289,12 +292,12 @@ native {
             let y: I32 = r.y+cast<I32>(i)*29;
             let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
             let label: AkRect = AkRect(r.x+4,y,85,26);
-            if field_ >= 37 { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
+            if field_ >= 37 && field_ <= 48 { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
             else { ak_label(canvas,label,ak_property_label(field_),0xffaebed0); }
             if app.field_ == field_ { ak_ui_field(canvas,box_,app); }
             else {
                 let mut value: Buffer<U8> = buffer<U8>(0);
-                if field_ >= 37 { value = ak_body_text(&app.doc,field_,true); }
+                if field_ >= 37 && field_ <= 48 { value = ak_body_text(&app.doc,field_,true); }
                 else { value = ak_property_text(entity,field_,true); }
                 ak_rect(&mut canvas.frame,box_,0xff111a25);
                 ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffecf2fa);

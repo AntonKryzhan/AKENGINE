@@ -1,5 +1,6 @@
 module ak.raster
 import ak.ecs
+import ak.canvas
 import ak.mesh
 import ak.mesh_opt
 import ak.visibility
@@ -9,7 +10,7 @@ native {
     record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; }
     record AkRasterCamera repr(C) {
-        position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool;
+        position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool; canvas: Bool;
     }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
@@ -49,6 +50,7 @@ native {
         let mut position: AkWorldPosition = ak_world_make(0.0, 1.5, -5.0, 1024.0);
         let mut rotation: AkQuat = AkQuat(0.0,0.0,0.0,1.0);
         let mut source: AkEntityCamera = AkEntityCamera(60.0,0.05,1000.0,false);
+        let mut ortho: F32 = 0.0;
         let mut found: Bool = false;
         for row in 0..len(&world.order) {
             let entity: &AkEntity = &world.entities[cast<USize>(world.order[row]) - 1];
@@ -56,9 +58,14 @@ native {
                 position = ak_ecs_position(entity);
                 rotation = ak_transform_quat_from_euler(entity.transform.value.rotation);
                 source = entity.camera;
+                ortho = entity.ortho_height;
                 found = true;
                 if source.primary { break; }
             }
+        }
+        if ortho > 0.0 {
+            return AkRasterCamera(position,AkQuat(-0.70710678,0.0,0.0,0.70710678),
+                ortho*0.5*cast<F32>(width)/cast<F32>(height),ortho*0.5,0.01,1000.0,reversed_z,true);
         }
         let radians: F32 = ak_math_clamp(source.fov, 1.0, 179.0) * 0.008726646259971648;
         let tangent: F32 = sin(radians) / cos(radians);
@@ -66,7 +73,7 @@ native {
         let mut far: F32 = source.far;
         if far <= near { far = near + 1000.0; }
         return AkRasterCamera(position, AkQuat(-rotation.x,-rotation.y,-rotation.z,rotation.w),
-            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far, reversed_z);
+            tangent * cast<F32>(width) / cast<F32>(height), tangent, near, far, reversed_z,false);
     }
 
     fn ak_raster_lights(world: &AkWorld, origin: AkWorldPosition) -> Buffer<AkRasterLight> {
@@ -406,7 +413,7 @@ native {
 
     fn ak_raster_instance_data(entity: &AkEntity, slot: USize, camera: AkRasterCamera, meshes: &Buffer<AkMesh>,
         bindings: &Buffer<AkMeshBinding>, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
-        if (entity.components & U32(17)) != U32(17) { return zero<AkRasterInstance>(); }
+        if (entity.components & U32(81)) != U32(17) { return zero<AkRasterInstance>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
         if slot < len(bindings) { binding = bindings[slot]; }
         else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
@@ -455,16 +462,28 @@ native {
     fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
         ak_frame_clear(frame,camera.reversed_z);
+        if pass_.picking {
+            resize(&mut pass_.ids,len(&frame.pixels));
+            for i in 0..len(&pass_.ids) { pass_.ids[i] = 0; }
+        }
+        if !camera.canvas { ak_raster_geometry(frame,world,camera,library,pass_); }
+        if (camera.canvas || pass_.orthographic) && len(&library.sprite_slots) != 0 {
+            let items: Buffer<AkSpriteQuad> = ak_canvas_quads(world,library,camera.position,camera.tangent_x,camera.tangent_y);
+            for i in 0..len(&items) {
+                ak_canvas_raster(&mut frame.pixels,&mut pass_.ids,pass_.picking,frame.width,frame.height,
+                    camera.tangent_x,camera.tangent_y,items[i],library);
+            }
+        }
+    }
+
+    fn ak_raster_geometry(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
+        pass_: &mut AkRasterPass) -> Unit {
         let lights: Buffer<AkRasterLight> = ak_raster_selected_lights(world,camera.position,&library.selection);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
         let mut frustum: AkFrustum = ak_raster_frustum(camera);
         if pass_.orthographic {
             frustum = ak_vis_orthographic(AkVec3(-camera.tangent_x,-camera.tangent_y,camera.near),
                 AkVec3(camera.tangent_x,camera.tangent_y,camera.far));
-        }
-        if pass_.picking {
-            resize(&mut pass_.ids,len(&frame.pixels));
-            for i in 0..len(&pass_.ids) { pass_.ids[i] = 0; }
         }
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         let count: USize = ak_raster_instance_count(world,&library.selection);

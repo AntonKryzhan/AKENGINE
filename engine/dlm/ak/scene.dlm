@@ -146,6 +146,10 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 8 {
+            if ak_scene_equals(input,command,utf8_bytes("sprite")) { return 13; }
+            if ak_scene_equals(input,command,utf8_bytes("camera2d")) { return 14; }
+        }
         if version >= 7 {
             if ak_scene_equals(input,command,utf8_bytes("physics")) { return 8; }
             if ak_scene_equals(input,command,utf8_bytes("body")) { return 9; }
@@ -185,7 +189,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 7 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 8 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -196,7 +200,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 7 { return result; }
+        if start > count || version < 1 || version > 8 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -412,6 +416,33 @@ native {
         return cursor.valid && ak_character_add(characters,physics,body,flags,config,desired);
     }
 
+    fn ak_scene_read_canvas(input: Slice<U8>, cursor: &mut AkSceneCursor, world: &mut AkWorld,
+        map: &AkSceneMap, kind: U32) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,cursor,map);
+        if !cursor.valid || ak_ecs_row(&*world,id) == 0 { return false; }
+        let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+        if kind == 14 {
+            let height: F32 = ak_scene_f32(input,cursor);
+            return cursor.valid && entity.ortho_height == 0.0 && ak_ecs_set_camera2d(entity,height);
+        }
+        let layer: I64 = ak_scene_i64(input,cursor);
+        if layer < -2147483648 || layer > 2147483647 || (entity.components & U32(64)) != 0 { return false; }
+        let mut sprite: AkSprite = zero<AkSprite>();
+        sprite.layer = cast<I32>(layer);
+        sprite.pivot_x = ak_scene_f32(input,cursor);
+        sprite.pivot_y = ak_scene_f32(input,cursor);
+        sprite.tint = ak_scene_read_vec3(input,cursor);
+        sprite.opacity = ak_scene_f32(input,cursor);
+        sprite.columns = ak_scene_u32(input,cursor);
+        sprite.rows = ak_scene_u32(input,cursor);
+        sprite.first = ak_scene_u32(input,cursor);
+        sprite.frames = ak_scene_u32(input,cursor);
+        sprite.fps = ak_scene_u32(input,cursor);
+        sprite.flags = ak_scene_u32(input,cursor);
+        sprite.speed = ak_scene_f32(input,cursor);
+        return cursor.valid && ak_ecs_set_sprite(entity,sprite);
+    }
+
     fn ak_scene_read_physics(input: Slice<U8>, cursor: &mut AkSceneCursor, scene: &mut AkScene,
         map: &AkSceneMap, kind: U32) -> Bool {
         let physics: &mut AkPhysicsWorld = &mut scene.physics;
@@ -501,7 +532,11 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if !ak_scene_read_physics(input,&mut cursor,&mut scene,&map,kind) {
+                if kind >= 13 {
+                    if !ak_scene_read_canvas(input,&mut cursor,&mut scene.world,&map,kind) {
+                        return AkSceneLoad(zero<AkScene>(),-14,record_.next);
+                    }
+                } else if !ak_scene_read_physics(input,&mut cursor,&mut scene,&map,kind) {
                     return AkSceneLoad(zero<AkScene>(),-13,record_.next);
                 }
                 offset = cursor.next;
@@ -581,6 +616,30 @@ native {
             fields.values = array<Array<F32,9>>(b.minimum.x, b.minimum.y, b.minimum.z, b.maximum.x, b.maximum.y,
                 b.maximum.z, 0.0, 0.0, 0.0);
             if !ak_scene_emit_record(output, fields, empty, empty) { return false; }
+        }
+        if entity.ortho_height != 0.0 {
+            if (entity.components & U32(4)) == 0 { return false; }
+            ak_text_append(output,utf8_bytes("camera2d"));
+            ak_scene_emit_id(output,id);
+            if !ak_scene_emit_real(output,cast<F64>(entity.ortho_height)) { return false; }
+            push(output,U8(10));
+        }
+        if (entity.components & U32(64)) != 0 {
+            let sprite: AkSprite = entity.sprite;
+            if !ak_sprite_valid(sprite) || (entity.components & U32(16)) == 0 { return false; }
+            ak_text_append(output,utf8_bytes("sprite"));
+            ak_scene_emit_id(output,id);
+            ak_scene_emit_signed(output,cast<I64>(sprite.layer));
+            if !ak_scene_emit_real(output,cast<F64>(sprite.pivot_x)) || !ak_scene_emit_real(output,cast<F64>(sprite.pivot_y)) ||
+                !ak_scene_emit_vec3(output,sprite.tint) || !ak_scene_emit_real(output,cast<F64>(sprite.opacity)) { return false; }
+            ak_scene_emit_signed(output,cast<I64>(sprite.columns));
+            ak_scene_emit_signed(output,cast<I64>(sprite.rows));
+            ak_scene_emit_signed(output,cast<I64>(sprite.first));
+            ak_scene_emit_signed(output,cast<I64>(sprite.frames));
+            ak_scene_emit_signed(output,cast<I64>(sprite.fps));
+            ak_scene_emit_signed(output,cast<I64>(sprite.flags));
+            if !ak_scene_emit_real(output,cast<F64>(sprite.speed)) { return false; }
+            push(output,U8(10));
         }
         return true;
     }
@@ -697,6 +756,13 @@ native {
         let extended: Bool = len(&scene.physics.bodies) != 0 || g.x != 0.0 || g.y != -9.80665 || g.z != 0.0;
         *output = ak_text_copy(utf8_bytes("AKSCENE 6\n"));
         if extended { *output = ak_text_copy(utf8_bytes("AKSCENE 7\n")); }
+        for i in 0..len(&scene.world.order) {
+            let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
+            if (item.components & U32(64)) != 0 || item.ortho_height != 0.0 {
+                *output = ak_text_copy(utf8_bytes("AKSCENE 8\n"));
+                break;
+            }
+        }
         let mut fields: AkSceneFields = zero<AkSceneFields>();
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }

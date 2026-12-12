@@ -12,6 +12,11 @@ native {
     record AkEntityLight repr(C) { kind: U32; intensity: F32; color: AkVec3; range: F32; inner: F32; outer: F32; }
     record AkEntityBounds repr(C) { local: AkAabb; dirty: U32; revision: U64; }
     record AkEntityMesh repr(C) { mesh: Buffer<U8>; material: Buffer<U8>; }
+    record AkSprite repr(C) {
+        layer: I32; pivot_x: F32; pivot_y: F32; tint: AkVec3; opacity: F32;
+        columns: U32; rows: U32; first: U32; frames: U32; fps: U32; flags: U32;
+        speed: F32;
+    }
     record AkEntity repr(C) {
         name: Buffer<U8>;
         mesh: AkEntityMesh;
@@ -21,6 +26,8 @@ native {
         camera: AkEntityCamera;
         light: AkEntityLight;
         bounds: AkEntityBounds;
+        sprite: AkSprite;
+        ortho_height: F32;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
@@ -129,6 +136,35 @@ native {
         entity.transform.dirty = entity.transform.dirty | U32(8);
     }
 
+    fn ak_sprite_default() -> AkSprite {
+        return AkSprite(0,0.5,0.5,AkVec3(1.0,1.0,1.0),1.0,1,1,0,1,0,1,0.0);
+    }
+
+    fn ak_sprite_valid(s: AkSprite) -> Bool {
+        if s.columns == 0 || s.columns > 16384 || s.rows == 0 || s.rows > 16384 { return false; }
+        let count: U32 = s.columns*s.rows;
+        return s.first < count && s.frames > 0 && s.frames <= count-s.first && s.fps <= 1000 && s.flags <= 7 &&
+            s.pivot_x >= 0.0 && s.pivot_x <= 1.0 && s.pivot_y >= 0.0 && s.pivot_y <= 1.0 &&
+            s.tint.x >= 0.0 && s.tint.x <= 1.0 && s.tint.y >= 0.0 && s.tint.y <= 1.0 &&
+            s.tint.z >= 0.0 && s.tint.z <= 1.0 && s.opacity >= 0.0 && s.opacity <= 1.0 &&
+            s.speed >= 0.0 && s.speed <= 100000.0;
+    }
+
+    fn ak_ecs_set_sprite(entity: &mut AkEntity, sprite: AkSprite) -> Bool {
+        if !ak_sprite_valid(sprite) || (entity.components & U32(16)) == 0 ||
+            !ak_text_equal(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)),utf8_bytes("builtin:plane")) { return false; }
+        entity.components = entity.components | U32(64);
+        entity.sprite = sprite;
+        ak_ecs_set_bounds(entity,AkVec3(-sprite.pivot_x,-0.001,sprite.pivot_y-1.0),AkVec3(1.0-sprite.pivot_x,0.001,sprite.pivot_y));
+        return true;
+    }
+
+    fn ak_ecs_set_camera2d(entity: &mut AkEntity, height: F32) -> Bool {
+        if (entity.components & U32(4)) == 0 || !is_finite(height) || height < 0.001 || height > 1000000.0 { return false; }
+        entity.ortho_height = height;
+        return true;
+    }
+
     fn ak_ecs_set_bounds(entity: &mut AkEntity, a: AkVec3, b: AkVec3) -> Unit {
         entity.components = entity.components | U32(32);
         entity.bounds = AkEntityBounds(ak_geo_make_aabb(a,b), 15, wrapping_add(entity.bounds.revision,U64(1)));
@@ -140,7 +176,12 @@ native {
         let removed: U32 = entity.components & mask;
         if removed == 0 { return false; }
         entity.components = entity.components & ~removed;
-        if (removed & U32(16)) != 0 { entity.mesh = zero<AkEntityMesh>(); }
+        if (removed & U32(4)) != 0 { entity.ortho_height = 0.0; }
+        if (removed & U32(16)) != 0 || ((removed & U32(64)) != 0 && (entity.components & U32(16)) != 0) {
+            entity.components = entity.components & ~U32(80);
+            entity.mesh = zero<AkEntityMesh>();
+            entity.sprite = zero<AkSprite>();
+        }
         entity.transform.dirty = entity.transform.dirty | U32(30);
         entity.bounds.dirty = entity.bounds.dirty | U32(14);
         return true;

@@ -37,7 +37,7 @@ native {
         }
         let eye: AkWorldPosition = ak_world_add_offset(view.focus,ak_geo_rotate(q,AkVec3(0.0,0.0,-distance)),1024.0);
         return AkRasterCamera(eye,AkQuat(-q.x,-q.y,-q.z,q.w),half*view.aspect,half,
-            ak_geo_max_scalar(0.001,distance*0.0001),ak_geo_max_scalar(10000.0,distance*4.0),true);
+            ak_geo_max_scalar(0.001,distance*0.0001),ak_geo_max_scalar(10000.0,distance*4.0),true,false);
     }
 
     fn ak_view_bounds(doc: &AkDocument, slot: USize) -> AkAabb {
