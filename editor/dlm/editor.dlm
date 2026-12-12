@@ -70,6 +70,16 @@ native {
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) { return; }
         }
+        if button == 1 {
+            if ak_rect_hit(layout.colliders,x,y) { app.colliders = !app.colliders; return; }
+            for i in 0..4 {
+                if ak_rect_hit(layout.play[i],x,y) {
+                    ak_editor_play_control(app,i);
+                    return;
+                }
+            }
+        }
+        if app.play.active && button == 1 { return; }
         if ak_rect_hit(layout.viewport,x,y) {
             ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
             return;
@@ -149,13 +159,16 @@ native {
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
         while !app.quit {
-            if ak_editor_autosave(app,os_monotonic_ns()) { redraw = true; }
+            let now: U64 = os_monotonic_ns();
+            if ak_editor_autosave(app,now) { redraw = true; }
+            if visible && ak_editor_play_frame(app,now) { redraw = true; }
             if redraw && visible {
                 if !ak_workspace_draw(canvas,target,app,layout) { return 1; }
                 window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
                 redraw = false;
             }
             let mut timeout: USize = 100;
+            if visible && app.play.active && !app.play.paused && !app.input.unfocused { timeout = 8; }
             for batch in 0..64 {
                 let event: Array<U64,4> = window_poll(&window,timeout);
                 timeout = 0;
@@ -168,6 +181,7 @@ native {
                 } else if kind == 6 {
                     ak_editor_cancel_drag(app);
                     visible = event[1] > 0 && event[2] > 0;
+                    app.play.previous = os_monotonic_ns();
                     if visible {
                         if !ak_frame_resize(&mut canvas.frame,cast<USize>(event[1]),cast<USize>(event[2])) { return 1; }
                         layout = ak_workspace(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height));

@@ -4,7 +4,7 @@ import ak.editor.viewport
 native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,30>;
-        palette: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
     record AkPanelRows repr(C) { entries: Buffer<USize>; fields: Buffer<USize>; }
@@ -26,6 +26,14 @@ native {
         }
         if x+125 > width-10 { y = y+33; x = 12; }
         layout.palette = AkRect(x+5,y,120,28);
+        x = x+138;
+        if x+524 > width { y = y+33; x = 12; }
+        for i in 0..4 {
+            layout.play[i] = AkRect(x,y,94,28);
+            x = x+98;
+        }
+        layout.colliders = AkRect(x,y,122,28);
+        layout.stats = AkRect(x+132,y,width-x-144,28);
         let top: I32 = y+36;
         let bottom: I32 = height-34;
         let mut left: I32 = 240;
@@ -172,6 +180,13 @@ native {
         if ak_ecs_row(world,app.doc.live.selected) != 0 {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             for f in 1..34 {
+                if f == 11 {
+                    push(&mut rows.fields,USize(37));
+                    let body: USize = ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected);
+                    if body < len(&app.doc.live.scene.physics.bodies) {
+                        for id in 38..49 { push(&mut rows.fields,id); }
+                    }
+                }
                 if ak_property_present(&world.entities[slot],f) { push(&mut rows.fields,f); }
             }
         }
@@ -273,10 +288,14 @@ native {
             let field_: USize = rows.fields[i+app.inspector];
             let y: I32 = r.y+cast<I32>(i)*29;
             let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
-            ak_label(canvas,AkRect(r.x+4,y,85,26),ak_property_label(field_),0xffaebed0);
+            let label: AkRect = AkRect(r.x+4,y,85,26);
+            if field_ >= 37 { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
+            else { ak_label(canvas,label,ak_property_label(field_),0xffaebed0); }
             if app.field_ == field_ { ak_ui_field(canvas,box_,app); }
             else {
-                let value: Buffer<U8> = ak_property_text(entity,field_,true);
+                let mut value: Buffer<U8> = buffer<U8>(0);
+                if field_ >= 37 { value = ak_body_text(&app.doc,field_,true); }
+                else { value = ak_property_text(entity,field_,true); }
                 ak_rect(&mut canvas.frame,box_,0xff111a25);
                 ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffecf2fa);
             }
@@ -301,6 +320,12 @@ native {
             ak_ui_text(canvas,status,slice(&app.doc.error,0,len(&app.doc.error)),16,0xffff998b);
         } else if len(&app.notice) != 0 {
             ak_ui_text(canvas,status,slice(&app.notice,0,len(&app.notice)),16,0xffffd285);
+        } else if app.field_ == 37 {
+            ak_label(canvas,status,"Body    none   /   static   /   kinematic   /   dynamic",0xff83e7cd);
+        } else if app.field_ == 38 {
+            ak_label(canvas,status,"Fit first collider    none   /   box   /   sphere   /   capsule   /   aabb",0xff83e7cd);
+        } else if app.play.active {
+            ak_label(canvas,status,"WASD   Move      Space   Jump      Esc   Restore scene      F8   Apply simulation",0xff83e7cd);
         } else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.files { ak_label(canvas,status,"Click OBJ to add a mesh or MTL to assign a material",0xffaebed0); }
         else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
@@ -323,10 +348,27 @@ native {
         }
         ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,vp.y),0xff0e1620);
         for id in 1..30 {
-            let enabled: Bool = id == 29 || ak_command_enabled(&app.doc,cast<U32>(id));
+            let enabled: Bool = !app.play.active && (id == 29 || ak_command_enabled(&app.doc,cast<U32>(id)));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
-        ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,true);
+        ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,!app.play.active);
+        if app.play.active && !app.play.paused { ak_ui_button(canvas,layout.play[0],"F5  Pause",true,true); }
+        else { ak_ui_button(canvas,layout.play[0],"F5  Play",app.play.active,true); }
+        ak_ui_button(canvas,layout.play[1],"F6  Step",false,true);
+        ak_ui_button(canvas,layout.play[2],"F7  Stop",false,app.play.active);
+        ak_ui_button(canvas,layout.play[3],"F8  Apply",false,app.play.active && app.play.ticks != 0);
+        ak_ui_button(canvas,layout.colliders,"F4  Colliders",app.colliders,true);
+        let mut stats: Buffer<U8> = ak_text_copy(utf8_bytes("Bodies  "));
+        ak_text_unsigned(&mut stats,cast<U64>(len(&app.doc.live.scene.physics.bodies)));
+        ak_text_append(&mut stats,utf8_bytes("      Colliders  "));
+        ak_text_unsigned(&mut stats,cast<U64>(len(&app.doc.live.scene.physics.colliders)));
+        if app.play.active {
+            ak_text_append(&mut stats,utf8_bytes("      Tick  "));
+            ak_text_unsigned(&mut stats,app.play.ticks);
+            ak_text_append(&mut stats,utf8_bytes("      Contacts  "));
+            ak_text_unsigned(&mut stats,cast<U64>(app.doc.live.scene.physics.stats.contacts));
+        }
+        ak_ui_text(canvas,layout.stats,slice(&stats,0,len(&stats)),16,0xff85e5ce);
         let rows: AkPanelRows = ak_panel_rows(app);
         ak_panel_scroll(app,layout,&rows);
         ak_panel_hierarchy(canvas,app,layout,&rows);

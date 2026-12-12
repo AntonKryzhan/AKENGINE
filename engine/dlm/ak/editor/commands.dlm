@@ -1,15 +1,15 @@
 module ak.editor.commands
-import ak.editor.view
+import ak.editor.dynamics
 import ak.editor.recovery
 import ak.input
 import ak.assets
 import ak.editor.text_input
 
 native {
-    record AkPalette repr(C) { ids: Array<U32,32>; count: USize; selected: USize; }
+    record AkPalette repr(C) { ids: Array<U32,33>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
-        doc: AkDocument; recovery: AkRecovery; view: AkView; drag: AkDrag;
+        doc: AkDocument; play: AkPlaySession; colliders: Bool; recovery: AkRecovery; view: AkView; drag: AkDrag;
         input: AkInputState; bindings: Buffer<AkInputBinding>;
         field_: USize; text: Buffer<U8>; caret: AkCaret; palette: AkPalette; filter: Buffer<U8>;
         notice: Buffer<U8>; pending: U32; quit: Bool;
@@ -18,13 +18,13 @@ native {
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
-        let names: Array<Utf8,32> = array<Array<Utf8,32>>("editor.close","scene.new_entity","scene.new_mesh",
+        let names: Array<Utf8,33> = array<Array<Utf8,33>>("editor.close","scene.new_entity","scene.new_mesh",
             "scene.new_camera","scene.new_light","scene.delete_selection","scene.save","scene.load","assets.rescan",
             "edit.undo","edit.redo","edit.duplicate_selection","viewport.focus_selection","viewport.reset",
             "viewport.toggle_grid_snap","selection.previous","selection.next","selection.rename","tools.translate",
             "tools.rotate","tools.scale","tools.space_world","tools.space_local","view.scene_2d","view.scene_3d",
             "view.frame_all","view.axis_top","view.axis_front","view.axis_right",
-            "scene.save_as","scene.checkpoint","scene.recover");
+            "scene.save_as","scene.checkpoint","scene.recover","view.colliders");
         return names[cast<USize>(id)];
     }
 
@@ -35,7 +35,7 @@ native {
         if id == 9 { return doc.cursor > 0; }
         if id == 10 { return doc.cursor < doc.count; }
         if id == 15 || id == 16 || id == 25 { return len(&doc.live.scene.world.order) != 0; }
-        return id <= 31;
+        return id <= 32;
     }
 
     fn ak_editor_reset_message(app: &mut AkEditor) -> Unit {
@@ -93,7 +93,7 @@ native {
     }
 
     fn ak_editor_autosave(app: &mut AkEditor, now: U64) -> Bool {
-        if app.recovery.interval == 0 || !app.recovery.valid || now < app.recovery.due ||
+        if app.play.active || app.recovery.interval == 0 || !app.recovery.valid || now < app.recovery.due ||
             app.drag.button != 0 || app.field_ != 0 || app.pending != 0 { return false; }
         app.recovery.due = saturating_add(now,app.recovery.interval);
         if !ak_edit_dirty(&app.doc) || app.doc.live.revision == app.recovery.revision { return false; }
@@ -104,7 +104,11 @@ native {
     }
 
     fn ak_editor_begin_text(app: &mut AkEditor, field_: USize) -> Bool {
-        if field_ == 36 { resize(&mut app.text,0); }
+        if app.play.active { return false; }
+        if field_ >= 37 && field_ <= 48 {
+            if !ak_command_enabled(&app.doc,17) { return false; }
+            app.text = ak_body_text(&app.doc,field_,false);
+        } else if field_ == 36 { resize(&mut app.text,0); }
         else if field_ == 34 { app.text = ak_edit_copy(&app.filter); }
         else if field_ == 35 { app.text = ak_edit_copy(&app.doc.path); }
         else {
@@ -132,6 +136,8 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ >= 37 {
+            if !ak_body_edit(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
         } else if !ak_edit_property(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) {
             if len(&app.doc.error) == 0 { app.doc.error = ak_text_copy(utf8_bytes("Invalid property value")); }
             return false;
@@ -149,6 +155,7 @@ native {
             app.quit = true;
             return true;
         }
+        if id == 32 { app.colliders = !app.colliders; return true; }
         if id == 29 {
             if len(argument) == 0 { return ak_editor_begin_text(app,35); }
             return ak_editor_save(app,argument);
@@ -226,6 +233,10 @@ native {
     }
 
     fn ak_editor_command(app: &mut AkEditor, id: U32, argument: Slice<U8>, interactive: Bool) -> Bool {
+        if app.play.active {
+            if id != 0 { return false; }
+            ak_play_stop(&mut app.play,&mut app.doc,false);
+        }
         if app.drag.button != 0 || !ak_editor_commit_text(app) { return false; }
         let confirmed: Bool = app.pending == id+1;
         ak_editor_reset_message(app);
@@ -246,6 +257,53 @@ native {
             app.reveal = true;
         }
         return true;
+    }
+
+    fn ak_editor_simulate(app: &mut AkEditor, ticks: U64) -> Bool {
+        if ticks == 0 || !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+        while app.play.ticks < ticks {
+            if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
+        }
+        return ak_play_stop(&mut app.play,&mut app.doc,true);
+    }
+
+    fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
+        if app.drag.button != 0 || !ak_editor_commit_text(app) { return false; }
+        ak_editor_reset_message(app);
+        if button == 0 {
+            if !app.play.active { return ak_play_start(&mut app.play,&mut app.doc); }
+            app.play.paused = !app.play.paused;
+            app.play.previous = os_monotonic_ns();
+            return true;
+        }
+        if button == 1 {
+            if !app.play.active && !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+            app.play.paused = true;
+            return ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>());
+        }
+        if button == 2 || button == 3 {
+            if !app.play.active || (button == 3 && app.play.ticks == 0) { return false; }
+            ak_input_finish(&mut app.input);
+            return ak_play_stop(&mut app.play,&mut app.doc,button == 3);
+        }
+        return false;
+    }
+
+    fn ak_editor_play_frame(app: &mut AkEditor, now: U64) -> Bool {
+        if !app.play.active || app.play.paused || app.input.unfocused { return false; }
+        let seconds: F64 = cast<F64>(saturating_sub(now,app.play.previous))/1000000000.0;
+        app.play.previous = now;
+        app.play.timing = ak_clock_begin(app.play.timing,app.play.config,seconds);
+        let mut redraw: Bool = false;
+        while app.play.timing.pending != 0 {
+            let actions: AkInputActions = ak_input_evaluate(&app.input,&app.bindings,4);
+            let input: AkCharacterInput = ak_simulation_input(ak_view_camera(app.view),actions);
+            ak_input_finish(&mut app.input);
+            if !ak_play_advance(&mut app.play,&mut app.doc,input) { return true; }
+            app.play.timing = ak_clock_consume(app.play.timing,app.play.config);
+            redraw = true;
+        }
+        return redraw;
     }
 
     fn ak_editor_line(app: &mut AkEditor, line: &Buffer<U8>) -> Bool {
@@ -271,9 +329,19 @@ native {
             ak_editor_select(app,id);
             return true;
         }
+        if ak_scene_equals(input,command,utf8_bytes("simulate")) {
+            let count: AkTextNumber = ak_text_number(arg,10);
+            if !count.valid { return false; }
+            return ak_editor_simulate(app,count.value);
+        }
         if ak_scene_equals(input,command,utf8_bytes("set")) {
             let field_: AkSceneSpan = ak_scene_word(input,&mut cursor);
             ak_scene_skip_space(input,&mut cursor);
+            for f in 37..49 {
+                if ak_scene_equals(input,field_,utf8_bytes(ak_body_key(f))) {
+                    return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
+                }
+            }
             for f in 1..34 {
                 if ak_scene_equals(input,field_,utf8_bytes(ak_property_key(f))) {
                     return ak_edit_property(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
@@ -281,7 +349,7 @@ native {
             }
             return false;
         }
-        for i in 0..32 {
+        for i in 0..33 {
             let id: U32 = cast<U32>(i);
             if !ak_scene_equals(input,command,utf8_bytes(ak_command_name(id))) { continue; }
             if (id == 17 || id == 29) && len(arg) == 0 { return false; }
@@ -292,18 +360,18 @@ native {
     }
 
     fn ak_palette_title(id: U32) -> Utf8 {
-        let titles: Array<Utf8,32> = array<Array<Utf8,32>>("Close editor","New entity","New mesh","New camera",
+        let titles: Array<Utf8,33> = array<Array<Utf8,33>>("Close editor","New entity","New mesh","New camera",
             "New light","Delete selection","Save scene","Reload scene","Rescan assets","Undo","Redo","Duplicate",
             "Focus selection","Reset view","Toggle snap","Previous entity","Next entity","Rename selection","Move",
             "Rotate","Scale","World space","Local space","2D view","3D view","Frame all","View top","View front",
-            "View right","Save as","Create snapshot","Recover scene");
+            "View right","Save as","Create snapshot","Recover scene","Show colliders");
         return titles[cast<USize>(id)];
     }
 
     fn ak_palette_shortcut(id: U32) -> Utf8 {
-        let keys: Array<Utf8,32> = array<Array<Utf8,32>>("Esc","N","","","","Del","Ctrl+S","Ctrl+L","R",
+        let keys: Array<Utf8,33> = array<Array<Utf8,33>>("Esc","N","","","","Del","Ctrl+S","Ctrl+L","R",
             "Ctrl+Z","Ctrl+Y","Ctrl+D","F","Home","G","Up","Down","F2","","","","","","","","","","","",
-            "Ctrl+Shift+S","Ctrl+Shift+R","Ctrl+R");
+            "Ctrl+Shift+S","Ctrl+Shift+R","Ctrl+R","F4");
         return keys[cast<USize>(id)];
     }
 
@@ -328,10 +396,10 @@ native {
 
     fn ak_palette_search(app: &mut AkEditor) -> Unit {
         let mut palette: AkPalette = zero<AkPalette>();
-        let mut scores: Array<USize,32> = zero<Array<USize,32>>();
+        let mut scores: Array<USize,33> = zero<Array<USize,33>>();
         let query: Slice<U8> = slice(&app.text,0,len(&app.text));
-        for i in 0..32 {
-            let id: U32 = cast<U32>((i+1)%32);
+        for i in 0..33 {
+            let id: U32 = cast<U32>((i+1)%33);
             if !ak_command_enabled(&app.doc,id) || (id == 31 && app.recovery.index.count == 0) { continue; }
             let mut score: USize = ak_palette_score(utf8_bytes(ak_palette_title(id)),query);
             let by_name: USize = ak_palette_score(utf8_bytes(ak_command_name(id)),query);
@@ -376,6 +444,27 @@ native {
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
         ak_input_event(&mut app.input,event);
+        if event[0] == 12 { app.play.previous = os_monotonic_ns(); }
+        if event[0] == 10 && event[2] == 0 && event[1] == 0x1ffc1 && app.field_ == 0 {
+            app.colliders = !app.colliders;
+            ak_input_finish(&mut app.input);
+            return true;
+        }
+        if event[0] == 10 && event[2] == 0 && event[1] >= 0x1ffc2 && event[1] <= 0x1ffc5 && app.field_ == 0 {
+            ak_editor_play_control(app,cast<USize>(event[1]-0x1ffc2));
+            ak_input_finish(&mut app.input);
+            return true;
+        }
+        if app.play.active {
+            if event[0] == 13 || (event[0] == 12 && event[1] == 0) { ak_editor_cancel_drag(app); return true; }
+            if event[0] == 10 && event[1] == 0x1ff1b && event[2] == 0 {
+                ak_editor_cancel_drag(app);
+                ak_editor_play_control(app,2);
+                return true;
+            }
+            if app.play.paused { ak_input_finish(&mut app.input); }
+            return false;
+        }
         let mut context: U32 = 1;
         if app.field_ != 0 { context = 2; }
         let actions: AkInputActions = ak_input_evaluate(&app.input,&app.bindings,context);

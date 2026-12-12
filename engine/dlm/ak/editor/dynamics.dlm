@@ -1,0 +1,230 @@
+module ak.editor.dynamics
+import ak.editor.view
+import ak.simulation
+import ak.settings
+
+native {
+    record AkPlaySession repr(C) {
+        original: AkEditState; active: Bool; paused: Bool; ticks: U64;
+        config: AkClockConfig; timing: AkFrameTiming; previous: U64;
+    }
+
+    fn ak_body_label(field_: USize) -> Utf8 {
+        let labels: Array<Utf8,12> = array<Array<Utf8,12>>("Body","Collider","Mass","Damping","Gravity",
+            "Friction","Bounce","Velocity X","Velocity Y","Velocity Z","Sleep","CCD");
+        return labels[field_-37];
+    }
+
+    fn ak_body_key(field_: USize) -> Utf8 {
+        let keys: Array<Utf8,12> = array<Array<Utf8,12>>("body.type","body.shape","body.mass","body.damping",
+            "body.gravity","body.friction","body.restitution","velocity.x","velocity.y","velocity.z","body.sleep","body.ccd");
+        return keys[field_-37];
+    }
+
+    fn ak_body_kind(kind: U32) -> Utf8 {
+        if kind == 0 { return "static"; }
+        if kind == 1 { return "kinematic"; }
+        return "dynamic";
+    }
+
+    fn ak_body_shape(kind: U32) -> Utf8 {
+        let shapes: Array<Utf8,5> = array<Array<Utf8,5>>("sphere","box","aabb","capsule","bounds");
+        return shapes[cast<USize>(kind)];
+    }
+
+    fn ak_body_collider(physics: &AkPhysicsWorld, body: USize) -> USize {
+        for i in 0..len(&physics.colliders) {
+            if physics.colliders[i].body == body { return i; }
+        }
+        return len(&physics.colliders);
+    }
+
+    fn ak_body_text(doc: &AkDocument, field_: USize, compact: Bool) -> Buffer<U8> {
+        let world: &AkPhysicsWorld = &doc.live.scene.physics;
+        let slot: USize = ak_physics_body_slot(world,doc.live.selected);
+        if slot == len(&world.bodies) { return ak_text_copy(utf8_bytes("none")); }
+        let body: AkPhysicsBody = world.bodies[slot];
+        if field_ == 37 { return ak_text_copy(utf8_bytes(ak_body_kind(body.kind))); }
+        if field_ == 38 {
+            let at: USize = ak_body_collider(world,slot);
+            if at == len(&world.colliders) { return ak_text_copy(utf8_bytes("none")); }
+            return ak_text_copy(utf8_bytes(ak_body_shape(world.colliders[at].kind)));
+        }
+        if field_ == 47 || field_ == 48 {
+            let mut bit: U32 = 2;
+            if field_ == 48 { bit = 4; }
+            if (body.flags & bit) != 0 { return ak_text_copy(utf8_bytes("1")); }
+            return ak_text_copy(utf8_bytes("0"));
+        }
+        let values: Array<F32,8> = array<Array<F32,8>>(body.mass,body.damping,body.gravity_scale,
+            body.friction,body.restitution,body.velocity.x,body.velocity.y,body.velocity.z);
+        return ak_property_decimal(cast<F64>(values[field_-39]),compact);
+    }
+
+    fn ak_body_fit(doc: &AkDocument, shape: U32, previous: AkPhysicsCollider) -> AkPhysicsCollider {
+        let slot: USize = cast<USize>(doc.live.selected.index)-1;
+        let bounds: AkAabb = ak_view_bounds(doc,slot);
+        let scale: AkVec3 = doc.live.scene.world.entities[slot].transform.value.scale;
+        let scaled: AkVec3 = ak_raster_product(ak_geo_extents(bounds),scale);
+        let mut c: AkPhysicsCollider = previous;
+        c.kind = shape;
+        c.center = ak_raster_product(ak_geo_center(bounds),scale);
+        c.rotation = ak_geo_quat_identity();
+        c.extent = AkVec3(ak_geo_max_scalar(abs(scaled.x),0.001),ak_geo_max_scalar(abs(scaled.y),0.001),
+            ak_geo_max_scalar(abs(scaled.z),0.001));
+        c.radius = ak_geo_max_scalar(c.extent.x,c.extent.z);
+        c.half_height = 0.0;
+        if shape == 0 { c.radius = ak_geo_max_scalar(c.radius,c.extent.y); }
+        if shape == 3 { c.half_height = ak_geo_max_scalar(0.0,c.extent.y-c.radius); }
+        return c;
+    }
+
+    fn ak_body_change(doc: &AkDocument, field_: USize, text: Slice<U8>, change: &mut AkBodyChange) -> Bool {
+        let physics: &AkPhysicsWorld = &doc.live.scene.physics;
+        let slot: USize = ak_physics_body_slot(physics,doc.live.selected);
+        let existing: Bool = slot < len(&physics.bodies);
+        if !existing && field_ != 37 { return false; }
+        let mut body: AkPhysicsBody = zero<AkPhysicsBody>();
+        let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        let shape: USize = ak_body_collider(physics,slot);
+        if existing { body = physics.bodies[slot]; }
+        else {
+            body.entity = doc.live.selected;
+            body.rotation = ak_geo_quat_identity();
+            body.flags = 3;
+            body.mass = 1.0;
+            body.damping = 0.05;
+            body.gravity_scale = 1.0;
+            body.friction = 0.5;
+        }
+        if shape < len(&physics.colliders) { c = physics.colliders[shape]; }
+        else {
+            c.flags = 1;
+            c.layer = 1;
+            c.mask = 4294967295;
+            c.event_mask = 4294967295;
+            c.contact_offset = 0.01;
+            c.material = AkPhysicsMaterial(0.6,body.friction,body.restitution,0.0,1000.0,1.0,0,0);
+        }
+        if field_ == 37 {
+            if ak_text_equal(text,utf8_bytes("none")) { change.remove = true; }
+            else {
+                let mut kind: U32 = 0;
+                while kind < 3 && !ak_text_equal(text,utf8_bytes(ak_body_kind(kind))) { kind = kind+1; }
+                if kind == 3 { return false; }
+                body.kind = kind;
+                if kind == 2 && body.mass <= 0.0 { body.mass = 1.0; }
+                if kind == 0 { body.velocity = zero<AkVec3>(); body.force = zero<AkVec3>(); }
+                if !existing {
+                    let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(body.entity.index)-1];
+                    let mesh: U32 = ak_mesh_kind(slice(&e.mesh.mesh,0,len(&e.mesh.mesh)));
+                    let mut fit: U32 = 1;
+                    if mesh == 4 { fit = 0; }
+                    if mesh == 6 { fit = 3; }
+                    change.replace_shape = true;
+                    c = ak_body_fit(doc,fit,c);
+                }
+            }
+        } else if field_ == 38 {
+            change.replace_shape = true;
+            if ak_text_equal(text,utf8_bytes("none")) { change.drop_shape = true; }
+            else {
+                let mut kind: U32 = 0;
+                while kind < 5 && !ak_text_equal(text,utf8_bytes(ak_body_shape(kind))) { kind = kind+1; }
+                if kind == 5 { return false; }
+                c = ak_body_fit(doc,kind,c);
+            }
+        } else if field_ == 47 || field_ == 48 {
+            let mut bit: U32 = 2;
+            if field_ == 48 { bit = 4; }
+            if ak_text_equal(text,utf8_bytes("1")) { body.flags = body.flags | bit; }
+            else if ak_text_equal(text,utf8_bytes("0")) { body.flags = body.flags & ~bit; }
+            else { return false; }
+        } else {
+            let value: F32 = parse_decimal_f32(text);
+            if !is_finite(value) { return false; }
+            if field_ == 39 { body.mass = value; }
+            else if field_ == 40 { body.damping = value; }
+            else if field_ == 41 { body.gravity_scale = value; }
+            else if field_ == 42 {
+                body.friction = value;
+                c.material.friction = value;
+                c.material.static_friction = ak_geo_max_scalar(c.material.static_friction,value);
+                change.replace_shape = shape < len(&physics.colliders);
+            } else if field_ == 43 {
+                body.restitution = value;
+                c.material.restitution = value;
+                change.replace_shape = shape < len(&physics.colliders);
+            } else if field_ >= 44 && field_ <= 46 {
+                ak_edit_set_axis(&mut body.velocity,field_-44,value);
+                if !is_finite(ak_geo_length_squared(body.velocity)) { return false; }
+            } else { return false; }
+        }
+        body.sleep_time = 0.0;
+        body.sleeping = false;
+        change.enabled = true;
+        change.body = body;
+        change.collider = c;
+        return true;
+    }
+
+    fn ak_body_edit(doc: &mut AkDocument, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ < 37 || field_ > 48 || ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
+        let mut change: AkBodyChange = zero<AkBodyChange>();
+        if !ak_body_change(&*doc,field_,text,&mut change) {
+            return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_body_key(field_)),0);
+        }
+        let before: Buffer<U8> = ak_body_text(&*doc,field_,false);
+        if field_ != 38 && ak_edit_equal(&before,text) { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if !ak_edit_rebuild_physics(&mut next.scene,&doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>(),change) {
+            return ak_edit_fail(doc,"Incompatible body, collider or controller",utf8_bytes(ak_body_key(field_)),0);
+        }
+        return ak_edit_commit(doc,move next,false);
+    }
+
+    fn ak_play_start(session: &mut AkPlaySession, doc: &mut AkDocument) -> Bool {
+        if session.active { return true; }
+        if len(&doc.live.scene.physics.bodies) == 0 {
+            return ak_edit_fail(doc,"Set Body to static, kinematic or dynamic first",utf8_bytes(""),0);
+        }
+        let path: Slice<U8> = slice(&doc.path,0,len(&doc.path));
+        let mut settings: Buffer<U8> = ak_text_copy(slice(&path,0,ak_settings_parent(path)));
+        ak_text_append(&mut settings,utf8_bytes("project.aksettings"));
+        let loaded: AkSettingsLoad = ak_settings_load(slice(&settings,0,len(&settings)),true);
+        if loaded.status != 0 { return ak_edit_fail(doc,"Invalid project settings",utf8_bytes(""),loaded.status); }
+        let mut copy: AkEditState = ak_edit_branch(&doc.live);
+        if !ak_edit_physics(&mut copy.scene,&doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) { return false; }
+        copy.revision = doc.live.revision;
+        ak_edit_exchange(&mut doc.live,&mut copy);
+        session.original = move copy;
+        session.active = true;
+        session.paused = false;
+        session.ticks = 0;
+        session.config = ak_clock_config(loaded.value.clock);
+        session.timing = ak_clock_reset(session.config);
+        session.previous = os_monotonic_ns();
+        return true;
+    }
+
+    fn ak_play_stop(session: &mut AkPlaySession, doc: &mut AkDocument, apply: Bool) -> Bool {
+        if !session.active { return false; }
+        let mut result: AkEditState = move session.original;
+        ak_edit_exchange(&mut doc.live,&mut result);
+        session.active = false;
+        session.paused = false;
+        if apply && session.ticks != 0 { return ak_edit_commit(doc,move result,false); }
+        return true;
+    }
+
+    fn ak_play_advance(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput) -> Bool {
+        if !session.active { return false; }
+        if !ak_simulation_tick(&mut doc.live.scene,command,session.config.fixed_delta) {
+            ak_play_stop(session,doc,false);
+            return ak_edit_fail(doc,"Simulation stopped. Invalid physics step",utf8_bytes(""),0);
+        }
+        ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world);
+        session.ticks = session.ticks+1;
+        return true;
+    }
+}

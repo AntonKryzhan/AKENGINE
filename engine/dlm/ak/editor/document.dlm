@@ -66,18 +66,36 @@ native {
         return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds);
     }
 
-    // Rebuild dense physics indices after a deletion, including both ends of each constraint.
+    record AkBodyChange repr(C) {
+        enabled: Bool; remove: Bool; body: AkPhysicsBody; replace_shape: Bool;
+        drop_shape: Bool; collider: AkPhysicsCollider;
+    }
+
     fn ak_edit_physics(dst: &mut AkScene, src: &AkScene, duplicate: AkEntityId, copy: AkEntityId) -> Bool {
+        return ak_edit_rebuild_physics(dst,src,duplicate,copy,zero<AkBodyChange>());
+    }
+
+    // Rebuild dense physics indices after a deletion, including both ends of each constraint.
+    fn ak_edit_rebuild_physics(dst: &mut AkScene, src: &AkScene, duplicate: AkEntityId, copy: AkEntityId,
+        change: AkBodyChange) -> Bool {
         let physics: &AkPhysicsWorld = &src.physics;
         dst.physics.config = physics.config;
         let count: USize = len(&physics.bodies);
         let mut map_: Buffer<USize> = buffer<USize>(count);
         let copied: USize = ak_physics_body_slot(physics,duplicate);
+        let edited: USize = ak_physics_body_slot(physics,change.body.entity);
         for i in 0..count {
-            let body: AkPhysicsBody = physics.bodies[i];
+            let mut body: AkPhysicsBody = physics.bodies[i];
+            if change.enabled && i == edited {
+                if change.remove { continue; }
+                body = change.body;
+            }
             if ak_ecs_row(&dst.world,body.entity) == 0 { continue; }
             if !ak_physics_add_body(&mut dst.physics,body) { return false; }
             map_[i] = len(&dst.physics.bodies);
+        }
+        if change.enabled && edited == count && !change.remove {
+            if !ak_physics_add_body(&mut dst.physics,change.body) { return false; }
         }
         let extra: USize = len(&dst.physics.bodies);
         if copied < count {
@@ -85,16 +103,27 @@ native {
             body.entity = copy;
             if !ak_physics_add_body(&mut dst.physics,body) { return false; }
         }
+        let mut replaced: Bool = false;
         for i in 0..len(&physics.colliders) {
             let mut collider: AkPhysicsCollider = physics.colliders[i];
             let body: USize = collider.body;
             if map_[body] == 0 { continue; }
+            if change.enabled && change.replace_shape && body == edited && !replaced {
+                replaced = true;
+                if change.drop_shape { continue; }
+                collider = change.collider;
+            }
             collider.body = map_[body]-1;
             if !ak_physics_add_collider(&mut dst.physics,collider) { return false; }
             if body == copied {
                 collider.body = extra;
                 if !ak_physics_add_collider(&mut dst.physics,collider) { return false; }
             }
+        }
+        if change.enabled && change.replace_shape && !change.drop_shape && !replaced && !change.remove {
+            let mut collider: AkPhysicsCollider = change.collider;
+            collider.body = ak_physics_body_slot(&dst.physics,change.body.entity);
+            if !ak_physics_add_collider(&mut dst.physics,collider) { return false; }
         }
         for i in 0..len(&physics.constraints) {
             let mut joint: AkPhysicsDistance = physics.constraints[i];

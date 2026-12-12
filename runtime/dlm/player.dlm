@@ -1,5 +1,6 @@
 module ak.player
 import ak.clock
+import ak.simulation
 import ak.input
 import ak.settings
 import ak.scene
@@ -196,12 +197,7 @@ native {
     }
 
     fn ak_player_physics_step(scene: &mut AkScene, command: AkCharacterInput, seconds: F64) -> Bool {
-        let max: F64 = cast<F64>(from_bits<F32>(U32(2139095039)));
-        if seconds > 0.0 && seconds <= max {
-            let dt: F32 = cast<F32>(seconds);
-            if ak_character_advance(&mut scene.characters,&mut scene.physics,command,dt) &&
-                ak_physics_step(&mut scene.physics,dt) { return true; }
-        }
+        if ak_simulation_tick(scene,command,seconds) { return true; }
         os_console(utf8_bytes("Physics could not advance the configured fixed timestep\n"),true);
         return false;
     }
@@ -260,14 +256,6 @@ native {
         return AkPlayerMotion(ak_input_axis(actions,19,20) * distance,
             ak_input_axis(actions,21,22) * distance,ak_input_axis(actions,18,17) * distance,
             ak_input_axis(actions,23,24) * angle,ak_input_axis(actions,25,26) * angle);
-    }
-
-    fn ak_player_character_input(camera: AkRasterCamera, actions: AkInputActions) -> AkCharacterInput {
-        let view: AkQuat = camera.view;
-        let basis: AkQuat = AkQuat(-view.x,-view.y,-view.z,view.w);
-        let local: AkVec3 = AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17));
-        let direction: AkVec3 = ak_geo_rotate(basis,ak_character_limit(local,1.0));
-        return AkCharacterInput(direction,ak_input_triggered(actions.pressed,30),true);
     }
 
     fn ak_player_move(camera: &mut AkRasterCamera, motion: AkPlayerMotion) -> Bool {
@@ -359,7 +347,7 @@ native {
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following {
                         before = scene.physics.bodies[controlled].position;
-                        command = ak_player_character_input(camera,actions);
+                        command = ak_simulation_input(camera,actions);
                         motion.x = 0.0;
                         motion.y = 0.0;
                         motion.z = 0.0;

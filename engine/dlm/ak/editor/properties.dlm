@@ -67,6 +67,24 @@ native {
         return "directional";
     }
 
+    fn ak_property_decimal(value: F64, compact: Bool) -> Buffer<U8> {
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if compact && abs(value) < 10000000.0 && abs(value) >= 0.0001 {
+            let digits: U64 = cast<U64>(floor(abs(value)*10000.0+0.5));
+            if value < 0.0 { push(&mut bytes,U8(45)); }
+            ak_text_unsigned(&mut bytes,digits/10000);
+            let mut fraction: U64 = digits%10000;
+            if fraction > 0 { push(&mut bytes,U8(46)); }
+            let mut divisor: U64 = 1000;
+            while fraction != 0 {
+                push(&mut bytes,cast<U8>(fraction/divisor)+48);
+                fraction = fraction%divisor;
+                divisor = divisor/10;
+            }
+        } else { os_append_decimal(&mut bytes,value); }
+        return move bytes;
+    }
+
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
         if field_ == 1 { return ak_edit_copy(&entity.name); }
         if field_ == 26 { return ak_edit_copy(&entity.mesh.mesh); }
@@ -83,20 +101,7 @@ native {
             else if field_ == 12 { ak_text_signed(&mut bytes,cell.y); }
             else { ak_text_signed(&mut bytes,cell.z); }
         } else {
-            let value: F64 = ak_property_real(entity,field_);
-            if compact && abs(value) < 10000000.0 && abs(value) >= 0.0001 {
-                let digits: U64 = cast<U64>(floor(abs(value)*10000.0+0.5));
-                if value < 0.0 { push(&mut bytes,U8(45)); }
-                ak_text_unsigned(&mut bytes,digits/10000);
-                let mut fraction: U64 = digits%10000;
-                if fraction > 0 { push(&mut bytes,U8(46)); }
-                let mut divisor: U64 = 1000;
-                while fraction != 0 {
-                    push(&mut bytes,cast<U8>(fraction/divisor)+48);
-                    fraction = fraction%divisor;
-                    divisor = divisor/10;
-                }
-            } else { os_append_decimal(&mut bytes,value); }
+            return ak_property_decimal(ak_property_real(entity,field_),compact);
         }
         return move bytes;
     }

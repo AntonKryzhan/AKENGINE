@@ -1,6 +1,7 @@
 module ak.editor.viewport
 import ak.editor.canvas
 import ak.editor.commands
+import ak.editor.colliders
 
 native {
     record AkViewport repr(C) { frame: AkFrameBuffer; pass_: AkRasterPass; }
@@ -154,6 +155,7 @@ native {
         ak_view_grid(&mut target.frame,&target.pass_,app.view,camera);
         let selected: U32 = app.doc.live.selected.index;
         ak_view_outline(&mut target.frame,&target.pass_,selected);
+        if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
             let index: U32 = world.order[row];
             let e: &AkEntity = &world.entities[cast<USize>(index)-1];
@@ -161,7 +163,7 @@ native {
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
             if p.visible { ak_view_marker(target,e,index,p,selected == index); }
         }
-        if ak_ecs_row(world,app.doc.live.selected) != 0 {
+        if !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 {
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
             if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
