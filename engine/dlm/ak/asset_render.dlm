@@ -28,12 +28,18 @@ native {
 
     fn ak_render_texture(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>) -> USize {
+        return ak_render_texture_mode(store_,source,owner,reference,false);
+    }
+
+    fn ak_render_texture_mode(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
+        reference: Slice<U8>, raw: Bool) -> USize {
         let logical: Buffer<U8> = ak_asset_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.textures) {
             let cached: &AkRenderFileIndex = &store_.textures[i];
-            if ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
+            if store_.library.textures[cached.index].raw == raw &&
+                ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
         }
         let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
         let bmp: Bool = ak_asset_has_extension(path,utf8_bytes(".bmp"));
@@ -48,7 +54,7 @@ native {
         else { image = ak_image_tga(content); }
         if !image.valid { return ak_render_fail(store_,path,0,-19); }
         let index: USize = len(&store_.library.textures);
-        let loaded: AkTexture = ak_texture_build(move image,&store_.library.linear);
+        let loaded: AkTexture = ak_texture_build_mode(move image,&store_.library.linear,raw);
         push(&mut store_.library.textures,move loaded);
         push(&mut store_.textures,AkRenderFileIndex(ak_text_copy(path),index));
         return index;
@@ -218,7 +224,14 @@ native {
                 material = ak_mesh_sprite(&mut store_.library,texture,entity.sprite.frames > 1 && entity.sprite.fps != 0);
             } else { material = ak_render_material_reference(&mut store_,source,reference); }
             if store_.issue.status != 0 { return move store_; }
-            let binding: AkMeshBinding = ak_mesh_bind_effects(&mut store_.library,mesh,material,entity.surface,entity.emitter);
+            let mut images: Array<USize,5> = zero<Array<USize,5>>();
+            for j in 0..len(&entity.maps) {
+                let file: &Buffer<U8> = &entity.maps[j].path;
+                if len(file) == 0 { continue; }
+                images[j] = ak_render_texture_mode(&mut store_,source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4);
+                if images[j] == 0 { return move store_; }
+            }
+            let binding: AkMeshBinding = ak_mesh_bind_effects(&mut store_.library,mesh,material,entity.surface,entity.emitter,images);
             store_.library.bindings[slot] = binding;
         }
         ak_frame_workers(&mut store_.library.workers,len(&world.order),64);

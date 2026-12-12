@@ -10,7 +10,7 @@ native {
     record AkResidency repr(C) {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>; texture_parts: Buffer<USize>;
-        texture_ids: Buffer<AkResourceHandle>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
+        texture_ids: Buffer<AkResourceHandle>; material_keys: Buffer<USize>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
         costs: AkFrameCosts;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
     }
@@ -177,7 +177,12 @@ native {
 
     fn ak_residency_texture(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
         logical: Slice<U8>) -> USize {
-        let id: USize = ak_residency_need(state,source,demand,logical,2);
+        return ak_residency_texture_mode(state,source,demand,logical,2);
+    }
+
+    fn ak_residency_texture_mode(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
+        logical: Slice<U8>, kind: U32) -> USize {
+        let id: USize = ak_residency_need(state,source,demand,logical,kind);
         if id == 0 { return 0; }
         if !demand.draw { return 1; }
         let at: USize = id-1;
@@ -363,11 +368,25 @@ native {
             if (world.entities[slot].components & U32(64)) != 0 {
                 material = ak_residency_sprite(state,source,demand,reference,world.entities[slot].sprite);
             } else { material = ak_residency_override(state,source,demand,reference); }
+            let mut images: Array<USize,5> = zero<Array<USize,5>>();
+            for j in 0..len(&world.entities[slot].maps) {
+                let file: &Buffer<U8> = &world.entities[slot].maps[j].path;
+                if len(file) == 0 { continue; }
+                let path: Buffer<U8> = ak_asset_reference(utf8_bytes(""),slice(file,0,len(file)));
+                if len(&path) == 0 {
+                    ak_residency_error(state,demand,slice(file,0,len(file)),-14,0);
+                    return false;
+                }
+                let mut kind: U32 = 2;
+                if j > 0 && j < 4 { kind = 0x80000002; }
+                images[j] = ak_residency_texture_mode(state,source,demand,slice(&path,0,len(&path)),kind);
+                if images[j] == 0 { material = 0; }
+            }
             if state.issue.status != 0 { return false; }
             if mesh == 0 || material == 0 { ready = false; }
             else if demand.draw {
                 let binding: AkMeshBinding = ak_mesh_bind_effects(&mut state.library,mesh,material-1,
-                    world.entities[slot].surface,world.entities[slot].emitter);
+                    world.entities[slot].surface,world.entities[slot].emitter,images);
                 state.library.bindings[slot] = binding;
                 push(&mut state.bound,slot);
             }
@@ -412,6 +431,18 @@ native {
                 state.textures_changed = true;
             }
             state.texture_ids[i] = id;
+        }
+        let slots: USize = len(&state.library.materials)*5;
+        if len(&state.material_keys) != slots { state.textures_changed = true; }
+        resize(&mut state.material_keys,slots);
+        for i in 0..len(&state.library.materials) {
+            let m: AkMeshMaterial = state.library.materials[i];
+            for j in 0..5 {
+                let mut key: USize = ak_material_image(m,j)*2;
+                if ak_material_clamp(m,j) { key = key+1; }
+                if key != state.material_keys[i*5+j] { state.textures_changed = true; }
+                state.material_keys[i*5+j] = key;
+            }
         }
     }
 

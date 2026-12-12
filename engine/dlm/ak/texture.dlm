@@ -4,7 +4,7 @@ import ak.geometry
 
 native {
     record AkTextureLevel repr(C) { offset: USize; width: USize; height: USize; }
-    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; }
+    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; raw: Bool; }
     record AkTextureMap repr(C) {
         index: USize; scale_u: F32; scale_v: F32; offset_u: F32; offset_v: F32; clamp_: Bool;
     }
@@ -37,6 +37,18 @@ native {
             linear[cast<USize>((rgba >> 8) & 255)]*a,linear[cast<USize>((rgba >> 16) & 255)]*a),a);
     }
 
+    fn ak_texture_raw_pixel(rgba: U32) -> AkTextureSample {
+        return AkTextureSample(AkVec3(cast<F32>(rgba & 255)/255.0,cast<F32>((rgba >> 8) & 255)/255.0,
+            cast<F32>((rgba >> 16) & 255)/255.0),1.0);
+    }
+
+    fn ak_texture_read(rgba: U32, linear: &Array<F32,256>, raw: Bool) -> AkTextureSample {
+        if raw { return ak_texture_raw_pixel(rgba); }
+        return ak_texture_unpack(rgba,linear);
+    }
+
+    fn ak_texture_byte(v: F32) -> U32 { return cast<U32>(floor(ak_math_saturate(v)*255.0+0.5)); }
+
     fn ak_texture_down_size(size: USize) -> USize {
         if size > 1 { return size/2; }
         return 1;
@@ -51,7 +63,7 @@ native {
     }
 
     fn ak_texture_mip_pixel(pixels: &Buffer<U32>, src: AkTextureLevel, dst: AkTextureLevel, x: USize, y: USize,
-        linear: &Array<F32,256>) -> U32 {
+        linear: &Array<F32,256>, raw: Bool) -> U32 {
         let left: USize = x*src.width;
         let right: USize = left+src.width;
         let top: USize = y*src.height;
@@ -62,18 +74,23 @@ native {
             let height: USize = ak_texture_overlap(row,dst.height,top,bottom);
             for col in left/dst.width..(right+dst.width-1)/dst.width {
                 let weight: F32 = cast<F32>(height*ak_texture_overlap(col,dst.width,left,right));
-                let texel: AkTextureSample = ak_texture_unpack(pixels[src.offset+row*src.width+col],linear);
+                let texel: AkTextureSample = ak_texture_read(pixels[src.offset+row*src.width+col],linear,raw);
                 rgb = ak_geo_add(rgb,ak_geo_scale(texel.color,weight));
                 alpha = alpha+texel.alpha*weight;
             }
         }
         if alpha <= 0.0 { return 0; }
         rgb = ak_geo_scale(rgb,1.0/alpha);
+        if raw { return ak_image_rgba(ak_texture_byte(rgb.x),ak_texture_byte(rgb.y),ak_texture_byte(rgb.z),255); }
         return ak_image_rgba(ak_texture_srgb(rgb.x),ak_texture_srgb(rgb.y),ak_texture_srgb(rgb.z),
             cast<U32>(floor(ak_math_saturate(alpha/cast<F32>(src.width*src.height))*255.0+0.5)));
     }
 
     fn ak_texture_build(image: AkImage, linear: &Array<F32,256>) -> AkTexture {
+        return ak_texture_build_mode(move image,linear,false);
+    }
+
+    fn ak_texture_build_mode(image: AkImage, linear: &Array<F32,256>, raw: Bool) -> AkTexture {
         let mut texture: AkTexture = zero<AkTexture>();
         if !image.valid { return move texture; }
         let mut width: USize = image.width;
@@ -87,13 +104,17 @@ native {
             height = ak_texture_down_size(height);
         }
         texture.pixels = move image.pixels;
+        texture.raw = raw;
+        if raw {
+            for i in 0..len(&texture.pixels) { texture.pixels[i] = texture.pixels[i] | U32(0xff000000); }
+        }
         resize(&mut texture.pixels,total);
         for level in 1..len(&texture.levels) {
             let src: AkTextureLevel = texture.levels[level-1];
             let dst: AkTextureLevel = texture.levels[level];
             for y in 0..dst.height {
                 for x in 0..dst.width {
-                    let texel: U32 = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear);
+                    let texel: U32 = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear,raw);
                     texture.pixels[dst.offset+y*dst.width+x] = texel;
                 }
             }
@@ -139,10 +160,10 @@ native {
         let y: AkTextureAxis = ak_texture_axis(v,mip.height,clamp_);
         let top: USize = mip.offset+y.first*mip.width;
         let bottom: USize = mip.offset+y.second*mip.width;
-        let a: AkTextureSample = ak_texture_unpack(texture.pixels[top+x.first],linear);
-        let b: AkTextureSample = ak_texture_unpack(texture.pixels[top+x.second],linear);
-        let c: AkTextureSample = ak_texture_unpack(texture.pixels[bottom+x.first],linear);
-        let d: AkTextureSample = ak_texture_unpack(texture.pixels[bottom+x.second],linear);
+        let a: AkTextureSample = ak_texture_read(texture.pixels[top+x.first],linear,texture.raw);
+        let b: AkTextureSample = ak_texture_read(texture.pixels[top+x.second],linear,texture.raw);
+        let c: AkTextureSample = ak_texture_read(texture.pixels[bottom+x.first],linear,texture.raw);
+        let d: AkTextureSample = ak_texture_read(texture.pixels[bottom+x.second],linear,texture.raw);
         return ak_texture_mix(ak_texture_mix(a,b,x.weight),ak_texture_mix(c,d,x.weight),y.weight);
     }
 

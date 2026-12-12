@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 14 && ak_scene_equals(input,command,utf8_bytes("maps")) { return 22; }
         if version >= 13 && ak_scene_equals(input,command,utf8_bytes("morph")) { return 21; }
         if version >= 12 && ak_scene_equals(input,command,utf8_bytes("animator")) { return 19; }
         if version >= 12 && ak_scene_equals(input,command,utf8_bytes("ik")) { return 20; }
@@ -196,7 +197,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 13 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 14 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -207,7 +208,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 13 { return result; }
+        if start > count || version < 1 || version > 14 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -428,6 +429,18 @@ native {
         let id: AkEntityId = ak_scene_read_id(input,cursor,map);
         if !cursor.valid || ak_ecs_row(&*world,id) == 0 { return false; }
         let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+        if kind == 22 {
+            if !entity.surface.enabled || len(&entity.maps) != 0 { return false; }
+            entity.surface.normal_scale = ak_scene_f32(input,cursor);
+            entity.surface.occlusion = ak_scene_f32(input,cursor);
+            if !cursor.valid || !ak_surface_edit_valid(entity.surface) { return false; }
+            for i in 0..5 {
+                let span: AkSceneSpan = ak_scene_text(input,cursor,true);
+                if !cursor.valid { return false; }
+                push(&mut entity.maps,AkMapPath(ak_scene_decode_text(input,span)));
+            }
+            return true;
+        }
         if kind == 21 {
             if (entity.components & U32(80)) != 16 { return false; }
             let index: U32 = ak_scene_u32(input,cursor);
@@ -464,6 +477,8 @@ native {
             if entity.surface.enabled || (entity.components & U32(80)) != 16 { return false; }
             let mut s: AkSurfaceEdit = zero<AkSurfaceEdit>();
             s.enabled = true;
+            s.normal_scale = 1.0;
+            s.occlusion = 1.0;
             s.color = ak_scene_read_vec3(input,cursor);
             s.roughness = ak_scene_f32(input,cursor);
             s.metallic = ak_scene_f32(input,cursor);
@@ -727,6 +742,20 @@ native {
                 !ak_scene_emit_real(output,cast<F64>(m.metallic)) || !ak_scene_emit_vec3(output,m.emission) ||
                 !ak_scene_emit_real(output,cast<F64>(m.opacity)) { return false; }
             push(output,U8(10));
+            if len(&entity.maps) != 0 || m.normal_scale != 1.0 || m.occlusion != 1.0 {
+                if len(&entity.maps) > 5 { return false; }
+                ak_text_append(output,utf8_bytes("maps"));
+                ak_scene_emit_id(output,id);
+                if !ak_scene_emit_real(output,cast<F64>(m.normal_scale)) || !ak_scene_emit_real(output,cast<F64>(m.occlusion)) { return false; }
+                for j in 0..5 {
+                    push(output,U8(32));
+                    if j < len(&entity.maps) {
+                        let path: &Buffer<U8> = &entity.maps[j].path;
+                        ak_text_quoted(output,slice(path,0,len(path)));
+                    } else { ak_text_quoted(output,utf8_bytes("")); }
+                }
+                push(output,U8(10));
+            }
         }
         if entity.emitter.mode != 0 {
             let e: AkEmitter = entity.emitter;
@@ -947,6 +976,7 @@ native {
             if version < 10 && item.playback.mode != 0 { version = 10; }
             if version < 11 && (item.emitter.mode != 0 || item.surface.enabled) { version = 11; }
             if version < 12 && (item.playback.motion.driver != 0 || item.playback.ik.tip != 0) { version = 12; }
+            if item.surface.enabled && (len(&item.maps) != 0 || item.surface.normal_scale != 1.0 || item.surface.occlusion != 1.0) { version = 14; }
             if version < 13 {
                 for j in 0..8 { if item.playback.morph.slots[j].index != 0 { version = 13; break; } }
             }

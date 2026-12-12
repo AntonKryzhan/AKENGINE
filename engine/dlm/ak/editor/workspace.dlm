@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.viewport
+import ak.editor.material
 
 native {
     record AkWorkspace repr(C) {
@@ -204,6 +204,9 @@ native {
                     }
                     for key in 81..112 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
+                    }
+                    if world.entities[slot].surface.enabled {
+                        for key in 147..154 { push(&mut rows.fields,key); }
                     }
                     for key in 69..77 {
                         if ak_property_present(&world.entities[slot],key) { push(&mut rows.fields,key); }
@@ -479,6 +482,14 @@ native {
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
         ak_workspace_preview(canvas,app,vp);
+        let panel: AkRect = ak_mat_layout(vp);
+        if panel.w != 0 && ak_mat_visible(&*app) {
+            ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);
+            if app.material_panel {
+                ak_mat_panel(canvas,app,panel);
+                if app.field_ == 149+app.material_map { ak_ui_field(canvas,ak_mat_input(panel),app); }
+            }
+        }
         ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,!app.play.active);
         if app.play.active && !app.play.paused { ak_ui_button(canvas,layout.play[0],"F5  Pause",true,true); }
         else { ak_ui_button(canvas,layout.play[0],"F5  Play",app.play.active,true); }

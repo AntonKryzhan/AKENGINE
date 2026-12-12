@@ -8,9 +8,7 @@ layout(location = 3) in vec3 normal;
 layout(location = 0) out vec3 viewNormal;
 layout(location = 1) out vec2 texcoord;
 
-#ifdef AK_FORWARD
 layout(location = 2) out vec3 viewPosition;
-#endif
 
 #include "ak_surface.glsl"
 #ifndef AK_FORWARD
@@ -28,7 +26,5 @@ void main() {
         p.z * surface.projection.z + surface.projection.w, p.z);
     viewNormal = n;
     texcoord = uv;
-#ifdef AK_FORWARD
-    viewPosition = position;
-#endif
+    viewPosition = p;
 }

@@ -10,7 +10,7 @@ native {
     record AkParticleSpan repr(C) { first: U64; count: USize; time: F64; }
     record AkParticle repr(C) { offset: AkVec3; size: F32; angle: F32; color: AkVec3; alpha: F32; age: F32; }
     record AkSurfaceEdit repr(C) {
-        enabled: Bool; color: AkVec3; roughness: F32; metallic: F32; emission: AkVec3; opacity: F32;
+        enabled: Bool; color: AkVec3; roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; normal_scale: F32; occlusion: F32;
     }
 
     fn ak_emitter_default() -> AkEmitter {
@@ -26,7 +26,7 @@ native {
     fn ak_surface_edit_valid(m: AkSurfaceEdit) -> Bool {
         return ak_effect_rgb(m.color,1.0) && ak_effect_rgb(m.emission,65504.0) &&
             m.roughness >= 0.0 && m.roughness <= 1.0 && m.metallic >= 0.0 && m.metallic <= 1.0 &&
-            m.opacity >= 0.0 && m.opacity <= 1.0;
+            m.opacity >= 0.0 && m.opacity <= 1.0 && is_finite(m.normal_scale) && m.occlusion >= 0.0 && m.occlusion <= 1.0;
     }
 
     fn ak_emitter_valid(e: AkEmitter) -> Bool {

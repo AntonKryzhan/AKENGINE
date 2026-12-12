@@ -3,7 +3,7 @@ import ak.gltf_data
 
 native {
     record AkGlMaterials repr(C) { entries: Buffer<AkMeshMaterial>; images: Buffer<AkTexture>; bytes: USize; }
-    record AkGlImageSlot repr(C) { opaque: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
+    record AkGlImageSlot repr(C) { opaque: USize; raw: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
     record AkGlTextureTable repr(C) { images: Buffer<USize>; textures: Buffer<USize>; samplers: Buffer<USize>; cache: Buffer<AkGlImageSlot>; }
 
     fn ak_gl_image(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, id: USize) -> AkImage {
@@ -31,7 +31,8 @@ native {
                 ak_gl_uint(&file.json,table.samplers[sampler],"wrapT",10497) == 33071;
         }
         let mut slot: AkGlImageSlot = table.cache[image_id];
-        if mode == 0 { item.texture.index = slot.opaque; }
+        if mode == 3 { item.texture.index = slot.raw; }
+        else if mode == 0 { item.texture.index = slot.opaque; }
         else if mode == 2 { item.texture.index = slot.blend; }
         else if slot.cutoff == cutoff && slot.alpha == alpha { item.texture.index = slot.mask; }
         if item.texture.index != 0 { return true; }
@@ -46,12 +47,13 @@ native {
             }
         }
         let linear: Array<F32,256> = ak_texture_linear();
-        let map: AkTexture = ak_texture_build(move image,&linear);
+        let map: AkTexture = ak_texture_build_mode(move image,&linear,mode == 3);
         let size: USize = len(&map.pixels)*4+len(&map.levels)*size_of<AkTextureLevel>();
         if size > 268435456-out.bytes { return false; }
         out.bytes = out.bytes+size;
         item.texture.index = len(&out.images)+1;
-        if mode == 0 { slot.opaque = item.texture.index; }
+        if mode == 3 { slot.raw = item.texture.index; }
+        else if mode == 0 { slot.opaque = item.texture.index; }
         else if mode == 2 { slot.blend = item.texture.index; }
         else { slot.mask = item.texture.index; slot.cutoff = cutoff; slot.alpha = alpha; }
         table.cache[image_id] = slot;
@@ -106,6 +108,26 @@ native {
             if map != 0 {
                 if !ak_gl_texture(file,source,owner,&mut table,map,mode,cutoff,alpha,out,&mut item) { return false; }
             } else if mode == 1 && alpha < cutoff { item.surface.opacity = 0.0; item.surface.blend = true; }
+            let maps: Array<USize,4> = array<Array<USize,4>>(ak_gl_get(&file.json,id,"normalTexture"),
+                ak_gl_get(&file.json,pbr,"metallicRoughnessTexture"),ak_gl_get(&file.json,id,"occlusionTexture"),
+                ak_gl_get(&file.json,id,"emissiveTexture"));
+            for j in 0..4 {
+                if maps[j] == 0 { continue; }
+                let mut sample: AkMeshMaterial = base;
+                let mut usage: USize = 3;
+                if j == 3 { usage = 0; }
+                if !ak_gl_texture(file,source,owner,&mut table,maps[j],usage,0.0,1.0,out,&mut sample) { return false; }
+                item.maps.images[j] = sample.texture.index;
+                if sample.texture.clamp_ { item.maps.clamp_mask = item.maps.clamp_mask | (U32(1) << cast<U32>(j)); }
+                if j == 0 {
+                    item.maps.normal_scale = ak_gl_number(&file.json,ak_gl_get(&file.json,maps[j],"scale"),1.0);
+                    if !is_finite(item.maps.normal_scale) { return false; }
+                }
+                if j == 2 {
+                    item.maps.occlusion = ak_gl_number(&file.json,ak_gl_get(&file.json,maps[j],"strength"),1.0);
+                    if !ak_gl_unit(item.maps.occlusion) { return false; }
+                }
+            }
             push(&mut out.entries,item);
         }
         return true;
@@ -122,6 +144,9 @@ native {
         for i in 0..len(&materials.entries) {
             let mut m: AkMeshMaterial = materials.entries[i];
             if m.texture.index != 0 { m.texture.index = m.texture.index+texture_base; }
+            for j in 0..4 {
+                if m.maps.images[j] != 0 { m.maps.images[j] = m.maps.images[j]+texture_base; }
+            }
             push(&mut library.materials,m);
         }
         for j in 0..len(&mesh.ranges) {

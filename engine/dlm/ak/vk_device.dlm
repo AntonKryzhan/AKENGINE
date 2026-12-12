@@ -143,7 +143,8 @@ native {
             let features: U32 = U32(0x1081);
             if (ak_vk_format_features(api,physical,43) & features) != features { continue; }
             if lights_size != 0 {
-                if limits.maxColorAttachments < 3 || limits.maxImageDimension2D < 2048 || limits.maxFramebufferWidth < 2048 ||
+                if (ak_vk_format_features(api,physical,37) & U32(0x1001)) != U32(0x1001) ||
+                    limits.maxColorAttachments < 3 || limits.maxImageDimension2D < 2048 || limits.maxFramebufferWidth < 2048 ||
                     limits.maxFramebufferHeight < 1024 || limits.maxViewportDimensions[0] < 2048 ||
                     limits.maxViewportDimensions[1] < 1024 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
                     (ak_vk_format_features(api,physical,97) & U32(0x181)) != U32(0x181) { continue; }

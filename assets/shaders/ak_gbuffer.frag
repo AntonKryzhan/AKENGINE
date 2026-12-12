@@ -1,10 +1,12 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #define AK_SURFACE_TEXTURE
+#define AK_PBR_MAPS
 #include "ak_surface.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
+layout(location = 2) in vec3 viewPosition;
 layout(location = 0) out vec4 baseMetal;
 layout(location = 1) out vec4 normalRoughness;
 layout(location = 2) out vec4 emissiveCoverage;
@@ -17,9 +19,10 @@ vec2 encodeNormal(vec3 normal) {
 
 void main() {
     vec4 texel = akSampleDiffuse(texcoord);
+    AkSurfaceSample s = akReadSurface(viewPosition, viewNormal, texcoord);
     if (texel.a < 0.5) discard;
 
-    baseMetal = vec4(akBaseColor(texel), surface.factors.y);
-    normalRoughness = vec4(encodeNormal(viewNormal), surface.factors.x, 1.0);
-    emissiveCoverage = vec4(clamp(surface.emission.rgb, 0.0, 65504.0), 1.0);
+    baseMetal = vec4(akBaseColor(texel), s.metallic);
+    normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
+    emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), 1.0);
 }

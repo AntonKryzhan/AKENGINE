@@ -14,6 +14,7 @@ native {
     record AkEntityCamera repr(C) { fov: F32; near: F32; far: F32; primary: Bool; }
     record AkEntityLight repr(C) { kind: U32; intensity: F32; color: AkVec3; range: F32; inner: F32; outer: F32; }
     record AkEntityBounds repr(C) { local: AkAabb; dirty: U32; revision: U64; }
+    record AkMapPath repr(C) { path: Buffer<U8>; }
     record AkEntityMesh repr(C) { mesh: Buffer<U8>; material: Buffer<U8>; }
     record AkSprite repr(C) {
         layer: I32; pivot_x: F32; pivot_y: F32; tint: AkVec3; opacity: F32;
@@ -35,6 +36,7 @@ native {
         playback: AkPlayback;
         emitter: AkEmitter;
         surface: AkSurfaceEdit;
+        maps: Buffer<AkMapPath>;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;

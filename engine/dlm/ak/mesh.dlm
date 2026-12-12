@@ -10,7 +10,10 @@ native {
     record AkMeshVertex repr(C) { position: AkVec3; normal: AkVec3; u: F32; v: F32; }
     record AkMeshRange repr(C) { first: USize; count: USize; material: USize; }
     record AkMaterialSurface repr(C) { roughness: F32; metallic: F32; emission: AkVec3; opacity: F32; halo: Bool; blend: Bool; particle: Bool; }
-    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; }
+    record AkPbrMaps repr(C) {
+        images: Array<USize,4>; clamp_mask: U32; normal_scale: F32; occlusion: F32;
+    }
+    record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
     record AkMeshLod repr(C) {
@@ -193,31 +196,51 @@ native {
     fn ak_material_blends(s: AkMaterialSurface) -> Bool { return s.opacity < 1.0 || s.blend; }
 
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
-        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false,false));
+        return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false,false,false),
+            AkPbrMaps(zero<Array<USize,4>>(),0,1.0,1.0));
+    }
+
+    fn ak_material_image(m: AkMeshMaterial, slot: USize) -> USize {
+        if slot == 0 { return m.texture.index; }
+        return m.maps.images[slot-1];
+    }
+
+    fn ak_material_clamp(m: AkMeshMaterial, slot: USize) -> Bool {
+        if slot == 0 { return m.texture.clamp_; }
+        return (m.maps.clamp_mask & (U32(1) << cast<U32>(slot-1))) != 0;
     }
 
     fn ak_mesh_bind_effects(library: &mut AkMeshLibrary, mesh: USize, material: USize,
-        edit: AkSurfaceEdit, emitter: AkEmitter) -> AkMeshBinding {
+        edit: AkSurfaceEdit, emitter: AkEmitter, images: Array<USize,5>) -> AkMeshBinding {
         if emitter.mode != 0 { library.animated = true; library.particles = true; }
         if !edit.enabled { return AkMeshBinding(mesh,material); }
         let mut source: USize = material;
         if source == 0 && len(&library.meshes[mesh].ranges) != 0 { source = library.meshes[mesh].ranges[0].material; }
         if len(&library.overrides) == 0 { resize(&mut library.overrides,512); }
+        let mut m: AkMeshMaterial = library.materials[source];
+        if images[0] != 0 { m.texture.index = images[0]; }
+        for j in 0..4 {
+            if images[j+1] != 0 { m.maps.images[j] = images[j+1]; }
+        }
         let hash: U32 = wrapping_mul(cast<U32>(source),U32(0x9e3779b9)) ^ bits(edit.color.x) ^
             (bits(edit.color.y) >> 3) ^ (bits(edit.color.z) >> 6) ^ bits(edit.roughness) ^ (bits(edit.metallic) >> 9) ^
-            bits(edit.emission.x) ^ bits(edit.emission.y) ^ bits(edit.emission.z) ^ bits(edit.opacity);
+            bits(edit.emission.x) ^ bits(edit.emission.y) ^ bits(edit.emission.z) ^ bits(edit.opacity) ^
+            bits(edit.normal_scale) ^ bits(edit.occlusion) ^ cast<U32>(images[0] ^ images[1] ^ images[2] ^ images[3] ^ images[4]);
         let slot: USize = cast<USize>(wrapping_mul(hash,U32(0x85ebca6b)) >> 23);
         let hit: AkMeshBinding = library.overrides[slot];
         if hit.material != 0 && hit.mesh == source {
             let item: AkMeshMaterial = library.materials[hit.material];
             let s: AkMaterialSurface = item.surface;
-            if item.diffuse.x == edit.color.x && item.diffuse.y == edit.color.y && item.diffuse.z == edit.color.z &&
+            let mut same: Bool = item.maps.normal_scale == edit.normal_scale && item.maps.occlusion == edit.occlusion;
+            for j in 0..5 { if ak_material_image(m,j) != ak_material_image(item,j) { same = false; } }
+            if same && item.diffuse.x == edit.color.x && item.diffuse.y == edit.color.y && item.diffuse.z == edit.color.z &&
                 s.roughness == edit.roughness && s.metallic == edit.metallic && s.opacity == edit.opacity &&
                 s.emission.x == edit.emission.x && s.emission.y == edit.emission.y && s.emission.z == edit.emission.z {
                 return AkMeshBinding(mesh,hit.material);
             }
         }
-        let mut m: AkMeshMaterial = library.materials[source];
+        m.maps.normal_scale = edit.normal_scale;
+        m.maps.occlusion = edit.occlusion;
         m.diffuse = edit.color;
         m.surface.roughness = edit.roughness;
         m.surface.metallic = edit.metallic;

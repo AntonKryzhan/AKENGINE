@@ -69,14 +69,14 @@ native {
         }
     }
 
-    fn ak_stream_texture(input: Slice<U8>, format: U32) -> AkTexture {
+    fn ak_stream_texture(input: Slice<U8>, format: U32, raw: Bool) -> AkTexture {
         let mut image: AkImage = zero<AkImage>();
         if format == 1 { image = ak_image_png(input); }
         else if format == 2 { image = ak_image_bmp(input); }
         else if format == 3 { image = ak_image_tga(input); }
         if !image.valid { return zero<AkTexture>(); }
         let linear: Array<F32,256> = ak_texture_linear();
-        return ak_texture_build(move image,&linear);
+        return ak_texture_build_mode(move image,&linear,raw);
     }
 
     fn ak_stream_choose_order(mesh: &mut AkMesh, order: &mut AkMeshOrder, original: Bool) -> Unit {
@@ -162,8 +162,8 @@ native {
             result.resident = ak_stream_mesh_size(&model)+cast<U64>(extra+
                 len(&result.decoded.order.indices)*size_of<U32>()+len(&result.decoded.order.meshlets)*size_of<AkMeshlet>());
             result.decoded.model = move model;
-        } else if result.transfer.kind == 2 {
-            let texture: AkTexture = ak_stream_texture(input,result.transfer.format);
+        } else if result.transfer.kind == 2 || result.transfer.kind == 0x80000002 {
+            let texture: AkTexture = ak_stream_texture(input,result.transfer.format,result.transfer.kind == 0x80000002);
             if len(&texture.levels) == 0 { result.status = -19; return; }
             result.resident = cast<U64>(len(&texture.pixels)*size_of<U32>()+len(&texture.levels)*size_of<AkTextureLevel>());
             result.decoded.texture = move texture;

@@ -117,7 +117,9 @@ native {
             ak_vk_write_image_descriptor(api,frame.logical,descriptors.lighting,cast<U32>(i),descriptors.sampler,views[i],5);
         }
         ak_vk_write_image_descriptor(api,frame.logical,descriptors.lighting,3,descriptors.sampler,views[3],4);
-        ak_vk_write_image_descriptor(api,frame.logical,descriptors.tone,0,descriptors.sampler,hdr,5);
+        for i in 0..5 {
+            ak_vk_write_image_descriptor(api,frame.logical,descriptors.tone,cast<U32>(i),descriptors.sampler,hdr,5);
+        }
         return ak_vk_ok();
     }
 }

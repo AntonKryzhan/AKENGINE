@@ -264,6 +264,119 @@ native {
         return y;
     }
 
+    record AkRasterBasis repr(C) { tangent: AkVec3; bitangent: AkVec3; inverse: AkQuat; enabled: Bool; }
+
+    fn ak_raster_basis(a: AkRasterVertex, b: AkRasterVertex, c: AkRasterVertex, view: AkQuat, m: AkMeshMaterial) -> AkRasterBasis {
+        let q: AkQuat = AkQuat(-view.x,-view.y,-view.z,view.w);
+        let mut basis: AkRasterBasis = AkRasterBasis(zero<AkVec3>(),zero<AkVec3>(),q,true);
+        if m.maps.images[0] == 0 { return basis; }
+        let du: F32 = cast<F32>(b.u-a.u)*m.texture.scale_u;
+        let dv: F32 = cast<F32>(a.v-b.v)*m.texture.scale_v;
+        let eu: F32 = cast<F32>(c.u-a.u)*m.texture.scale_u;
+        let ev: F32 = cast<F32>(a.v-c.v)*m.texture.scale_v;
+        let det: F32 = du*ev-eu*dv;
+        if !is_finite(det) || abs(det) < 0.000000000001 { return basis; }
+        let db: AkVec3 = ak_geo_rotate(q,ak_geo_subtract(b.p,a.p));
+        let dc: AkVec3 = ak_geo_rotate(q,ak_geo_subtract(c.p,a.p));
+        basis.tangent = ak_geo_scale(ak_geo_subtract(ak_geo_scale(db,ev),ak_geo_scale(dc,dv)),1.0/det);
+        basis.bitangent = ak_geo_scale(ak_geo_subtract(ak_geo_scale(dc,du),ak_geo_scale(db,eu)),1.0/det);
+        return basis;
+    }
+
+    fn ak_raster_map(lib: &AkMeshLibrary, m: AkMeshMaterial, slot: USize, gradient: AkRasterGradient,
+        u: F64, v: F64, inv_q: F64) -> AkVec3 {
+        let index: USize = m.maps.images[slot];
+        if index == 0 { return AkVec3(1.0,1.0,1.0); }
+        let texture: &AkTexture = &lib.textures[index];
+        let mut map: AkTextureMap = m.texture;
+        map.clamp_ = ak_material_clamp(m,slot+1);
+        let su: F64 = cast<F64>(texture.levels[0].width)*cast<F64>(map.scale_u)*inv_q;
+        let sv: F64 = cast<F64>(texture.levels[0].height)*cast<F64>(map.scale_v)*inv_q;
+        let footprint: F64 = ak_raster_footprint(gradient,u,v,su,sv);
+        let texel: AkTextureSample = ak_texture_sample(texture,map,u,v,footprint,&lib.linear);
+        if texel.alpha == 1.0 { return texel.color; }
+        return ak_geo_divide(texel.color,texel.alpha);
+    }
+
+    fn ak_raster_brdf(n: AkVec3, v: AkVec3, l: AkVec3, base: AkVec3, f0: AkVec3, metal: F32, alpha2: F32) -> AkVec3 {
+        let nl: F32 = ak_math_saturate(ak_geo_dot(n,l));
+        if nl == 0.0 { return zero<AkVec3>(); }
+        let nv: F32 = ak_geo_max_scalar(ak_geo_dot(n,v),0.0001);
+        let h: AkVec3 = ak_geo_normalize(ak_geo_add(v,l),n);
+        let nh: F32 = ak_math_saturate(ak_geo_dot(n,h));
+        let edge: F32 = 1.0-ak_math_saturate(ak_geo_dot(v,h));
+        let inv_pi: F32 = 0.3183098861837907;
+        let term: F32 = nh*nh*(alpha2-1.0)+1.0;
+        let d: F32 = alpha2*inv_pi/ak_geo_max_scalar(term*term,0.000000000001);
+        let gv: F32 = nl*sqrt(nv*nv*(1.0-alpha2)+alpha2);
+        let gl: F32 = nv*sqrt(nl*nl*(1.0-alpha2)+alpha2);
+        let white: AkVec3 = AkVec3(1.0,1.0,1.0);
+        let f: AkVec3 = ak_raster_lerp(f0,white,edge*edge*edge*edge*edge);
+        let diffuse: AkVec3 = ak_geo_scale(ak_raster_product(ak_geo_subtract(white,f),base),(1.0-metal)*inv_pi);
+        let specular: AkVec3 = ak_geo_scale(f,0.5*d/ak_geo_max_scalar(gv+gl,0.000001));
+        return ak_geo_scale(ak_geo_add(diffuse,specular),nl);
+    }
+
+    fn ak_raster_tone(rgb: AkVec3) -> AkVec3 {
+        return ak_geo_scale(rgb,1.0/(1.0+ak_geo_dot(rgb,AkVec3(0.2126,0.7152,0.0722))));
+    }
+
+    fn ak_raster_pbr(lights: &Buffer<AkRasterLight>, p: AkVec3, normal: AkVec3, base: AkVec3,
+        m: AkMeshMaterial, basis: AkRasterBasis, lib: &AkMeshLibrary, gradient: AkRasterGradient,
+        u: F64, v: F64, inv_q: F64, ortho: Bool) -> AkVec3 {
+        let mut view: AkVec3 = ak_geo_rotate(basis.inverse,AkVec3(0.0,0.0,-1.0));
+        if !ortho { view = ak_geo_normalize(ak_geo_scale(p,-1.0),view); }
+        let mut n: AkVec3 = ak_geo_normalize(normal,view);
+        if m.maps.images[0] != 0 {
+            let tx: AkVec3 = ak_geo_subtract(basis.tangent,ak_geo_scale(n,ak_geo_dot(n,basis.tangent)));
+            if ak_geo_length_squared(tx) > 0.000000000001 {
+                let t: AkVec3 = ak_geo_normalize(tx,zero<AkVec3>());
+                let mut b: AkVec3 = ak_geo_cross(n,t);
+                if ak_geo_dot(b,basis.bitangent) < 0.0 { b = ak_geo_scale(b,-1.0); }
+                let sample: AkVec3 = ak_raster_map(lib,m,0,gradient,u,v,inv_q);
+                let xy: AkVec3 = ak_geo_add(ak_geo_scale(t,sample.x*2.0-1.0),ak_geo_scale(b,sample.y*2.0-1.0));
+                n = ak_geo_normalize(ak_geo_add(ak_geo_scale(xy,m.maps.normal_scale),ak_geo_scale(n,sample.z*2.0-1.0)),n);
+            }
+        }
+        if ak_geo_dot(n,view) < 0.0 { n = ak_geo_scale(n,-1.0); }
+        let rm: AkVec3 = ak_raster_map(lib,m,1,gradient,u,v,inv_q);
+        let ao: F32 = 1.0-m.maps.occlusion*(1.0-ak_raster_map(lib,m,2,gradient,u,v,inv_q).x);
+        let emission: AkVec3 = ak_raster_product(m.surface.emission,ak_raster_map(lib,m,3,gradient,u,v,inv_q));
+        let rough: F32 = ak_math_clamp(m.surface.roughness*rm.y,0.045,1.0);
+        let metal: F32 = ak_math_saturate(m.surface.metallic*rm.z);
+        let alpha2: F32 = rough*rough*rough*rough;
+        let f0: AkVec3 = ak_raster_lerp(AkVec3(0.04,0.04,0.04),base,metal);
+        let indirect: AkVec3 = ak_raster_product(ak_geo_subtract(AkVec3(1.0,1.0,1.0),f0),base);
+        let mut rgb: AkVec3 = ak_geo_add(emission,ak_geo_scale(indirect,0.16*ao*(1.0-metal)));
+        for i in 0..len(lights) {
+            let light: AkRasterLight = lights[i];
+            let mut l: AkVec3 = ak_geo_scale(light.forward,-1.0);
+            let mut attenuation: F32 = 1.0;
+            if light.data_.kind != 0 {
+                let delta: AkVec3 = ak_geo_subtract(light.position,p);
+                let distance: F32 = ak_geo_length(delta);
+                if distance <= 0.00001 || distance >= light.data_.range { continue; }
+                l = ak_geo_scale(delta,1.0/distance);
+                let fade: F32 = 1.0-distance/light.data_.range;
+                attenuation = fade*fade/(1.0+distance*distance);
+                if light.data_.kind == 2 {
+                    let angle: F32 = -ak_geo_dot(light.forward,l);
+                    let outer: F32 = cos(ak_math_clamp(light.data_.outer,0.0,179.0)*0.0174532925199433);
+                    let inner: F32 = cos(ak_math_clamp(light.data_.inner,0.0,light.data_.outer)*0.0174532925199433);
+                    if angle <= outer { continue; }
+                    if inner > outer {
+                        let t: F32 = ak_math_saturate((angle-outer)/(inner-outer));
+                        attenuation = attenuation*t*t*(3.0-2.0*t);
+                    }
+                }
+            }
+            let brdf: AkVec3 = ak_raster_brdf(n,view,l,base,f0,metal,alpha2);
+            let strength: F32 = ak_math_clamp(light.data_.intensity,0.0,1000000.0)*attenuation;
+            rgb = ak_geo_add(rgb,ak_geo_scale(ak_raster_product(brdf,light.data_.color),strength));
+        }
+        return ak_raster_tone(rgb);
+    }
+
     fn ak_raster_fill(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterScreenVertex,
         b: AkRasterScreenVertex, c: AkRasterScreenVertex, surface: AkMeshMaterial, library: &AkMeshLibrary) -> Unit {
         let mut pass_: AkRasterPass = zero<AkRasterPass>();
@@ -273,6 +386,13 @@ native {
     fn ak_raster_fill_pass(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterScreenVertex,
         b: AkRasterScreenVertex, c: AkRasterScreenVertex, surface: AkMeshMaterial, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass, z: AkVec3) -> Unit {
+        let lights: Buffer<AkRasterLight> = buffer<AkRasterLight>(0);
+        ak_raster_fill_lit(frame,camera,a,b,c,surface,library,pass_,z,&lights,zero<AkRasterBasis>());
+    }
+
+    fn ak_raster_fill_lit(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterScreenVertex,
+        b: AkRasterScreenVertex, c: AkRasterScreenVertex, surface: AkMeshMaterial, library: &AkMeshLibrary,
+        pass_: &mut AkRasterPass, z: AkVec3, lights: &Buffer<AkRasterLight>, basis: AkRasterBasis) -> Unit {
         let area: F32 = ak_raster_edge(a,b,c.x,c.y);
         if abs(area) <= 0.000001 || !is_finite(area) { return; }
         let fw: F32 = cast<F32>(frame.width);
@@ -288,8 +408,8 @@ native {
         let mut gradient: AkRasterGradient = zero<AkRasterGradient>();
         let mut texels_u: F64 = 0.0;
         let mut texels_v: F64 = 0.0;
+        if textured || basis.enabled { gradient = ak_raster_gradient(a,b,c,cast<F64>(inverse)); }
         if textured {
-            gradient = ak_raster_gradient(a,b,c,cast<F64>(inverse));
             texels_u = cast<F64>(texture.levels[0].width)*cast<F64>(surface.texture.scale_u);
             texels_v = cast<F64>(texture.levels[0].height)*cast<F64>(surface.texture.scale_v);
         }
@@ -320,12 +440,13 @@ native {
                 }
                 let lit: AkVec3 = ak_geo_scale(ak_geo_add(ak_geo_add(ak_geo_scale(a.light,wa),ak_geo_scale(b.light,wb)),
                     ak_geo_scale(c.light,wc)),1.0/reciprocal);
-                let mut rgb: AkVec3 = ak_raster_product(lit,surface.diffuse);
+                let mut rgb: AkVec3 = surface.diffuse;
+                if !basis.enabled { rgb = ak_raster_product(lit,rgb); }
                 let mut alpha: F32 = surface.surface.opacity;
+                let inv_q: F64 = 1.0/cast<F64>(reciprocal);
+                let u: F64 = (cast<F64>(wa)*a.u+cast<F64>(wb)*b.u+cast<F64>(wc)*c.u)*inv_q;
+                let v: F64 = (cast<F64>(wa)*a.v+cast<F64>(wb)*b.v+cast<F64>(wc)*c.v)*inv_q;
                 if textured {
-                    let inv_q: F64 = 1.0/cast<F64>(reciprocal);
-                    let u: F64 = (cast<F64>(wa)*a.u+cast<F64>(wb)*b.u+cast<F64>(wc)*c.u)*inv_q;
-                    let v: F64 = (cast<F64>(wa)*a.v+cast<F64>(wb)*b.v+cast<F64>(wc)*c.v)*inv_q;
                     let footprint: F64 = ak_raster_footprint(gradient,u,v,texels_u*inv_q,texels_v*inv_q);
                     let texel: AkTextureSample = ak_texture_sample(texture,surface.texture,u,v,footprint,&library.linear);
                     if ak_material_blends(surface.surface) { alpha = alpha*texel.alpha; }
@@ -334,7 +455,13 @@ native {
                     rgb = ak_raster_product(rgb,ak_geo_scale(texel.color,1.0/texel.alpha));
                 }
                 if alpha <= 0.0 { continue; }
-                rgb = ak_geo_add(rgb,surface.surface.emission);
+                if basis.enabled {
+                    let mut view_point: AkVec3 = AkVec3((px*2.0/fw-1.0)*camera.tangent_x,(1.0-py*2.0/fh)*camera.tangent_y,1.0);
+                    if pass_.orthographic { view_point.z = wa*z.x+wb*z.y+wc*z.z; }
+                    else { view_point = ak_geo_scale(view_point,1.0/reciprocal); }
+                    rgb = ak_raster_pbr(lights,ak_geo_rotate(basis.inverse,view_point),lit,rgb,surface,basis,library,
+                        gradient,u,v,inv_q,pass_.orthographic);
+                } else { rgb = ak_geo_add(rgb,surface.surface.emission); }
                 if pass_.picking { pass_.ids[index] = pass_.entity; }
                 if alpha < 1.0 {
                     frame.pixels[index] = ak_raster_mix(frame.pixels[index],rgb,alpha,&library.linear);
@@ -355,6 +482,13 @@ native {
 
     fn ak_raster_triangle_pass(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterVertex, b: AkRasterVertex,
         c: AkRasterVertex, surface: AkMeshMaterial, library: &AkMeshLibrary, pass_: &mut AkRasterPass) -> Unit {
+        let lights: Buffer<AkRasterLight> = buffer<AkRasterLight>(0);
+        ak_raster_triangle_lit(frame,camera,a,b,c,surface,library,pass_,&lights,false);
+    }
+
+    fn ak_raster_triangle_lit(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterVertex, b: AkRasterVertex,
+        c: AkRasterVertex, surface: AkMeshMaterial, library: &AkMeshLibrary, pass_: &mut AkRasterPass,
+        lights: &Buffer<AkRasterLight>, pbr: Bool) -> Unit {
         if !ak_geo_vec_finite(a.p) || !ak_geo_vec_finite(b.p) || !ak_geo_vec_finite(c.p) { return; }
         let mut poly: AkRasterPolygon = zero<AkRasterPolygon>();
         poly.count = 3;
@@ -374,10 +508,12 @@ native {
                 poly.points[i].p.z = 1.0;
             }
         }
+        let mut basis: AkRasterBasis = zero<AkRasterBasis>();
+        if pbr { basis = ak_raster_basis(a,b,c,camera.view,surface); }
         let first: AkRasterScreenVertex = ak_raster_project(poly.points[0],camera,width,height);
         for i in 1..poly.count-1 {
-            ak_raster_fill_pass(frame,camera,first,ak_raster_project(poly.points[i],camera,width,height),
-                ak_raster_project(poly.points[i+1],camera,width,height),surface,library,pass_,AkVec3(depths[0],depths[i],depths[i+1]));
+            ak_raster_fill_lit(frame,camera,first,ak_raster_project(poly.points[i],camera,width,height),
+                ak_raster_project(poly.points[i+1],camera,width,height),surface,library,pass_,AkVec3(depths[0],depths[i],depths[i+1]),lights,basis);
         }
     }
 
@@ -393,12 +529,15 @@ native {
         lights: &Buffer<AkRasterLight>, vertices: &mut Buffer<AkRasterVertex>, pass_: &mut AkRasterPass) -> Unit {
         let count: USize = len(&mesh.vertices);
         let use_ranges: Bool = material == 0 && len(&mesh.ranges) != 0;
-        let mut shading: AkRasterObject = object;
-        let white: AkVec3 = AkVec3(1.0,1.0,1.0);
-        if use_ranges { shading.color = white; }
-        else if material != 0 { shading.color = library.materials[material].diffuse; }
+        let pbr: Bool = use_ranges || material != 0;
         resize(vertices,count);
-        for i in 0..count { vertices[i] = ak_raster_vertex(mesh.vertices[i],shading,camera,lights); }
+        for i in 0..count {
+            let v: AkMeshVertex = mesh.vertices[i];
+            if pbr {
+                vertices[i] = AkRasterVertex(ak_geo_rotate(camera.view,ak_raster_position(v,object)),
+                    ak_raster_normal(v,object),cast<F64>(v.u),cast<F64>(v.v));
+            } else { vertices[i] = ak_raster_vertex(v,object,camera,lights); }
+        }
         let mut range: USize = 0;
         for tri in 0..len(&mesh.indices)/3 {
             let at: USize = tri * 3;
@@ -406,12 +545,12 @@ native {
             let b: USize = cast<USize>(mesh.indices[at+1]);
             let c: USize = cast<USize>(mesh.indices[at+2]);
             let mut surface: AkMeshMaterial = library.materials[material];
-            surface.diffuse = white;
+            if !pbr { surface.diffuse = AkVec3(1.0,1.0,1.0); }
             if use_ranges {
                 if range + 1 < len(&mesh.ranges) && at >= mesh.ranges[range + 1].first { range = range + 1; }
                 surface = library.materials[mesh.ranges[range].material];
             }
-            ak_raster_triangle_pass(frame,camera,vertices[a],vertices[b],vertices[c],surface,library,pass_);
+            ak_raster_triangle_lit(frame,camera,vertices[a],vertices[b],vertices[c],surface,library,pass_,lights,pbr);
         }
     }
 

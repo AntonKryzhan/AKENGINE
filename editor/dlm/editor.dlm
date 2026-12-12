@@ -70,7 +70,10 @@ native {
         } else if ak_asset_has_extension(path,utf8_bytes(".png")) || ak_asset_has_extension(path,utf8_bytes(".bmp")) ||
             ak_asset_has_extension(path,utf8_bytes(".tga")) {
             let texture: Buffer<U8> = ak_text_copy(path);
-            ak_editor_command(app,33,slice(&texture,0,len(&texture)),true);
+            if app.material_panel && ak_mat_visible(&*app) {
+                let field_: USize = 149+app.material_map;
+                ak_edit_property(&mut app.doc,field_,slice(&texture,0,len(&texture)));
+            } else { ak_editor_command(app,33,slice(&texture,0,len(&texture)),true); }
         } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) {
             if !ak_edit_property(&mut app.doc,27,path) && len(&app.doc.error) == 0 {
                 app.doc.error = ak_text_copy(utf8_bytes("Select a mesh to apply this material"));
@@ -102,6 +105,7 @@ native {
         }
         if app.play.active && button == 1 { return; }
         if ak_rect_hit(layout.viewport,x,y) {
+            if ak_mat_press(app,layout.viewport,x,y,button) { return; }
             ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
             return;
         }
@@ -155,6 +159,7 @@ native {
             return true;
         }
         if app.drag.button != 0 && (event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.drag.button))) {
+            if app.drag.axis == 5 { ak_mat_drag(app,vp,x,event[0] == 3); return true; }
             ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,dx,dy,cast<F32>(vp.h));
             if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
             return true;

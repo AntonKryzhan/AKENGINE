@@ -7,7 +7,7 @@ native {
     record AkVkLight repr(C) {
         position_range: Array<F32,4>; direction_kind: Array<F32,4>; color_strength: Array<F32,4>; cones: Array<F32,4>;
     }
-    record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; gpu: AkGpuCall; }
+    record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; gpu: AkGpuCall; slot: USize; }
     record AkVkScene repr(C) {
         gpu: AkGpuPacket;
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
@@ -56,13 +56,13 @@ native {
             for i in 0..len(&mesh.ranges) {
                 let range: AkMeshRange = mesh.ranges[i];
                 let call: AkVkDraw = AkVkDraw(cast<U32>(start+range.first),cast<U32>(range.count),vertex_offset,
-                    library.materials[range.material],zero<AkGpuCall>());
+                    library.materials[range.material],zero<AkGpuCall>(),range.material);
                 push(&mut scene.draws,call);
             }
         } else {
             let mut surface: AkMeshMaterial = library.materials[material];
             if !deferred { surface.diffuse = white; }
-            push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>(indices),vertex_offset,surface,zero<AkGpuCall>()));
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>(indices),vertex_offset,surface,zero<AkGpuCall>(),material));
         }
         return true;
     }
@@ -90,7 +90,7 @@ native {
             if i == 0 || item.texture != items[first].texture || i-first == 16384 {
                 first = i;
                 let material: USize = library.sprite_slots[item.texture];
-                push(&mut scene.draws,AkVkDraw(cast<U32>(i*6),0,cast<I32>(i*4),library.materials[material],zero<AkGpuCall>()));
+                push(&mut scene.draws,AkVkDraw(cast<U32>(i*6),0,cast<I32>(i*4),library.materials[material],zero<AkGpuCall>(),material));
             }
             let at: USize = len(&scene.draws)-1;
             scene.draws[at].count = scene.draws[at].count+6;
@@ -111,7 +111,7 @@ native {
     }
 
     fn ak_vk_gpu_group(scene: &mut AkVkScene, group: USize, objects: USize, count: USize, geometry: AkGpuGeometry,
-        mesh: &AkMesh, section_id: USize, material: AkMeshMaterial) -> Unit {
+        mesh: &AkMesh, section_id: USize, material: AkMeshMaterial, material_slot: USize) -> Unit {
         let header: USize = 6288+group*16;
         let output: USize = len(&scene.gpu.words);
         let levels: USize = geometry.levels;
@@ -138,7 +138,7 @@ native {
             scene.gpu.words[at+2] = cast<U32>(range.base);
             let mut gpu: AkGpuCall = AkGpuCall(output+lod*5,output+levels*5+lod*count,objects,0);
             if lod == 0 { gpu.casters = cast<U32>(count); }
-            push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,material,gpu));
+            push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,material,gpu,material_slot));
         }
     }
 
@@ -269,11 +269,11 @@ native {
                 if material == 0 && len(&mesh.ranges) != 0 {
                     for j in 0..len(&mesh.ranges) {
                         let section_: AkMeshRange = mesh.ranges[j];
-                        ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,j,library.materials[section_.material]);
+                        ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,j,library.materials[section_.material],section_.material);
                         group = group+1;
                     }
                 } else {
-                    ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,len(&mesh.ranges),library.materials[material]);
+                    ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,len(&mesh.ranges),library.materials[material],material);
                     group = group+1;
                 }
                 first = first+count;
@@ -318,7 +318,7 @@ native {
                 m.surface.particle = true;
                 m.surface.blend = true;
                 m.surface.opacity = 1.0;
-                push(&mut scene.draws,AkVkDraw(cast<U32>(start+6*i),0,cast<I32>(base+4*i),m,zero<AkGpuCall>()));
+                push(&mut scene.draws,AkVkDraw(cast<U32>(start+6*i),0,cast<I32>(base+4*i),m,zero<AkGpuCall>(),b.material));
             }
             let at: USize = len(&scene.draws)-1;
             scene.draws[at].count = scene.draws[at].count+6;
@@ -503,7 +503,9 @@ native {
                 size = VkExtent3D(cast<U32>(base.width),cast<U32>(base.height),1);
                 levels = cast<U32>(len(&texture.levels));
             }
-            let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),size,43,levels,6,1);
+            let mut format: U32 = 43;
+            if i != 0 && library.textures[i].raw { format = 37; }
+            let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),size,format,levels,6,1);
             if status.result != 0 { return status; }
             push(images,move owner);
         }

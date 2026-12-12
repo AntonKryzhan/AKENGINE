@@ -33,6 +33,11 @@ native {
     }
 
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 147 && field_ <= 153 {
+            let names: Array<Utf8,7> = array<Array<Utf8,7>>("Normal scale","Occlusion","Base color map","Normal map","Rough / metal","Occlusion map",
+                "Emission map");
+            return names[field_-147];
+        }
         if field_ >= 130 && field_ <= 131 {
             let names: Array<Utf8,2> = array<Array<Utf8,2>>("Morph ID","Weight");
             return names[field_-130];
@@ -71,6 +76,11 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 147 && field_ <= 153 {
+            let names: Array<Utf8,7> = array<Array<Utf8,7>>("surface.normal_scale","surface.occlusion","map.base","map.normal","map.mr","map.ao",
+                "map.emit");
+            return names[field_-147];
+        }
         if field_ >= 130 && field_ <= 131 {
             let names: Array<Utf8,2> = array<Array<Utf8,2>>("morph.index","morph.weight");
             return names[field_-130];
@@ -112,6 +122,8 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ >= 149 && field_ <= 153 { return (entity.components & U32(80)) == 16; }
+        if field_ == 147 || field_ == 148 { return entity.surface.enabled; }
         if field_ == 130 || field_ == 131 { return (entity.components & U32(80)) == 16; }
         if field_ == 112 || field_ == 122 { return (entity.components & U32(80)) == 16; }
         if field_ >= 113 && field_ <= 121 { return entity.playback.motion.driver != 0; }
@@ -156,6 +168,8 @@ native {
     }
 
     fn ak_property_real(entity: &AkEntity, field_: USize) -> F64 {
+        if field_ == 147 { return cast<F64>(entity.surface.normal_scale); }
+        if field_ == 148 { return cast<F64>(entity.surface.occlusion); }
         if field_ >= 114 && field_ <= 118 { return cast<F64>(entity.playback.motion.clips[field_-114]); }
         if field_ == 119 { return cast<F64>(entity.playback.motion.run); }
         if field_ == 120 { return cast<F64>(entity.playback.motion.fade); }
@@ -258,6 +272,11 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ >= 149 && field_ <= 153 {
+            let i: USize = field_-149;
+            if i >= len(&entity.maps) || len(&entity.maps[i].path) == 0 { return ak_text_copy(utf8_bytes("-")); }
+            return ak_edit_copy(&entity.maps[i].path);
+        }
         if field_ == 130 || field_ == 131 {
             let edit: AkMorphEdit = entity.playback.morph;
             let mut id: U32 = edit.selected;
@@ -314,15 +333,34 @@ native {
             point.y >= -512.0 && point.y < 512.0 && point.z >= -512.0 && point.z < 512.0;
     }
 
-    fn ak_edit_surface_base(library: &AkMeshLibrary, slot: USize) -> AkSurfaceEdit {
+    fn ak_edit_material(library: &AkMeshLibrary, slot: USize) -> AkMeshMaterial {
         let binding: AkMeshBinding = library.bindings[slot];
         let mut source: USize = binding.material;
         if source == 0 && len(&library.meshes[binding.mesh].ranges) != 0 { source = library.meshes[binding.mesh].ranges[0].material; }
-        let m: AkMeshMaterial = library.materials[source];
-        return AkSurfaceEdit(true,m.diffuse,m.surface.roughness,m.surface.metallic,m.surface.emission,m.surface.opacity);
+        return library.materials[source];
+    }
+
+    fn ak_edit_surface_base(library: &AkMeshLibrary, slot: USize) -> AkSurfaceEdit {
+        let m: AkMeshMaterial = ak_edit_material(library,slot);
+        return AkSurfaceEdit(true,m.diffuse,m.surface.roughness,m.surface.metallic,m.surface.emission,m.surface.opacity,m.maps.normal_scale,m.maps.occlusion);
     }
 
     fn ak_property_write(entity: &mut AkEntity, field_: USize, text: Slice<U8>) -> Bool {
+        if field_ >= 147 && field_ <= 153 {
+            if !entity.surface.enabled { return false; }
+            if field_ < 149 {
+                let v: F32 = parse_decimal_f32(text);
+                if !is_finite(v) { return false; }
+                if field_ == 147 { entity.surface.normal_scale = v; }
+                else { entity.surface.occlusion = v; }
+                return ak_surface_edit_valid(entity.surface);
+            }
+            let i: USize = field_-149;
+            resize(&mut entity.maps,5);
+            if len(text) == 0 || ak_text_equal(text,utf8_bytes("-")) { entity.maps[i].path = buffer<U8>(0); }
+            else { entity.maps[i].path = ak_text_copy(text); }
+            return true;
+        }
         if field_ == 130 {
             let id: AkTextNumber = ak_text_number(text,10);
             if !id.valid || id.value >= 65536 { return false; }
@@ -388,7 +426,7 @@ native {
         }
         if field_ >= 102 && field_ <= 111 {
             if field_ == 102 {
-                if ak_text_equal(text,utf8_bytes("asset")) { entity.surface = zero<AkSurfaceEdit>(); return true; }
+                if ak_text_equal(text,utf8_bytes("asset")) { entity.surface = zero<AkSurfaceEdit>(); resize(&mut entity.maps,0); return true; }
                 return ak_text_equal(text,utf8_bytes("custom")) && entity.surface.enabled && ak_surface_edit_valid(entity.surface);
             }
             let mut m: AkSurfaceEdit = entity.surface;
@@ -610,7 +648,8 @@ native {
         let old: Buffer<U8> = ak_property_text(&doc.live.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,text) { return true; }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
-        if field_ == 102 && ak_text_equal(text,utf8_bytes("custom")) {
+        if (field_ == 102 && ak_text_equal(text,utf8_bytes("custom"))) ||
+            (field_ >= 149 && field_ <= 153 && !next.scene.world.entities[slot].surface.enabled) {
             if ak_edit_mesh(&*doc,slot) == 0 { return false; }
             next.scene.world.entities[slot].surface = ak_edit_surface_base(&doc.library,slot);
         }
@@ -662,6 +701,6 @@ native {
             }
         }
         return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61 ||
-            field_ == 81 || (field_ >= 102 && field_ <= 111),false);
+            field_ == 81 || (field_ >= 102 && field_ <= 111) || (field_ >= 147 && field_ <= 153),false);
     }
 }

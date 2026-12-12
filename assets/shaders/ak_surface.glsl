@@ -4,19 +4,70 @@ layout(push_constant) uniform Surface {
     vec4 uvTransform;
     vec4 factors;
     vec4 emission;
+    vec4 maps;
 } surface;
 
 #ifdef AK_SURFACE_TEXTURE
 layout(set = 0, binding = 0) uniform sampler2D diffuseMap;
 
-vec4 akSampleDiffuse(vec2 texcoord) {
+vec2 akSurfaceUV(vec2 texcoord) {
     vec2 uv = texcoord * surface.uvTransform.xy + surface.uvTransform.zw;
     uv.y = 1.0 - uv.y;
     if (any(isinf(uv)) || any(isnan(uv))) uv = vec2(0.0);
-    return texture(diffuseMap, uv);
+    return uv;
+}
+
+vec4 akSampleDiffuse(vec2 texcoord) {
+    return texture(diffuseMap, akSurfaceUV(texcoord));
 }
 
 vec3 akBaseColor(vec4 texel) {
     return clamp(surface.baseColor.rgb, 0.0, 1.0) * clamp(texel.rgb / texel.a, 0.0, 1.0);
 }
+
+#ifdef AK_PBR_MAPS
+layout(set = 0, binding = 1) uniform sampler2D normalMap;
+layout(set = 0, binding = 2) uniform sampler2D metalRoughMap;
+layout(set = 0, binding = 3) uniform sampler2D occlusionMap;
+layout(set = 0, binding = 4) uniform sampler2D emissionMap;
+
+struct AkSurfaceSample {
+    vec3 n;
+    vec3 emission;
+    float roughness;
+    float metallic;
+    float ao;
+};
+
+AkSurfaceSample akReadSurface(vec3 p, vec3 normal, vec2 texcoord) {
+    vec2 uv = akSurfaceUV(texcoord);
+    uint flags = uint(surface.maps.z);
+    vec3 n = dot(normal, normal) > 1e-14 ? normalize(normal) : vec3(0,0,-1);
+    AkSurfaceSample s = AkSurfaceSample(n, surface.emission.rgb, surface.factors.x, surface.factors.y, 1.0);
+    if ((flags & 1u) != 0u) {
+        vec3 dx = dFdx(p), dy = dFdy(p);
+        vec2 du = dFdx(uv), dv = dFdy(uv);
+        float det = du.x * dv.y - du.y * dv.x;
+        vec3 t = (dx * dv.y - dy * du.y) * sign(det);
+        vec3 b = (dy * du.x - dx * dv.x) * sign(det);
+        t -= n * dot(t, n);
+        vec3 local = texture(normalMap, uv).rgb * 2.0 - 1.0;
+        local.xy *= surface.maps.x;
+        if (dot(t,t) > 1e-24 && dot(local,local) > 1e-12 && abs(det) > 1e-18) {
+            t = normalize(t);
+            vec3 bitangent = cross(n,t);
+            if (dot(b,bitangent) < 0.0) bitangent = -bitangent;
+            s.n = normalize(mat3(t, bitangent, n) * local);
+        }
+    }
+    if ((flags & 2u) != 0u) {
+        vec2 rm = texture(metalRoughMap, uv).gb;
+        s.roughness *= rm.x;
+        s.metallic *= rm.y;
+    }
+    if ((flags & 4u) != 0u) s.ao = mix(1.0, texture(occlusionMap, uv).r, surface.maps.y);
+    if ((flags & 8u) != 0u) s.emission *= texture(emissionMap, uv).rgb;
+    return s;
+}
+#endif
 #endif

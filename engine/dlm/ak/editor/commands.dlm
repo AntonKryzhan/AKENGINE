@@ -17,6 +17,7 @@ native {
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
+        material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
@@ -407,6 +408,14 @@ native {
             ak_editor_select(app,id);
             return true;
         }
+        if ak_scene_equals(input,command,utf8_bytes("view.material")) {
+            if !ak_command_enabled(&app.doc,17) || app.play.active { return false; }
+            let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+            if ak_edit_mesh(&app.doc,slot) == 0 || (app.doc.live.scene.world.entities[slot].components & U32(80)) != 16 { return false; }
+            app.material_panel = !app.material_panel;
+            app.material_map = 0;
+            return true;
+        }
         if ak_scene_equals(input,command,utf8_bytes("preview")) {
             let time: F32 = parse_decimal_f32(arg);
             if !is_finite(time) || time < 0.0 || time > 100000000.0 || app.play.active { return false; }
@@ -436,7 +445,8 @@ native {
                     return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
                 }
             }
-            for f in 1..132 {
+            for f in 1..154 {
+                if f >= 132 && f <= 146 { continue; }
                 if (f >= 34 && f <= 48) || f == 67 || f == 68 { continue; }
                 if ak_scene_equals(input,field_,utf8_bytes(ak_property_key(f))) {
                     return ak_edit_property(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
