@@ -164,6 +164,7 @@ native {
             let dst: &mut AkWorld = &mut next.scene.world;
             dst.free_head = world.free_head;
             dst.weather = world.weather;
+            dst.post = world.post;
             resize(&mut dst.slots,len(&world.slots));
             resize(&mut dst.order,len(&world.order));
             resize(&mut dst.entities,len(&world.entities));

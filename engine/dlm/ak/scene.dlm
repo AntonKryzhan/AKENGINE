@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 18 && ak_scene_equals(input,command,utf8_bytes("post")) { return 26; }
         if version >= 17 && ak_scene_equals(input,command,utf8_bytes("environment")) { return 25; }
         if version >= 16 && ak_scene_equals(input,command,utf8_bytes("terrain")) { return 24; }
         if version >= 15 && ak_scene_equals(input,command,utf8_bytes("shader")) { return 23; }
@@ -200,7 +201,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 17 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 18 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -211,7 +212,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 17 { return result; }
+        if start > count || version < 1 || version > 18 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -685,7 +686,12 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 25 {
+                if kind == 26 {
+                    let mut p: AkPost = ak_post_defaults();
+                    for i in 0..16 { p.values[i] = ak_scene_f32(input,&mut cursor); }
+                    if scene.world.post.enabled || !cursor.valid || !ak_post_valid(p) { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    scene.world.post = p;
+                } else if kind == 25 {
                     if scene.world.weather.enabled { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
                     let mut w: AkWeather = ak_weather_default();
                     w.water = ak_scene_flag(input,&mut cursor);
@@ -1073,6 +1079,7 @@ native {
             }
         }
         if scene.world.weather.enabled { version = 17; }
+        if scene.world.post.enabled { version = 18; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1080,6 +1087,12 @@ native {
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
+        if world.post.enabled {
+            if !ak_post_valid(world.post) { return -5; }
+            ak_text_append(output,utf8_bytes("post"));
+            for i in 0..16 { if !ak_scene_emit_real(output,cast<F64>(world.post.values[i])) { return -5; } }
+            push(output,U8(10));
+        }
         if world.weather.enabled {
             let w: AkWeather = world.weather;
             if !ak_weather_valid(w) { return -5; }

@@ -64,7 +64,7 @@ native {
     }
 
     unsafe fn ak_vk_window_chain(api: &AkVkApi, device: &AkVkDevice, wsi: AkVkWsiApi, query: AkVkSurfaceQuery,
-        live: &mut Buffer<AkVkWindowSwap>, requested: VkExtent2D, reversed: Bool, canvas: Bool, library: &AkMeshLibrary) -> AkVkStatus {
+        live: &mut Buffer<AkVkWindowSwap>, requested: VkExtent2D, reversed: Bool, canvas: Bool, post: AkPost, library: &AkMeshLibrary) -> AkVkStatus {
         if requested.width == 0 || requested.height == 0 { return AkVkStatus(1,"Vulkan window extent"); }
         if len(live) != 0 {
             let current: &AkVkWindowSwap = &live[0];
@@ -91,6 +91,7 @@ native {
         {
             let ready: &mut AkVkDeferredFrame = resource_get_mut(&mut frame);
             ready.canvas = canvas;
+            ready.post.settings = post;
         }
         let setup: AkVkStatus = ak_vk_deferred_setup(api,device,resource_get_mut(&mut frame),library);
         if setup.result != 0 { return setup; }
@@ -152,7 +153,7 @@ native {
         library: &AkMeshLibrary, hybrid: Bool) -> AkVkStatus {
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
-        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,library);
+        let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,world.post,library);
         if recreated.result != 0 { return recreated; }
         return ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid);
     }

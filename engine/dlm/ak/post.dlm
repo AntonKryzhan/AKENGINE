@@ -1,0 +1,106 @@
+module ak.post
+import ak.geometry
+
+native {
+    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; }
+
+    fn ak_post_defaults() -> AkPost {
+        return AkPost(true,array<Array<F32,16>>(0.0,1.0,0.12,1.0,0.5,1.0,1.0,0.12,0.0,1.2,0.0,0.0,32.0,0.0,8.0,0.0));
+    }
+
+    fn ak_post_key(i: USize) -> Utf8 {
+        let keys: Array<Utf8,16> = array<Array<Utf8,16>>("exposure","curve","bloom","threshold","knee","saturation","contrast",
+            "vignette","ao","radius","gi","ssr","range","taa","focus","aperture");
+        return keys[i];
+    }
+
+    fn ak_post_limit(i: USize, upper: Bool) -> F32 {
+        if upper {
+            let high: Array<F32,16> = array<Array<F32,16>>(12.0,2.0,4.0,128.0,1.0,3.0,3.0,1.0,3.0,50.0,4.0,1.0,512.0,0.97,100000.0,32.0);
+            return high[i];
+        }
+        if i == 0 { return -12.0; }
+        if i == 9 || i == 14 { return 0.01; }
+        if i == 12 { return 0.1; }
+        return 0.0;
+    }
+
+    fn ak_post_valid(p: AkPost) -> Bool {
+        for i in 0..16 {
+            if !(p.values[i] >= ak_post_limit(i,false) && p.values[i] <= ak_post_limit(i,true)) { return false; }
+        }
+        return floor(p.values[1]) == p.values[1];
+    }
+
+    fn ak_post_gain(p: AkPost) -> F32 { return exp(p.values[0]*0.69314718056); }
+
+    fn ak_post_channel(x: F32, curve: F32, luma: F32) -> F32 {
+        if curve == 1.0 { return ak_math_saturate(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14)); }
+        if curve == 2.0 { return 1.0-exp(-x); }
+        return ak_math_saturate(x/(1.0+luma));
+    }
+
+    fn ak_post_grade(c: AkVec3, p: AkPost, light: F32) -> AkVec3 {
+        let weights: AkVec3 = AkVec3(0.2126,0.7152,0.0722);
+        let hdr: AkVec3 = ak_geo_scale(c,light);
+        let l: F32 = ak_geo_dot(hdr,weights);
+        let curve: F32 = p.values[1];
+        let mapped: AkVec3 = AkVec3(ak_post_channel(hdr.x,curve,l),ak_post_channel(hdr.y,curve,l),ak_post_channel(hdr.z,curve,l));
+        let grey: F32 = ak_geo_dot(mapped,weights);
+        let shift: F32 = 0.18+(grey*(1.0-p.values[5])-0.18)*p.values[6];
+        let result: AkVec3 = ak_geo_add(ak_geo_scale(mapped,p.values[5]*p.values[6]),AkVec3(shift,shift,shift));
+        return ak_geo_max(zero<AkVec3>(),ak_geo_min(result,AkVec3(1.0,1.0,1.0)));
+    }
+
+    record AkGlowLevel repr(C) { width: USize; height: USize; pixels: Buffer<AkVec3>; }
+
+    fn ak_glow_fetch(pixels: &Buffer<AkVec3>, w: USize, h: USize, x: I32, y: I32) -> AkVec3 {
+        let mut a: USize = 0;
+        let mut b: USize = 0;
+        if x > 0 { a = cast<USize>(x); if a >= w { a = w-1; } }
+        if y > 0 { b = cast<USize>(y); if b >= h { b = h-1; } }
+        return pixels[b*w+a];
+    }
+
+    fn ak_glow_down(src: &Buffer<AkVec3>, w: USize, h: USize, p: AkPost, first: Bool) -> AkGlowLevel {
+        let width: USize = (w+1)/2;
+        let height: USize = (h+1)/2;
+        let mut pixels: Buffer<AkVec3> = buffer<AkVec3>(width*height);
+        let k: F32 = ak_geo_max_scalar(0.00001,p.values[3]*p.values[4]);
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum: AkVec3 = zero<AkVec3>();
+                for j in 0..4 {
+                    let mut color: AkVec3 = ak_glow_fetch(src,w,h,cast<I32>(2*x+j%2),cast<I32>(2*y+j/2));
+                    if first {
+                        let peak: F32 = ak_geo_max_scalar(color.x,ak_geo_max_scalar(color.y,color.z));
+                        let d: F32 = peak-p.values[3];
+                        let s: F32 = ak_math_clamp(d+k,0.0,2.0*k);
+                        color = ak_geo_scale(color,ak_geo_max_scalar(d,s*s/(4.0*k))/ak_geo_max_scalar(0.00001,peak));
+                    }
+                    sum = ak_geo_add(sum,color);
+                }
+                pixels[y*width+x] = ak_geo_scale(sum,0.25);
+            }
+        }
+        return AkGlowLevel(width,height,move pixels);
+    }
+
+    fn ak_glow_sample(layer: &AkGlowLevel, u: F32, v: F32) -> AkVec3 {
+        let x: F32 = u*cast<F32>(layer.width)-0.5;
+        let y: F32 = v*cast<F32>(layer.height)-0.5;
+        let a: I32 = cast<I32>(floor(x));
+        let b: I32 = cast<I32>(floor(y));
+        let fx: F32 = x-floor(x);
+        let fy: F32 = y-floor(y);
+        let mut sum: AkVec3 = zero<AkVec3>();
+        for j in 0..4 {
+            let mut k: F32 = fx;
+            if j%2 == 0 { k = 1.0-fx; }
+            if j < 2 { k = k*(1.0-fy); } else { k = k*fy; }
+            let color: AkVec3 = ak_glow_fetch(&layer.pixels,layer.width,layer.height,a+cast<I32>(j%2),b+cast<I32>(j/2));
+            sum = ak_geo_add(sum,ak_geo_scale(color,k));
+        }
+        return sum;
+    }
+}

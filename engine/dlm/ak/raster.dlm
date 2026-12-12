@@ -7,7 +7,7 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; }
+    record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; hdr: Buffer<AkVec3>; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; }
     record AkRasterCamera repr(C) {
         position: AkWorldPosition; view: AkQuat; tangent_x: F32; tangent_y: F32; near: F32; far: F32; reversed_z: Bool; canvas: Bool;
@@ -482,7 +482,7 @@ native {
             let strength: F32 = ak_math_clamp(light.data_.intensity,0.0,1000000.0)*attenuation;
             rgb = ak_geo_add(rgb,ak_geo_scale(ak_raster_product(brdf,light.data_.color),strength));
         }
-        return ak_raster_tone(rgb);
+        return rgb;
     }
 
     fn ak_raster_fill(frame: &mut AkFrameBuffer, camera: AkRasterCamera, a: AkRasterScreenVertex,
@@ -571,6 +571,10 @@ native {
                         gradient,u,v,inv_q,pass_.orthographic,&mut alpha);
                     if alpha <= 0.0 { continue; }
                 } else { rgb = ak_geo_add(rgb,surface.surface.emission); }
+                if len(&frame.hdr) != 0 {
+                    frame.hdr[index] = ak_raster_lerp(frame.hdr[index],rgb,alpha);
+                }
+                if basis.enabled { rgb = ak_raster_tone(rgb); }
                 if pass_.picking { pass_.ids[index] = pass_.entity; }
                 if alpha < 1.0 {
                     frame.pixels[index] = ak_raster_mix(frame.pixels[index],rgb,alpha,&library.linear);
@@ -852,6 +856,7 @@ native {
                     alpha = alpha*texel.alpha;
                 }
                 frame.pixels[at] = ak_raster_mix(frame.pixels[at],color,alpha,&library.linear);
+                if len(&frame.hdr) != 0 { frame.hdr[at] = ak_raster_lerp(frame.hdr[at],color,alpha); }
                 if pass_.picking && alpha >= 0.05 { pass_.ids[at] = b.id; }
             }
         }
@@ -889,6 +894,11 @@ native {
         let aspect_y: F32 = 2.0*camera.tangent_y/cast<F32>(frame.height);
         let ratio: F32 = camera.near/camera.far;
         let mut original: Buffer<U32> = buffer<U32>(0);
+        let mut hdr_copy: Buffer<AkVec3> = buffer<AkVec3>(0);
+        if sky.settings.water && len(&frame.hdr) != 0 {
+            resize(&mut hdr_copy,len(&frame.hdr));
+            for i in 0..len(&hdr_copy) { hdr_copy[i] = frame.hdr[i]; }
+        }
         let mut depth_copy: Buffer<F32> = buffer<F32>(0);
         if sky.settings.water {
             resize(&mut depth_copy,len(&frame.depth));
@@ -931,6 +941,7 @@ native {
                         bottom = ak_raster_decode_pixel(original[source],linear);
                         let luma: F32 = ak_geo_dot(bottom,AkVec3(0.2126,0.7152,0.0722));
                         bottom = ak_geo_scale(bottom,1.0/ak_geo_max_scalar(1.0-luma,0.04));
+                        if len(&hdr_copy) != 0 { bottom = hdr_copy[source]; }
                     }
                     rgb = ak_water_color(sky,ray,wave,dist-water,bottom);
                     let mut depth: F32 = (camera.near*size/water-ratio)/(1.0-ratio);
@@ -945,9 +956,39 @@ native {
                     rgb = ak_raster_decode_pixel(frame.pixels[i],linear);
                     let luma: F32 = ak_geo_dot(rgb,AkVec3(0.2126,0.7152,0.0722));
                     rgb = ak_geo_scale(rgb,1.0/ak_geo_max_scalar(1.0-luma,0.04));
+                    if len(&frame.hdr) != 0 { rgb = frame.hdr[i]; }
                 }
-                rgb = ak_raster_tone(ak_sky_fog(sky,ray,dist,rgb));
+                rgb = ak_sky_fog(sky,ray,dist,rgb);
+                if len(&frame.hdr) != 0 { frame.hdr[i] = rgb; }
+                rgb = ak_raster_tone(rgb);
                 frame.pixels[i] = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
+            }
+        }
+    }
+
+    fn ak_raster_grade(frame: &mut AkFrameBuffer, post: AkPost) -> Unit {
+        let mut glow: Buffer<AkGlowLevel> = buffer<AkGlowLevel>(0);
+        if post.values[2] > 0.0 {
+            push(&mut glow,ak_glow_down(&frame.hdr,frame.width,frame.height,post,true));
+            for i in 0..3 {
+                let layer: AkGlowLevel = ak_glow_down(&glow[i].pixels,glow[i].width,glow[i].height,post,false);
+                push(&mut glow,move layer);
+            }
+        }
+        let gain: F32 = ak_post_gain(post);
+        let weights: Array<F32,4> = array<Array<F32,4>>(0.4,0.3,0.2,0.1);
+        for y in 0..frame.height {
+            let v: F32 = (cast<F32>(y)+0.5)/cast<F32>(frame.height);
+            for x in 0..frame.width {
+                let at: USize = y*frame.width+x;
+                let u: F32 = (cast<F32>(x)+0.5)/cast<F32>(frame.width);
+                let mut color: AkVec3 = frame.hdr[at];
+                for j in 0..len(&glow) {
+                    color = ak_geo_add(color,ak_geo_scale(ak_glow_sample(&glow[j],u,v),post.values[2]*weights[j]));
+                }
+                let radius: F32 = 2.0*((u-0.5)*(u-0.5)+(v-0.5)*(v-0.5));
+                let rgb: AkVec3 = ak_post_grade(color,post,gain*(1.0-post.values[7]*radius*radius));
+                frame.pixels[at] = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
             }
         }
     }
@@ -955,6 +996,11 @@ native {
     fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
         ak_frame_clear(frame,camera.reversed_z);
+        if world.post.enabled && !camera.canvas {
+            resize(&mut frame.hdr,len(&frame.pixels));
+            let bg: AkVec3 = AkVec3(library.linear[22],library.linear[28],library.linear[32]);
+            for i in 0..len(&frame.hdr) { frame.hdr[i] = bg; }
+        } else { resize(&mut frame.hdr,0); }
         if pass_.picking {
             resize(&mut pass_.ids,len(&frame.pixels));
             for i in 0..len(&pass_.ids) { pass_.ids[i] = 0; }
@@ -969,6 +1015,7 @@ native {
                 for i in 0..len(&items) { ak_raster_billboard(frame,items[i],library,camera,pass_); }
             }
         }
+        if len(&frame.hdr) != 0 { ak_raster_grade(frame,world.post); }
         if (camera.canvas || pass_.orthographic) && len(&library.sprite_slots) != 0 {
             let items: Buffer<AkSpriteQuad> = ak_canvas_quads(world,library,camera.position,camera.tangent_x,camera.tangent_y);
             for i in 0..len(&items) {

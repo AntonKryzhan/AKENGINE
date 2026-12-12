@@ -2,6 +2,31 @@ module ak.editor.weather
 import ak.editor.land
 
 native {
+    fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        let mut p: AkPost = doc.live.scene.world.post;
+        if !ak_post_valid(p) { p = ak_post_defaults(); }
+        if key == 16 { p.enabled = value != 0.0; }
+        else if key < 16 { p.enabled = true; p.values[key] = value; }
+        else { return false; }
+        if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.post = p;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_post_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let cmd: AkSceneSpan = ak_scene_word(input,&mut cursor);
+        let value: F32 = ak_scene_f32(input,&mut cursor);
+        ak_scene_skip_space(input,&mut cursor);
+        if !cursor.valid || !is_finite(value) || cursor.next != len(input) { return false; }
+        if ak_scene_equals(input,cmd,utf8_bytes("enabled")) { return ak_post_edit(doc,16,value); }
+        for i in 0..8 {
+            if ak_scene_equals(input,cmd,utf8_bytes(ak_post_key(i))) { return ak_post_edit(doc,i,value); }
+        }
+        return false;
+    }
+
     fn ak_weather_value(w: AkWeather, i: USize) -> F32 {
         let v: Array<F32,11> = array<Array<F32,11>>(w.hour,w.cycle,w.haze,w.clouds,w.wind,w.fog,w.falloff,w.floor_,w.level,w.waves,w.absorption);
         return v[i];
