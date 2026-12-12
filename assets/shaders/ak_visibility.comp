@@ -1,0 +1,132 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 4) buffer Scene { uint data[]; };
+layout(push_constant) uniform Work { uint phase; uint first; uint width; uint height; } work;
+
+shared float depthTile[64];
+shared uint choice[64];
+
+uint word(uint p) { return data[data[1] + p]; }
+float scalar(uint p) { return uintBitsToFloat(word(p)); }
+vec3 vector3(uint p) { return vec3(scalar(p), scalar(p+1), scalar(p+2)); }
+vec3 inverseRotate(vec4 q, vec3 v) {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) - q.w * v);
+}
+
+// A tile is covered only if all four corner rays hit the same inset convex box.
+float boxDepth(uint at, vec2 lo, vec2 hi) {
+    vec4 q = vec4(vector3(at), scalar(at+3));
+    vec3 origin = inverseRotate(q, -vector3(at+4));
+    vec3 halfSize = abs(vector3(at+8)) * 0.4998 - vec3(0.00001);
+    if (any(lessThanEqual(halfSize, vec3(0.0)))) return 1e30;
+    float worst = 0.0;
+    for (uint corner = 0; corner < 4; ++corner) {
+        vec2 xy = mix(lo,hi,bvec2((corner & 1u) != 0u,(corner & 2u) != 0u));
+        vec3 ray = inverseRotate(q,vec3(xy,1.0));
+        float enter = 0.0;
+        float leave = 1e30;
+        for (int k = 0; k < 3; ++k) {
+            if (abs(ray[k]) < 1e-8) {
+                if (abs(origin[k]) >= halfSize[k]) return 1e30;
+            } else {
+                float a = (-halfSize[k]-origin[k])/ray[k];
+                float b = ( halfSize[k]-origin[k])/ray[k];
+                enter = max(enter,min(a,b));
+                leave = min(leave,max(a,b));
+            }
+        }
+        if (enter >= leave || enter <= scalar(6) || enter >= scalar(7)) return 1e30;
+        worst = max(worst,enter);
+    }
+    return worst * 1.0001 + 0.0001;
+}
+
+void coverage(uint lane, vec2 tangent) {
+    uvec2 tile = gl_WorkGroupID.xy * 8u + uvec2(lane % 8u, lane / 8u);
+    vec2 stepSize = 2.0 * tangent / vec2(64.0,48.0);
+    vec2 lo = vec2(tile) * stepSize - tangent;
+    vec2 hi = lo + stepSize;
+    float z = 1e30;
+    for (uint j = 0; j < word(1); ++j) {
+        uint at = word(word(2)+j);
+        z = min(z,boxDepth(at,lo,hi));
+    }
+    data[data[1]+3104+tile.y*64+tile.x] = floatBitsToUint(z);
+    depthTile[lane] = z;
+    barrier();
+    for (uint n = 32; n > 0; n >>= 1) {
+        if (lane < n) depthTile[lane] = max(depthTile[lane],depthTile[lane+n]);
+        barrier();
+    }
+    if (lane == 0) data[data[1]+6176+gl_WorkGroupID.y*8+gl_WorkGroupID.x] = floatBitsToUint(depthTile[0]);
+}
+
+bool hidden(vec3 p, float r, vec2 tangent) {
+    float z = p.z-r;
+    if (word(1) == 0 || z <= scalar(6)) return false;
+    vec2 a = (p.xy-r)/tangent;
+    vec2 b = (p.xy+r)/tangent;
+    vec2 lo = min(a/z,a/(p.z+r));
+    vec2 hi = max(b/z,b/(p.z+r));
+    vec2 pad = 2.0/vec2(work.width,work.height);
+    ivec2 first = ivec2(clamp(floor((lo+1.0-pad)*vec2(32,24)),vec2(0),vec2(63,47)));
+    ivec2 last = ivec2(clamp(floor((hi+1.0+pad)*vec2(32,24)),vec2(0),vec2(63,47)));
+    for (int y = first.y/8; y <= last.y/8; ++y) {
+        for (int x = first.x/8; x <= last.x/8; ++x) {
+            if (scalar(6176u+uint(8*y+x)) < z) continue;
+            ivec2 start = max(first,ivec2(x,y)*8);
+            ivec2 end = min(last,ivec2(x,y)*8+7);
+            for (int j = start.y; j <= end.y; ++j)
+                for (int i = start.x; i <= end.x; ++i)
+                    if (scalar(3104u+uint(64*j+i)) >= z) return false;
+        }
+    }
+    return true;
+}
+
+uint classify(uint at, uint levels, vec2 tangent) {
+    vec3 p = vector3(at+12);
+    float r = scalar(at+7);
+    if (p.z+r < scalar(6) || p.z-r > scalar(7) ||
+        any(greaterThan(abs(p.xy),p.z*tangent+r*sqrt(1.0+tangent*tangent)))) return 3;
+    if (hidden(p,r,tangent)) return 4;
+    if (levels < 2 || p.z-r <= scalar(6)) return 0;
+    float radiusPx = r * 0.5 * float(work.height) / (tangent.y*(p.z-r));
+    return radiusPx < 8.0 ? 2 : (radiusPx < 20.0 ? 1 : 0);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    vec2 tangent = vec2(scalar(4),scalar(5));
+    if (work.phase == 0) { coverage(lane,tangent); return; }
+    uint group = work.first + gl_WorkGroupID.x;
+    uint meta = word(3) + group*16;
+    uint at = word(meta) + lane*16;
+    uint count = word(meta+1);
+    uint levels = word(meta+2);
+    uint dst = data[1] + word(meta+3);
+    uint lod = 5;
+    if (lane < count) lod = classify(at,levels,tangent);
+    choice[lane] = lod;
+    barrier();
+    if (lod < levels) {
+        uint rank = 0;
+        for (uint i = 0; i < lane; ++i) if (choice[i] == lod) ++rank;
+        data[dst + levels*5 + count*lod + rank] = at;
+    }
+    if (lane < 5) {
+        uint n = 0;
+        for (uint i = 0; i < count; ++i) if (choice[i] == lane) ++n;
+        if (n != 0) atomicAdd(data[data[1]+24+lane],n);
+        if (lane < levels) {
+            uint cmd = dst + lane*5;
+            uint src = meta + 4 + lane*3;
+            data[cmd] = word(src+1);
+            data[cmd+1] = n;
+            data[cmd+2] = word(src);
+            data[cmd+3] = word(src+2);
+            data[cmd+4] = 0;
+        }
+    }
+}

@@ -147,6 +147,18 @@ native {
         return move mesh;
     }
 
+    fn ak_mesh_detail(kind: U32, level: USize) -> AkMesh {
+        let mut mesh: AkMesh = zero<AkMesh>();
+        mesh.bounds = ak_geo_empty_aabb();
+        let mut segments: U32 = 12;
+        let mut rings: U32 = 8;
+        if level == 2 { segments = 8; rings = 6; }
+        if kind == 4 { ak_mesh_sphere(&mut mesh,0.5,0.0,segments,rings); }
+        if kind == 5 { ak_mesh_cylinder(&mut mesh,segments); }
+        if kind == 6 { ak_mesh_sphere(&mut mesh,0.5,0.5,segments,rings); }
+        return move mesh;
+    }
+
     fn ak_mesh_material(diffuse: AkVec3) -> AkMeshMaterial {
         return AkMeshMaterial(diffuse,ak_texture_map(),AkMaterialSurface(0.6,0.0,zero<AkVec3>(),1.0,false));
     }

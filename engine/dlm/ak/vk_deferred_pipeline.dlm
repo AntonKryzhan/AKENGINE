@@ -78,7 +78,7 @@ native {
             VkDescriptorSetLayoutBinding(1,1,1,16,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(2,1,1,16,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(3,1,1,16,null<OpaqueHandle>()),
-            VkDescriptorSetLayoutBinding(4,7,1,16,null<OpaqueHandle>()));
+            VkDescriptorSetLayoutBinding(4,7,1,49,null<OpaqueHandle>()));
         let layout: AkVkStatus = ak_vk_set_layout(api,descriptors.logical,slice(&bindings,0,5),&mut descriptors.layout);
         if layout.result != 0 { return layout; }
         let sampler: I32 = ak_vk_sampler(api,descriptors.logical,true,0,&mut descriptors.sampler);

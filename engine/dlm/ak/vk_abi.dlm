@@ -142,6 +142,10 @@ native {
     record VkPipelineShaderStageCreateInfo repr(C) { sType: U32; pNext: Ptr<U8>; flags: U32; stage: U32;
         module: OpaqueHandle; pName: Ptr<U8>; pSpecializationInfo: Ptr<U8>;
     }
+    record VkComputePipelineCreateInfo repr(C) {
+        sType: U32; pNext: Ptr<U8>; flags: U32; stage: VkPipelineShaderStageCreateInfo;
+        layout: OpaqueHandle; basePipelineHandle: OpaqueHandle; basePipelineIndex: I32;
+    }
     record VkVertexInputBindingDescription repr(C) { binding: U32; stride: U32; inputRate: U32; }
     record VkVertexInputAttributeDescription repr(C) { location: U32; binding: U32; format: U32; offset: U32; }
     record VkPipelineVertexInputStateCreateInfo repr(C) { sType: U32; pNext: Ptr<U8>; flags: U32;
@@ -302,6 +306,11 @@ native {
     extern "C" fn vkCreatePipelineLayout(device: OpaqueHandle, pCreateInfo: Ptr<VkPipelineLayoutCreateInfo>,
         pAllocator: Ptr<U8>, pPipelineLayout: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkDestroyPipelineLayout(device: OpaqueHandle, pipelineLayout: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCreateComputePipelines(device: OpaqueHandle, pipelineCache: OpaqueHandle, createInfoCount: U32,
+        pCreateInfos: Ptr<VkComputePipelineCreateInfo>, pAllocator: Ptr<U8>, pPipelines: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdDispatch(commandBuffer: OpaqueHandle, x: U32, y: U32, z: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdDrawIndexedIndirect(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,
+        count: U32, stride: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateGraphicsPipelines(device: OpaqueHandle, pipelineCache: OpaqueHandle, createInfoCount: U32,
         pCreateInfos: Ptr<VkGraphicsPipelineCreateInfo>, pAllocator: Ptr<U8>, pPipelines: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkDestroyPipeline(device: OpaqueHandle, pipeline: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
@@ -411,6 +420,9 @@ native {
         cmdPushConstants: RawFnPtr;
         cmdDrawIndexed: RawFnPtr;
         cmdCopyImageToBuffer: RawFnPtr;
+        createComputePipelines: RawFnPtr;
+        cmdDispatch: RawFnPtr;
+        cmdDrawIndexedIndirect: RawFnPtr;
         cmdDraw: RawFnPtr;
     }
 
@@ -485,6 +497,9 @@ native {
                 os_library_procedure(library,utf8_bytes("vkCmdPushConstants")),
                 os_library_procedure(library,utf8_bytes("vkCmdDrawIndexed")),
                 os_library_procedure(library,utf8_bytes("vkCmdCopyImageToBuffer")),
+                os_library_procedure(library,utf8_bytes("vkCreateComputePipelines")),
+                os_library_procedure(library,utf8_bytes("vkCmdDispatch")),
+                os_library_procedure(library,utf8_bytes("vkCmdDrawIndexedIndirect")),
                 os_library_procedure(library,utf8_bytes("vkCmdDraw")));
         }
     }
@@ -558,6 +573,9 @@ native {
         if api.cmdPushConstants == zero<RawFnPtr>() { return "vkCmdPushConstants"; }
         if api.cmdDrawIndexed == zero<RawFnPtr>() { return "vkCmdDrawIndexed"; }
         if api.cmdCopyImageToBuffer == zero<RawFnPtr>() { return "vkCmdCopyImageToBuffer"; }
+        if api.createComputePipelines == zero<RawFnPtr>() { return "vkCreateComputePipelines"; }
+        if api.cmdDispatch == zero<RawFnPtr>() { return "vkCmdDispatch"; }
+        if api.cmdDrawIndexedIndirect == zero<RawFnPtr>() { return "vkCmdDrawIndexedIndirect"; }
         if api.cmdDraw == zero<RawFnPtr>() { return "vkCmdDraw"; }
         return "";
     }

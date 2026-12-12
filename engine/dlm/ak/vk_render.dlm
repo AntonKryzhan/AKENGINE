@@ -124,12 +124,19 @@ native {
     }
 
     unsafe fn ak_vk_read_frame(api: &AkVkApi, staging: &AkVkMemory, frame: &mut AkFrameBuffer) -> AkVkStatus {
+        return ak_vk_read_capture(api,staging,frame,false);
+    }
+
+    unsafe fn ak_vk_read_capture(api: &AkVkApi, staging: &AkVkMemory, frame: &mut AkFrameBuffer, stats: Bool) -> AkVkStatus {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
         let mapped: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if mapped.result != 0 { return mapped; }
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
-        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),len(&frame.pixels));
+        let mut count: USize = len(&frame.pixels);
+        if stats { count = count+8; }
+        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),count);
+        if stats { for i in 0..8 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; } }
         for i in 0..len(&frame.pixels) {
             let rgba: U32 = pixels[i];
             frame.pixels[i] = (rgba & U32(0xff00ff00)) | ((rgba & U32(0x000000ff)) << 16) | ((rgba & U32(0x00ff0000)) >> 16);

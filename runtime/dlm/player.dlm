@@ -589,7 +589,16 @@ native {
                 ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
             }
             ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
-            if args.stream_stats { ak_player_stream_info(&state); }
+            if args.stream_stats {
+                ak_player_stream_info(&state);
+                if args.renderer >= 3 && !camera.canvas {
+                    let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("GPU"));
+                    let keys: Array<Utf8,8> = array<Array<Utf8,8>>(" lod0="," lod1="," lod2="," frustum="," occluded="," batches="," commands="," vertices=");
+                    for i in 0..8 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
+                    push(&mut line,U8(10));
+                    os_console(slice(&line,0,len(&line)),false);
+                }
+            }
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }

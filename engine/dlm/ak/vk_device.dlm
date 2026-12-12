@@ -48,7 +48,7 @@ native {
         for i in 0..cast<USize>(count) {
             if families[i].queueCount == 0 { continue; }
             let index: U32 = cast<U32>(i);
-            let graphics: Bool = (families[i].queueFlags & 1) != 0;
+            let graphics: Bool = (families[i].queueFlags & U32(3)) == U32(3);
             if query.surface == ak_vk_null() {
                 if graphics { return AkVkQueues(index,index); }
                 continue;

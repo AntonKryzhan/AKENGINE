@@ -1,0 +1,129 @@
+module ak.vk_instances
+import ak.raster
+import ak.vk_pipeline
+
+native {
+    record AkGpuObject repr(C) {
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3;
+    }
+    record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
+    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; }
+    record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
+    record AkGpuCollector repr(C) {
+        geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize;
+    }
+    record AkGpuCall repr(C) { command: USize; visible: USize; source: USize; casters: U32; }
+    record AkGpuOccluders repr(C) { weights: Array<F32,64>; count: USize; }
+    record AkGpuPacket repr(C) { words: Buffer<U32>; groups: USize; shadow: U32; }
+
+    fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
+        library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
+        if (entity.components & U32(81)) != U32(17) { return true; }
+        let mut binding: AkMeshBinding = zero<AkMeshBinding>();
+        if slot < len(&library.bindings) { binding = library.bindings[slot]; }
+        else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
+        let index: USize = binding.mesh;
+        if index == 0 || index >= len(&library.meshes) { return true; }
+        let mesh: &AkMesh = &library.meshes[index];
+        if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return true; }
+        if library.materials[binding.material].surface.opacity < 1.0 ||
+            (binding.material == 0 && collector.geometry[index].mixed) { return false; }
+        let t: AkEulerTransform = entity.transform.value;
+        let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
+        let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
+        let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(mesh.bounds),t.scale)));
+        let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(mesh.bounds),t.scale))*1.00001+0.00001;
+        if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return true; }
+        let mut bucket: USize = collector.geometry[index].bucket;
+        while bucket != 0 && collector.buckets[bucket-1].binding.material != binding.material {
+            bucket = collector.buckets[bucket-1].next;
+        }
+        if bucket == 0 {
+            let previous: USize = collector.geometry[index].bucket;
+            push(&mut collector.buckets,AkGpuBucket(binding,previous,buffer<AkGpuObject>(0)));
+            bucket = len(&collector.buckets);
+            collector.geometry[index].bucket = bucket;
+        }
+        if len(&collector.buckets[bucket-1].objects)%64 == 0 {
+            let mut sections: USize = 1;
+            if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
+            collector.groups = collector.groups+sections;
+        }
+        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center));
+        return true;
+    }
+
+    fn ak_gpu_collector(library: &AkMeshLibrary) -> AkGpuCollector {
+        let mut collector: AkGpuCollector = zero<AkGpuCollector>();
+        resize(&mut collector.geometry,len(&library.meshes));
+        for i in 0..len(&library.meshes) {
+            let mesh: &AkMesh = &library.meshes[i];
+            for j in 0..len(&mesh.ranges) {
+                if library.materials[mesh.ranges[j].material].surface.opacity < 1.0 {
+                    collector.geometry[i].mixed = true;
+                    break;
+                }
+            }
+        }
+        return move collector;
+    }
+
+    fn ak_gpu_copy_mesh(vertices: &mut Buffer<AkVkVertex>, indices: &mut Buffer<U32>, mesh: &AkMesh,
+        index_type: &mut U32) -> AkGpuRange {
+        let first: USize = len(indices);
+        let base: USize = len(vertices);
+        if len(&mesh.vertices) > USize(2147483647)-base || len(&mesh.indices) > USize(4294967295)-first {
+            return zero<AkGpuRange>();
+        }
+        resize(vertices,base+len(&mesh.vertices));
+        for i in 0..len(&mesh.vertices) {
+            let v: AkMeshVertex = mesh.vertices[i];
+            vertices[base+i] = AkVkVertex(v.position,v.normal,v.u,v.v);
+        }
+        resize(indices,first+len(&mesh.indices));
+        for i in 0..len(&mesh.indices) {
+            let id: U32 = mesh.indices[i];
+            if id > 65535 { *index_type = 1; }
+            indices[first+i] = id;
+        }
+        return AkGpuRange(cast<U32>(first),cast<U32>(len(&mesh.indices)),cast<I32>(base));
+    }
+
+    fn ak_gpu_occluder(list: &mut AkGpuOccluders, words: &mut Buffer<U32>, item: AkGpuObject, offset: USize, camera: AkRasterCamera) -> Unit {
+        let p: AkVec3 = item.center;
+        let r: F32 = item.radius;
+        if p.z-r <= camera.near || p.z+r >= camera.far || r*48.0 < (p.z-r)*camera.tangent_y ||
+            abs(p.x) > (p.z+r)*camera.tangent_x+r || abs(p.y) > (p.z+r)*camera.tangent_y+r { return; }
+        let score: F32 = r/p.z;
+        let mut at: USize = list.count;
+        if at == 64 {
+            at = 0;
+            for i in 1..64 { if list.weights[i] < list.weights[at] { at = i; } }
+            if list.weights[at] >= score { return; }
+        } else { list.count = list.count+1; }
+        list.weights[at] = score;
+        words[6224+at] = cast<U32>(offset);
+    }
+
+    fn ak_gpu_write_object(words: &mut Buffer<U32>, at: USize, o: AkGpuObject) -> Unit {
+        words[at] = bits(o.rotation.x); words[at+1] = bits(o.rotation.y);
+        words[at+2] = bits(o.rotation.z); words[at+3] = bits(o.rotation.w);
+        words[at+4] = bits(o.position.x); words[at+5] = bits(o.position.y); words[at+6] = bits(o.position.z);
+        words[at+7] = bits(o.radius);
+        words[at+8] = bits(o.scale.x); words[at+9] = bits(o.scale.y); words[at+10] = bits(o.scale.z);
+        words[at+12] = bits(o.center.x); words[at+13] = bits(o.center.y); words[at+14] = bits(o.center.z);
+    }
+
+    fn ak_gpu_begin(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
+        // Words 32..3103 hold light masks, 3104..6223 hold the two depth levels.
+        resize(&mut packet.words,6288+groups*16);
+        packet.groups = groups;
+        packet.words[0] = cast<U32>(groups);
+        packet.words[2] = 6224;
+        packet.words[3] = 6288;
+        packet.words[4] = bits(camera.tangent_x);
+        packet.words[5] = bits(camera.tangent_y);
+        packet.words[6] = bits(camera.near);
+        packet.words[7] = bits(camera.far);
+    }
+}
