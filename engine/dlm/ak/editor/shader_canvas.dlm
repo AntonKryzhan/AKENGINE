@@ -42,6 +42,12 @@ native {
         let y: I32 = box_.y;
         let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
         let nodes: &Buffer<AkShaderNode> = &app.doc.live.scene.world.entities[slot].shader;
+        if y-vp.y >= 140 {
+            let preview: AkRect = AkRect(x+6,y-100,108,97);
+            let lib: &AkMeshLibrary = &app.doc.library;
+            ak_rect(&mut canvas.frame,preview,0xff101b26);
+            ak_mat_sphere(&mut canvas.frame,preview,lib,ak_edit_material(lib,slot),ak_edit_surface_base(lib,slot));
+        }
         let mut count: USize = len(nodes);
         if count == 0 { count = 1; }
         ak_rect(&mut canvas.frame,box_,0xff0f1924);
@@ -54,7 +60,7 @@ native {
         ak_ui_button(canvas,AkRect(x+4,y+4,30,26),"<",false,true);
         ak_ui_button(canvas,AkRect(x+85,y+4,31,26),">",false,true);
         let per: USize = cast<USize>((box_.h-37)/26);
-        let pages: USize = (45+per-1)/per;
+        let pages: USize = (49+per-1)/per;
         let mut page: Buffer<U8> = buffer<U8>(0);
         ak_text_unsigned(&mut page,cast<U64>(app.graph.page%pages+1));
         push(&mut page,U8(47));
@@ -62,7 +68,7 @@ native {
         ak_ui_text(canvas,AkRect(x+42,y+4,42,26),slice(&page,0,len(&page)),14,0xff9eead8);
         for j in 0..per {
             let op: USize = app.graph.page%pages*per+j+1;
-            if op <= 45 {
+            if op <= 49 {
                 let r: AkRect = AkRect(x+5,y+35+cast<I32>(j)*26,111,24);
                 ak_rect(&mut canvas.frame,r,0xff26394c);
                 ak_ui_text(canvas,AkRect(r.x+7,r.y,102,24),utf8_bytes(ak_shader_name(cast<U32>(op))),14,0xffd0e0ec);
@@ -80,7 +86,7 @@ native {
                 if src.w != 0 { ak_graph_link(&mut canvas.frame,src.x+110,src.y+13,rect.x+7,rect.y+36+cast<I32>(j)*21,0xff4dd7c1); }
             }
         }
-        let labels: Array<Utf8,6> = array<Array<Utf8,6>>("Base RGB","Roughness","Metallic","Emission","Occlusion","Opacity");
+        let labels: Array<Utf8,7> = array<Array<Utf8,7>>("Base RGB","Roughness","Metallic","Emission","Occlusion","Opacity","Normal TS");
         let inputs: Array<Utf8,3> = array<Array<Utf8,3>>("A","B","C");
         for i in 0..count {
             let node: AkShaderNode = ak_graph_get(nodes,i);
@@ -166,6 +172,8 @@ native {
     fn ak_graph_press(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
         if vp.w < 490 || vp.h < 468 || !ak_mat_visible(&*app) { return false; }
         if ak_rect_hit(ak_graph_button(vp),x,y) {
+            app.sky_panel = false;
+            app.land.open = false;
             app.graph.open = !app.graph.open;
             app.material_panel = false;
             return true;
@@ -179,14 +187,14 @@ native {
         if count == 0 { count = 1; }
         if px < 122 {
             let per: USize = cast<USize>((box_.h-37)/26);
-            let pages: USize = (45+per-1)/per;
+            let pages: USize = (49+per-1)/per;
             if py < 35 {
                 if px < 60 { app.graph.page = (app.graph.page+pages-1)%pages; }
                 else { app.graph.page = (app.graph.page+1)%pages; }
                 return true;
             }
             let op: USize = app.graph.page%pages*per+cast<USize>((py-35)/26)+1;
-            if op <= 45 && py < 35+cast<I32>(per)*26 {
+            if op <= 49 && py < 35+cast<I32>(per)*26 {
                 let n: AkShaderNode = ak_shader_node(cast<U32>(op),16+cast<I32>((count-1)%3)*130-app.graph.pan_x,
                     12+cast<I32>(((count-1)/3)%3)*100-app.graph.pan_y);
                 if ak_graph_change(&mut app.doc,1,0,0,n.op,n.value,n.x,n.y) { app.graph.selected = count; }

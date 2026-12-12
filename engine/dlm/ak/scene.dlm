@@ -146,6 +146,7 @@ native {
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("light")) { return 5; }
         if version >= 3 && ak_scene_equals(input, command, utf8_bytes("mesh")) { return 6; }
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
+        if version >= 17 && ak_scene_equals(input,command,utf8_bytes("environment")) { return 25; }
         if version >= 16 && ak_scene_equals(input,command,utf8_bytes("terrain")) { return 24; }
         if version >= 15 && ak_scene_equals(input,command,utf8_bytes("shader")) { return 23; }
         if version >= 14 && ak_scene_equals(input,command,utf8_bytes("maps")) { return 22; }
@@ -199,7 +200,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 16 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 17 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -210,7 +211,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 16 { return result; }
+        if start > count || version < 1 || version > 17 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -427,7 +428,7 @@ native {
     }
 
     fn ak_scene_read_canvas(input: Slice<U8>, cursor: &mut AkSceneCursor, world: &mut AkWorld,
-        map: &AkSceneMap, kind: U32) -> Bool {
+        map: &AkSceneMap, kind: U32, version: U32) -> Bool {
         let id: AkEntityId = ak_scene_read_id(input,cursor,map);
         if !cursor.valid || ak_ecs_row(&*world,id) == 0 { return false; }
         let entity: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
@@ -457,7 +458,9 @@ native {
                 if x < -8192 || x > 8192 || y < -8192 || y > 8192 { return false; }
                 let mut node: AkShaderNode = ak_shader_node(op,cast<I32>(x),cast<I32>(y));
                 node.value = ak_scene_read_vec3(input,cursor);
-                for j in 0..ak_shader_inputs(op) { node.pins[j] = ak_scene_u32(input,cursor); }
+                let mut inputs: USize = ak_shader_inputs(op);
+                if version < 17 && op == 0 { inputs = 6; }
+                for j in 0..inputs { node.pins[j] = ak_scene_u32(input,cursor); }
                 if !cursor.valid { return false; }
                 push(&mut entity.shader,node);
             }
@@ -682,8 +685,25 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind >= 13 {
-                    if !ak_scene_read_canvas(input,&mut cursor,&mut scene.world,&map,kind) {
+                if kind == 25 {
+                    if scene.world.weather.enabled { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    let mut w: AkWeather = ak_weather_default();
+                    w.water = ak_scene_flag(input,&mut cursor);
+                    w.hour = ak_scene_f32(input,&mut cursor);
+                    w.cycle = ak_scene_f32(input,&mut cursor);
+                    w.haze = ak_scene_f32(input,&mut cursor);
+                    w.clouds = ak_scene_f32(input,&mut cursor);
+                    w.wind = ak_scene_f32(input,&mut cursor);
+                    w.fog = ak_scene_f32(input,&mut cursor);
+                    w.falloff = ak_scene_f32(input,&mut cursor);
+                    w.floor_ = ak_scene_f32(input,&mut cursor);
+                    w.level = ak_scene_f32(input,&mut cursor);
+                    w.waves = ak_scene_f32(input,&mut cursor);
+                    w.absorption = ak_scene_f32(input,&mut cursor);
+                    if !cursor.valid || !ak_weather_valid(w) { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    scene.world.weather = w;
+                } else if kind >= 13 {
+                    if !ak_scene_read_canvas(input,&mut cursor,&mut scene.world,&map,kind,header.version) {
                         return AkSceneLoad(zero<AkScene>(),-14,record_.next);
                     }
                 } else if !ak_scene_read_physics(input,&mut cursor,&mut scene,&map,kind) {
@@ -730,7 +750,7 @@ native {
         return ak_scene_emit_record(output, fields, slice(&entity.name, 0, len(&entity.name)), utf8_bytes(""));
     }
 
-    fn ak_scene_save_components(output: &mut Buffer<U8>, id: AkEntityId, entity: &AkEntity) -> Bool {
+    fn ak_scene_save_components(output: &mut Buffer<U8>, id: AkEntityId, entity: &AkEntity, version: U32) -> Bool {
         let mut fields: AkSceneFields = zero<AkSceneFields>();
         fields.id = id;
         let empty: Slice<U8> = utf8_bytes("");
@@ -792,7 +812,9 @@ native {
                 ak_scene_emit_signed(output,cast<I64>(node.x));
                 ak_scene_emit_signed(output,cast<I64>(node.y));
                 if !ak_scene_emit_vec3(output,node.value) { return false; }
-                for j in 0..ak_shader_inputs(node.op) { ak_scene_emit_signed(output,cast<I64>(node.pins[j])); }
+                let mut inputs: USize = ak_shader_inputs(node.op);
+                if version < 17 && node.op == 0 { inputs = 6; }
+                for j in 0..inputs { ak_scene_emit_signed(output,cast<I64>(node.pins[j])); }
             }
             push(output,U8(10));
         }
@@ -1040,12 +1062,17 @@ native {
             if version < 11 && (item.emitter.mode != 0 || item.surface.enabled) { version = 11; }
             if version < 12 && (item.playback.motion.driver != 0 || item.playback.ik.tip != 0) { version = 12; }
             if version < 16 && item.terrain.cells != 0 { version = 16; }
-            if version < 15 && len(&item.shader) != 0 { version = 15; }
+            if version < 17 && len(&item.shader) != 0 {
+                if version < 15 { version = 15; }
+                if item.shader[0].pins[6] != 0 { version = 17; }
+                for j in 1..len(&item.shader) { if item.shader[j].op >= 46 { version = 17; break; } }
+            }
             if version < 15 && item.surface.enabled && (len(&item.maps) != 0 || item.surface.normal_scale != 1.0 || item.surface.occlusion != 1.0) { version = 14; }
             if version < 13 {
                 for j in 0..8 { if item.playback.morph.slots[j].index != 0 { version = 13; break; } }
             }
         }
+        if scene.world.weather.enabled { version = 17; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1053,6 +1080,24 @@ native {
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
+        if world.weather.enabled {
+            let w: AkWeather = world.weather;
+            if !ak_weather_valid(w) { return -5; }
+            ak_text_append(output,utf8_bytes("environment"));
+            if w.water { ak_scene_emit_signed(output,1); } else { ak_scene_emit_signed(output,0); }
+            if !ak_scene_emit_real(output,cast<F64>(w.hour)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.cycle)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.haze)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.clouds)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.wind)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.fog)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.falloff)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.floor_)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.level)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.waves)) { return -5; }
+            if !ak_scene_emit_real(output,cast<F64>(w.absorption)) { return -5; }
+            push(output,U8(10));
+        }
         let count: USize = len(&world.order);
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
@@ -1061,7 +1106,7 @@ native {
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
-            if !ak_scene_save_components(output, id, &world.entities[cast<USize>(id.index) - 1]) { return -5; }
+            if !ak_scene_save_components(output, id, &world.entities[cast<USize>(id.index) - 1],version) { return -5; }
         }
         if extended && !ak_scene_save_physics(output,scene) { return -5; }
         return 0;

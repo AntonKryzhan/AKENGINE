@@ -6,6 +6,7 @@
 #include "ak_pbr.glsl"
 #include "ak_surface.glsl"
 #include "ak_shader_graph.glsl"
+#include "ak_atmosphere.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -39,8 +40,17 @@ void main() {
     }
     float alpha = texel.a * dissolve;
     vec3 base = akBaseColor(texel);
-    akGraph(texcoord,viewPosition,s,base,alpha);
+    akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     if (alpha <= 0.0) discard;
     vec3 radiance = akRadiance(viewPosition, s.n, base, s.roughness, s.metallic, s.ao, s.emission);
+    if (akWord(6290u)!=0u) {
+        AkAtmosphere f=akWeather();
+        vec3 dir=normalize(viewPosition);
+        vec3 ray=akWorldRay(f.rotation,dir);
+        float dist=length(viewPosition);
+        float water=akWaterDistance(f,ray,dist);
+        if (water<dist) alpha*=exp(-(dist-water)*f.absorption);
+        radiance=akVolume(f,dir,ray,dist,radiance);
+    }
     hdr = vec4(radiance * alpha, alpha);
 }

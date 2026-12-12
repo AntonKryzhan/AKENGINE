@@ -27,7 +27,7 @@ void main() {
 
     vec3 base = akBaseColor(texel);
     float alpha = texel.a;
-    akGraph(texcoord,viewPosition,s,base,alpha);
+    akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
     emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), 1.0);

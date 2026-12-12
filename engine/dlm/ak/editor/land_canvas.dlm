@@ -33,6 +33,7 @@ native {
     fn ak_land_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
         if app.play.active || vp.w < 360 || vp.h < 365 || button != 1 { return false; }
         if ak_rect_hit(ak_land_button(vp,0),x,y) {
+            app.sky_panel = false;
             app.land = AkLandTools(!app.land.open,0,3.0,0.7);
             app.graph.open = false;
             app.material_panel = false;

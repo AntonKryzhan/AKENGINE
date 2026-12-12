@@ -460,6 +460,7 @@ native {
 
     fn ak_residency_bind(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld) -> Unit {
         ak_residency_park(state,len(&world.entities));
+        if world.weather.enabled { state.library.animated = true; }
         ak_stream_begin(&mut state.stream);
         state.waiting = false;
         let count: USize = len(&state.grid.live);

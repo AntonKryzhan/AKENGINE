@@ -105,6 +105,7 @@ native {
         }
         if app.play.active && button == 1 { return; }
         if ak_rect_hit(layout.viewport,x,y) {
+            if ak_sky_click(app,layout.viewport,x,y,button) { return; }
             if ak_graph_press(app,layout.viewport,x,y,button) { return; }
             if ak_mat_press(app,layout.viewport,x,y,button) { return; }
             if ak_land_click(app,layout.viewport,x,y,button) { return; }

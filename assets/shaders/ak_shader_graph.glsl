@@ -1,17 +1,4 @@
-float akHash(ivec2 p, uint seed) {
-    uvec2 v = uvec2(p) ^ uvec2(0x80000000u);
-    uint h = v.x*0x9e3779b9u ^ v.y*0x85ebca6bu ^ seed;
-    h = (h ^ (h>>16))*0x7feb352du;
-    h = (h ^ (h>>15))*0x846ca68bu;
-    return float((h ^ (h>>16))>>8)/16777216.0;
-}
-
-float akNoise(vec2 p, uint seed) {
-    ivec2 cell = ivec2(floor(p));
-    vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
-    return mix(mix(akHash(cell,seed),akHash(cell+ivec2(1,0),seed),f.x),
-        mix(akHash(cell+ivec2(0,1),seed),akHash(cell+ivec2(1),seed),f.x),f.y);
-}
+#include "ak_noise.glsl"
 
 vec3 akGraphTexture(uint op, vec2 coord) {
     vec2 uv = akSurfaceUV(coord);
@@ -25,13 +12,16 @@ vec3 akGraphTexture(uint op, vec2 coord) {
     return textureLod(emissionMap,uv,0.0).rgb;
 }
 
-void akGraph(vec2 uv, vec3 p, inout AkSurfaceSample s, inout vec3 base, inout float opacity) {
+void akGraph(vec2 uv, vec3 p, vec3 normal, inout AkSurfaceSample s, inout vec3 base, inout float opacity) {
     if (surface.emission.w == 2.0 && uv.y < 0.0) base=vec3(0.19,0.085,0.039);
     else if (surface.emission.w == 1.0 || surface.emission.w == 2.0) base*=0.46+0.54*uv.y;
     uint program = floatBitsToUint(surface.maps.w);
     if (program == 0u) return;
     uint start = akWord(6288u)+program-1u;
     float time = akFloat(6289u);
+    vec4 inv=akRead4(lightHeader.y-4u+6292u);
+    vec3 worldN=s.n+2.0*cross(inv.xyz,cross(inv.xyz,s.n)+inv.w*s.n);
+    vec3 worldP=p+2.0*cross(inv.xyz,cross(inv.xyz,p)+inv.w*p)+vec3(akFloat(6320u),akFloat(6321u),akFloat(6322u));
     vec3 r[33];
     r[0] = vec3(0);
     uint length_ = min(32u,akWord(start));
@@ -96,8 +86,29 @@ void akGraph(vec2 uv, vec3 p, inout AkSurfaceSample s, inout vec3 base, inout fl
         }
         case 44u: v=step(a,b); break;
         case 45u: v=vec3(distance(a,b)); break;
+        case 46u: v=worldN; break;
+        case 47u: v=vec3(1.0-clamp(abs(worldN.y),0.0,1.0)); break;
+        case 48u: v=worldP; break;
+        case 49u: v=akUnit(-p,vec3(0,0,-1)); break;
         }
         r[akWord(at+1u)] = clamp(v,-65504.0,65504.0);
+    }
+    if (akWord(start+7u)!=0u) {
+        vec3 n=akUnit(normal,vec3(0,0,-1));
+        vec3 local=r[akWord(start+7u)]*2.0-1.0;
+        local.xy*=surface.maps.x;
+        vec2 st=akSurfaceUV(uv);
+        vec2 du=dFdx(st), dv=dFdy(st);
+        float det=du.x*dv.y-du.y*dv.x;
+        vec3 t=(dFdx(p)*dv.y-dFdy(p)*du.y)*sign(det);
+        vec3 b=(dFdy(p)*du.x-dFdx(p)*dv.x)*sign(det);
+        t-=n*dot(t,n);
+        if (dot(t,t)>1e-24 && dot(local,local)>1e-12 && abs(det)>1e-18) {
+            t=normalize(t);
+            vec3 bitangent=cross(n,t);
+            if (dot(b,bitangent)<0.0) bitangent=-bitangent;
+            s.n=normalize(mat3(t,bitangent,n)*local);
+        } else s.n=n;
     }
     if (akWord(start+1u)!=0u) base=clamp(r[akWord(start+1u)],0.0,1.0);
     if (akWord(start+2u)!=0u) s.roughness=clamp(r[akWord(start+2u)].x,0.0,1.0);

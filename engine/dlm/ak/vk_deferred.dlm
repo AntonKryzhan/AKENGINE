@@ -108,7 +108,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,2775> = ak_vk_surface_vertex_shader();
-        let fragment: Array<U32,5133> = ak_vk_gbuffer_fragment_shader();
+        let fragment: Array<U32,6025> = ak_vk_gbuffer_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,3,2,true,true,false,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
@@ -153,7 +153,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         let vertex: Array<U32,493> = ak_vk_forward_vertex_shader();
-        let fragment: Array<U32,9030> = ak_vk_forward_fragment_shader();
+        let fragment: Array<U32,13913> = ak_vk_forward_fragment_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,light_layout);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
@@ -493,7 +493,7 @@ native {
         if status.result != 0 { return status; }
         status = ak_vk_gbuffer_target(api,frame,resource_get_mut(&mut state.gbuffer),size,views,device.adapter.depth_format,state.reversed,bindings.layout);
         if status.result != 0 { return status; }
-        let deferred: Array<U32,4442> = ak_vk_deferred_fragment_shader();
+        let deferred: Array<U32,22757> = ak_vk_deferred_fragment_shader();
         status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
             slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         if status.result != 0 { return status; }

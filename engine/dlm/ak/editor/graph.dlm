@@ -17,7 +17,7 @@ native {
             if len(nodes) == 0 { push(nodes,ak_shader_node(0,395,28)); }
             let count: USize = len(nodes);
             if action == 1 {
-                if source == 0 || source >= 46 || count >= 33 { return ak_edit_fail(doc,"Shader node limit or type",utf8_bytes(""),0); }
+                if source == 0 || source >= 50 || count >= 33 { return ak_edit_fail(doc,"Shader node limit or type",utf8_bytes(""),0); }
                 let mut node: AkShaderNode = ak_shader_node(source,x,y);
                 node.value = value;
                 push(nodes,node);
@@ -31,7 +31,7 @@ native {
                 for i in id..count-1 { nodes[i] = nodes[i+1]; }
                 resize(nodes,count-1);
                 for i in 0..count-1 {
-                    for j in 0..6 {
+                    for j in 0..7 {
                         let edge: USize = cast<USize>(nodes[i].pins[j]);
                         if edge == id { nodes[i].pins[j] = 0; }
                         else if edge > id { nodes[i].pins[j] = cast<U32>(edge-1); }
@@ -56,7 +56,7 @@ native {
         if ak_scene_equals(input,cmd,utf8_bytes("add")) {
             action = 1;
             let name: AkSceneSpan = ak_scene_text(input,&mut cursor,true);
-            for i in 1..46 {
+            for i in 1..50 {
                 if ak_scene_equals(input,name,utf8_bytes(ak_shader_name(cast<U32>(i)))) { source = cast<U32>(i); }
             }
             x = ak_scene_i64(input,&mut cursor);

@@ -1,5 +1,5 @@
 module ak.editor.commands
-import ak.editor.land
+import ak.editor.weather
 import ak.editor.recovery
 import ak.editor.export_game
 import ak.input
@@ -17,6 +17,7 @@ native {
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
+        sky_panel: Bool;
         land: AkLandTools;
         graph: AkGraphUI;
         material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
@@ -149,6 +150,10 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ >= 157 && app.field_ <= 167 {
+            let key: USize = app.field_-157;
+            let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            if !ak_weather_edit(&mut app.doc,key,number) { return false; }
         } else if app.field_ >= 154 && app.field_ <= 156 {
             if !ak_command_enabled(&app.doc,17) { return false; }
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
@@ -420,6 +425,12 @@ native {
             ak_editor_select(app,id);
             return true;
         }
+        if ak_scene_equals(input,command,utf8_bytes("environment")) { return ak_weather_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("view.sky")) {
+            app.sky_panel = !app.sky_panel;
+            app.material_panel = false; app.graph.open = false; app.land.open = false;
+            return true;
+        }
         if ak_scene_equals(input,command,utf8_bytes("scene.new_terrain")) {
             let point: AkWorldPosition = app.view.focus;
             return ak_land_line(&mut app.doc,point,arg,true);
@@ -430,13 +441,14 @@ native {
             return ak_land_line(&mut app.doc,point,arg,false);
         }
         if ak_scene_equals(input,command,utf8_bytes("view.land")) {
+            app.sky_panel = false; app.graph.open = false; app.material_panel = false;
             app.land = AkLandTools(!app.land.open,0,3.0,0.7);
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("graph")) { return ak_graph_line(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("view.graph")) {
             app.graph.open = !app.graph.open;
-            app.material_panel = false;
+            app.sky_panel = false; app.land.open = false; app.material_panel = false;
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("view.material")) {
@@ -444,6 +456,7 @@ native {
             if !ak_command_enabled(&app.doc,17) || app.play.active { return false; }
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             if ak_edit_mesh(&app.doc,slot) == 0 || (app.doc.live.scene.world.entities[slot].components & U32(80)) != 16 { return false; }
+            app.sky_panel = false; app.land.open = false;
             app.material_panel = !app.material_panel;
             app.material_map = 0;
             return true;

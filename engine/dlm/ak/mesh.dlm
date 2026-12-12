@@ -329,7 +329,7 @@ native {
         let offset: USize = len(&library.programs);
         resize(&mut library.programs,offset+8+order.count*8);
         library.programs[offset] = cast<U32>(order.count);
-        for i in 0..6 { library.programs[offset+1+i] = nodes[0].pins[i]; }
+        for i in 0..7 { library.programs[offset+1+i] = nodes[0].pins[i]; }
         for i in 0..order.count {
             let at: USize = offset+8+i*8;
             let node: AkShaderNode = nodes[cast<USize>(order.schedule[i])];

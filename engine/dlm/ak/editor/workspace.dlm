@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.land_canvas
+import ak.editor.sky_canvas
 
 native {
     record AkWorkspace repr(C) {
@@ -483,6 +483,10 @@ native {
         }
         ak_workspace_preview(canvas,app,vp);
         ak_land_draw(canvas,&*app,vp);
+        ak_sky_draw(canvas,&*app,vp);
+        if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
+            ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
+        }
         let panel: AkRect = ak_mat_layout(vp);
         if panel.w != 0 && ak_mat_visible(&*app) {
             ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);

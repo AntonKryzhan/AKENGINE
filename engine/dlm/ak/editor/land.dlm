@@ -50,6 +50,31 @@ native {
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         if !ak_terrain_brush(&mut next.scene.world.entities[slot].terrain,kind,x,z,radius,amount) { return false; }
         ak_land_bounds(&mut next.scene.world.entities[slot]);
+        let old: &AkWorld = &doc.live.scene.world;
+        let ground: &AkEntity = &old.entities[slot];
+        let tx: AkEulerTransform = ground.transform.value;
+        let q: AkQuat = ak_transform_quat_from_euler(tx.rotation);
+        let inv: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
+        let origin: AkWorldPosition = ak_ecs_position(ground);
+        if abs(tx.scale.x) > 0.00001 && abs(tx.scale.y) > 0.00001 && abs(tx.scale.z) > 0.00001 {
+            for j in 0..len(&old.order) {
+                let idx: USize = cast<USize>(old.order[j])-1;
+                let plant: &AkEntity = &old.entities[idx];
+                if (plant.components & U32(80)) != 16 { continue; }
+                let mesh: U32 = ak_mesh_kind(slice(&plant.mesh.mesh,0,len(&plant.mesh.mesh)));
+                if mesh != 8 && mesh != 9 { continue; }
+                let pos: AkWorldPosition = ak_ecs_position(plant);
+                let local: AkVec3 = ak_geo_rotate(inv,ak_world_relative(pos,origin,1024.0));
+                let px: F32 = local.x/tx.scale.x;
+                let pz: F32 = local.z/tx.scale.z;
+                let before: AkTerrainPoint = ak_terrain_sample(&ground.terrain,px,pz);
+                if !before.hit || abs(local.y-before.p.y*tx.scale.y) > 0.002 { continue; }
+                let after: AkTerrainPoint = ak_terrain_sample(&next.scene.world.entities[slot].terrain,px,pz);
+                if !after.hit || before.p.y == after.p.y { continue; }
+                let delta: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,(after.p.y-before.p.y)*tx.scale.y,0.0));
+                ak_edit_position(&mut next.scene.world.entities[idx],ak_world_add_offset(pos,delta,1024.0));
+            }
+        }
         return ak_edit_apply(doc,move next,true,false);
     }
 

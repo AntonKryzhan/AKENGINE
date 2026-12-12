@@ -6,6 +6,7 @@ import game.bindings
 import ak.animation
 import ak.effects
 import ak.terrain
+import ak.atmosphere
 
 native {
     record AkEntityId repr(C) { index: U32; generation: U32; }
@@ -46,6 +47,7 @@ native {
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
         free_head: U32;
+        weather: AkWeather;
     }
 
     fn ak_ecs_row(world: &AkWorld, id: AkEntityId) -> U32 {

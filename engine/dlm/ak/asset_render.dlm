@@ -206,6 +206,7 @@ native {
     fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = zero<AkRenderStore>();
         store_.library = ak_mesh_library();
+        if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;

@@ -18,7 +18,7 @@ add_custom_command(
         "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"
         "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm"
         "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
-        "${dlm_modules}/ak/animation.dlm" "${dlm_modules}/ak/motion.dlm" "${dlm_modules}/ak/effects.dlm" "${dlm_modules}/ak/shader_graph.dlm" "${dlm_modules}/ak/terrain.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"
+        "${dlm_modules}/ak/animation.dlm" "${dlm_modules}/ak/motion.dlm" "${dlm_modules}/ak/effects.dlm" "${dlm_modules}/ak/shader_graph.dlm" "${dlm_modules}/ak/terrain.dlm" "${dlm_modules}/ak/atmosphere.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"
         "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
         "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
         "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}

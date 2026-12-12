@@ -3,23 +3,24 @@ import ak.geometry
 
 native {
     record AkShaderNode repr(C) {
-        op: U32; x: I32; y: I32; value: AkVec3; pins: Array<U32,6>;
+        op: U32; x: I32; y: I32; value: AkVec3; pins: Array<U32,7>;
     }
     record AkShaderOrder repr(C) { schedule: Array<U32,33>; count: USize; valid: Bool; }
 
     fn ak_shader_name(op: U32) -> Utf8 {
-        let names: Array<Utf8,46> = array<Array<Utf8,46>>(
+        let names: Array<Utf8,50> = array<Array<Utf8,50>>(
             "Surface","Color","UV","Time","Normal","Fresnel","Base map","Normal map",
             "MR map","AO map","Glow map","Add","Subtract","Multiply","Divide","Power",
             "Min","Max","Mix","Smoothstep","Sine","Cosine","Fract","Clamp",
             "Invert","Abs","Red","Green","Blue","Dot","Normalize","Combine",
             "Noise","Checker","Length","UV scroll","UV scale","Base color","Emit color","Roughness",
-            "Metallic","Value","Floor","FBM","Step","Distance");
+            "Metallic","Value","Floor","FBM","Step","Distance","World N","Slope","World XYZ","View dir");
         return names[cast<USize>(op)];
     }
 
     fn ak_shader_inputs(op: U32) -> USize {
-        if op == 0 { return 6; }
+        if op == 0 { return 7; }
+        if op >= 46 { return 0; }
         if op <= 5 || (op >= 37 && op <= 41) { return 0; }
         if op == 18 || op == 19 || op == 31 { return 3; }
         if (op >= 11 && op <= 17) || op == 29 || op >= 44 { return 2; }
@@ -30,7 +31,7 @@ native {
         let mut v: AkVec3 = AkVec3(0.5,0.5,0.5);
         if op == 35 { v = AkVec3(0.1,0.0,0.0); }
         if op == 36 { v = AkVec3(5.0,5.0,1.0); }
-        return AkShaderNode(op,x,y,v,zero<Array<U32,6>>());
+        return AkShaderNode(op,x,y,v,zero<Array<U32,7>>());
     }
 
     fn ak_shader_order(nodes: &Buffer<AkShaderNode>) -> AkShaderOrder {
@@ -43,9 +44,9 @@ native {
         used[0] = true;
         for i in 0..n {
             let item: AkShaderNode = nodes[i];
-            if item.op >= 46 || (i != 0 && item.op == 0) || !ak_geo_vec_finite(item.value) ||
+            if item.op >= 50 || (i != 0 && item.op == 0) || !ak_geo_vec_finite(item.value) ||
                 item.x < -8192 || item.x > 8192 || item.y < -8192 || item.y > 8192 { return order; }
-            for j in 0..6 {
+            for j in 0..7 {
                 if cast<USize>(item.pins[j]) >= n || (j >= ak_shader_inputs(item.op) && item.pins[j] != 0) { return order; }
             }
         }
@@ -62,7 +63,7 @@ native {
             }
             if total == start { return order; }
         }
-        for i in 0..6 { used[cast<USize>(nodes[0].pins[i])] = true; }
+        for i in 0..7 { used[cast<USize>(nodes[0].pins[i])] = true; }
         for k in 0..total {
             let id: USize = cast<USize>(order.schedule[total-1-k]);
             if used[id] {

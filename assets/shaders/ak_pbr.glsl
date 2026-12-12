@@ -89,7 +89,8 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
     vec3 n = akUnit(normal, v);
     if (dot(n, v) < 0.0) n = -n;
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
-    vec3 result = emission + (1.0 - f0) * (1.0 - metallic) * albedo * (0.16 * ao);
+    vec3 ambient = akWord(6290u)==0u ? vec3(0.16) : vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
+    vec3 result = emission + (1.0 - f0) * (1.0 - metallic) * albedo * (ambient * ao);
     float r = clamp(roughness, 0.045, 1.0);
     float alpha = r * r;
     vec2 tangent = vec2(akFloat(4u),akFloat(5u));

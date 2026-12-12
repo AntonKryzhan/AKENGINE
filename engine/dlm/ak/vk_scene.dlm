@@ -348,7 +348,7 @@ native {
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
         if camera.canvas && deferred { return ak_vk_canvas_scene(world,camera,library); }
         let mut scene: AkVkScene = zero<AkVkScene>();
-        let lights: Buffer<AkRasterLight> = ak_raster_selected_lights(world,camera.position,&library.selection);
+        let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
         if deferred {
             for i in 0..len(&lights) {
                 let light: AkRasterLight = lights[i];
@@ -395,7 +395,51 @@ native {
                 return move scene;
             }
         }
-        if deferred { scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library); }
+        if deferred {
+            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library);
+            if scene.status.result == 0 && (world.weather.enabled || len(&library.programs) != 0) {
+                let q: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
+                let eye: AkVec3 = ak_world_relative(camera.position,zero<AkWorldPosition>(),1024.0);
+                scene.gpu.words[6320] = bits(eye.x);
+                scene.gpu.words[6321] = bits(eye.y);
+                scene.gpu.words[6322] = bits(eye.z);
+                scene.gpu.words[6292] = bits(q.x);
+                scene.gpu.words[6293] = bits(q.y);
+                scene.gpu.words[6294] = bits(q.z);
+                scene.gpu.words[6295] = bits(q.w);
+            }
+            if scene.status.result == 0 && world.weather.enabled {
+                let w: AkWeather = world.weather;
+                let sky: AkSkyFrame = ak_sky_frame(w,camera.position,library.canvas_time);
+                scene.gpu.words[6290] = 1;
+                if w.water { scene.gpu.words[6291] = 1; }
+                scene.gpu.words[6296] = bits(sky.eye.x);
+                scene.gpu.words[6297] = bits(sky.eye.y);
+                scene.gpu.words[6298] = bits(sky.eye.z);
+                scene.gpu.words[6299] = bits(sky.seconds);
+                scene.gpu.words[6300] = bits(sky.sun.x);
+                scene.gpu.words[6301] = bits(sky.sun.y);
+                scene.gpu.words[6302] = bits(sky.sun.z);
+                scene.gpu.words[6303] = bits(sky.day);
+                scene.gpu.words[6304] = bits(sky.tint.x);
+                scene.gpu.words[6305] = bits(sky.tint.y);
+                scene.gpu.words[6306] = bits(sky.tint.z);
+                scene.gpu.words[6307] = bits(sky.strength);
+                scene.gpu.words[6308] = bits(w.haze);
+                scene.gpu.words[6309] = bits(w.clouds);
+                scene.gpu.words[6310] = bits(w.wind);
+                scene.gpu.words[6311] = bits(w.fog);
+                scene.gpu.words[6312] = bits(w.falloff);
+                scene.gpu.words[6313] = bits(w.floor_);
+                scene.gpu.words[6314] = bits(w.level);
+                scene.gpu.words[6315] = bits(w.waves);
+                scene.gpu.words[6316] = bits(w.absorption);
+                let ambient: AkVec3 = ak_sky_ambient(sky);
+                scene.gpu.words[6317] = bits(ambient.x);
+                scene.gpu.words[6318] = bits(ambient.y);
+                scene.gpu.words[6319] = bits(ambient.z);
+            }
+        }
         return move scene;
     }
 

@@ -81,7 +81,7 @@ native {
         let panel: AkRect = ak_mat_layout(vp);
         if panel.w == 0 || !ak_mat_visible(&*app) { return false; }
         if ak_rect_hit(ak_mat_toggle(panel),x,y) {
-            if button == 1 { app.material_panel = !app.material_panel; app.material_map = 0; app.graph.open = false; }
+            if button == 1 { app.material_panel = !app.material_panel; app.material_map = 0; app.graph.open = false; app.sky_panel = false; app.land.open = false; }
             return true;
         }
         if !app.material_panel || !ak_rect_hit(panel,x,y) { return false; }
@@ -158,6 +158,7 @@ native {
                 let z2: F32 = 1.0-px*px-py*py;
                 if z2 <= 0.0 { continue; }
                 let mut n: AkVec3 = AkVec3(px,py,sqrt(z2));
+                let geometric: AkVec3 = n;
                 let u: F32 = 0.5+px*0.5;
                 let v: F32 = 0.5+py*0.5;
                 let tex: AkTextureSample = ak_mat_texel(lib,mat,0,u,v,82.0);
@@ -173,8 +174,12 @@ native {
                 let rm: AkVec3 = ak_mat_texel(lib,mat,2,u,v,82.0).color;
                 let occ: AkVec3 = ak_mat_texel(lib,mat,3,u,v,82.0).color;
                 let glow: AkVec3 = ak_raster_product(m.emission,ak_mat_texel(lib,mat,4,u,v,82.0).color);
-                let s: AkSurfaceSample = ak_shader_eval(lib,mat,AkVec3(u,v,0.0),n,AkVec3(0.0,0.0,1.0),
-                    AkSurfaceSample(base,glow,rm.y*m.roughness,rm.z*m.metallic,1.0-m.occlusion*(1.0-occ.x),tex.alpha*m.opacity));
+                let s: AkSurfaceSample = ak_shader_eval(lib,mat,AkVec3(u,v,0.0),n,AkVec3(0.0,0.0,1.0),n,geometric,
+                    AkSurfaceSample(base,glow,rm.y*m.roughness,rm.z*m.metallic,1.0-m.occlusion*(1.0-occ.x),tex.alpha*m.opacity,zero<AkVec3>()));
+                if ak_geo_length_squared(s.tangent) > 0.000000000001 {
+                    let t: AkVec3 = AkVec3(geometric.z,0.0,-geometric.x);
+                    n = ak_shader_normal(geometric,t,ak_geo_cross(t,geometric),s.tangent);
+                }
                 let color: AkVec3 = ak_mat_shade(s.base,n,s.emission,s.rough,s.metal,s.ao);
                 let at: USize = (y+top)*frame.width+left+x;
                 let mut bg: U32 = 0xff24313f;
