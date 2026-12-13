@@ -5,7 +5,8 @@ import ak.ui_events
 import ak.asset_render
 import ak.simulation
 import ak.input
-import ak.pause
+import ak.level_runtime
+import ak.level_overlay
 import ak.settings
 import ak.project
 import ak.distribution
@@ -17,7 +18,9 @@ import ak.vk_window
 import std.native_os
 
 native {
+    record AkFlowOrder repr(C) { tick: USize; index: USize; }
     record AkPlayerArgs repr(C) {
+        orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool;
         scene: Buffer<U8>;
         package_: Buffer<U8>;
         title: Buffer<U8>; level: Buffer<U8>;
@@ -42,7 +45,7 @@ native {
     }
     record AkPlayerMotion repr(C) { x: F32; y: F32; z: F32; yaw: F32; pitch: F32; }
 
-    fn ak_player_boot(args: &mut AkPlayerArgs) -> Bool {
+    fn ak_player_boot(args: &mut AkPlayerArgs, flow: &mut AkFlow) -> Bool {
         let required: Bool = args.verify || args.list_levels || args.portable || len(&args.level) != 0;
         if args.help { return true; }
         if len(&args.scene) != 0 || len(&args.package_) != 0 || len(&args.assets) != 0 { return !required; }
@@ -82,6 +85,7 @@ native {
             let level: &Buffer<U8> = &d.project.levels[slot].path;
             args.scene = ak_text_copy(slice(level,0,len(level)));
         }
+        if !ak_flow_project(flow,&d.project,slot,true) { return false; }
         args.package_ = ak_asset_join(root,utf8_bytes("game.akpak"));
         if d.scripted { args.scripts = ak_asset_join(root,utf8_bytes("game.akpak.akdlm")); }
         args.title = ak_text_copy(slice(&d.project.name,0,len(&d.project.name)));
@@ -91,7 +95,7 @@ native {
         return true;
     }
 
-    fn ak_player_args() -> AkPlayerArgs {
+    fn ak_player_args(flow: &mut AkFlow) -> AkPlayerArgs {
         let mut args: AkPlayerArgs = zero<AkPlayerArgs>();
         let mut location: Buffer<U8> = buffer<U8>(0);
         let count: USize = os_arg_count();
@@ -161,6 +165,21 @@ native {
                 }
                 if code == 0 || !ak_control_valid(0,code) { return move args; }
                 push(&mut args.held,code);
+            } else if ak_text_equal(text,utf8_bytes("--at")) {
+                if i+1 >= count { return move args; }
+                let raw: Buffer<U8> = os_arg(i);
+                let at: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
+                let n: USize = len(&args.orders);
+                if !at.valid || (n != 0 && args.orders[n-1].tick > cast<USize>(at.value)) { return move args; }
+                push(&mut args.orders,AkFlowOrder(cast<USize>(at.value),i+1));
+                args.headless = true; i = i+2;
+            } else if ak_text_equal(text,utf8_bytes("--flow-stats")) {
+                args.flow_stats = true;
+            } else if ak_text_equal(text,utf8_bytes("--loading-frame")) {
+                if i == count || len(&args.loading_frame) != 0 { return move args; }
+                args.loading_frame = os_arg(i);
+                if !ak_asset_has_extension(slice(&args.loading_frame,0,len(&args.loading_frame)),utf8_bytes(".bmp")) { return move args; }
+                args.headless = true; i = i+1;
             } else if ak_text_equal(text,utf8_bytes("--ticks")) {
                 if i == count || args.has_ticks { return move args; }
                 let raw: Buffer<U8> = os_arg(i);
@@ -236,9 +255,14 @@ native {
             if len(&args.package_) != 0 || len(&args.assets) != 0 { return move args; }
             let project: AkProject = ak_project_load(slice(&location,0,len(&location)));
             if !project.valid { os_console(utf8_bytes("Invalid AKPROJECT or settings\n"),true); return move args; }
+            if len(&args.level) != 0 {
+                if len(&args.scene) != 0 { return move args; }
+                args.scene = move args.level; args.level = buffer<U8>(0);
+            }
             let mut slot: USize = project.start;
             if len(&args.scene) != 0 { slot = ak_project_index(&project,slice(&args.scene,0,len(&args.scene))); }
             if slot >= len(&project.levels) { os_console(utf8_bytes("Unknown project scene\n"),true); return move args; }
+            if !ak_flow_project(flow,&project,slot,false) { return move args; }
             args.scene = ak_project_level(&project,slot);
             args.assets = ak_project_assets(&project);
             if len(&args.settings) == 0 { args.settings = ak_project_file(&project,utf8_bytes("project.aksettings")); }
@@ -247,7 +271,8 @@ native {
             args.package_ = move args.scene;
             args.scene = buffer<U8>(0);
         }
-        if !ak_player_boot(&mut args) { return move args; }
+        if len(&args.orders) != 0 && args.orders[len(&args.orders)-1].tick > args.ticks { return move args; }
+        if !ak_player_boot(&mut args,flow) { return move args; }
         if len(&args.scene) == 0 {
             if len(&args.package_) == 0 && len(&args.assets) == 0 && !args.help {
                 let game: OsFileSize = os_file_size(utf8_bytes("game.akpak"));
@@ -450,46 +475,9 @@ native {
         return true;
     }
 
-    fn ak_player_stream_bodies(state: &mut AkResidency, scene: &AkScene) -> Unit {
-        for i in 0..len(&scene.physics.bodies) {
-            let body: AkPhysicsBody = scene.physics.bodies[i];
-            if body.kind != 0 && ak_physics_enabled(body) {
-                ak_partition_track(&mut state.grid,&scene.world,body.entity);
-            }
-        }
-    }
-
     fn ak_player_metric(message: &mut Buffer<U8>, label: Slice<U8>, value: U64) -> Unit {
         ak_text_append(message,label);
         ak_text_unsigned(message,value);
-    }
-
-    fn ak_player_track_game(state: &mut AkResidency, scene: &AkScene, game: &AkGameState) -> Unit {
-        for j in 0..len(&scene.world.tree) {
-            let key: U32 = scene.world.tree[j];
-            if scene.world.entities[cast<USize>(key)-1].family.moved {
-                ak_partition_track(&mut state.grid,&scene.world,AkEntityId(key,scene.world.slots[cast<USize>(key)-1].generation));
-            }
-        }
-        for i in 0..len(&game.host.instances) {
-            if game.host.instances[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.host.instances[i].id); }
-        }
-        for i in 0..len(&game.ai.minds) {
-            if game.ai.minds[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.ai.minds[i].id); }
-        }
-        for i in 0..len(&game.nodes) {
-            let node: AkGameNode = game.nodes[i];
-            if ak_ecs_row(&scene.world,node.id) == 0 { continue; }
-            let pos: AkWorldPosition = ak_game_position(scene,node.id);
-            if !ak_world_cells_equal(pos.cell,node.previous.cell) || pos.x != node.previous.x ||
-                pos.y != node.previous.y || pos.z != node.previous.z {
-                ak_partition_track(&mut state.grid,&scene.world,node.id);
-            }
-        }
-        for i in 0..len(&game.channels) {
-            let c: AkGameChannel = game.channels[i];
-            if c.respawned { ak_partition_track(&mut state.grid,&scene.world,c.actor); }
-        }
     }
 
     fn ak_player_script_error(game: &AkGameState) -> Unit {
@@ -591,7 +579,7 @@ native {
     }
 
     fn ak_player_run(scene: &mut AkScene, game: &mut AkGameState, media: &mut AkMediaState, source: &mut AkAssetSource, state: &mut AkResidency,
-        settings: &AkProjectSettings, renderer: U8, report: Bool, args: &AkPlayerArgs, u: &mut AkPlayerUser) -> I32 {
+        settings: &AkProjectSettings, renderer: U8, report: Bool, args: &AkPlayerArgs, u: &mut AkPlayerUser, flow: &mut AkFlow, stage: &mut AkLevelStage) -> I32 {
         let mut hud: AkHud = zero<AkHud>();
         media.mixer.live = true;
         let mut images: AkRenderStore = zero<AkRenderStore>();
@@ -631,16 +619,47 @@ native {
         let mut previous: U64 = os_monotonic_ns();
         let mut redraw: Bool = true;
         let mut visible: Bool = size.width != 0 && size.height != 0;
-        let controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
-        let following: Bool = controlled < len(&scene.physics.bodies);
-        let players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
+        let mut controlled: USize = ak_character_controlled(&scene.characters,&scene.physics);
+        let mut following: Bool = controlled < len(&scene.physics.bodies);
+        let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
         let mut initial_tick: F64 = floor(state.library.canvas_time/clock.fixed_delta+0.5);
         let mut sequence: Bool = false;
+        if flow.mode == 1 && !u.menu.open { ak_pause_open(u,0); }
         for i in 0..len(&scene.world.order) {
             if scene.world.entities[cast<USize>(scene.world.order[i])-1].shot.enabled { sequence = true; break; }
         }
         while true {
             let frame_start: U64 = os_monotonic_ns();
+            if flow.mode == 6 { return 0; }
+            let last_progress: U32 = flow.progress;
+            let last_mode: U32 = flow.mode;
+            ak_level_pump(flow,stage,source,settings,slice(&args.scripts,0,len(&args.scripts)),len(&args.title) != 0,false,false);
+            if flow.mode == 2 && flow.phase == 5 {
+                if !ak_level_commit(flow,stage,scene,game,media,state,&mut images,u,clock.fixed_delta) { ak_player_script_error(&*game); return 1; }
+                controlled = ak_character_controlled(&scene.characters,&scene.physics);
+                following = controlled < len(&scene.physics.bodies);
+                players = ak_simulation_players(&scene.world);
+                sequence = false;
+                for i in 0..len(&scene.world.order) {
+                    if scene.world.entities[cast<USize>(scene.world.order[i])-1].shot.enabled { sequence = true; break; }
+                }
+                camera = ak_shot_camera(&scene.world,width,height,settings.reversed_z,0.0);
+                if visible { camera.tangent_x = camera.tangent_y*cast<F32>(size.width)/cast<F32>(size.height); }
+                initial_tick = 0.0; timing = ak_clock_reset(clock); previous = os_monotonic_ns();
+                hud = zero<AkHud>(); ak_control_reset(&mut controls,&mut input);
+                frame.akari.history.frame = 0; frame.film = zero<AkFilmScreen>();
+                if gpu {
+                    unsafe {
+                        let device: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
+                        if len(&device.swap) != 0 { device.swap[0].dirty = true; }
+                        device.budget = zero<AkFilmBudget>(); device.last_frame = 0;
+                    }
+                }
+            }
+            if !ak_flow_notify(flow,&mut game.host) { return 1; }
+            if last_mode != flow.mode || (flow.mode == 2 && last_progress != flow.progress) {
+                redraw = true; hud.dirty = true; next_draw = 0;
+            }
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
                 if gpu && state.textures_changed {
@@ -654,12 +673,13 @@ native {
             if ak_player_stream_error(state) { return 1; }
             if u.toast != 0 && frame_start >= u.until { u.toast = 0; redraw = true; hud.dirty = true; }
             if redraw && visible && frame_start >= next_draw {
-                let overlay: Bool = u.menu.open || u.toast != 0;
+                let overlay: Bool = u.menu.open || u.toast != 0 || flow.mode >= 2;
                 if len(&scene.world.widgets) != 0 || overlay || hud.layer.bounds.w != 0 {
                     if overlay { hud.dirty = true; }
                     if !ak_ui_layout(&mut hud,&scene.world,cast<USize>(size.width),cast<USize>(size.height),0,true) { return 1; }
                     ak_ui_paint(&mut hud,&scene.world,&images.library);
-                    if overlay { ak_user_paint(&mut hud,u,cast<USize>(size.width),cast<USize>(size.height)); }
+                    if flow.mode >= 2 { ak_flow_paint(&mut hud,&*flow); }
+                    else if overlay { ak_user_paint(&mut hud,u,cast<USize>(size.width),cast<USize>(size.height)); }
                 }
                 let scene_post: AkPost = scene.world.post;
                 scene.world.post = ak_user_post(&u.preferences,scene_post);
@@ -673,7 +693,7 @@ native {
                         }
                     }
                 } else {
-                    ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
+                    if flow.mode < 2 { ak_raster_scene(&mut frame,&scene.world,camera,&state.library); }
                     ak_ui_compose(&mut frame,&hud.layer,0,0);
                     window_pixels(&window,&frame.pixels,frame.width,frame.height);
                     redraw = false;
@@ -688,16 +708,26 @@ native {
             let mut timeout: USize = 8;
             if u.menu.open || input.unfocused || !visible { timeout = 16; }
             let was_open: Bool = u.menu.open;
+            let modal: Bool = flow.mode >= 2;
             let old_port: U32 = controls.port;
             for i in 0..256 {
                 if u.menu.request != 0 { break; }
                 let event: Array<U64,4> = window_poll(&window,timeout);
                 timeout = 0;
                 if event[0] == 0 { break; }
-                if event[0] == 1 { return 0; }
+                if event[0] == 1 { flow.mode = 6; return 0; }
                 if event[0] == 12 || event[0] == 13 {
                     ak_control_reset(&mut controls,&mut input);
                     controls.port = 0; u.menu.drag = false; previous = os_monotonic_ns();
+                }
+                if modal && event[0] != 6 && event[0] != 7 && event[0] != 12 && event[0] != 13 {
+                    if input.unfocused || !visible { continue; }
+                    if event[0] == 10 && event[2] == 0 && ak_flow_keypress(flow,cast<U32>(event[1])) { redraw = true; break; }
+                    if event[0] == 2 && event[3] == 1 && event[1] < 2147483647 && event[2] < 2147483647 &&
+                        ak_flow_pointer(flow,cast<USize>(size.width),cast<USize>(size.height),cast<I32>(event[1]),cast<I32>(event[2])) {
+                        redraw = true; break;
+                    }
+                    continue;
                 }
                 if event[0] == 3 { ak_control_pointer(&mut controls,&mut input,&event); }
                 if u.menu.open && event[0] != 6 && event[0] != 7 && event[0] != 12 && event[0] != 13 {
@@ -739,6 +769,18 @@ native {
             let now: U64 = os_monotonic_ns();
             let sample: AkPadSample = ak_pad_poll(&mut pad_device,u.preferences.value[17],now);
             ak_control_pad(&mut controls,sample,u.preferences.value[13],visible && !input.unfocused);
+            if modal {
+                if flow.mode == last_mode && controls.edges != 0 {
+                    for i in 0..24 {
+                        if (controls.edges & (U32(1) << cast<U32>(i))) != 0 &&
+                            ak_flow_keypress(flow,0x40000+cast<U32>(i)) { redraw = true; break; }
+                    }
+                }
+                if flow.mode < 2 { ak_control_reset(&mut controls,&mut input); }
+                controls.edges = 0;
+                if redraw { hud.dirty = true; next_draw = 0; }
+                previous = now; continue;
+            }
             u.menu.port = sample.port;
             if u.menu.open {
                 if controls.edges != 0 && was_open && u.menu.request == 0 { ak_pause_pad(u,controls.edges); redraw = true; }
@@ -746,17 +788,25 @@ native {
                 controls.edges = 0;
             } else if !was_open && u.menu.request == 0 && (controls.edges & 128) != 0 { ak_pause_open(u,0); redraw = true; }
             if was_open != u.menu.open {
+                if u.menu.open { flow.mode = 1; } else { flow.mode = 0; }
                 ak_control_reset(&mut controls,&mut input);
                 hud.capture = 0; hud.held = 0; hud.hover = 0; hud.focus = 0; hud.invalid = true; hud.dirty = true;
                 ak_preferences_mixer(&u.preferences,&mut media.mixer);
                 previous = now; next_draw = 0; redraw = true;
             }
-            if u.menu.request == 15 { return 0; }
+            if u.menu.request == 15 { flow.mode = 6; return 0; }
+            if u.menu.request == 16 || u.menu.request == 17 {
+                let mut order: U32 = 334;
+                if u.menu.request == 17 { order = 336; }
+                u.menu = zero<AkPause>(); flow.mode = 0;
+                ak_flow_command(flow,order); redraw = true; next_draw = 0; continue;
+            }
             if u.menu.request != 0 {
                 let op: U32 = u.menu.request; u.menu.request = 0;
                 u.view = AkSaveView(state.library.canvas_time,true,camera.position,camera.view,camera.tangent_y);
                 let ok: Bool = ak_player_slot(op,args,source,u,scene,game,media,clock.fixed_delta);
                 if ok && op > 7 {
+                    ak_flow_cancel(flow); flow.mode = 0; flow.rate = 1.0;
                     initial_tick = floor(u.view.time/clock.fixed_delta+0.5); state.library.canvas_time = u.view.time; timing = ak_clock_reset(clock);
                     camera = ak_shot_camera(&scene.world,cast<USize>(size.width),cast<USize>(size.height),settings.reversed_z,u.view.time);
                     ak_player_camera(&mut camera,u.view);
@@ -780,7 +830,7 @@ native {
             if ak_control_widgets(&mut controls,&u.preferences,&mut hud,&mut game.host,&mut scene.world) { redraw = true; }
             let delta: F64 = cast<F64>(saturating_sub(now,previous)) / 1000000000.0;
             previous = now;
-            timing = ak_clock_begin(timing,clock,delta);
+            timing = ak_clock_begin(timing,clock,delta*flow.rate);
             while timing.pending > 0 {
                 let c: AkControls = ak_control_evaluate(&controls,&input,&u.preferences);
                 let actions: AkInputActions = c.buttons;
@@ -841,6 +891,14 @@ native {
                 if !ak_media_advance(media,&mut scene.world,&mut game.host,camera,clock.fixed_delta) { return 1; }
                 if revision != scene.world.ui_revision { redraw = true; }
                 u.menu.request = ak_player_request(game,&u.preferences);
+                flow.ticks = flow.ticks+1;
+                if ak_flow_script(flow,&mut game.host) && flow.mode != 0 {
+                    u.menu.request = 0;
+                    if flow.mode == 1 { ak_pause_open(u,0); }
+                    ak_control_reset(&mut controls,&mut input);
+                    hud.capture = 0; hud.held = 0; hud.hover = 0; hud.focus = 0;
+                    hud.invalid = true; hud.dirty = true; redraw = true; next_draw = 0; break;
+                }
                 if u.menu.request != 0 { break; }
                 if state.library.animated || (ak_film_active(scene.world.post) &&
                     (scene.world.post.values[13] > 0.0 || scene.world.post.film[1] > 0.0 || scene.world.post.film[8] > 0.0)) { redraw = true; }
@@ -848,32 +906,36 @@ native {
         }
     }
 
-    fn ak_player_data(args: &AkPlayerArgs, source: &mut AkAssetSource) -> OsRead {
-        let scene: Slice<U8> = slice(&args.scene,0,len(&args.scene));
+    fn ak_player_data(args: &AkPlayerArgs, source: &mut AkAssetSource, active: &Buffer<U8>) -> OsRead {
+        let scene: Slice<U8> = slice(active,0,len(active));
         if len(&args.package_) == 0 { return os_file_read(scene,536870912); }
         let logical: Buffer<U8> = ak_asset_reference(utf8_bytes(""),scene);
         return ak_asset_source_read(source,slice(&logical,0,len(&logical)),536870912);
     }
 
-    fn ak_player_load(args: &AkPlayerArgs, source: &mut AkAssetSource, u: &mut AkPlayerUser, dt: F64, settings: Slice<U8>) -> AkSceneLoad {
-        let data_: OsRead = ak_player_data(args,source);
-        if data_.status != 0 { return AkSceneLoad(zero<AkScene>(),data_.status,0); }
-        let bytes: Slice<U8> = slice(&data_.bytes,0,len(&data_.bytes));
+    fn ak_player_profile(args: &AkPlayerArgs, u: &mut AkPlayerUser, settings: Slice<U8>, key: U64) -> Unit {
         let mut directory: Buffer<U8> = ak_text_copy(slice(&args.directory,0,len(&args.directory)));
         if len(&directory) == 0 {
             if len(&args.package_) != 0 { directory = ak_preferences_directory(slice(&args.package_,0,len(&args.package_))); }
             else { directory = ak_preferences_directory(settings); }
         }
-        let profile: I32 = ak_user_init(u,slice(&directory,0,len(&directory)),ak_archive_hash(bytes)^bits(dt));
+        let profile: I32 = ak_user_init(u,slice(&directory,0,len(&directory)),key);
         if profile == 1 { os_console(utf8_bytes("Player profile recovered from backup\n"),true); }
         else if profile != 0 && profile != 2 { os_console(utf8_bytes("Player profile unavailable, using defaults\n"),true); }
+    }
+
+    fn ak_player_load(args: &AkPlayerArgs, source: &mut AkAssetSource, u: &mut AkPlayerUser, dt: F64, settings: Slice<U8>) -> AkSceneLoad {
+        let data_: OsRead = ak_player_data(args,source,&u.scene_path);
+        if data_.status != 0 { return AkSceneLoad(zero<AkScene>(),data_.status,0); }
+        let bytes: Slice<U8> = slice(&data_.bytes,0,len(&data_.bytes));
+        ak_player_profile(args,u,settings,ak_archive_hash(bytes)^bits(dt));
         return ak_scene_parse(bytes);
     }
 
     fn ak_player_archive(path: Slice<U8>, load_: Bool, args: &AkPlayerArgs, source: &mut AkAssetSource,
         u: &mut AkPlayerUser, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, dt: F64) -> I32 {
         if !load_ { return ak_save_write(path,u.key,s,g,media,u.view); }
-        let data_: OsRead = ak_player_data(args,source);
+        let data_: OsRead = ak_player_data(args,source,&u.scene_path);
         if data_.status != 0 { return -84; }
         let bytes: Slice<U8> = slice(&data_.bytes,0,len(&data_.bytes));
         if (ak_archive_hash(bytes)^bits(dt)) != u.key { return -84; }
@@ -930,16 +992,29 @@ native {
         os_console(slice(&message,0,len(&message)),true);
     }
 
+    fn ak_player_loading(f: &AkFlow, path: Slice<U8>) -> Bool {
+        let mut hud: AkHud = zero<AkHud>();
+        let world: AkWorld = zero<AkWorld>();
+        let library: AkMeshLibrary = zero<AkMeshLibrary>();
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut frame,1280,720) || !ak_ui_layout(&mut hud,&world,1280,720,0,true) { return false; }
+        ak_ui_paint(&mut hud,&world,&library);
+        ak_flow_paint(&mut hud,f);
+        ak_ui_compose(&mut frame,&hud.layer,0,0);
+        return ak_raster_save(&frame,path) == 0;
+    }
+
     fn main() -> I32 {
-        let args: AkPlayerArgs = ak_player_args();
+        let mut flow: AkFlow = zero<AkFlow>();
+        let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
         if (args.verify || args.list_levels) && !args.has_ticks && !args.stream_stats && len(&args.image) == 0 &&
             len(&args.save) == 0 && len(&args.save_settings) == 0 && len(&args.save_game) == 0 && args.save_slot == 0 &&
-            len(&args.load_game) == 0 && args.load_slot == 0 && len(&args.clicks) == 0 && args.menu == 0 { return 0; }
+            len(&args.load_game) == 0 && args.load_slot == 0 && len(&args.clicks) == 0 && args.menu == 0 && len(&args.orders) == 0 && !args.flow_stats && len(&args.loading_frame) == 0 { return 0; }
         let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
             slice(&args.package_,0,len(&args.package_)));
         let settings_path: Buffer<U8> = ak_player_settings_path(&args);
@@ -960,40 +1035,56 @@ native {
         }
         if config.status != 0 { return 1; }
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
+        if !ak_flow_open(&mut flow,&source,scene_path) { return 1; }
         let mut user: AkPlayerUser = zero<AkPlayerUser>();
+        user.scene_path = ak_text_copy(scene_path);
         let dt: F64 = config.value.clock.fixed_delta;
-        let loaded: AkSceneLoad = ak_player_load(&args,&mut source,&mut user,dt,config_path);
+        let mut scene: AkScene = zero<AkScene>();
+        let mut state: AkResidency = zero<AkResidency>();
+        let mut game: AkGameState = zero<AkGameState>();
+        let mut media: AkMediaState = zero<AkMediaState>();
+        // Open the window before reading the first level. CLI snapshots and save restores
+        // explicitly requesting initial scene data keep their synchronous ordering.
+        let boot: Bool = ((!args.headless && !args.has_ticks && len(&args.image) == 0 && len(&args.save) == 0 &&
+            len(&args.save_settings) == 0) || (len(&args.loading_frame) != 0 && len(&args.orders) == 0)) &&
+            len(&args.load_game) == 0 && args.load_slot == 0 && len(&args.clicks) == 0 && args.menu == 0;
+        if boot {
+            ak_player_profile(&args,&mut user,config_path,0);
+            let first: USize = flow.current;
+            ak_flow_request(&mut flow,first,false,zero<AkScriptRef>());
+            flow.back = 6;
+        } else {
+            let loaded: AkSceneLoad = ak_player_load(&args,&mut source,&mut user,dt,config_path);
+            if loaded.status != 0 {
+                ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);
+                return 1;
+            }
+            scene = move loaded.scene;
+            game = ak_scripts_start(&mut scene);
+            if !ak_scripts_open(&mut game,&scene,slice(&args.scripts,0,len(&args.scripts))) {
+                ak_player_script_error(&game); return 1;
+            }
+            if len(&args.title) != 0 { game.host.poll_at = U64(18446744073709551615); }
+            if !ak_media_open(&mut media,&mut scene.world,&mut game.host,&mut source) {
+                ak_player_error(utf8_bytes("Scene audio"),slice(&media.mixer.bank.error,0,len(&media.mixer.bank.error)),media.mixer.bank.status,0);
+                ak_scripts_close(&mut game,&mut scene); return 1;
+            }
+            ak_preferences_mixer(&user.preferences,&mut media.mixer);
+            if len(&args.load_game) != 0 || args.load_slot != 0 {
+                let mut file: Buffer<U8> = ak_text_copy(slice(&args.load_game,0,len(&args.load_game)));
+                if args.load_slot != 0 { file = ak_user_slot(&user,args.load_slot-1); }
+                let name: Slice<U8> = slice(&file,0,len(&file));
+                let status: I32 = ak_player_archive(name,true,&args,&mut source,&mut user,&mut scene,&mut game,&mut media,dt);
+                if status == 1 { os_console(utf8_bytes("Game recovered from backup\n"),true); }
+                else if status != 0 { ak_player_error(utf8_bytes("Game load"),name,status,0); return 1; }
+            }
+            if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+        }
         let mut renderer: U8 = args.renderer;
         if renderer == 0 {
             renderer = cast<U8>(user.preferences.value[1]);
             if renderer > 1 { renderer = renderer+1; }
         }
-        if loaded.status != 0 {
-            ak_player_error(utf8_bytes("Scene"),scene_path,loaded.status,loaded.offset);
-            return 1;
-        }
-        let mut scene: AkScene = move loaded.scene;
-        let mut state: AkResidency = zero<AkResidency>();
-        let mut game: AkGameState = ak_scripts_start(&mut scene);
-        if !ak_scripts_open(&mut game,&scene,slice(&args.scripts,0,len(&args.scripts))) {
-            ak_player_script_error(&game); return 1;
-        }
-        if len(&args.title) != 0 { game.host.poll_at = U64(18446744073709551615); }
-        let mut media: AkMediaState = zero<AkMediaState>();
-        if !ak_media_open(&mut media,&mut scene.world,&mut game.host,&mut source) {
-            ak_player_error(utf8_bytes("Scene audio"),slice(&media.mixer.bank.error,0,len(&media.mixer.bank.error)),media.mixer.bank.status,0);
-            ak_scripts_close(&mut game,&mut scene); return 1;
-        }
-        ak_preferences_mixer(&user.preferences,&mut media.mixer);
-        if len(&args.load_game) != 0 || args.load_slot != 0 {
-            let mut file: Buffer<U8> = ak_text_copy(slice(&args.load_game,0,len(&args.load_game)));
-            if args.load_slot != 0 { file = ak_user_slot(&user,args.load_slot-1); }
-            let name: Slice<U8> = slice(&file,0,len(&file));
-            let status: I32 = ak_player_archive(name,true,&args,&mut source,&mut user,&mut scene,&mut game,&mut media,dt);
-            if status == 1 { os_console(utf8_bytes("Game recovered from backup\n"),true); }
-            else if status != 0 { ak_player_error(utf8_bytes("Game load"),name,status,0); return 1; }
-        }
-        if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
         let mut base_tick: F64 = floor(user.view.time/dt+0.5);
         let mut start_tick: USize = 0;
         let mut samples: U64 = 0;
@@ -1022,10 +1113,60 @@ native {
             let event: Array<U64,4> = array<Array<U64,4>>(10,cast<U64>(args.held[i]),0,0);
             ak_input_event(&mut input,&event);
         }
-        user.view.time = (base_tick+cast<F64>(args.ticks))*dt;
-        if args.ticks != 0 && (len(&args.held) != 0 || len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0) {
-            let players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
-            for tick in 0..args.ticks {
+        let mut stage: AkLevelStage = zero<AkLevelStage>();
+        let mut previews: AkRenderStore = zero<AkRenderStore>();
+        let mut captured: Bool = false;
+        let mut next: USize = 0;
+        if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (len(&args.orders) != 0 || len(&args.held) != 0 ||
+            len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running ||
+            media.mixer.record_ || len(&media.mixer.emitters) != 0)) {
+            let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
+            let mut step: USize = 0;
+            while true {
+                let tick: USize = step;
+                ak_flow_script(&mut flow,&mut game.host);
+                while next < len(&args.orders) && args.orders[next].tick == tick && flow.mode != 6 {
+                    let order: Buffer<U8> = os_arg(args.orders[next].index);
+                    if !ak_level_order(&mut flow,slice(&order,0,len(&order))) {
+                        ak_player_error(utf8_bytes("Flow order"),slice(&order,0,len(&order)),-1,tick); return 2;
+                    }
+                    next = next+1;
+                }
+                if flow.mode == 6 { break; }
+                if flow.phase != 0 || len(&flow.flight) != 0 {
+                    let scripts: Slice<U8> = slice(&args.scripts,0,len(&args.scripts));
+                    if flow.mode == 2 && !captured && len(&args.loading_frame) != 0 {
+                        ak_flow_poll(&mut flow,&source,false,false);
+                        if !ak_player_loading(&flow,slice(&args.loading_frame,0,len(&args.loading_frame))) { return 1; }
+                        captured = true;
+                    }
+                    // CLI ticks are deterministic even if the worker has not been scheduled yet.
+                    ak_level_pump(&mut flow,&mut stage,&mut source,&config.value,scripts,len(&args.title) != 0,false,true);
+                    if flow.phase == 5 && flow.mode == 2 {
+                        if !ak_level_commit(&mut flow,&mut stage,&mut scene,&mut game,&mut media,&mut state,&mut previews,&mut user,dt) {
+                            ak_player_script_error(&game); return 1;
+                        }
+                        start_tick = tick; base_tick = 0.0;
+                        players = ak_simulation_players(&scene.world);
+                        controls = zero<AkControlState>();
+                    }
+                }
+                if !ak_flow_notify(&mut flow,&mut game.host) { return 1; }
+                if tick == args.ticks { break; }
+                step = step+1;
+                if flow.mode != 0 {
+                    start_tick = start_tick+1;
+                    if media.mixer.record_ {
+                        let exact: F64 = media.fraction+dt*48000.0;
+                        let frames: USize = cast<USize>(floor(exact+0.5));
+                        media.fraction = exact-cast<F64>(frames);
+                        let silence: Buffer<U8> = buffer<U8>(frames*4);
+                        if os_write_chunk(&mut writers[0],slice(&silence,0,len(&silence))) != 0 { return 1; }
+                        samples = samples+cast<U64>(frames);
+                    }
+                    continue;
+                }
+                flow.ticks = flow.ticks+1;
                 user.view.time = (base_tick+cast<F64>(tick+1-start_tick))*dt;
                 let mut command: AkCharacterInput = zero<AkCharacterInput>();
                 if len(&args.held) != 0 {
@@ -1050,6 +1191,7 @@ native {
                 if op != 0 {
                     if !ak_player_slot(op,&args,&mut source,&mut user,&mut scene,&mut game,&mut media,dt) { return 1; }
                     if op > 7 {
+                        ak_flow_cancel(&mut flow); flow.mode = 0; flow.rate = 1.0;
                         start_tick = tick+1; base_tick = floor(user.view.time/dt+0.5);
                         if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
                     }
@@ -1065,6 +1207,13 @@ native {
                 }
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
+        } else {
+            user.view.time = (base_tick+cast<F64>(args.ticks))*dt;
+            flow.ticks = cast<U64>(args.ticks);
+        }
+        if args.flow_stats && (args.headless || len(&args.image) != 0 || len(&args.save) != 0 || len(&args.save_settings) != 0) { ak_flow_info(&flow); }
+        if (len(&args.loading_frame) != 0 && !captured) || (flow.mode == 3 && len(&args.image) == 0) {
+            ak_scripts_close(&mut game,&mut scene); return 1;
         }
         if len(&args.save_game) != 0 || args.save_slot != 0 {
             let mut file: Buffer<U8> = ak_text_copy(slice(&args.save_game,0,len(&args.save_game)));
@@ -1076,6 +1225,15 @@ native {
         if args.menu != 0 { ak_pause_open(&mut user,args.menu-1); }
         if args.headless || len(&args.image) != 0 || len(&args.save) != 0 || len(&args.save_settings) != 0 {
             if !ak_scripts_close(&mut game,&mut scene) { ak_player_script_error(&game); return 1; }
+        }
+        if flow.mode == 6 && media.mixer.record_ {
+            let silence: Buffer<U8> = buffer<U8>(65536);
+            while samples < cast<U64>(expected) {
+                let mut n: U64 = cast<U64>(expected)-samples;
+                if n > 16384 { n = 16384; }
+                if os_write_chunk(&mut writers[0],slice(&silence,0,cast<USize>(n)*4)) != 0 { return 1; }
+                samples = samples+n;
+            }
         }
         if media.mixer.record_ && (samples != cast<U64>(expected) || os_commit_writer(&mut writers[0]) != 0) { return 1; }
         if args.stream_stats {
@@ -1105,7 +1263,7 @@ native {
         }
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
         if save_only && !args.stream_stats { return 0; }
-        if !args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+        if (!args.stream_stats || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
         state.library.canvas_time = user.view.time;
         if summary || save_only || len(&args.image) != 0 {
             let mut view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,state.library.canvas_time);
@@ -1118,12 +1276,13 @@ native {
         if len(&args.image) != 0 {
             let mut hud: AkHud = zero<AkHud>();
             let width: USize = ak_user_width(&user.preferences); let height: USize = width*9/16;
-            if len(&scene.world.widgets) != 0 || user.menu.open {
+            if len(&scene.world.widgets) != 0 || user.menu.open || flow.mode >= 2 {
                 let images: AkRenderStore = ak_render_ui(&scene.world,&mut source);
                 if images.issue.status != 0 { ak_player_error(utf8_bytes("UI image"),slice(&images.issue.path,0,len(&images.issue.path)),images.issue.status,0); return 1; }
                 if !ak_ui_layout(&mut hud,&scene.world,width,height,0,true) { return 1; }
                 ak_ui_paint(&mut hud,&scene.world,&images.library);
-                if user.menu.open { ak_pause_paint(&mut hud,&mut user.menu,width,height); }
+                if flow.mode >= 2 { ak_flow_paint(&mut hud,&flow); }
+                else if user.menu.open { ak_pause_paint(&mut hud,&mut user.menu,width,height); }
             }
             scene.world.post = ak_user_post(&user.preferences,scene.world.post);
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
@@ -1158,9 +1317,11 @@ native {
             let path: Slice<U8> = slice(&args.image,0,len(&args.image));
             let status: I32 = ak_raster_save(&frame,path);
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
+            if flow.mode == 3 { return 1; }
             return 0;
         }
-        let result: I32 = ak_player_run(&mut scene,&mut game,&mut media,&mut source,&mut state,&config.value,renderer,args.stream_stats,&args,&mut user);
+        let result: I32 = ak_player_run(&mut scene,&mut game,&mut media,&mut source,&mut state,&config.value,renderer,args.stream_stats,&args,&mut user,&mut flow,&mut stage);
+        if args.flow_stats { ak_flow_info(&flow); }
         if !ak_scripts_close(&mut game,&mut scene) && result == 0 { ak_player_script_error(&game); return 1; }
         return result;
     }

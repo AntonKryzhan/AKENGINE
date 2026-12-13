@@ -3,9 +3,13 @@ import ak.editor.view
 import ak.simulation
 import ak.timeline
 import ak.settings
+import ak.level_runtime
+import ak.level_overlay
 
 native {
     record AkPlaySession repr(C) {
+        flow: AkFlow; stage: AkLevelStage; resident: AkResidency; images: AkRenderStore;
+        original_assets: Buffer<AkMeshLibrary>; settings: AkProjectSettings; entered: U64;
         preferences: AkPreferences; controls: AkControlState; pad: AkPadDevice;
         scripts: Buffer<U8>; panel: Bool; focus: USize; inspect: USize;
         break_tick: U64; break_code: U32; break_event: Bool; invalid: Bool;
@@ -281,10 +285,12 @@ native {
         copy.revision = doc.live.revision;
         ak_edit_exchange(&mut doc.live,&mut copy);
         session.original = move copy;
+        session.settings = move loaded.value;
+        session.entered = 0;
         session.active = true;
         session.paused = false;
         session.ticks = 0;
-        session.camera = ak_shot_camera(&doc.live.scene.world,1,1,loaded.value.reversed_z,0.0);
+        session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.settings.reversed_z,0.0);
         session.players = ak_simulation_players(&doc.live.scene.world);
         session.game = ak_scripts_start(&mut doc.live.scene);
         session.invalid = false;
@@ -316,7 +322,7 @@ native {
             if item.id.index == doc.live.selected.index && item.slot == session.focus { session.inspect = i; }
         }
         doc.library.canvas_time = 0.0;
-        session.config = ak_clock_config(loaded.value.clock);
+        session.config = ak_clock_config(session.settings.clock);
         session.timing = ak_clock_reset(session.config);
         session.previous = os_monotonic_ns();
         return true;
@@ -324,12 +330,23 @@ native {
 
     fn ak_play_stop(session: &mut AkPlaySession, doc: &mut AkDocument, apply: Bool) -> Bool {
         if !session.active { return false; }
+        if apply && session.flow.activated != 0 { return ak_edit_fail(doc,"Cannot apply a different level to the source scene",utf8_bytes(""),0); }
+        ak_flow_cancel(&mut session.flow);
+        session.stage = zero<AkLevelStage>();
+        session.resident = zero<AkResidency>();
+        session.images = zero<AkRenderStore>();
+        if len(&session.original_assets) != 0 {
+            doc.library = move session.original_assets[0];
+            session.original_assets[0] = zero<AkMeshLibrary>();
+            session.original_assets = buffer<AkMeshLibrary>(0);
+        }
         let before: I32 = session.game.host.fault;
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
         let mut result: AkEditState = move session.original;
         ak_edit_exchange(&mut doc.live,&mut result);
         session.media = zero<AkMediaState>();
         session.active = false;
+        session.flow = zero<AkFlow>();
         doc.library.canvas_time = 0.0;
         session.paused = false;
         if before == 0 && session.game.host.fault != 0 {
@@ -346,8 +363,56 @@ native {
         return true;
     }
 
+    fn ak_play_load(session: &mut AkPlaySession, doc: &mut AkDocument, wait: Bool) -> Bool {
+        if session.flow.phase != 0 || len(&session.flow.flight) != 0 || session.stage.serial != session.flow.serial {
+            let mut source: AkAssetSource = ak_asset_source_open(slice(&doc.root,0,len(&doc.root)),utf8_bytes(""));
+            ak_level_pump(&mut session.flow,&mut session.stage,&mut source,&session.settings,
+                slice(&session.scripts,0,len(&session.scripts)),false,true,wait);
+            if session.flow.mode == 2 && session.flow.phase == 5 {
+                if !ak_level_exchange(&mut session.flow,&mut session.stage,&mut doc.live.scene,&mut session.game,
+                    &mut session.media,&mut session.resident,&mut session.images,&session.preferences) {
+                    session.invalid = true; session.paused = true;
+                    return ak_edit_fail(doc,"Level switch failed",utf8_bytes(""),session.game.host.fault);
+                }
+                if len(&session.original_assets) == 0 { push(&mut session.original_assets,move doc.library); }
+                doc.library = move session.resident.library;
+                session.resident.library = zero<AkMeshLibrary>();
+                doc.live.selected = zero<AkEntityId>();
+                doc.live.revision = wrapping_add(doc.live.revision,U64(1));
+                session.players = ak_simulation_players(&doc.live.scene.world);
+                session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.settings.reversed_z,0.0);
+                session.timing = ak_clock_reset(session.config);
+                session.previous = os_monotonic_ns(); session.entered = session.ticks;
+                session.inspect = 0; session.focus = 0;
+                session.game.host.break_tick = session.break_tick;
+                session.game.host.break_event = session.break_event;
+                session.game.host.break_code = session.break_code;
+            }
+        }
+        return ak_flow_notify(&mut session.flow,&mut session.game.host);
+    }
+
+    fn ak_play_stream(session: &mut AkPlaySession, doc: &mut AkDocument) -> Bool {
+        if session.flow.activated == 0 { return true; }
+        let source: AkAssetSource = ak_asset_source_open(slice(&doc.root,0,len(&doc.root)),utf8_bytes(""));
+        session.resident.library = move doc.library;
+        if session.game.changed || len(&doc.live.scene.physics.bodies) != 0 {
+            ak_player_track_game(&mut session.resident,&doc.live.scene,&session.game);
+            ak_player_stream_bodies(&mut session.resident,&doc.live.scene);
+        }
+        ak_residency_update(&mut session.resident,&source,&doc.live.scene.world,session.camera.position,false);
+        doc.library = move session.resident.library;
+        session.resident.library = zero<AkMeshLibrary>();
+        let issue: &AkRenderIssue = &session.resident.issue;
+        if issue.status != 0 {
+            session.invalid = true; session.paused = true;
+            return ak_edit_fail(doc,"Cannot stream level",slice(&issue.path,0,len(&issue.path)),issue.status);
+        }
+        return true;
+    }
+
     fn ak_play_advance(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput) -> Bool {
-        if !session.active || session.invalid { return false; }
+        if !session.active || session.invalid || session.flow.mode != 0 { return false; }
         if !ak_simulation_frame(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta) {
             session.invalid = true; session.paused = true;
             if session.game.host.fault != 0 {
@@ -363,12 +428,15 @@ native {
             if session.game.host.hit != 0 { session.inspect = session.game.host.hit-1; }
             session.timing = ak_clock_reset(session.config);
         }
-        doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
+        doc.library.canvas_time = cast<F64>(session.ticks-session.entered)*session.config.fixed_delta;
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.camera.reversed_z,doc.library.canvas_time);
         if !ak_media_advance(&mut session.media,&mut doc.live.scene.world,&mut session.game.host,session.camera,session.config.fixed_delta) {
             session.invalid = true; session.paused = true;
             return ak_edit_fail(doc,"Timeline event queue overflow",utf8_bytes(""),-28);
         }
-        return true;
+        session.flow.ticks = session.ticks;
+        ak_flow_script(&mut session.flow,&mut session.game.host);
+        if session.flow.mode == 1 { session.paused = true; }
+        return ak_play_stream(session,doc);
     }
 }

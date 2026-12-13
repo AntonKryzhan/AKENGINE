@@ -17,7 +17,7 @@ native {
         fault: I32; failed: USize; phase: U32; reload_error: I32; diagnostics: Buffer<U8>;
         history: Array<AkScriptTrace,64>; written: U64;
         pause: Bool; break_tick: U64; break_code: U32; break_event: Bool; stopped: Bool;
-        held: U64; pressed: U64; slot_request: U32;
+        held: U64; pressed: U64; slot_request: U32; level_request: AkScriptSignal; rate: F64;
         break_instance: USize; break_phase: U32; hit: USize; hit_phase: U32;
     }
 

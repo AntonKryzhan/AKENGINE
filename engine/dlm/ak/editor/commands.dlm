@@ -574,11 +574,44 @@ native {
     }
 
     fn ak_editor_simulate(app: &mut AkEditor, ticks: U64) -> Bool {
-        if ticks == 0 || !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+        if ticks == 0 || !ak_editor_play_start(app) { return false; }
         while app.play.ticks < ticks {
-            if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
+            if !ak_editor_play_step(app) || !app.play.active || app.play.flow.mode != 0 { return false; }
         }
         return ak_play_stop(&mut app.play,&mut app.doc,true);
+    }
+
+    fn ak_editor_play_start(app: &mut AkEditor) -> Bool {
+        if app.play.active { return true; }
+        app.play.flow = zero<AkFlow>(); app.play.flow.rate = 1.0;
+        let slot: USize = ak_project_current(&app.project,&app.doc);
+        if app.project.valid && slot < len(&app.project.levels) {
+            if !ak_flow_project(&mut app.play.flow,&app.project,slot,false) { return false; }
+        } else if len(&app.doc.path) != 0 {
+            if !ak_flow_add(&mut app.play.flow,slice(&app.doc.path,0,len(&app.doc.path)),ak_edit_copy(&app.doc.path)) { return false; }
+        }
+        return ak_play_start(&mut app.play,&mut app.doc);
+    }
+
+    fn ak_editor_play_pump(app: &mut AkEditor, wait: Bool) -> Bool {
+        let entered: U64 = app.play.flow.activated;
+        if !ak_play_load(&mut app.play,&mut app.doc,wait) { return false; }
+        if entered != app.play.flow.activated {
+            app.ui.hud = zero<AkHud>();
+            app.hierarchy = 0; app.inspector = 0;
+            ak_control_reset(&mut app.play.controls,&mut app.input);
+        }
+        if app.play.flow.mode == 6 { return ak_editor_play_control(app,2); }
+        if wait && app.play.flow.mode == 3 {
+            let path: &Buffer<U8> = &app.play.flow.error;
+            return ak_edit_fail(&mut app.doc,"Cannot load level",slice(path,0,len(path)),app.play.flow.status);
+        }
+        return true;
+    }
+
+    fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
+        if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
+        return ak_editor_play_pump(app,true);
     }
 
     fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
@@ -586,16 +619,18 @@ native {
         ak_editor_reset_message(app);
         ak_control_reset(&mut app.play.controls,&mut app.input);
         if button == 0 {
-            if !app.play.active { return ak_play_start(&mut app.play,&mut app.doc); }
+            if !app.play.active { return ak_editor_play_start(app); }
             if app.play.invalid { return ak_edit_fail(&mut app.doc,"Stop the failed simulation first",utf8_bytes(""),0); }
+            if app.play.flow.mode == 1 { ak_flow_command(&mut app.play.flow,342); }
             app.play.paused = !app.play.paused;
             app.play.previous = os_monotonic_ns();
             return true;
         }
         if button == 1 {
-            if !app.play.active && !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+            if !app.play.active && !ak_editor_play_start(app) { return false; }
             app.play.paused = true;
-            return ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>());
+            if app.play.flow.mode == 1 { ak_flow_command(&mut app.play.flow,342); }
+            return ak_editor_play_step(app);
         }
         if button == 2 || button == 3 {
             if !app.play.active || (button == 3 && app.play.ticks == 0) { return false; }
@@ -608,6 +643,28 @@ native {
 
     fn ak_editor_play_frame(app: &mut AkEditor, now: U64) -> Bool {
         if !app.play.active || app.input.unfocused { return false; }
+        let mode: U32 = app.play.flow.mode;
+        let progress: U32 = app.play.flow.progress;
+        if !ak_editor_play_pump(app,false) || !app.play.active { return true; }
+        let changed: Bool = mode != app.play.flow.mode || progress != app.play.flow.progress;
+        if app.play.flow.mode >= 2 || (changed && mode >= 2) {
+            if app.play.flow.mode >= 2 {
+                let pad: AkPadSample = ak_pad_poll(&mut app.play.pad,app.play.preferences.value[17],now);
+                ak_control_pad(&mut app.play.controls,pad,app.play.preferences.value[13],true);
+                let keys: U32 = app.play.controls.edges;
+                app.play.controls.edges = 0;
+                if keys != 0 {
+                    for i in 0..24 {
+                        if (keys & (U32(1) << cast<U32>(i))) != 0 && ak_flow_keypress(&mut app.play.flow,0x40000+cast<U32>(i)) {
+                            app.play.previous = now; app.ui.hud.dirty = true; return true;
+                        }
+                    }
+                }
+            }
+            app.play.previous = now;
+            if changed { app.ui.hud.dirty = true; }
+            return changed;
+        }
         app.play.media.mixer.live = true;
         if app.play.paused { return ak_component_refresh(&mut app.doc,&mut app.play,false); }
         let port: U32 = app.play.preferences.value[17];
@@ -615,7 +672,7 @@ native {
         ak_control_pad(&mut app.play.controls,sample,app.play.preferences.value[13],true);
         let seconds: F64 = cast<F64>(saturating_sub(now,app.play.previous))/1000000000.0;
         app.play.previous = now;
-        app.play.timing = ak_clock_begin(app.play.timing,app.play.config,seconds);
+        app.play.timing = ak_clock_begin(app.play.timing,app.play.config,seconds*app.play.flow.rate);
         let mut redraw: Bool = ak_control_widgets(&mut app.play.controls,&app.play.preferences,&mut app.ui.hud,
             &mut app.play.game.host,&mut app.doc.live.scene.world);
         while app.play.timing.pending != 0 {
@@ -627,7 +684,11 @@ native {
             app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
             if !ak_play_advance(&mut app.play,&mut app.doc,input) { return true; }
-            if app.play.paused { return true; }
+            if app.play.paused || app.play.flow.mode != 0 {
+                app.ui.hud.dirty = true;
+                ak_control_reset(&mut app.play.controls,&mut app.input);
+                return true;
+            }
             app.play.timing = ak_clock_consume(app.play.timing,app.play.config);
             redraw = true;
         }
@@ -657,8 +718,18 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         let arg: Slice<U8> = slice(line,cursor.next,len(line)-cursor.next);
         ak_editor_reset_message(app);
+        if command.count > 5 && ak_text_equal(slice(&input,command.start,5),utf8_bytes("play.")) {
+            if !ak_editor_play_start(app) { return false; }
+            let order: Slice<U8> = slice(&input,command.start+5,len(input)-command.start-5);
+            if ak_text_equal(order,utf8_bytes("status")) { ak_flow_info(&app.play.flow); return true; }
+            if !ak_level_order(&mut app.play.flow,order) { return false; }
+            if app.play.flow.mode == 1 { app.play.paused = true; }
+            if ak_text_equal(order,utf8_bytes("resume")) { app.play.paused = false; }
+            app.ui.hud.dirty = true; app.play.previous = os_monotonic_ns();
+            return ak_editor_play_pump(app,true);
+        }
         if ak_scene_equals(input,command,utf8_bytes("ui.click")) {
-            if !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+            if !ak_editor_play_start(app) { return false; }
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
         }
@@ -671,10 +742,12 @@ native {
             let name: Slice<U8> = slice(&input,command.start+7,command.count-7);
             if ak_text_equal(name,utf8_bytes("run")) {
                 let count: AkTextNumber = ak_text_number(arg,10);
-                if !count.valid || count.value == 0 || count.value > 10000000 || !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+                if !count.valid || count.value == 0 || count.value > 10000000 || !ak_editor_play_start(app) { return false; }
                 app.play.paused = false;
                 for i in 0..cast<USize>(count.value) {
-                    if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
+                    if app.play.flow.mode != 0 { break; }
+                    if !ak_editor_play_step(app) { return false; }
+                    if !app.play.active { return true; }
                     if app.play.paused { break; }
                 }
                 app.play.paused = true;
@@ -967,7 +1040,11 @@ native {
             if event[0] != 10 || event[1] == 0x1ff1b { ak_editor_cancel_drag(app); }
             if event[0] == 10 { return true; }
         }
-        if app.play.active && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
+        if app.play.active && app.play.flow.mode >= 2 && event[0] == 10 && event[2] == 0 &&
+            ak_flow_keypress(&mut app.play.flow,cast<U32>(event[1])) {
+            app.ui.hud.dirty = true; app.play.previous = os_monotonic_ns(); return true;
+        }
+        if app.play.active && app.play.flow.mode == 0 && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
             let used: Bool = ak_ui_key(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,event,ak_input_modifiers(&app.input));
             if used && event[0] != 11 { return true; }
         }

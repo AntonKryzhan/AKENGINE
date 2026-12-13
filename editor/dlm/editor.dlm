@@ -203,6 +203,12 @@ native {
             if event[0] == 4 || (event[0] == 3 && event[3] == 1) { ak_designer_drag(app,x,y,event[0] == 3); }
             return true;
         }
+        if app.play.active && app.play.flow.mode >= 2 && app.media.panel == 0 && ak_rect_hit(vp,x,y) {
+            if event[0] == 2 && event[3] == 1 && ak_flow_pointer(&mut app.play.flow,cast<USize>(vp.w),cast<USize>(vp.h),x-vp.x,y-vp.y) {
+                app.ui.hud.dirty = true; app.play.previous = os_monotonic_ns(); return true;
+            }
+            return false;
+        }
         if app.play.active && event[0] == 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
         if app.play.active && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
             let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||

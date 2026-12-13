@@ -23,6 +23,9 @@ if(NOT AK_USE_LEGACY_EDITOR)
             "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
             "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
             "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
+            "${dlm_modules}/ak/memory.dlm" "${dlm_modules}/ak/resources.dlm"
+            "${dlm_modules}/ak/level_runtime.dlm" "${dlm_modules}/ak/mesh_lod.dlm" "${dlm_modules}/ak/stream_io.dlm"
+            "${dlm_modules}/ak/streaming.dlm" "${dlm_modules}/ak/residency.dlm" "${dlm_modules}/ak/world_partition.dlm"
             "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
             "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
             "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"

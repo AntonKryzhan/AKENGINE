@@ -620,9 +620,12 @@ native {
             if !ak_designer_draw(canvas,app,vp) { return false; }
         } else {
             if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
-            if app.play.active && len(&app.doc.live.scene.world.widgets) != 0 {
+            if app.play.active && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
                 if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
-                ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library);
+                if app.play.flow.mode >= 2 { app.ui.hud.dirty = true; }
+                if app.play.flow.activated == 0 { ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library); }
+                else { ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.play.images.library); }
+                if app.play.flow.mode >= 2 { ak_flow_paint(&mut app.ui.hud,&app.play.flow); }
                 ak_ui_compose(&mut target.frame,&app.ui.hud.layer,0,0);
             }
             for y in 0..target.frame.height {

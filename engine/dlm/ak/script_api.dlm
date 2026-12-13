@@ -90,6 +90,42 @@ native {
     fn ak_save_slot(c: &mut AkScriptContext, slot: U32) -> Unit { let id: AkScriptRef = c.entity; ak_ui_write(c,id,320,slot,0.0); }
     fn ak_load_slot(c: &mut AkScriptContext, slot: U32) -> Unit { let id: AkScriptRef = c.entity; ak_ui_write(c,id,321,slot,0.0); }
 
+    // Split a case-folded logical path ID into two exact 32-bit words in the v1 signal.
+    fn ak_level_key(path: Slice<U8>) -> U64 {
+        let mut key: U64 = 14695981039346656037;
+        for i in 0..len(path) {
+            let mut b: U8 = path[i];
+            if b >= 65 && b <= 90 { b = b+32; }
+            if b == 92 { b = 47; }
+            key = wrapping_mul(key ^ cast<U64>(b),U64(1099511628211));
+        }
+        return key;
+    }
+    fn ak_level_signal(c: &mut AkScriptContext, op: U32, path: Slice<U8>) -> Unit {
+        if len(path) == 0 || len(path) > 1024 { c.output.fault = -11; return; }
+        let key: U64 = ak_level_key(path);
+        let id: AkScriptRef = c.entity;
+        ak_ui_write(c,id,op,cast<U32>(key & U64(0xffffffff)),cast<F64>(key >> 32));
+    }
+    fn ak_load_level(c: &mut AkScriptContext, path: Slice<U8>) -> Unit { ak_level_signal(c,330,path); }
+    fn ak_preload_level(c: &mut AkScriptContext, path: Slice<U8>) -> Unit { ak_level_signal(c,331,path); }
+    fn ak_level_command(c: &mut AkScriptContext, op: U32) -> Unit {
+        let id: AkScriptRef = c.entity; ak_ui_write(c,id,op,0,0.0);
+    }
+    fn ak_activate_level(c: &mut AkScriptContext) -> Unit { ak_level_command(c,332); }
+    fn ak_cancel_level(c: &mut AkScriptContext) -> Unit { ak_level_command(c,333); }
+    fn ak_restart_level(c: &mut AkScriptContext) -> Unit { ak_level_command(c,334); }
+    fn ak_next_level(c: &mut AkScriptContext) -> Unit { ak_level_command(c,335); }
+    fn ak_startup_level(c: &mut AkScriptContext) -> Unit { ak_level_command(c,336); }
+    fn ak_pause_game(c: &mut AkScriptContext) -> Unit { ak_level_command(c,337); }
+    fn ak_finish_game(c: &mut AkScriptContext, won: Bool) -> Unit {
+        if won { ak_level_command(c,338); } else { ak_level_command(c,339); }
+    }
+    fn ak_quit_game(c: &mut AkScriptContext) -> Unit { ak_level_command(c,340); }
+    fn ak_time_scale(c: &mut AkScriptContext, scale: F64) -> Unit {
+        let id: AkScriptRef = c.entity; ak_ui_write(c,id,341,0,scale);
+    }
+
     fn ak_vfx_play(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,310,0,0.0); }
     fn ak_vfx_stop(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,311,0,0.0); }
     fn ak_vfx_clear_trail(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,312,0,0.0); }

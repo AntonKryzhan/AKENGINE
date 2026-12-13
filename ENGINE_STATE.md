@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S79–S82 DLM game loop and asynchronous levels
+
+- Play and the player share level routing, background scene and media decoding, spawn-area streaming and activation between fixed steps. Preloading keeps simulation running. Blocking loads show progress and accept cancellation. Failed loads offer retry or return. Stop restores the original editor scene. Apply rejects a switched level.
+- In a component use `ak_load_level(c,path)` or `ak_preload_level(c,path)` with a registered project path as UTF-8 bytes. Event kind 7 sends code 1 when ready, 2 on failure and 3 on cancellation. Use `ak_activate_level`, `ak_cancel_level`, `ak_restart_level`, `ak_next_level`, `ak_startup_level`, `ak_pause_game`, `ak_finish_game(c,won)`, `ak_quit_game` and `ak_time_scale(c,0.05..4.0)`. The first transition request wins per tick. Quit takes priority. Script ABI v1 and file formats are unchanged.
+- Editor commands use `play.status` and `play.<action>`. Player diagnostics use `--flow-stats`, `--loading-frame file.bmp` and ordered `--at tick "action"` with load/preload followed by a path, activate, cancel, restart, next, startup, pause, resume, win, lose, retry or quit. Headless runs wait at tick boundaries for deterministic replay. Run `ak_flowprobe` for worker, Play, script, package, save and recovery tests.
+
 ## S75–S78 DLM standalone game builds
 
 - Save the project and choose **Publish game** or use `ak_editor --project Game --windows Game/Build/Windows`. The native target uses `--publish`. Both accept `--runtime` and trusted `--scripts` modules. The editor commands are `project.publish` and `project.windows`. Rebuilds require an empty folder or an intact export of the same game.

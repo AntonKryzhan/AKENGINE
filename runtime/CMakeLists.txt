@@ -24,7 +24,7 @@ add_custom_command(
         "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
         "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
         "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
-        "${dlm_modules}/ak/savegame.dlm" "${dlm_modules}/ak/pause.dlm"
+        "${dlm_modules}/ak/level_runtime.dlm"
         "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
         "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
         "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"
@@ -175,6 +175,20 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_publishprobe PROPERTIES FOLDER "Tools")
+
+    set(flow_probe "${dlm_binary_directory}/ak_flowprobe${dlm_suffix}")
+    add_custom_target(ak_flowprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/flowprobe/dlm/flowprobe.dlm" -o "${flow_probe}"
+        COMMAND "${flow_probe}" "${PROJECT_SOURCE_DIR}/projects/Sandbox/scene.akscene"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/flowprobe/test_flow.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${player_binary}"
+            --dlm "${AK_DLM_EXECUTABLE}" --lib "${AK_DLM_LIBRARY}"
+        BYPRODUCTS "${flow_probe}" "${flow_probe}.c" "${flow_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_flowprobe PROPERTIES FOLDER "Tools")
 
     set(AK_GAME_PROJECT "" CACHE PATH "AKPROJECT directory for the standalone ak_game target")
     if(AK_GAME_PROJECT)

@@ -9,7 +9,7 @@ native {
         draft: AkPreferences; slots: Array<AkSaveInfo,7>;
     }
     record AkPlayerUser repr(C) {
-        profile: Buffer<U8>; folder: Buffer<U8>; key: U64;
+        profile: Buffer<U8>; folder: Buffer<U8>; scene_path: Buffer<U8>; key: U64;
         preferences: AkPreferences; menu: AkPause; view: AkSaveView;
         toast: U32; until: U64;
     }
@@ -17,12 +17,17 @@ native {
         box_: AkRect; tabs: AkRect; rows: AkRect; footer: AkRect; line: I32; font: U32; count: USize;
     }
 
-    fn ak_user_init(u: &mut AkPlayerUser, directory: Slice<U8>, key: U64) -> I32 {
-        u.key = key;
-        u.profile = ak_asset_join(directory,utf8_bytes("player.akuser"));
+    fn ak_user_level(u: &mut AkPlayerUser, key: U64) -> Unit {
+        u.key = key; u.view = zero<AkSaveView>(); u.menu = zero<AkPause>(); u.toast = 0;
+        let path: Slice<U8> = slice(&u.profile,0,len(&u.profile));
+        let directory: Slice<U8> = slice(&path,0,ak_settings_parent(path));
         let mut folder: Buffer<U8> = ak_text_copy(utf8_bytes("Saves/"));
         ak_text_unsigned(&mut folder,key);
         u.folder = ak_asset_join(directory,slice(&folder,0,len(&folder)));
+    }
+    fn ak_user_init(u: &mut AkPlayerUser, directory: Slice<U8>, key: U64) -> I32 {
+        u.profile = ak_asset_join(directory,utf8_bytes("player.akuser"));
+        ak_user_level(u,key);
         u.preferences = ak_preferences_default();
         return ak_preferences_load(&mut u.preferences,slice(&u.profile,0,len(&u.profile)));
     }
@@ -61,7 +66,7 @@ native {
         return names[tab];
     }
     fn ak_pause_rows(tab: USize) -> USize {
-        let counts: Array<USize,6> = array<Array<USize,6>>(6,7,6,22,5,7);
+        let counts: Array<USize,6> = array<Array<USize,6>>(8,7,6,22,5,7);
         return counts[tab];
     }
     fn ak_pause_field(tab: USize, row: USize) -> USize {
@@ -72,7 +77,7 @@ native {
     }
     fn ak_pause_label(tab: USize, row: USize) -> Utf8 {
         if tab == 0 {
-            let main: Array<Utf8,6> = array<Array<Utf8,6>>("Resume game","Save and load","Quick save","Quick load","Save at checkpoints","Quit game");
+            let main: Array<Utf8,8> = array<Array<Utf8,8>>("Resume game","Save and load","Quick save","Quick load","Save at checkpoints","Quit game","Restart level","Startup level");
             return main[row];
         }
         if tab == 1 {
@@ -193,7 +198,7 @@ native {
             if row == 1 { ak_pause_tab(u,5); }
             if row == 2 { u.menu.request = 7; }
             if row == 3 { u.menu.request = 14; }
-            if row == 5 { ak_pause_confirm(&mut u.menu,15); }
+            if row >= 5 { ak_pause_confirm(&mut u.menu,10+cast<U32>(row)); }
             return;
         }
         let m: &mut AkPause = &mut u.menu;
@@ -363,6 +368,7 @@ native {
             if m.capture%3 == 0 { return "Press a pad button or move a stick    /    Start cancels"; }
             return "Press a key, mouse button or wheel    /    Esc cancels";
         }
+        if m.confirm == 16 || m.confirm == 17 { return "Confirm level change    /    Unsaved progress will be lost"; }
         if m.confirm == 15 { return "Confirm quit    /    Unsaved progress will be lost"; }
         if m.confirm > 7 { return "Confirm load    /    Current progress will be replaced"; }
         if m.confirm != 0 { return "Confirm overwrite    /    A backup will be kept"; }
@@ -409,6 +415,7 @@ native {
             if row == 2 { action = "Save"; }
             if row == 3 { action = "Load"; }
             if row == 5 && m.confirm == 15 { action = "Confirm quit"; }
+            if row >= 6 && m.confirm == 10+cast<U32>(row) { action = "Confirm change"; }
             ak_pause_text(h,AkRect(options.x,r.y,options.w-16,r.h),font,5,fg,utf8_bytes(action));
         } else if tab == 3 {
             for i in 0..3 {

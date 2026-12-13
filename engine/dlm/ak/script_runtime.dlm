@@ -68,7 +68,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
-            if s.channel == 320 || s.channel == 321 { continue; }
+            if s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
             if s.channel >= 310 {
                 if s.channel > 312 || ak_ecs_row(&*world,ak_script_entity(s.target)) == 0 { return false; }
                 let state: &mut AkVfxState = &mut world.entities[cast<USize>(s.target.index)-1].fx_state;
@@ -131,6 +131,15 @@ native {
             if signal.channel > 255 {
                 if signal.target.index == 0 { return false; }
                 let op: U32 = signal.channel;
+                if op >= 330 {
+                    if op > 341 { return false; }
+                    if op <= 331 {
+                        if signal.value < 0.0 || signal.value > 4294967295.0 || signal.value != floor(signal.value) { return false; }
+                    } else if op == 341 {
+                        if signal.code != 0 || signal.value < 0.05 || signal.value > 4.0 { return false; }
+                    } else if signal.code != 0 || signal.value != 0.0 { return false; }
+                    continue;
+                }
                 if op == 320 || op == 321 {
                     if signal.code > 6 || signal.value != 0.0 { return false; }
                     continue;
@@ -251,6 +260,11 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel == 341 { h.rate = s.value; }
+            if s.channel >= 330 && s.channel <= 340 && (h.level_request.channel == 0 || s.channel == 340) {
+                h.level_request = s;
+                h.level_request.target = ak_script_ref(id);
+            }
             if s.channel == 320 || s.channel == 321 { h.slot_request = 1+s.code+(s.channel-320)*7; }
             if s.channel > 255 { continue; }
             let mut msg: AkMessage = zero<AkMessage>();
