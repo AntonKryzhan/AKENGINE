@@ -283,6 +283,37 @@ native {
         return 0;
     }
 
+    fn probe_readback() -> Bool {
+        let mut memory: VkPhysicalDeviceMemoryProperties = zero<VkPhysicalDeviceMemoryProperties>();
+        memory.memoryTypeCount = 5;
+        memory.memoryTypes[0].propertyFlags = 7;
+        memory.memoryTypes[1].propertyFlags = 10;
+        memory.memoryTypes[2].propertyFlags = 14;
+        memory.memoryTypes[3].propertyFlags = 46;
+        memory.memoryTypes[4].propertyFlags = 1;
+        let read: U32 = ak_vk_host_preference(2);
+        if ak_vk_memory_slot(&memory,31,2,read) != 2 || ak_vk_memory_slot(&memory,3,2,read) != 1 ||
+            ak_vk_memory_slot(&memory,1,2,read) != 0 || ak_vk_memory_slot(&memory,24,2,read) != 32 ||
+            ak_vk_memory_slot(&memory,31,2,ak_vk_host_preference(1)) != 0 { return false; }
+        let mut src: Buffer<U32> = buffer<U32>(65);
+        let mut dst: Buffer<U32> = buffer<U32>(65);
+        let mut row: Buffer<U32> = buffer<U32>(68);
+        resize(&mut row,68);
+        for i in 0..65 { push(&mut src,wrapping_mul(cast<U32>(i+1),U32(0xb7235d19))); }
+        for n in 1..66 {
+            resize(&mut dst,n);
+            ak_vk_unpack_rgba(slice(&src,0,n),&mut dst);
+            row[n+2] = 123;
+            ak_view_copy_pixels(&mut row,2,slice(&src,0,n));
+            if row[1] != 0 || row[n+2] != 123 { return false; }
+            for i in 0..n {
+                let c: U32 = src[i];
+                if dst[i] != ((c & 0xff00ff00) | ((c & 255) << 16) | ((c >> 16) & 255)) || row[i+2] != c { return false; }
+            }
+        }
+        return true;
+    }
+
     fn probe_view(view: &mut AkViewport, app: &AkEditor, width: USize) -> Bool {
         if !ak_view_render(view,app,width,144) { return false; }
         if view.mode == 2 && !view.active { return false; }
@@ -328,6 +359,21 @@ native {
         if !ak_view_render(&mut target,&app,288,144) || !ak_view_render(&mut target,&app,288,144) || target.renders != 9 { return 103; }
         app.desk.game = false;
         if !probe_view(&mut target,&app,288) || target.renders != 10 { return 104; }
+        if mode == 2 {
+            let builds: U64 = target.gpu.builds;
+            let yaw: F32 = app.view.yaw;
+            ak_view_press(&mut app,&target,144,72,3);
+            if !probe_view(&mut target,&app,288) || target.renders != 10 { return 112; }
+            ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,157.0,75.0,144.0);
+            if app.view.yaw == yaw || !probe_view(&mut target,&app,288) || target.renders != 11 { return 113; }
+            if !probe_view(&mut target,&app,288) || target.renders != 11 { return 114; }
+            ak_drag_finish(&mut app.doc,&mut app.drag,true);
+            if !probe_view(&mut target,&app,288) || target.renders != 11 || target.gpu.builds != builds { return 115; }
+            app.drag = ak_drag_begin(app.view,1,144.0,72.0);
+            app.drag.id = app.doc.live.selected;
+            if ak_view_stamp(&app,mode).valid { return 116; }
+            app.drag = zero<AkDrag>();
+        }
         if mode == 3 {
             let mut parallel: AkViewport = zero<AkViewport>();
             parallel.mode = 3;
@@ -350,6 +396,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
             if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }

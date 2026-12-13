@@ -68,22 +68,28 @@ native {
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
     }
 
-    unsafe fn ak_view_read_ids(api: &AkVkApi, state: &AkVkDeferredFrame, ids: &mut Buffer<U32>) -> AkVkStatus {
-        let src: &AkVkMemory = resource_get(&state.readback);
-        let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,src);
-        let mapped: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
-        if mapped.result != 0 { return mapped; }
-        let sync: AkVkStatus = ak_vk_mapped_sync(api,src,true);
-        if sync.result != 0 { return sync; }
+    fn ak_view_copy_pixels(dst: &mut Buffer<U32>, offset: USize, src: Slice<U32>) -> Unit {
+        let blocks: USize = len(&src)/16;
+        for i in 0..blocks {
+            let values: Simd<U32,16> = simd_load(&src,i*16);
+            simd_store(dst,offset+i*16,values);
+        }
+        for i in (blocks*16)..len(&src) { (*dst)[offset+i] = src[i]; }
+    }
+
+    // The completed capture has already invalidated the entire mapped allocation,
+    // including the ID plane after the 18 counter words.
+    unsafe fn ak_view_read_ids(state: &AkVkDeferredFrame, ids: &mut Buffer<U32>) -> AkVkStatus {
         let w: USize = cast<USize>(state.post.output.width);
         let h: USize = cast<USize>(state.post.output.height);
         let sw: USize = cast<USize>(state.size.width);
         let sh: USize = cast<USize>(state.size.height);
         let base_: USize = w*h+18;
-        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),base_+sw*sh);
+        if cast<U64>(base_+sw*sh) > resource_get(&state.readback).bytes/4 { return AkVkStatus(-1002,"Vulkan pick range"); }
+        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(state.read_map.address_),base_+sw*sh);
         resize(ids,w*h);
         if w == sw && h == sh {
-            for i in 0..w*h { (*ids)[i] = pixels[base_+i]; }
+            ak_view_copy_pixels(ids,0,slice(&pixels,base_,w*h));
         } else {
             for y in 0..h {
                 let row: USize = base_+((2*y+1)*sh/(2*h))*sw;
@@ -165,7 +171,12 @@ native {
         let result: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
         if result.result != 0 { return result; }
         gpu.refine = state.vt.active && state.vt.refine;
-        if pick { return ak_view_read_ids(api,state,ids); }
+        if pick {
+            let start_ids: U64 = ak_prof_clock(output.perf.serial);
+            let status: AkVkStatus = ak_view_read_ids(state,ids);
+            ak_prof_draw_end(&mut output.perf,9,start_ids);
+            return status;
+        }
         resize(ids,0);
         return ak_vk_ok();
     }

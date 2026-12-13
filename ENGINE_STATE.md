@@ -5,6 +5,9 @@
 - Interactive 3D Scene and Game default to hardware Vulkan. Check the toolbar for the backend and Console for the adapter or fallback reason. The editor reuses the device, frame resources and unchanged views. Picking uses a separate integer attachment.
 - `--viewport auto` uses reduced CPU previews when hardware Vulkan is unavailable. `--viewport cpu` forces full resolution. `--viewport vulkan` also accepts software drivers for validation. Orthographic and 2D views use the CPU. Headless output defaults to full CPU rendering.
 - Run `ak_workspaceprobe`, `ak_workspaceprobe --auto` and `ak_workspaceprobe --vulkan`. Rebuild the editor picking shaders with `python scripts/compile_editor.py`.
+- Vulkan captures prefer host-cached memory. Color and picking IDs share a persistent mapping and one invalidation after the fence. Readback now includes both copies. Scene draws the grid and selection border together and reuses an unchanged camera during orbit and pan.
+- The workspace probe passed in CPU, auto and Vulkan modes. With a selected Terrain at 1351×711 on Linux lavapipe, 96 moving frames per build gave median Editor + Readback of 10.69 → 8.30 ms and full-frame P95 of 43.86 → 44.15 ms. Final images matched byte for byte.
+- Win64 cross-built with MinGW UCRT. The Linux host lacks the Visual Studio 17 2022 generator, so the Windows debug preset could not configure or build. Verify camera motion and P95 on Windows with a discrete GPU.
 
 ## DLM editor workspace
 

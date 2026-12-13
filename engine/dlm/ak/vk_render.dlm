@@ -129,18 +129,36 @@ native {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
         let mapped: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if mapped.result != 0 { return mapped; }
-        let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
-        if sync.result != 0 { return sync; }
+        return ak_vk_read_mapped(api,staging,resource_get(&owner).address_,frame,stats);
+    }
+
+    fn ak_vk_unpack_rgba(src: Slice<U32>, dst: &mut Buffer<U32>) -> Unit {
+        let rb: Simd<U32,16> = simd_splat(U32(0x00ff00ff));
+        let shift: Simd<U32,16> = simd_splat(U32(16));
+        let blocks: USize = len(dst)/16;
+        for i in 0..blocks {
+            let rgba: Simd<U32,16> = simd_load(&src,i*16);
+            let swap: Simd<U32,16> = simd_and(simd_rotl(rgba,shift),rb);
+            simd_store(dst,i*16,simd_or(simd_and(rgba,simd_not(rb)),swap));
+        }
+        for i in (blocks*16)..len(dst) {
+            let rgba: U32 = src[i];
+            (*dst)[i] = (rgba & U32(0xff00ff00)) | ((rgba & U32(0x000000ff)) << 16) | ((rgba & U32(0x00ff0000)) >> 16);
+        }
+    }
+
+    unsafe fn ak_vk_read_mapped(api: &AkVkApi, staging: &AkVkMemory, address_: OpaqueHandle, frame: &mut AkFrameBuffer,
+        stats: Bool) -> AkVkStatus {
         let mut count: USize = len(&frame.pixels);
         if stats { count = count+18; }
-        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),count);
+        if address_ == ak_vk_null() || cast<U64>(count) > staging.bytes/4 { return AkVkStatus(-1002,"Vulkan readback range"); }
+        let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
+        if sync.result != 0 { return sync; }
+        let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),count);
+        ak_vk_unpack_rgba(slice(&pixels,0,len(&frame.pixels)),&mut frame.pixels);
         if stats {
             for i in 0..16 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; }
             for i in 0..2 { frame.light_stats[i] = pixels[len(&frame.pixels)+16+i]; }
-        }
-        for i in 0..len(&frame.pixels) {
-            let rgba: U32 = pixels[i];
-            frame.pixels[i] = (rgba & U32(0xff00ff00)) | ((rgba & U32(0x000000ff)) << 16) | ((rgba & U32(0x00ff0000)) >> 16);
         }
         return ak_vk_ok();
     }

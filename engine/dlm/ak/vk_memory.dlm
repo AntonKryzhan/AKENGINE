@@ -39,12 +39,20 @@ native {
     }
 
     fn ak_vk_memory_type(device: &AkVkDevice, bits: U32, required: U32, preferred: U32) -> U32 {
+        return ak_vk_memory_slot(&device.memory,bits,required,preferred);
+    }
+
+    fn ak_vk_memory_slot(memory: &VkPhysicalDeviceMemoryProperties, bits: U32, required: U32, preferred: U32) -> U32 {
         let mut fallback: U32 = 32;
-        for i in 0..cast<USize>(device.memory.memoryTypeCount) {
-            let flags: U32 = device.memory.memoryTypes[i].propertyFlags;
+        let mut best: U32 = 0;
+        for i in 0..cast<USize>(memory.memoryTypeCount) {
+            let flags: U32 = memory.memoryTypes[i].propertyFlags;
             if (bits & (U32(1) << cast<U32>(i))) == 0 || (flags & required) != required || (flags & 48) != 0 { continue; }
-            if (flags & preferred) == preferred { return cast<U32>(i); }
-            if fallback == 32 { fallback = cast<U32>(i); }
+            // Readback prefers HOST_CACHED (8) even if it requires invalidation.
+            // HOST_COHERENT (4) alone can be uncached or write-combined on a discrete GPU.
+            let score: U32 = flags & preferred;
+            if score == preferred { return cast<U32>(i); }
+            if fallback == 32 || score > best { fallback = cast<U32>(i); best = score; }
         }
         return fallback;
     }
@@ -70,6 +78,11 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_vk_host_preference(usage: U32) -> U32 {
+        if usage == 2 { return 12; } // TRANSFER_DST only: readback
+        return 4;
+    }
+
     unsafe fn ak_vk_buffer(api: &AkVkApi, device: &AkVkDevice, resource_: &mut AkVkMemory,
         bytes: U64, usage: U32, host: Bool) -> AkVkStatus {
         let mut info: VkBufferCreateInfo = zero<VkBufferCreateInfo>();
@@ -84,7 +97,7 @@ native {
             resource_.buffer_,as_raw(borrowed_ptr(&mut requirements)));
         let mut required: U32 = 0;
         let mut preferred: U32 = 1;
-        if host { required = 2; preferred = 4; }
+        if host { required = 2; preferred = ak_vk_host_preference(usage); }
         let allocated: AkVkStatus = ak_vk_allocate_flags(api,device,resource_,requirements,required,preferred,(usage & 0x20000) != 0);
         if allocated.result != 0 { return allocated; }
         let bound: I32 = call_trusted(vkBindBufferMemory,api.bindBufferMemory,device.logical,resource_.buffer_,resource_.memory,0);
@@ -130,14 +143,19 @@ native {
         }
     }
 
+    unsafe fn ak_vk_mapping(api: &AkVkApi, logical: OpaqueHandle, memory: OpaqueHandle) -> AkVkMapping {
+        return AkVkMapping(logical,memory,ak_vk_null(),
+            fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Unit>>(api.unmapMemory));
+    }
+
     unsafe fn ak_vk_map_owner(api: &AkVkApi, resource_: &AkVkMemory) -> Resource<AkVkMapping,ak_vk_unmap> {
-        return resource(AkVkMapping(resource_.logical,resource_.memory,ak_vk_null(),
-            fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Unit>>(api.unmapMemory)));
+        return resource(ak_vk_mapping(api,resource_.logical,resource_.memory));
     }
 
     unsafe fn ak_vk_map(api: &AkVkApi, mapping: &mut AkVkMapping) -> AkVkStatus {
         let status: I32 = call_trusted(vkMapMemory,api.mapMemory,mapping.logical,mapping.memory,0,
             U64(18446744073709551615),0,as_raw(borrowed_ptr(&mut mapping.address_)));
+        if status != 0 { mapping.address_ = ak_vk_null(); }
         return AkVkStatus(status,"vkMapMemory");
     }
 

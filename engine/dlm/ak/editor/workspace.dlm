@@ -812,7 +812,7 @@ native {
             for y in 0..target.frame.height {
                 let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
                 let src: USize = y*target.frame.width;
-                for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
+                ak_view_copy_pixels(&mut canvas.frame.pixels,dst,slice(&target.frame.pixels,src,target.frame.width));
             }
             if (app.play.active || app.desk.game) && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
                 if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }

@@ -51,6 +51,7 @@ native {
         staging: Resource<AkVkMemory,ak_vk_memory_destroy>;
         geometry: Resource<AkVkMemory,ak_vk_memory_destroy>;
         readback: Resource<AkVkMemory,ak_vk_memory_destroy>;
+        read_map: AkVkMapping;
         lights: Resource<AkVkMemory,ak_vk_memory_destroy>;
         textures: Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>;
         descriptors: Resource<AkVkLightDescriptors,ak_vk_light_descriptors_destroy>;
@@ -725,6 +726,7 @@ native {
 
     unsafe fn ak_vk_deferred_finish(frame: &mut AkVkDeferredFrame) -> Unit guarantees(NoUnwind) {
         if frame.pending { call_trusted(vkDeviceWaitIdle,frame.wait_idle,frame.device); }
+        ak_vk_unmap(&mut frame.read_map);
     }
 
     unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool, present_format: U32) ->
@@ -737,7 +739,8 @@ native {
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
             AkVkPick(ak_vk_memory_owner(api,device),ak_vk_target_owner(api,device.logical),false),
-            ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
+            ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
+            ak_vk_mapping(api,device.logical,ak_vk_null()),ak_vk_memory_owner(api,device),
             buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0),ak_vk_light_descriptor_owner(api,device.logical),
             ak_vk_frame_owner(api,device),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
             ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
@@ -853,6 +856,9 @@ native {
             let mut bytes: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+72;
             if state.pick.enabled { bytes = bytes+cast<U64>(size.width)*cast<U64>(size.height)*4; }
             status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),bytes,2,true);
+            if status.result != 0 { return status; }
+            state.read_map.memory = resource_get(&state.readback).memory;
+            status = ak_vk_map(api,&mut state.read_map);
             if status.result != 0 { return status; }
         }
         let slots: USize = state.vt.slots;
@@ -1509,7 +1515,7 @@ native {
         ak_quality_sample(&mut state.quality,state.submitted_ns,state.vt.stats.pressure);
         let read: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
         if readback {
-            status = ak_vk_read_capture(api,resource_get(&state.readback),output,!state.canvas);
+            status = ak_vk_read_mapped(api,resource_get(&state.readback),state.read_map.address_,output,!state.canvas);
             if !state.canvas && status.result == 0 && state.sun.stats.lighting.grid != 0 {
                 state.sun.stats.lighting.measured = true;
                 state.sun.stats.lighting.links = output.light_stats[0];

@@ -17,7 +17,11 @@ native {
     }
 
     fn ak_view_stamp(app: &AkEditor, mode: U32) -> AkViewStamp {
-        let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && app.drag.button == 0;
+        // Orbit and pan are fully described by the view. A transform or property
+        // drag can mutate the scene before its revision changes on release.
+        let navigating: Bool = app.drag.id.index == 0 && (app.drag.button == 2 || app.drag.button == 3 ||
+            (app.drag.button == 1 && (app.drag.axis == 10 || app.drag.axis == 11)));
+        let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || navigating);
         return AkViewStamp(eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
             app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
     }
@@ -135,10 +139,19 @@ native {
 
     record AkGridRow repr(C) { x: F32; z: F32; dx: F32; dz: F32; wx: F32; wz: F32; opacity: F32; }
 
+    fn ak_view_border(ids: &Buffer<U32>, i: USize, w: USize, x: USize, id: U32) -> Bool guarantees(ThreadSafe) {
+        return x == 0 || x+1 == w || i < w || i+w >= len(ids) ||
+            (*ids)[i-1] != id || (*ids)[i+1] != id || (*ids)[i-w] != id || (*ids)[i+w] != id;
+    }
+
     fn ak_grid_pixel(i: USize, rows: &Buffer<AkGridRow>, colors: &Buffer<U32>, ids: &Buffer<U32>, w: USize,
-        spacing: F32) -> U32 guarantees(ThreadSafe) {
+        spacing: F32, selected: U32) -> U32 guarantees(ThreadSafe) {
         let pixel: U32 = colors[i];
-        if ids[i] != 0 { return pixel; }
+        let id: U32 = ids[i];
+        if id != 0 {
+            if id == selected && ak_view_border(ids,i,w,i%w,id) { return 0xff66f6d2; }
+            return pixel;
+        }
         let row: AkGridRow = rows[i/w];
         if row.opacity == 0.0 { return pixel; }
         let t: F32 = cast<F32>(i%w)+0.5-cast<F32>(w)*0.5;
@@ -163,6 +176,11 @@ native {
     }
 
     fn ak_view_grid_jobs(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, view: AkView, camera: AkRasterCamera, workers: &AkFrameWorkers) -> Unit {
+        ak_view_grid_selection(frame,pass_,view,camera,workers,0);
+    }
+
+    fn ak_view_grid_selection(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, view: AkView, camera: AkRasterCamera,
+        workers: &AkFrameWorkers, selected: U32) -> Unit {
         let q: AkQuat = ak_view_rotation(view);
         let right: AkVec3 = ak_geo_rotate(q,AkVec3(1.0,0.0,0.0));
         let up: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,1.0,0.0));
@@ -202,11 +220,11 @@ native {
         if count >= 131072 && len(&workers.pool) != 0 {
             let grain: USize = ak_jobs_grain(workers,count,1024);
             let result: Buffer<U32> = parallel_map(&workers.pool[0],0,count,grain,ak_grid_pixel,
-                &rows,&frame.pixels,&pass_.ids,frame.width,spacing);
+                &rows,&frame.pixels,&pass_.ids,frame.width,spacing,selected);
             frame.pixels = move result;
         } else {
             for i in 0..count {
-                let pixel: U32 = ak_grid_pixel(i,&rows,&frame.pixels,&pass_.ids,frame.width,spacing);
+                let pixel: U32 = ak_grid_pixel(i,&rows,&frame.pixels,&pass_.ids,frame.width,spacing,selected);
                 frame.pixels[i] = pixel;
             }
         }
@@ -219,8 +237,7 @@ native {
             for x in 0..w {
                 let i: USize = y*w+x;
                 if pass_.ids[i] != id { continue; }
-                if x == 0 || y == 0 || x+1 == w || y+1 == frame.height ||
-                    pass_.ids[i-1] != id || pass_.ids[i+1] != id || pass_.ids[i-w] != id || pass_.ids[i+w] != id {
+                if ak_view_border(&pass_.ids,i,w,x,id) {
                     frame.pixels[i] = 0xff66f6d2;
                 }
             }
@@ -380,9 +397,9 @@ native {
         if target.passes >= 4 { target.gpu.refine = false; }
         if game { return true; }
         if app.media.panel == 5 && app.fx.tab == 0 { return true; }
-        if !app.desk.no_grid { ak_view_grid_jobs(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers); }
         let selected: U32 = app.doc.live.selected.index;
-        ak_view_outline(&mut target.frame,&target.pass_,selected);
+        if app.desk.no_grid { ak_view_outline(&mut target.frame,&target.pass_,selected); }
+        else { ak_view_grid_selection(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers,selected); }
         if app.desk.no_gizmos { return true; }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
