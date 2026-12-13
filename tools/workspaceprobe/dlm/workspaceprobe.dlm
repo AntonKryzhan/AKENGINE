@@ -283,6 +283,79 @@ native {
         return 0;
     }
 
+    fn probe_graphics() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.bindings = ak_input_defaults(); app.scanned = true;
+        if !ak_edit_new(&mut app.doc,false) { return 120; }
+        let rev: U64 = app.doc.live.revision;
+        app.graphics.stored[0] = ak_graphics_defaults(); app.graphics.stored[1] = ak_graphics_defaults();
+        let r: AkWorkspace = ak_workspace(1280,800);
+        desk_click(&mut app,r,r.controls[90]);
+        if !app.graphics.open || app.graphics.scope != 0 { return 121; }
+        let mut l: AkGraphicsLayout = ak_gfx_layout(r,&app.graphics);
+        desk_click(&mut app,r,ak_gfx_button(l,14));
+        if app.graphics.tab != 4 { return 122; }
+        l = ak_gfx_layout(r,&app.graphics);
+        for i in 0..3 { desk_click(&mut app,r,ak_gfx_row(l,i)); }
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,4),28,1));
+        if app.field_ != 738 { return 123; }
+        app.text = ak_text_copy(utf8_bytes("9"));
+        if ak_editor_commit_text(&mut app) || app.field_ != 738 { return 124; }
+        app.text = ak_text_copy(utf8_bytes("5"));
+        desk_key(&mut app,r,0x1ff0d);
+        if app.field_ != 0 || !ak_graphics_dirty(&app.graphics,0) || ak_graphics_dirty(&app.graphics,1) { return 125; }
+        let mut cli: AkGpuPolicy = zero<AkGpuPolicy>();
+        cli.gi_history = 9; cli.no_restir = true;
+        let p: AkGpuPolicy = ak_graphics_policy(&app.graphics.draft[0],cli);
+        if p.rays != 7 || p.gi_rays != 5 || p.gi_history != 9 || !p.no_restir || p.no_svgf { return 126; }
+        desk_key(&mut app,r,0x1ff09);
+        if app.graphics.scope != 1 || app.graphics.draft[1].values[24] != 0 { return 127; }
+        desk_click(&mut app,r,ak_gfx_button(l,5));
+        if !ak_graphics_same(&app.graphics.draft[0],&app.graphics.draft[1]) { return 128; }
+        desk_click(&mut app,r,ak_gfx_button(l,6));
+        if ak_graphics_dirty(&app.graphics,1) || !ak_graphics_dirty(&app.graphics,0) { return 129; }
+        desk_key(&mut app,r,0x1ff1b);
+        if app.graphics.open || ak_graphics_dirty(&app.graphics,0) { return 130; }
+        let small: AkWorkspace = ak_workspace(486,314);
+        ak_menu_open(&mut app,2,70,25);
+        desk_key(&mut app,small,0x1ff52); desk_key(&mut app,small,0x1ff0d);
+        if !app.graphics.open { return 131; }
+        let mut seen: Array<Bool,49> = zero<Array<Bool,49>>();
+        for tab in 0..8 {
+            l = ak_gfx_layout(small,&app.graphics);
+            desk_click(&mut app,small,ak_gfx_button(l,10+tab));
+            if app.graphics.tab != tab { return 132; }
+            l = ak_gfx_layout(small,&app.graphics);
+            if l.visible == 0 || l.first != 0 { return 133; }
+            for j in 0..l.count {
+                let i: USize = ak_gfx_order(tab,j);
+                if i < 49 { seen[i] = true; }
+            }
+            if l.count > l.visible {
+                desk_pointer(&mut app,small,8,l.rows.x,l.rows.y,2);
+                if app.graphics.first == 0 { return 134; }
+            }
+        }
+        for i in 0..49 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
+        for j in 0..5 {
+            let mut cfg: AkProjectSettings = ak_settings_default();
+            cfg.graphics = ak_graphics_preset(j);
+            let data_: Buffer<U8> = ak_settings_text(&cfg);
+            let parsed: AkSettingsLoad = ak_settings_parse(slice(&data_,0,len(&data_)));
+            if parsed.status != 0 || !ak_graphics_same(&cfg.graphics,&parsed.value.graphics) { return 136; }
+        }
+        let invalid: AkSettingsLoad = ak_settings_parse(utf8_bytes("AKSETTINGS 1\ngraphics.rtgi=1\ngraphics.rtgi=0\n"));
+        if invalid.status == 0 { return 137; }
+        let mut g: AkGraphics = ak_graphics_defaults();
+        for i in 32..48 { if !ak_graphics_assign(&mut g,i,2) { return 138; } }
+        let post: AkPost = ak_graphics_post(&g,zero<AkPost>());
+        let weather: AkWeather = ak_graphics_weather(&g,zero<AkWeather>());
+        if !ak_post_valid(post) || !ak_akari_enabled(post) || !ak_film_active(post) || !weather.water || !ak_weather_valid(weather) { return 139; }
+        g.values[32] = 1; g.values[36] = 1;
+        if ak_graphics_post(&g,post).enabled || ak_graphics_weather(&g,weather).enabled || app.doc.live.revision != rev { return 140; }
+        return 0;
+    }
+
     fn probe_readback() -> Bool {
         let mut memory: VkPhysicalDeviceMemoryProperties = zero<VkPhysicalDeviceMemoryProperties>();
         memory.memoryTypeCount = 5;
@@ -373,6 +446,28 @@ native {
             app.drag.id = app.doc.live.selected;
             if ak_view_stamp(&app,mode).valid { return 116; }
             app.drag = zero<AkDrag>();
+            let mut g: AkGraphics = ak_graphics_defaults();
+            if !ak_graphics_assign(&mut g,13,96) { return 141; }
+            app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
+            ak_view_graphics(&mut target,g,app.doc.library.policy);
+            if !probe_view(&mut target,&app,288) || target.gpu.builds != builds+1 { return 142; }
+            if !ak_graphics_assign(&mut g,24,1) { return 143; }
+            app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
+            ak_view_graphics(&mut target,g,app.doc.library.policy);
+            if !probe_view(&mut target,&app,288) || target.gpu.rt_enabled != target.gpu.rt_supported { return 144; }
+            if !ak_graphics_assign(&mut g,26,1) { return 146; }
+            app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
+            ak_view_graphics(&mut target,g,app.doc.library.policy);
+            if !probe_view(&mut target,&app,288) { return 147; }
+            let rt_builds: U64 = target.gpu.builds;
+            if !ak_graphics_assign(&mut g,27,84) || !ak_graphics_assign(&mut g,28,1) || !ak_graphics_assign(&mut g,31,0) { return 148; }
+            app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
+            ak_view_graphics(&mut target,g,app.doc.library.policy);
+            for frame in 0..6 { if !probe_view(&mut target,&app,288) { return 149; } }
+            if target.gpu.builds != rt_builds || target.gpu.refine { return 150; }
+            app.doc.library.policy = app.gpu;
+            ak_view_graphics(&mut target,ak_graphics_defaults(),app.gpu);
+            if !probe_view(&mut target,&app,288) || target.gpu.rt_enabled { return 145; }
         }
         if mode == 3 {
             let mut parallel: AkViewport = zero<AkViewport>();
@@ -403,6 +498,9 @@ native {
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
             return 2;
         }
+        let graphics: I32 = probe_graphics();
+        if graphics != 0 { return graphics; }
+        os_console(utf8_bytes("Graphics panel, profiles, presets, scene overrides, RT and CLI priority passed\n"),false);
         let viewport: I32 = probe_viewport(3);
         if viewport != 0 { return viewport; }
         let desk: I32 = probe_desk();

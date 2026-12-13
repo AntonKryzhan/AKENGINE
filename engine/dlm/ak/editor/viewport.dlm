@@ -10,10 +10,49 @@ native {
         view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
     }
     record AkViewport repr(C) {
+        graphics: AkGraphics;
         frame: AkFrameBuffer; pass_: AkRasterPass;
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+    }
+
+    fn ak_view_graphics(target: &mut AkViewport, g: AkGraphics, policy: AkGpuPolicy) -> Unit {
+        if ak_graphics_same(&target.graphics,&g) { return; }
+        target.stamp.valid = false;
+        target.detail_at = 0;
+        target.frame.akari.history.frame = 0;
+        target.frame.film.clock.history.frame = 0;
+        target.preview.akari.history.frame = 0;
+        target.preview.film.clock.history.frame = 0;
+        // Ray sampling and environment controls are packed every frame. The
+        // normal compatibility check handles post targets and render scale.
+        let mut rebuild: Bool = target.graphics.configured != g.configured;
+        for i in 0..27 {
+            if target.graphics.values[i] != g.values[i] { rebuild = true; break; }
+        }
+        target.graphics = g;
+        let mut reopen: Bool = target.gpu.disabled && rebuild;
+        if len(&target.gpu.live) != 0 {
+            unsafe {
+                let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
+                // A ray mode can change device extensions, descriptors and pipeline layouts.
+                if resource_get(&session.device).rt.requested != policy.rays { reopen = true; }
+                else if rebuild { session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0); }
+                else if len(&session.frames) != 0 {
+                    let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
+                    state.akari.history.frame = 0;
+                    state.post.clock.history.frame = 0;
+                    state.indirect.clock.age = 0;
+                    state.akari.volume = zero<AkAkariVolume>();
+                    state.probes.cache = zero<AkProbeCache>();
+                }
+            }
+        }
+        if reopen {
+            let builds: U64 = target.gpu.builds;
+            target.gpu = zero<AkViewGpu>(); target.gpu.builds = builds; target.reported = 0;
+        }
     }
 
     fn ak_view_stamp(app: &AkEditor, mode: U32) -> AkViewStamp {

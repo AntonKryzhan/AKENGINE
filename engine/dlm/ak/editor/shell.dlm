@@ -6,10 +6,10 @@ native {
         let map_: Array<U32,288> = array<Array<U32,288>>(
             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
             11,37,36,38,6,29,7,30,31,35,62,0,0,0,0,0,
-            9,9,10,11,17,5,69,70,68,88,0,0,0,0,0,0,
+            10,9,10,11,17,5,69,70,68,88,90,0,0,0,0,0,
             10,1,2,3,4,33,34,39,40,64,65,0,0,0,0,0,
             15,42,18,19,20,86,14,43,44,32,12,25,26,27,28,13,
-            14,46,47,48,49,50,51,52,53,54,55,56,41,62,180,0,
+            15,46,47,48,49,50,51,52,53,54,55,56,41,62,90,180,
             6,59,60,45,61,82,83,0,0,0,0,0,0,0,0,0,
             11,12,17,11,64,65,69,70,68,5,1,2,0,0,0,0,
             3,68,69,70,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -28,7 +28,7 @@ native {
     fn ak_menu_count(menu: USize) -> USize { return cast<USize>(ak_menu_entry(menu,0)); }
 
     fn ak_menu_title(id: U32) -> Utf8 {
-        if id < 90 { return ak_palette_title(id); }
+        if id < 91 { return ak_palette_title(id); }
         if id < 120 { return ak_browser_label(id-100); }
         if id < 130 {
             let b: Array<Utf8,4> = array<Array<Utf8,4>>("none","static","kinematic","dynamic");
@@ -73,6 +73,7 @@ native {
         if id == 61 { return app.desk.dock.hidden; }
         if id == 86 { return app.view.local; }
         if id == 87 { return app.view.ortho; }
+        if id == 90 { return app.graphics.open; }
         if id >= 18 && id <= 20 { return !app.desk.hand && app.view.tool == id; }
         return id <= 29 && ak_tool_active(app,cast<USize>(id));
     }
@@ -101,7 +102,7 @@ native {
         for i in 0..ak_menu_count(d.menu) {
             let id: U32 = ak_menu_entry(d.menu,i+1);
             let y: I32 = box_.y+5+cast<I32>(i)*step;
-            let enabled: Bool = (id < 90 && ak_desk_enabled(app,id)) ||
+            let enabled: Bool = (id < 91 && ak_desk_enabled(app,id)) ||
                 (id >= 100 && !app.play.active && (id < 185 || ak_mat_visible(app)));
             let mut color: U32 = 0xffe3e8f1; let mut key: U32 = 0xffa4afbf;
             if !enabled { color = 0xff7c8697; key = color; }
@@ -112,7 +113,7 @@ native {
             }
             if ak_menu_active(app,id) { ak_symbol(c,box_.x+9,y+(step-16)/2,104,0xff87c5ff); }
             ak_ink(c,AkRect(box_.x+32,y,box_.w-116,step),ak_menu_title(id),color);
-            if id < 90 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
+            if id < 91 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
         }
     }
 
@@ -152,7 +153,7 @@ native {
         if menu == 0 || app.desk.item >= ak_menu_count(menu) { app.desk.menu = 0; return; }
         let id: U32 = ak_menu_entry(menu,app.desk.item+1);
         app.desk.menu = 0; app.desk.hover = 0;
-        if id < 90 {
+        if id < 91 {
             if ak_desk_enabled(&*app,id) { ak_editor_command(app,id,utf8_bytes(""),true); }
             return;
         }
@@ -221,6 +222,7 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
+        if app.graphics.open { return ak_editor_key(app,event); }
         let menu: USize = app.desk.menu;
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) {
             if app.desk.split != 0 { app.desk.dock = app.desk.before; }
@@ -265,7 +267,7 @@ native {
         for i in 0..6 { if ak_rect_hit(r.menus[i],x,y) { return 200+cast<U32>(i); } }
         for i in 0..4 { if ak_rect_hit(r.play[i],x,y) { return 210+cast<U32>(i); } }
         for i in 0..3 { if ak_rect_hit(r.divide[i],x,y) { return 220+cast<U32>(i); } }
-        for i in 0..90 { if ak_rect_hit(r.controls[i],x,y) { return cast<U32>(i); } }
+        for i in 0..91 { if ak_rect_hit(r.controls[i],x,y) { return cast<U32>(i); } }
         if ak_rect_hit(r.project,x,y) { return 62; }
         if ak_rect_hit(r.palette,x,y) { return 88; }
         return 0;
@@ -383,7 +385,7 @@ native {
         if r.palette.w != 0 {
             ak_desk_toggle(c,r.palette,"Commands     Ctrl+K",91,h == 88,app.field_ == 36,!app.play.active);
         }
-        for i in 0..90 {
+        for i in 0..91 {
             let b: AkRect = r.controls[i];
             if b.w == 0 || (i >= 54 && i <= 56) { continue; }
             let id: U32 = cast<U32>(i);
@@ -410,6 +412,7 @@ native {
             } else if i == 87 { ak_desk_toggle(c,b,"2D",0,hot,active,enabled); }
             else if i == 32 { ak_desk_toggle(c,b,"Colliders",32,hot,active,enabled); }
             else if i == 41 { ak_desk_toggle(c,b,"Profiler",41,hot,active,enabled); }
+            else if i == 90 { ak_desk_toggle(c,b,"Graphics",0,hot,active,enabled); }
             else if i == 61 {
                 let mut icon: U32 = 94; if r.shelf.h == 0 { icon = 99; }
                 ak_symbol(c,b.x+6,b.y+4,icon,0xffb6c5dc);
@@ -431,9 +434,9 @@ native {
             if h == 220+cast<U32>(i) || app.desk.split == cast<U32>(i)+1 { color = 0xff4a91ef; }
             ak_rect(&mut c.frame,b,color);
         }
-        if h != 0 && h < 220 && (h < 90 || h >= 210) && app.field_ == 0 && app.pending == 0 && len(&app.doc.error) == 0 {
+        if h != 0 && h < 220 && (h < 91 || h >= 210) && app.field_ == 0 && app.pending == 0 && len(&app.doc.error) == 0 {
             let mut line: Buffer<U8> = buffer<U8>(0);
-            if h < 90 {
+            if h < 91 {
                 line = ak_text_copy(utf8_bytes(ak_palette_title(h)));
                 ak_text_append(&mut line,utf8_bytes("      "));
                 ak_text_append(&mut line,utf8_bytes(ak_palette_shortcut(h)));

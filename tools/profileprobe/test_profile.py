@@ -123,6 +123,15 @@ def exercise(editor, player, tmp, vulkan):
             assert frames[-1]["vkBlocks"] == frames[0]["vkBlocks"]
     run(editor, scene, "--profile", trace, "--edit", "profile.vulkan 3", "--render", bmp)
     check_trace(trace, 0, 3, True)
+    run(editor, scene, "--edit", "graphics.game rtShadows 1", "--edit", "graphics.game rtReflections 1",
+        "--edit", "graphics.game rtgi 1", "--edit", "graphics.game rtgiRays 1", "--edit", "graphics.save",
+        "--edit", "graphics.editor preset low", "--edit", "graphics.save")
+    for view, expected in (("view.scene", 0), ("view.game", 7)):
+        run(editor, scene, "--edit", view, "--edit", "profile.vulkan 2", "--edit", f"profile.save {trace}")
+        frame = json.loads(trace.read_bytes())["akProfile"]["samples"][-1]
+        assert frame["rtRequested"] == expected and frame["rtMode"] in (0, expected)
+        if frame["rtMode"]:
+            assert frame["rtGiRays"] == 1 and frame["rtGiHistory"] == 1
 
 
 if __name__ == "__main__":

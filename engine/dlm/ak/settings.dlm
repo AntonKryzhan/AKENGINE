@@ -3,6 +3,68 @@ import ak.asset_path
 import ak.clock
 
 native {
+    // Graphics overrides are optional AKSETTINGS 1 fields. The same keys drive the
+    // inspector, headless edits and the player. Effects use 0=scene, 1=off, 2=on.
+    record AkGraphics repr(C) { configured: Bool; values: Array<U32,49>; }
+    record AkGraphicsRange repr(C) { low: U32; high: U32; step: U32; }
+
+    fn ak_graphics_defaults() -> AkGraphics {
+        return AkGraphics(false,array<Array<U32,49>>(
+            0,1,1,48,1,1,1,801,0,0,4096,0,
+            1,256,1,1,1,1,32,0,0,1,2,64,
+            0,0,0,128,2,24,1,1,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0));
+    }
+
+    fn ak_graphics_key(i: USize) -> Utf8 {
+        let keys: Array<Utf8,49> = array<Array<Utf8,49>>(
+            "forwardPlus","clustered","volumetrics","volumeSlices","hiZ","meshlets","multiDraw","lodCentiPx",
+            "virtualTextures","vramMB","uploadKB","targetFPS","shadows","shadowPages","pcss","contactShadows",
+            "shadowCache","localShadows","localFaces","irradianceProbes","reflectionProbes","probeDenoise","probeSpacing","probeBudget",
+            "rtShadows","rtReflections","rtgi","rtDistance","rtgiRays","rtgiHistory","restir","svgf",
+            "atmosphere","clouds","fog","water","hdr","bloom","gtao","indirect","voxelGI","ssr","taa","motionBlur",
+            "depthOfField","sharpen","autoExposure","lut","scalePercent");
+        return keys[i];
+    }
+
+    fn ak_graphics_range(i: USize) -> AkGraphicsRange {
+        if i == 3 { return AkGraphicsRange(16,64,4); }
+        if i == 7 { return AkGraphicsRange(0,801,25); }
+        if i == 8 || (i >= 32 && i < 48) { return AkGraphicsRange(0,2,1); }
+        if i == 9 { return AkGraphicsRange(0,8192,64); }
+        if i == 10 { return AkGraphicsRange(67,65536,256); }
+        if i == 11 { return AkGraphicsRange(0,360,5); }
+        if i == 13 { return AkGraphicsRange(64,256,16); }
+        if i == 18 { return AkGraphicsRange(6,64,2); }
+        if i == 22 || i == 28 { return AkGraphicsRange(1,8,1); }
+        if i == 23 { return AkGraphicsRange(1,256,8); }
+        if i == 27 { return AkGraphicsRange(1,8192,16); }
+        if i == 29 { return AkGraphicsRange(1,64,1); }
+        if i == 48 { return AkGraphicsRange(0,100,5); }
+        return AkGraphicsRange(0,1,1);
+    }
+
+    fn ak_graphics_valid(i: USize, n: U64) -> Bool {
+        if i >= 49 { return false; }
+        let r: AkGraphicsRange = ak_graphics_range(i);
+        if n < cast<U64>(r.low) || n > cast<U64>(r.high) { return false; }
+        if i == 22 { return (n & (n-1)) == 0; }
+        if i == 11 { return n == 0 || n >= 15; }
+        if i == 48 { return n == 0 || n >= 25; }
+        return true;
+    }
+
+    fn ak_graphics_index(key: Slice<U8>) -> USize {
+        for i in 0..49 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
+        return 49;
+    }
+
+    fn ak_graphics_same(a: &AkGraphics, b: &AkGraphics) -> Bool {
+        if a.configured != b.configured { return false; }
+        if a.configured { for i in 0..49 { if a.values[i] != b.values[i] { return false; } } }
+        return true;
+    }
+
     record AkProjectSettings repr(C) {
         schema: U32;
         name: Buffer<U8>;
@@ -16,6 +78,7 @@ native {
         frames_in_flight: U32;
         streaming_update: U64;
         streaming_resident: U64;
+        graphics: AkGraphics;
     }
 
     record AkSettingsRange repr(C) { at: USize; count: USize; }
@@ -24,7 +87,7 @@ native {
 
     fn ak_settings_default() -> AkProjectSettings {
         return AkProjectSettings(1,ak_text_copy(utf8_bytes("AK Sandbox")),1,1.0,1.0,1.0,true,true,
-            AkClockConfig(1.0/60.0,0.25,8),2,8388608,268435456);
+            AkClockConfig(1.0/60.0,0.25,8),2,8388608,268435456,ak_graphics_defaults());
     }
 
     fn ak_settings_validate(settings: &AkProjectSettings) -> AkSettingsReport {
@@ -37,6 +100,11 @@ native {
         if !is_finite(settings.clock.fixed_delta) || settings.clock.fixed_delta <= 0.0 { result.errors = result.errors | 32; }
         if !is_finite(settings.clock.max_frame_delta) || settings.clock.max_frame_delta <= 0.0 { result.errors = result.errors | 64; }
         if settings.clock.max_steps == 0 { result.errors = result.errors | 128; }
+        if settings.graphics.configured {
+            for i in 0..49 {
+                if !ak_graphics_valid(i,cast<U64>(settings.graphics.values[i])) { result.errors = result.errors | 256; }
+            }
+        }
 
         if len(&settings.name) == 0 { result.warnings = result.warnings | 1; }
         if settings.meters != 1.0 { result.warnings = result.warnings | 2; }
@@ -150,6 +218,7 @@ native {
         let mut result: AkSettingsLoad = AkSettingsLoad(ak_settings_default(),0,0,zero<AkSettingsReport>());
         let mut pos: USize = 0;
         let mut header: Bool = false;
+        let mut seen: Array<Bool,49> = zero<Array<Bool,49>>();
         while pos < len(text) {
             let from: USize = pos;
             while pos < len(text) && text[pos] != 10 { pos = pos + 1; }
@@ -171,6 +240,17 @@ native {
             while eq < end && text[eq] != 61 { eq = eq + 1; }
             if eq == end { result.status = -11; return move result; }
             let key: AkSettingsRange = ak_settings_trim(text,line.at,eq);
+            if key.count >= 9 && ak_text_equal(slice(&text,key.at,9),utf8_bytes("graphics.")) {
+                let i: USize = ak_graphics_index(slice(&text,key.at+9,key.count-9));
+                if i == 49 { continue; }
+                let part: AkSettingsRange = ak_settings_trim(text,eq+1,end);
+                let n: AkTextNumber = ak_text_number(slice(&text,part.at,part.count),10);
+                if seen[i] || !n.valid || !ak_graphics_valid(i,n.value) { result.status = -13; return move result; }
+                result.value.graphics.configured = true;
+                result.value.graphics.values[i] = cast<U32>(n.value);
+                seen[i] = true;
+                continue;
+            }
             for field in 0..14 {
                 if ak_text_equal(slice(&text,key.at,key.count),utf8_bytes(names[field])) {
                     values[field] = ak_settings_trim(text,eq + 1,end);
@@ -215,6 +295,15 @@ native {
         push(output,U8(10));
     }
 
+    fn ak_graphics_write(output: &mut Buffer<U8>, g: &AkGraphics) -> Unit {
+        if !g.configured { return; }
+        for i in 0..49 {
+            ak_text_append(output,utf8_bytes("graphics."));
+            ak_text_append(output,utf8_bytes(ak_graphics_key(i)));
+            ak_settings_write_uint(output,utf8_bytes("="),cast<U64>(g.values[i]));
+        }
+    }
+
     fn ak_settings_text(settings: &AkProjectSettings) -> Buffer<U8> {
         let mut output: Buffer<U8> = ak_text_copy(utf8_bytes("AKSETTINGS 1\n"));
         ak_settings_write_uint(&mut output,utf8_bytes("schemaVersion="),cast<U64>(settings.schema));
@@ -235,6 +324,7 @@ native {
         ak_settings_write_uint(&mut output,utf8_bytes("maxFramesInFlight="),cast<U64>(settings.frames_in_flight));
         ak_settings_write_uint(&mut output,utf8_bytes("maxStreamingBytesPerUpdate="),settings.streaming_update);
         ak_settings_write_uint(&mut output,utf8_bytes("maxResidentStreamingBytes="),settings.streaming_resident);
+        ak_graphics_write(&mut output,&settings.graphics);
         return move output;
     }
 

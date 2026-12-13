@@ -15,6 +15,7 @@ import ak.scene
 import ak.raster
 import ak.residency
 import ak.vk_render
+import ak.vk_graphics
 import ak.vk_window
 import std.native_os
 
@@ -648,7 +649,7 @@ native {
             }
         }
         window_key_events(&window);
-        let gpu: Bool = renderer >= 3;
+        let mut gpu: Bool = renderer >= 3;
         let mut swap: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
         let mut size: VkExtent2D = VkExtent2D(cast<U32>(width),cast<U32>(height));
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
@@ -656,14 +657,19 @@ native {
             unsafe {
                 let surface: Array<USize,5> = window_surface(&window);
                 let opened: AkVkStatus = ak_vk_window_open(&mut swap,surface,&state.library);
-                if opened.result != 0 { ak_player_vulkan_error(opened); return 1; }
-                let live: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
-                live.limit = settings.frames_in_flight;
-                size = VkExtent2D(cast<U32>(surface[3]),cast<U32>(surface[4]));
+                if opened.result != 0 {
+                    ak_player_vulkan_error(opened);
+                    if args.renderer != 0 || u.preferences.value[1] != 0 { return 1; }
+                    os_console(utf8_bytes("Project Vulkan renderer unavailable. Using software rendering.\n"),true);
+                    gpu = false;
+                } else {
+                    let live: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
+                    live.limit = settings.frames_in_flight;
+                    size = VkExtent2D(cast<U32>(surface[3]),cast<U32>(surface[4]));
+                }
             }
-        } else {
-            assert(ak_frame_resize(&mut frame,width,height));
         }
+        if !gpu { assert(ak_frame_resize(&mut frame,width,height)); }
         let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,width,height,settings.reversed_z,state.library.canvas_time);
         ak_player_camera(&mut camera,u.view);
         let clock: AkClockConfig = ak_clock_config(settings.clock);
@@ -755,12 +761,16 @@ native {
                 ak_prof_end(profile,4,ui_start);
                 if profile.visible { ak_prof_paint(&mut hud,&*profile); }
                 let scene_post: AkPost = scene.world.post;
-                scene.world.post = ak_user_post(&u.preferences,scene_post);
+                let weather: AkWeather = scene.world.weather;
+                scene.world.weather = ak_graphics_weather(&settings.graphics,weather);
+                scene.world.post = ak_user_post(&u.preferences,ak_graphics_post(&settings.graphics,scene_post));
                 if gpu {
                     unsafe {
                         let drawn: AkVkStatus = ak_vk_window_draw_profile(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile);
                         if drawn.result == 0 { redraw = false; }
                         else if drawn.result != 1 && drawn.result != 2 && drawn.result != 1000001003 && drawn.result != -1000001004 {
+                            scene.world.post = scene_post;
+                            scene.world.weather = weather;
                             ak_player_vulkan_error(drawn);
                             return 1;
                         }
@@ -778,6 +788,7 @@ native {
                     redraw = false;
                 }
                 scene.world.post = scene_post;
+                scene.world.weather = weather;
                 if !redraw || profile.current.status == 2 {
                     ak_prof_stream(profile,&*state); ak_prof_commit(profile,1);
                 }
@@ -1109,7 +1120,7 @@ native {
 
     fn ak_player_main(profile: &mut AkProfile, trace: &mut Buffer<U8>) -> I32 {
         let mut flow: AkFlow = zero<AkFlow>();
-        let args: AkPlayerArgs = ak_player_args(&mut flow);
+        let mut args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
             os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
             if args.help && args.valid { return 0; }
@@ -1143,6 +1154,8 @@ native {
             }
         }
         if config.status != 0 { return 1; }
+        let cli: AkGpuPolicy = args.gpu;
+        args.gpu = ak_graphics_policy(&config.value.graphics,cli);
         let scene_path: Slice<U8> = slice(&args.scene,0,len(&args.scene));
         if !ak_flow_open(&mut flow,&source,scene_path) { return 1; }
         let mut user: AkPlayerUser = zero<AkPlayerUser>();
@@ -1193,7 +1206,10 @@ native {
         if renderer == 0 {
             renderer = cast<U8>(user.preferences.value[1]);
             if renderer > 1 { renderer = renderer+1; }
+            if renderer == 0 && config.value.graphics.configured { renderer = 4; }
         }
+        if (args.renderer == 3 || args.renderer == 4 || (args.renderer == 0 && user.preferences.value[1] != 0)) &&
+            !cli.forward_plus { args.gpu.forward_plus = false; }
         ak_prof_end(profile,0,init); ak_prof_commit(profile,3);
         let mut base_tick: F64 = floor(user.view.time/dt+0.5);
         let mut start_tick: USize = 0;
@@ -1413,7 +1429,8 @@ native {
                 else if user.menu.open { ak_pause_paint(&mut hud,&mut user.menu,width,height); }
             }
             ak_prof_end(profile,4,ui_start);
-            scene.world.post = ak_user_post(&user.preferences,scene.world.post);
+            scene.world.weather = ak_graphics_weather(&config.value.graphics,scene.world.weather);
+            scene.world.post = ak_user_post(&user.preferences,ak_graphics_post(&config.value.graphics,scene.world.post));
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,width,height));
             let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);

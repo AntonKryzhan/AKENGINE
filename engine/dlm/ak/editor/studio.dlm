@@ -1,5 +1,5 @@
 module ak.editor.studio
-import ak.editor.shell
+import ak.editor.graphics_panel
 
 native {
     fn ak_studio_cell(row: AkRect, i: USize) -> AkRect {
@@ -233,6 +233,9 @@ native {
     fn ak_studio_project_click(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32) -> Unit {
         let box_: AkRect = ak_studio_box(layout);
         if !ak_rect_hit(box_,x,y) { app.project_panel = false; return; }
+        if ak_rect_hit(AkRect(box_.x+box_.w-126,box_.y+70,112,26),x,y) {
+            ak_editor_command(app,90,utf8_bytes(""),true); return;
+        }
         let levels: AkRect = ak_studio_levels(box_);
         let count: USize = ak_panel_capacity(levels);
         let first: USize = (app.project_row/count)*count;
@@ -409,8 +412,9 @@ native {
             ak_text_append(&mut profile,utf8_bytes(ak_settings_profile_name(app.project.profile)));
             ak_studio_text(canvas,AkRect(x+w-194,y+3,194,32),&profile,0xff9ec4d7);
         }
-        if app.project.valid { ak_studio_text(canvas,AkRect(x,y+69,w,30),&app.project.root,0xffa5bccd); }
-        else { ak_label(canvas,AkRect(x,y+69,w,30),"Open an existing folder or create a project",0xffa5bccd); }
+        if app.project.valid { ak_studio_text(canvas,AkRect(x,y+69,w-118,30),&app.project.root,0xffa5bccd); }
+        else { ak_label(canvas,AkRect(x,y+69,w-118,30),"Open a folder or create a project",0xffa5bccd); }
+        ak_ui_button(canvas,AkRect(x+w-112,y+70,112,26),"Settings",false,true);
         let labels: Array<Utf8,19> = array<Array<Utf8,19>>("Open project","New 3D project","New 2D project","Rename","Fixed Hz","Build profile",
             "New 3D scene","New 2D scene","Register scene","Previous","Find startup","Next","Open scene","Set startup","Unregister","Save scene","Build package","Publish game","Close");
         let levels: AkRect = ak_studio_levels(box_);
@@ -476,7 +480,9 @@ native {
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
         ak_shelf_update(app);
         if layout.shelf.h > 0 && app.desk.dock.tab == 0 { ak_shelf_index(app); }
-        app.doc.library.policy = app.gpu;
+        let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+        app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
+        ak_view_graphics(target,g,app.doc.library.policy);
         let mut work: USize = len(&app.doc.live.scene.world.order);
         if work < 128 && target.mode != 0 && app.media.panel == 0 && (!app.ui.open || app.play.active) &&
             ((!app.desk.no_grid && layout.viewport.w*layout.viewport.h >= 131072) ||
@@ -569,6 +575,7 @@ native {
         }
         if app.field_ == 36 { ak_palette_draw(canvas,layout,&*app); }
         if app.desk.menu != 0 { ak_menu_draw(canvas,layout,&*app); }
+        if app.graphics.open { ak_gfx_draw(canvas,layout,&*app,&*target); }
         return true;
     }
 }

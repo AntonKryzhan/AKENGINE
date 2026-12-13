@@ -808,7 +808,14 @@ native {
                 for x in 0..w { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x*target.frame.width/w]; }
             }
         } else {
-            if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
+            let post: AkPost = app.doc.live.scene.world.post;
+            let weather: AkWeather = app.doc.live.scene.world.weather;
+            app.doc.live.scene.world.post = ak_graphics_post(&target.graphics,post);
+            app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,weather);
+            let rendered: Bool = ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h));
+            app.doc.live.scene.world.post = post;
+            app.doc.live.scene.world.weather = weather;
+            if !rendered { return false; }
             for y in 0..target.frame.height {
                 let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
                 let src: USize = y*target.frame.width;

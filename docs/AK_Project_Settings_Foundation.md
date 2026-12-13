@@ -54,3 +54,11 @@ max frames in flight = 2
 ## Rule
 
 Subsystems should read policy from ProjectSettings or a derived runtime config. New hardcoded coordinate/unit policies should not be added to renderer, physics, asset importers or editor tools.
+
+## DLM graphics profiles (S119–S122)
+
+Open **Edit → Project Settings** (Ctrl+,) or **Graphics**. **Editor** saves Scene preferences to `.akcache/editor.graphics`. **Game** saves Game view, Play and Player defaults to `project.aksettings` for packaging. Preview uses the selected draft. Tab switches profiles, Ctrl+S saves the current profile, Revert restores it and Esc cancels pending edits. Scene tools edit authored values separately.
+
+Both use optional decimal `graphics.<key>` entries in `AKSETTINGS 1`. See `ak_graphics_key` and `ak_graphics_valid` in `engine/dlm/ak/settings.dlm`. Environment and post use 0 for Scene, 1 for Off and 2 for On. Virtual textures use 0 for Auto, 1 for On and 2 for Off. Saving Default removes the overrides. Projects without graphics keys keep their previous renderer. A configured Game profile selects hybrid Vulkan when the player has no explicit renderer preference. RT requires Vulkan ray queries.
+
+Editor commands accept `--edit "graphics.game rtgi 1"`, `graphics.editor <key> <value>`, `graphics.game preset low|medium|high|ultra|default`, `graphics.tab rt`, `graphics.revert`, `graphics.save` and `graphics.close`. Save each scope before closing or exporting.

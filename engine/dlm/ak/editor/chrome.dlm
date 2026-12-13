@@ -8,7 +8,7 @@ native {
         scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         project: AkRect; tools: AkRect; footer: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
-        menus: Array<AkRect,6>; controls: Array<AkRect,90>; divide: Array<AkRect,3>;
+        menus: Array<AkRect,6>; controls: Array<AkRect,91>; divide: Array<AkRect,3>;
         shelf: AkRect; folders: AkRect; contents: AkRect; query: AkRect; inspect: AkRect; add: AkRect;
         shelf_tools: Array<AkRect,8>;
     }
@@ -37,6 +37,7 @@ native {
         x = width/2-78;
         if x < 214 { x = 214; }
         for i in 0..4 { r.play[i] = AkRect(x+cast<I32>(i)*39,33,38,26); }
+        if width >= 1024 { r.controls[90] = AkRect(width-409,33,94,26); }
         if width >= 788 { r.controls[32] = AkRect(width-311,33,94,26); }
         if width >= 628 { r.controls[41] = AkRect(width-215,33,90,26); }
         if width >= 526 { r.project = AkRect(width-116,33,107,26); }

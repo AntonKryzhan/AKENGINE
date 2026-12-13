@@ -76,6 +76,7 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.graphics.open { return ak_gfx_pointer(app,layout,x,y,event[0],event[3]); }
         if app.desk.menu != 0 {
             if event[0] == 2 || event[0] == 4 { return ak_menu_hit(app,layout,x,y,event[0] == 2); }
             return false;

@@ -17,7 +17,7 @@ add_custom_command(
         "${dlm_modules}/ak/memory.dlm" "${dlm_modules}/ak/resources.dlm" "${dlm_modules}/ak/world_partition.dlm"
         "${dlm_modules}/ak/mesh_lod.dlm" "${dlm_modules}/ak/stream_io.dlm" "${dlm_modules}/ak/streaming.dlm" "${dlm_modules}/ak/residency.dlm"
         "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/pak.dlm"
-        "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm"
+        "${dlm_modules}/ak/input.dlm" "${dlm_modules}/ak/settings.dlm" "${dlm_modules}/ak/vk_graphics.dlm"
         "${dlm_modules}/ak/physics.dlm" "${dlm_modules}/ak/physics_collision.dlm"
         "${dlm_modules}/ak/animation.dlm" "${dlm_modules}/ak/motion.dlm" "${dlm_modules}/ak/effects.dlm" "${dlm_modules}/ak/shader_graph.dlm" "${dlm_modules}/ak/terrain.dlm" "${dlm_modules}/ak/atmosphere.dlm" "${dlm_modules}/ak/post.dlm"
         "${dlm_modules}/ak/film.dlm" "${dlm_modules}/ak/akari.dlm" "${dlm_modules}/ak/akari_weights.dlm" "${dlm_modules}/ak/akari_world.dlm" "${AK_DLM_LIBRARY}/std/json.dlm"

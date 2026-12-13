@@ -159,8 +159,10 @@ native {
             if properties.deviceType == 2 { score = 4; }
             else if properties.deviceType == 1 { score = 3; }
             else if properties.deviceType == 3 { score = 2; }
-            let rays: VkAccelerationLimits = ak_ray_support(&device.rt,api,physical,&properties);
-            if rays.alignment != 0 { score = score+8; }
+            let mut rays: VkAccelerationLimits = zero<VkAccelerationLimits>();
+            if device.rt.requested != 0 { rays = ak_ray_support(&device.rt,api,physical,&properties); }
+            // A software ICD with ray queries must not outrank a physical raster adapter.
+            if rays.alignment != 0 && properties.deviceType != 4 { score = score+8; }
             if score > device.adapter.score {
                 device.rt.enabled = rays.alignment != 0;
                 device.rt.limits = rays;

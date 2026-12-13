@@ -160,8 +160,50 @@ def projects(work):
     run(PLAYER, "--project", root, reject=True)
 
 
+def graphics(work):
+    root = work / "Graphics"
+    project = ["--project", root]
+    edit(["--new-project", root], "scene.new_mesh builtin:cube", "project.save")
+    scene = root / "Scenes/Main.akscene"
+    original = scene.read_bytes()
+    game = root / "project.aksettings"
+    editor = root / ".akcache/editor.graphics"
+    extra = b"# retain custom fields\r\ngraphics.future=7\r\n"
+    game.write_bytes(game.read_bytes() + extra)
+    baseline = game.read_bytes()
+    edit(project, render=work / "before.bmp")
+    edit(project, "graphics.editor water 2", "graphics.revert", "graphics.save", "graphics.close",
+         render=work / "reverted.bmp")
+    assert not editor.exists() and (work / "reverted.bmp").read_bytes() == (work / "before.bmp").read_bytes()
+    edit(project, "graphics.editor atmosphere 2", "graphics.editor water 2", "graphics.save", "graphics.close")
+    edit(project, render=work / "after.bmp")
+    assert (work / "after.bmp").read_bytes() != (work / "before.bmp").read_bytes()
+    assert game.read_bytes() == baseline and b"graphics.water=2\n" in editor.read_bytes()
+    local = editor.read_bytes()
+    edit(project, "graphics.game preset high", "graphics.game rtShadows 1", "graphics.game rtgi 1",
+         "graphics.game rtgiRays 3", "graphics.save", "graphics.close", "project.build")
+    assert extra in game.read_bytes() and editor.read_bytes() == local and scene.read_bytes() == original
+    package = root / "Build/game.akpak"
+    exported = work / "export.aksettings"
+    run(PLAYER, package, "--renderer", "software", "--save-settings", exported)
+    data = exported.read_bytes()
+    assert b"graphics.rtShadows=1\n" in data and b"graphics.rtgiRays=3\n" in data
+    assert b"graphics.water=0\n" in data and data.count(b"graphics.") == 49
+    saved = game.read_bytes()
+    for bad in ("rtgiRays 0", "rtgiRays 9", "rtgi yes", "probeSpacing 3", "targetFPS 7",
+                "scalePercent 101", "water 3", "preset unknown", "foo 1"):
+        edit(project, "graphics.game " + bad, "graphics.save", reject=True)
+    assert game.read_bytes() == saved and editor.read_bytes() == local
+    edit(project, "graphics.game preset default", "graphics.save")
+    assert game.read_bytes() == baseline and editor.read_bytes() == local
+    game.write_bytes(saved + b"graphics.rtgi=0\n")
+    edit(project, "graphics.game preset low", "graphics.save", reject=True)
+    assert game.read_bytes() == saved + b"graphics.rtgi=0\n"
+
+
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     hierarchy(Path(directory))
     depth_and_order(Path(directory))
     projects(Path(directory))
-print("Hierarchy, prefab references, rollback, asset import, AKPROJECT and multi-scene package passed")
+    graphics(Path(directory))
+print("Hierarchy, prefab references, rollback, asset import, graphics profiles, AKPROJECT and multi-scene package passed")

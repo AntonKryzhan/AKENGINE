@@ -13,6 +13,7 @@ native {
         live: Buffer<Resource<AkViewSession,ak_view_finish>>;
         disabled: Bool; software: Bool; refine: Bool; builds: U64;
         failure: AkVkStatus; adapter: Array<U8,256>;
+        heap: U64; rt_supported: Bool; gi_supported: Bool; rt_enabled: Bool;
     }
 
     unsafe fn ak_view_finish(state: &mut AkViewSession) -> Unit guarantees(NoUnwind) {
@@ -25,9 +26,14 @@ native {
         if loader.status.result != 0 { return loader.status; }
         let api: AkVkApi = loader.api;
         let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
-        if library.policy.rays != 0 {
+        // Request a 1.2 instance when possible so the panel can query the chosen
+        // adapter even before RT is enabled. No device extensions are enabled here.
+        let mut caps: AkRayApi = zero<AkRayApi>();
+        ak_ray_request(&mut caps,&loader.library,3);
+        {
             let pending: &mut AkVkDevice = resource_get_mut(&mut owner);
-            ak_ray_request(&mut pending.rt,&loader.library,library.policy.rays);
+            pending.rt = caps;
+            pending.rt.requested = library.policy.rays;
         }
         let mut dimension: U32 = ak_vk_max_texture(library);
         if ak_vt_wanted(library,false,true) { dimension = 1; }
@@ -38,6 +44,13 @@ native {
         call_trusted(vkGetPhysicalDeviceProperties,api.getPhysicalDeviceProperties,physical,as_raw(borrowed_ptr(&mut properties)));
         gpu.adapter = properties.deviceName;
         gpu.software = properties.deviceType == 4;
+        {
+            let opened: &AkVkDevice = resource_get(&owner);
+            gpu.heap = ak_vt_budget(&opened.memory,library.policy,1).heap;
+        }
+        gpu.rt_supported = ak_ray_support(&caps,&api,physical,&properties).alignment != 0;
+        gpu.gi_supported = gpu.rt_supported && properties.limits.maxPerStageDescriptorStorageBuffers >= 6;
+        gpu.rt_enabled = resource_get(&owner).rt.enabled;
         if gpu.software && !force { return AkVkStatus(-1007,"CPU Vulkan adapter"); }
         if (ak_vk_format_features(&api,physical,98) & U32(0x80)) == 0 { return AkVkStatus(-1007,"R32_UINT picking"); }
         let session: AkViewSession = AkViewSession(move loader,move owner,buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0),0);
@@ -171,6 +184,10 @@ native {
         let result: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
         if result.result != 0 { return result; }
         gpu.refine = state.vt.active && state.vt.refine;
+        // Let an idle RTGI preview settle after a history reset. The viewport
+        // caps refinement at four extra frames and sleeps once it converges.
+        let gi: AkPerfRtGi = state.indirect.stats;
+        if gi.bytes != 0 && gi.history < 4 && gi.history+1 < gi.limit { gpu.refine = true; }
         if pick {
             let start_ids: U64 = ak_prof_clock(output.perf.serial);
             let status: AkVkStatus = ak_view_read_ids(state,ids);
