@@ -1086,17 +1086,30 @@ native {
 
     fn ak_akari_stamp(world: &AkWorld, library: &AkMeshLibrary) -> U64 {
         let mut stamp: U64 = cast<U64>(len(&library.materials))+cast<U64>(len(&library.meshes))*65537;
+        stamp = wrapping_mul(stamp ^ library.generation,U64(1099511628211));
+        if library.selection.enabled {
+            stamp = wrapping_mul(stamp ^ U64(1),U64(1099511628211));
+            for i in 0..len(&library.selection.meshes) {
+                stamp = wrapping_mul(stamp ^ cast<U64>(library.selection.meshes[i]),U64(1099511628211));
+            }
+        }
         for i in 0..len(&world.order) {
             let id: USize = cast<USize>(world.order[i])-1;
             let entity: &AkEntity = &world.entities[id];
             if (entity.components & U32(24)) == 0 { continue; }
             let t: AkEulerTransform = entity.transform.value;
             let mut item: U64 = entity.transform.revision ^ cast<U64>(world.order[i]);
+            item = wrapping_mul(item ^ cast<U64>(entity.components),U64(1099511628211));
+            if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) { item = item ^ U64(1); }
             if id < len(&library.bindings) {
                 let b: AkMeshBinding = library.bindings[id];
                 item = item ^ cast<U64>(b.material) ^ (cast<U64>(b.mesh) << 32);
             }
             let pos: AkWorldPosition = ak_ecs_position(entity);
+            let low: I64 = -9223372036854775807 - 1;
+            item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.x),U64(1099511628211));
+            item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.y),U64(1099511628211));
+            item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.z),U64(1099511628211));
             let data_: Array<F32,13> = array<Array<F32,13>>(cast<F32>(pos.x),cast<F32>(pos.y),cast<F32>(pos.z),t.rotation.x,t.rotation.y,t.rotation.z,
                 t.scale.x,t.scale.y,t.scale.z,entity.light.intensity,entity.light.color.x,entity.light.color.y,entity.light.color.z);
             for j in 0..13 { item = wrapping_mul(item ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
@@ -1104,9 +1117,12 @@ native {
         }
         for i in 0..len(&library.materials) {
             let m: AkMeshMaterial = library.materials[i];
-            let data_: Array<F32,8> = array<Array<F32,8>>(m.diffuse.x,m.diffuse.y,m.diffuse.z,m.surface.emission.x,m.surface.emission.y,
-                m.surface.emission.z,m.surface.opacity,m.surface.metallic);
-            for j in 0..8 { stamp = wrapping_mul(stamp ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
+            let data_: Array<F32,12> = array<Array<F32,12>>(m.diffuse.x,m.diffuse.y,m.diffuse.z,m.surface.emission.x,m.surface.emission.y,
+                m.surface.emission.z,m.surface.opacity,m.surface.metallic,m.texture.scale_u,m.texture.scale_v,m.texture.offset_u,m.texture.offset_v);
+            for j in 0..12 { stamp = wrapping_mul(stamp ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
+            stamp = wrapping_mul(stamp ^ cast<U64>(m.texture.index),U64(1099511628211));
+            if m.texture.clamp_ { stamp = stamp ^ U64(1); }
+            if ak_material_blends(m.surface) || m.surface.particle { stamp = stamp ^ U64(2); }
         }
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[0])),U64(1099511628211));
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[2])),U64(1099511628211));
@@ -1124,11 +1140,31 @@ native {
         let span: F32 = cast<F32>(size)*cell;
         let delta: AkVec3 = ak_world_relative(camera.position,g.anchor,1024.0);
         let stamp: U64 = ak_akari_stamp(world,lib);
-        if g.size == size && g.cell == cell && ak_geo_length_squared(delta) < span*span*0.015625 && g.stamp == stamp
-            && lib.canvas_time >= g.seconds && lib.canvas_time-g.seconds < 0.75 { return; }
+        let same: Bool = g.size == size && g.cell == cell && ak_geo_length_squared(delta) < span*span*0.015625 && g.stamp == stamp;
+        let w: AkWeather = world.weather;
+        let mut sky: U64 = 0;
+        if w.enabled {
+            sky = 1;
+            let fields: Array<F32,4> = array<Array<F32,4>>(w.hour,w.cycle,w.clouds,w.haze);
+            for i in 0..4 { sky = wrapping_mul(sky ^ cast<U64>(bits(fields[i])),U64(1099511628211)); }
+        }
+        if same && g.sky_key == sky && lib.canvas_time >= g.seconds && lib.canvas_time-g.seconds < 0.75 { return; }
+        // A moving sun changes radiance, not voxel ownership or visibility.
+        // Reuse the volume in its original coordinate system until recentering.
+        if !same || g.animated {
+            ak_akari_geometry(g,world,camera,lib,size,cell,span);
+        }
         g.stamp = stamp;
-        g.anchor = camera.position;
+        g.sky_key = sky;
         g.seconds = lib.canvas_time;
+        ak_akari_relight(g,world,lib,post,cell,span);
+    }
+
+    fn ak_akari_geometry(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
+        size: USize, cell: F32, span: F32) -> Unit {
+        g.links = buffer<U32>(0);
+        g.animated = false;
+        g.anchor = camera.position;
         g.size = size; g.cell = cell;
         let eye: AkVec3 = ak_world_local_float(camera.position);
         g.start = ak_geo_subtract(ak_geo_scale(AkVec3(floor(eye.x/cell),floor(eye.y/cell),floor(eye.z/cell)),cell),
@@ -1144,12 +1180,16 @@ native {
             let item: AkRasterInstance = ak_raster_instance(entity,slot,camera,lib,frustum,identity);
             if !item.visible { continue; }
             let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
+            if len(&mesh.rig.weights) != 0 { g.animated = true; }
             let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
             let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,frustum,identity,entity.playback,lib.canvas_time);
             if pose.filtered { ak_akari_voxelize(g,&pose.data_,m,item.binding.material,lib); }
             else { ak_akari_voxelize(g,mesh,m,item.binding.material,lib); }
         }
-        let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,lib);
+    }
+
+    fn ak_akari_relight(g: &mut AkAkariVolume, world: &AkWorld, lib: &AkMeshLibrary, post: AkPost, cell: F32, span: F32) -> Unit {
+        let lights: Buffer<AkRasterLight> = ak_raster_sun(world,g.anchor,lib);
         let ambient: AkVec3 = ak_raster_ambient(&lights);
         for i in 0..len(&g.voxels) {
             let v: AkAkariVoxel = g.voxels[i];
@@ -1178,7 +1218,7 @@ native {
                 if nl <= 0.0 || power <= 0.0 || ak_akari_dda(g,origin,dir,reach/cell,i+1) != 0 { continue; }
                 light = ak_geo_add(light,ak_geo_scale(src.data_.color,power*nl*0.318309886));
             }
-            g.voxels[i].direct = ak_geo_min(ak_akari_grey(65504.0),ak_geo_add(v.direct,ak_akari_rgb(v.rho,light)));
+            g.voxels[i].direct = ak_geo_min(ak_akari_grey(65504.0),ak_geo_add(v.emission,ak_akari_rgb(v.rho,light)));
         }
         let net: AkAkariNet = ak_akari_world_net();
         ak_akari_solve(g,post,&net);

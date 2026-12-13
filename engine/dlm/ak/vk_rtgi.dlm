@@ -10,6 +10,7 @@ native {
     }
     record AkRtGiClock repr(C) {
         previous: AkRasterCamera; frame: U32; age: U32; key: U64;
+        sun: AkVec3; energy: AkVec3;
     }
     record AkRtGi repr(C) {
         field: Resource<AkVkMemory,ak_vk_memory_destroy>;
@@ -85,7 +86,13 @@ native {
         let mut h: U64 = ak_sun_mix(content,scene.gi_lighting);
         if len(&scene.gpu.words) >= 6320 {
             h = ak_sun_mix(h,cast<U64>(scene.gpu.words[6290]));
-            for k in 6317..6320 { h = ak_sun_mix(h,cast<U64>(scene.gpu.words[k])); }
+            // Daylight changes continuously. Compare the actual sun with
+            // the last completed frame and hash authored sky edits exactly.
+            if scene.gpu.words[6290] != 0 {
+                for k in 6308..6310 { h = ak_sun_mix(h,cast<U64>(scene.gpu.words[k])); }
+            } else {
+                for k in 6317..6320 { h = ak_sun_mix(h,cast<U64>(scene.gpu.words[k])); }
+            }
         }
         // World stamps are independent of view motion and projection jitter.
         for b in 0..len(&scene.ray_objects.buckets) {
@@ -95,7 +102,8 @@ native {
         return h;
     }
 
-    fn ak_rtgi_prepare(gi: &mut AkRtGi, camera: AkRasterCamera, key: U64, policy: AkGpuPolicy) -> Unit {
+    fn ak_rtgi_prepare(gi: &mut AkRtGi, camera: AkRasterCamera, scene: &AkVkScene, content: U64, policy: AkGpuPolicy) -> Unit {
+        let key: U64 = ak_rtgi_key(scene,content);
         let last: AkRasterCamera = gi.clock.previous;
         let mut samples: U32 = policy.gi_rays;
         let mut limit: U32 = policy.gi_history;
@@ -118,7 +126,8 @@ native {
             if camera.cut != last.cut || camera.tangent_x != last.tangent_x || camera.tangent_y != last.tangent_y ||
                 camera.near != last.near || camera.far != last.far || camera.reversed_z != last.reversed_z ||
                 !ak_geo_vec_finite(delta) || ak_geo_length_squared(delta) > 64.0 || abs(turn.w) < 0.8660254 { reset = 2; }
-            else if gi.clock.key != key { reset = 3; }
+            else if gi.clock.key != key || ak_geo_length_squared(ak_geo_subtract(scene.gi_sun,gi.clock.sun)) > 0.0004 ||
+                ak_geo_length_squared(ak_geo_subtract(scene.gi_energy,gi.clock.energy)) > 0.04 { reset = 3; }
             else if samples != gi.stats.samples || limit != gi.stats.limit || restir != gi.stats.restir || passes != gi.stats.passes { reset = 4; }
         }
         let mut age: U32 = 0;
@@ -131,7 +140,7 @@ native {
         gi.stats.samples = samples; gi.stats.restir = restir; gi.stats.passes = passes;
         gi.push_.turn = turn; gi.push_.translation = delta; gi.push_.frame = gi.clock.frame;
         gi.push_.params = array<Array<U32,4>>(gi.stats.width,gi.stats.height,samples,flags);
-        gi.next = AkRtGiClock(camera,wrapping_add(gi.clock.frame,U32(1)),age+1,key);
+        gi.next = AkRtGiClock(camera,wrapping_add(gi.clock.frame,U32(1)),age+1,key,scene.gi_sun,scene.gi_energy);
     }
 
     fn ak_rtgi_plan(graph: &mut AkVkGraph, gi: &AkRtGi, base: USize, normal: USize, emission: USize,

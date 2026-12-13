@@ -5,12 +5,13 @@ import ak.mesh
 
 native {
     record AkAkariVoxel repr(C) {
-        point: AkVec3; normal: AkVec3; rho: AkVec3; direct: AkVec3; incident: AkVec3;
+        point: AkVec3; normal: AkVec3; rho: AkVec3; emission: AkVec3; direct: AkVec3; incident: AkVec3;
         sky: F32; visibility: F32; directions: U32; error: F32;
     }
     record AkAkariVolume repr(C) {
         anchor: AkWorldPosition; size: USize; cell: F32; start: AkVec3; seconds: F64; stamp: U64;
         index: Buffer<U32>; voxels: Buffer<AkAkariVoxel>;
+        links: Buffer<U32>; animated: Bool; sky_key: U64;
     }
     record AkAkariCache repr(C) { light: AkVec3; sky: F32; open: F32; weight: F32; }
 
@@ -106,7 +107,8 @@ native {
                         base = ak_akari_rgb(base,ak_geo_scale(texel.color,1.0/texel.alpha));
                     }
                     let rho: AkVec3 = ak_geo_min(ak_akari_grey(0.9),ak_geo_scale(base,1.0-ak_math_saturate(m.surface.metallic)));
-                    let voxel: AkAkariVoxel = AkAkariVoxel(hit,n,rho,m.surface.emission,zero<AkVec3>(),0.0,0.0,0,error);
+                    // DDGI consumes direct before the AKARI light solve.
+                    let voxel: AkAkariVoxel = AkAkariVoxel(hit,n,rho,m.surface.emission,m.surface.emission,zero<AkVec3>(),0.0,0.0,0,error);
                     if old == 0 {
                         push(&mut g.voxels,voxel);
                         g.index[id] = cast<U32>(len(&g.voxels));
@@ -162,10 +164,8 @@ native {
         return U32(1) << bit;
     }
 
-    fn ak_akari_solve(g: &mut AkAkariVolume, settings: AkPost, net: &AkAkariNet) -> Unit {
+    fn ak_akari_links(g: &mut AkAkariVolume, settings: AkPost, rays: USize) -> Unit {
         let count: USize = len(&g.voxels);
-        let rays: USize = 8+cast<USize>(settings.akari[0])*6;
-        let mut orders: Buffer<AkVec3> = buffer<AkVec3>(count*3);
         let mut links: Buffer<U32> = buffer<U32>(count*rays);
         for i in 0..count {
             let v: AkAkariVoxel = g.voxels[i];
@@ -190,11 +190,20 @@ native {
             g.voxels[i].sky = sky/cast<F32>(rays);
             g.voxels[i].directions = mask;
         }
+        g.links = move links;
+    }
+
+    fn ak_akari_solve(g: &mut AkAkariVolume, settings: AkPost, net: &AkAkariNet) -> Unit {
+        let count: USize = len(&g.voxels);
+        let rays: USize = 8+cast<USize>(settings.akari[0])*6;
+        let reuse: Bool = len(&g.links) == count*rays;
+        if !reuse { ak_akari_links(g,settings,rays); }
+        let mut orders: Buffer<AkVec3> = buffer<AkVec3>(count*3);
         for order in 0..3 {
             for i in 0..count {
                 let mut incident: AkVec3 = zero<AkVec3>();
                 for k in 0..rays {
-                    let id: USize = cast<USize>(links[i*rays+k]);
+                    let id: USize = cast<USize>(g.links[i*rays+k]);
                     if id == 0 { continue; }
                     let donor: AkAkariVoxel = g.voxels[id-1];
                     let mut outgoing: AkVec3 = donor.direct;
@@ -204,6 +213,8 @@ native {
                 orders[order*count+i] = ak_geo_scale(incident,1.0/cast<F32>(rays));
             }
         }
+        // Bound additional resident memory to 16 MiB per rigid volume.
+        if g.animated || len(&g.links) > 4194304 { g.links = buffer<U32>(0); }
         for i in 0..count {
             let a: AkVec3 = orders[i];
             let b: AkVec3 = orders[count+i];
@@ -239,8 +250,11 @@ native {
         for i in 0..count {
             let avg: AkAkariCache = smoothed[i];
             g.voxels[i].incident = ak_geo_scale(avg.light,1.0/avg.weight);
-            g.voxels[i].sky = avg.sky/avg.weight;
-            g.voxels[i].visibility = avg.open/avg.weight;
+            // These are already filtered when only the lighting changed.
+            if !reuse {
+                g.voxels[i].sky = avg.sky/avg.weight;
+                g.voxels[i].visibility = avg.open/avg.weight;
+            }
         }
     }
 

@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Vulkan graphics preview and foliage
+
+- `vk_rt_scene.dlm` and `vk_rt.dlm` cache rigid and wind geometry. `ak_rt_wind.comp` bends rest vertices before BLAS refits. RTGI keeps history through wind and gradual daylight. AKARI reuses rigid voxel visibility during relighting. Graphics drafts retain compatible Vulkan resources. Scene, project and package formats are unchanged.
+- `ak_workspaceprobe --foliage` requires Vulkan ray queries and RTGI. It checks 480 grass clumps, 80 pines, camera motion, a daylight cut and live graphics edits. One renderer build and 35,904 bytes of RT uploads per animated frame replaced five builds and 3,171,264 bytes in the 15-frame Game and Play test. Rebuild embedded shaders with `python scripts/compile_shadows.py`.
+- Linux lavapipe passed Vulkan synchronization validation, workspace, profiling, shadow, probe, ray query and RTGI tests. Nine Ninja smoke probes passed. Win64 cross-builds use MinGW UCRT. The Visual Studio 17 2022 generator is unavailable here. Next, measure Play frame times and GPU timestamps on Windows with the RTX 4060.
+
 ## S123–S126 · Direct Vulkan editor presentation
 
 - The 3D window uses `editor/dlm/editor.dlm`, `engine/dlm/ak/editor/present.dlm` and `assets/shaders/ak_editor_present.frag`. Scene color and IDs stay on the GPU. The CPU uploads the UI. The editor polls fences, coalesces orbit and pan motion, and reads one four-byte ID on demand. Captures retain the offscreen path.

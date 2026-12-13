@@ -114,14 +114,14 @@ native {
     fn ak_view_compatible(frame: &AkVkDeferredFrame, size: VkExtent2D, post: AkPost, reversed: Bool) -> Bool {
         let previous: AkPost = frame.post.settings;
         return frame.post.output.width == size.width && frame.post.output.height == size.height && frame.reversed == reversed &&
-            ak_vk_film_compatible(post,previous) && (!ak_film_active(post) || post.film[6] == previous.film[6]) &&
-            (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0) &&
+            ak_film_active(post) == ak_film_active(previous) && (!ak_film_active(post) || post.film[6] == previous.film[6]) &&
             ak_akari_enabled(post) == ak_akari_enabled(previous);
     }
 
     unsafe fn ak_view_gpu_render(gpu: &mut AkViewGpu, output: &mut AkFrameBuffer, ids: &mut Buffer<U32>, world: &AkWorld,
         source: AkRasterCamera, library: &AkMeshLibrary, pick: Bool, force: Bool) -> AkVkStatus {
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
+        let startup: U64 = ak_prof_clock(output.perf.serial);
         if len(&gpu.live) == 0 {
             let opened: AkVkStatus = ak_view_open(gpu,size,library,force);
             if opened.result != 0 { return opened; }
@@ -156,6 +156,8 @@ native {
             gpu.builds = gpu.builds+1;
         }
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
+        let post: AkVkStatus = ak_vk_deferred_post(api,device,state,library,world.post,session.generation != library.generation);
+        if post.result != 0 { return post; }
         if session.generation != library.generation || state.pick.enabled != pick {
             state.akari.history.frame = 0;
             state.post.clock.history.frame = 0;
@@ -169,7 +171,7 @@ native {
         }
         state.pick.enabled = pick;
         state.post.settings = world.post;
-        let start: U64 = ak_prof_clock(output.perf.serial);
+        let start: U64 = ak_prof_draw_end(&mut output.perf,15,startup);
         let camera: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,source,cast<USize>(state.size.width),
             cast<USize>(state.size.height),library.canvas_time);
         let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);

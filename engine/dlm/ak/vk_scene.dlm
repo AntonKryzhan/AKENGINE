@@ -19,7 +19,7 @@ native {
     }
     record AkVkScene repr(C) {
         direct_ids: Buffer<U32>;
-        ray_objects: AkGpuCollector; gi_lighting: U64;
+        ray_objects: AkGpuCollector; gi_lighting: U64; gi_sun: AkVec3; gi_energy: AkVec3;
         sun: AkSunFrame; lamps: AkLightFrame;
         jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
@@ -544,12 +544,22 @@ native {
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
         if deferred {
             ak_light_select(&mut scene.lamps,&lights,camera,library.policy);
+            let mut solar: USize = len(&lights);
+            if world.weather.enabled && (library.policy.rays & 4) != 0 {
+                // ak_raster_sun replaces only the first directional light.
+                for i in 0..len(&lights) {
+                    if lights[i].data_.kind == 0 { solar = i; break; }
+                }
+            }
             for i in 0..len(&scene.lamps.sources) {
                 let light: AkRasterLight = lights[scene.lamps.sources[i]];
                 let p: AkVec3 = ak_geo_rotate(camera.view,light.position);
                 let direction: AkVec3 = ak_geo_rotate(camera.view,light.forward);
                 let data_: AkEntityLight = light.data_;
-                if (library.policy.rays & 4) != 0 {
+                if scene.lamps.sources[i] == solar {
+                    scene.gi_sun = light.forward;
+                    scene.gi_energy = ak_geo_scale(data_.color,data_.intensity);
+                } else if (library.policy.rays & 4) != 0 {
                     let mut h: U64 = ak_sun_mix(scene.gi_lighting,cast<U64>(data_.kind));
                     if data_.kind != 0 {
                         h = ak_sun_vec(h,ak_world_cell_delta(camera.position.cell,light.origin.cell,1024.0));

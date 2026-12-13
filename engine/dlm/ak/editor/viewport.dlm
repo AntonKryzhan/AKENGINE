@@ -12,7 +12,7 @@ native {
     record AkViewHit repr(C) { x: I32; y: I32; id: U32; }
     record AkViewport repr(C) {
         region: AkRect; markers: Buffer<AkViewHit>; hit: AkViewHit;
-        graphics: AkGraphics;
+        graphics: AkGraphics; policy: AkGpuPolicy;
         frame: AkFrameBuffer; pass_: AkRasterPass;
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
@@ -20,6 +20,8 @@ native {
     }
 
     fn ak_view_graphics(target: &mut AkViewport, g: AkGraphics, policy: AkGpuPolicy) -> Unit {
+        let last: AkGpuPolicy = target.policy;
+        target.policy = policy;
         if ak_graphics_same(&target.graphics,&g) { return; }
         target.stamp.valid = false;
         target.detail_at = 0;
@@ -27,28 +29,34 @@ native {
         target.frame.film.clock.history.frame = 0;
         target.preview.akari.history.frame = 0;
         target.preview.film.clock.history.frame = 0;
-        // Ray sampling and environment controls are packed every frame. The
-        // normal compatibility check handles post targets and render scale.
-        let mut rebuild: Bool = target.graphics.configured != g.configured;
-        for i in 0..27 {
-            if target.graphics.values[i] != g.values[i] { rebuild = true; break; }
-        }
+        // Only allocation or pipeline layout changes require a new frame.
+        // Light lists, probe budgets and draw flags are packed per draw.
+        let rebuild: Bool = last.virtual_mode != policy.virtual_mode || last.texture_mb != policy.texture_mb ||
+            last.upload_kb != policy.upload_kb || last.shadow_pages != policy.shadow_pages || last.no_shadows != policy.no_shadows ||
+            (last.rays == 0) != (policy.rays == 0) || (last.rays & 4) != (policy.rays & 4) ||
+            (last.forward_plus && (last.rays & 1) != 0) != (policy.forward_plus && (policy.rays & 1) != 0);
         target.graphics = g;
         let mut reopen: Bool = target.gpu.disabled && rebuild;
         if len(&target.gpu.live) != 0 {
             unsafe {
                 let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
-                // A ray mode can change device extensions, descriptors and pipeline layouts.
                 let host: &AkVkWindow = resource_get(&session.host[0]);
-                if resource_get(&host.device).rt.requested != policy.rays { reopen = true; }
+                let device: &AkVkDevice = resource_get(&host.device);
+                target.gpu.rt_enabled = device.rt.enabled && policy.rays != 0;
+                if policy.rays != 0 && device.rt.requested != policy.rays &&
+                    (!device.rt.enabled || ((policy.rays & 4) != 0 && !target.gpu.gi_supported)) { reopen = true; }
                 else if rebuild { session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0); }
                 else if len(&session.frames) != 0 {
                     let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
                     state.akari.history.frame = 0;
                     state.post.clock.history.frame = 0;
                     state.indirect.clock.age = 0;
-                    state.akari.volume = zero<AkAkariVolume>();
-                    state.probes.cache = zero<AkProbeCache>();
+                    if last.target_ns != policy.target_ns {
+                        state.quality = zero<AkVkQuality>();
+                        state.quality.target = policy.target_ns;
+                    }
+                    if last.probes != policy.probes || last.probe_spacing != policy.probe_spacing ||
+                        last.raw_probes != policy.raw_probes { state.probes.cache = zero<AkProbeCache>(); }
                 }
             }
         }

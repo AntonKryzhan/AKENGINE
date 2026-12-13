@@ -23,6 +23,9 @@ emit("ak_akari.comp", "akari_prepare", "vk_akari", "vk_akari_shaders", "AKARI_PR
 emit("ak_deferred.frag", "akari_resolve", "vk_deferred", "vk_akari_shaders", "AK_AKARI")
 emit("ak_shadow.frag", "vt_shadow", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
 emit("ak_forward_transparent.frag", "vt_transparent", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
+wind = []
+emit("ak_rt_wind.comp", "rt_wind", "vk_rt", collection=wind)
+modules[dlm / "vk_rt_wind_shader.dlm"] = ("module ak.vk_rt_wind_shader\n\nnative {\n" + wind[0] + "\n}\n")
 for group, passes in (
     ("surface", (("gbuffer", "ak_gbuffer.frag", None), ("tiles", "ak_gbuffer.frag", "AK_VIRTUAL"),
                  ("film", "ak_film.frag", "AK_SSR"))),

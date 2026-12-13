@@ -12,7 +12,7 @@ native {
         size: VkExtent2D; kind: USize; set: OpaqueHandle;
     }
     record AkVkPostState repr(C) {
-        settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>;
+        settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>; ray_film: Bool;
     }
     record AkVkPostPlan repr(C) { ids: Array<USize,10>; }
     record AkVkPostPush repr(C) {
@@ -30,6 +30,7 @@ native {
             p.params[0] = 1.0; p.params[5] = 1.0; p.params[6] = 1.0;
         }
         p.offset[0] = camera.near;
+        if kind == 4 && state.ray_film { p.offset[1] = 1.0; }
         p.projection = ak_vk_camera_projection(camera);
         p.size = array<Array<F32,4>>(1.0/cast<F32>(size.width),1.0/cast<F32>(size.height),cast<F32>(kind),camera.far);
         return p;

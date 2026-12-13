@@ -58,7 +58,7 @@ void main() {
 #ifdef AK_RAY_COMPOSITE
     // Opaque confidence is in HDR alpha. Premultiplied transparent layers
     // consume their share of the remaining screen-space contribution.
-    float available=1.0-clamp(texelFetch(sourceMap,pixel,0).a,0.0,1.0);
+    float available=post.offset.y>0.0 ? 1.0-clamp(texelFetch(sourceMap,pixel,0).a,0.0,1.0) : 1.0;
     if (available==0.0) return;
 #endif
     vec3 surface=texelFetch(normalMap,pixel,0).xyz;

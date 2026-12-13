@@ -571,11 +571,78 @@ native {
         return 0;
     }
 
+    // Exercise the same Game profile and draft edits as the Graphics panel.
+    // Use resource and upload invariants instead of machine-dependent timings.
+    fn probe_foliage() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.desk.game = true;
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let r: AkWorkspace = ak_workspace(960,640);
+        if !ak_frame_resize(&mut canvas.frame,960,640) || !ak_edit_new(&mut app.doc,false) { return 170; }
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_land_create(&mut app.doc,origin,64.0,64,10.0,17) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,480,8,38.0,-32768.0,32768.0,0.6,1.3)) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(true,80,9,32.0,-32768.0,32768.0,0.65,1.35)) { return 171; }
+        ak_editor_frame_scene(&mut app);
+        app.doc.live.scene.world.weather = ak_weather_default();
+        let mut g: AkGraphics = ak_graphics_defaults();
+        g.configured = true; g.values[0] = 1; g.values[8] = 1; g.values[19] = 1; g.values[20] = 1;
+        for i in 24..27 { g.values[i] = 1; }
+        for i in 32..48 { g.values[i] = 2; }
+        g.values[37] = 1; g.values[43] = 1; g.values[45] = 1; g.values[47] = 1;
+        app.graphics.stored[1] = g;
+        ak_graphics_open(&mut app.graphics,true);
+        let mut passes: USize = 0;
+        for i in 0..16 {
+            if i != 1 && i < 13 { app.doc.library.canvas_time = cast<F64>(i)*0.016; }
+            if i == 3 { app.graphics.draft[1].values[25] = 0; }
+            if i == 4 { app.graphics.draft[1].values[25] = 1; }
+            if i == 5 { app.graphics.draft[1].values[37] = 2; }
+            if i == 6 { app.graphics.draft[1].values[37] = 1; }
+            if i == 7 { app.graphics.draft[1].values[42] = 1; }
+            if i == 8 { app.graphics.draft[1].values[42] = 2; }
+            if i == 9 { app.graphics.draft[1].values[14] = 0; }
+            if i == 11 { app.doc.live.scene.world.weather.hour = 7.0; }
+            if i == 13 { app.graphics.draft[1].values[27] = 84; }
+            if i == 14 { app.doc.live.scene.world.entities[0].transform.value.rotation.y = 1.0; }
+            if i == 15 { app.doc.library.canvas_time = 1.1; }
+            target.stamp.valid = false;
+            if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || !target.active || target.gpu.builds != 1 { return 172; }
+            if !target.gpu.gi_supported { os_console(utf8_bytes("RTGI device required\n"),true); return 173; }
+            unsafe {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                let state: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                let stats: AkPerfRays = state.rt.stats;
+                if stats.instances != 561 || stats.blas != 561 || state.rt.groups == 0 { return 174; }
+                if (i == 3 && stats.mode != 5) || (i != 3 && stats.mode != 7) || state.post.ray_film != (i != 3) { return 175; }
+                if i == 0 { passes = len(&state.post.passes); }
+                else {
+                    let parked: Bool = i == 1 || i == 13 || i == 14;
+                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != 560) { return 176; }
+                    if stats.upload > 561*64+16 || state.rt.prefix != (i == 3 || i == 4 || i == 13) { return 177; }
+                }
+                if (i == 2 || i == 10 || i == 12 || i >= 14) && stats.gi.history == 0 { return 178; }
+                if i == 11 && (stats.gi.history != 0 || stats.gi.reset != 3) { return 179; }
+                let mut expected: USize = passes;
+                if i == 5 { expected = expected+4; }
+                if i == 7 { expected = expected-2; }
+                if len(&state.post.passes) != expected { return 180; }
+                if i == 14 && stats.tlas != 2 { return 181; }
+                if i == 15 && (len(&state.akari.volume.links) == 0 || state.akari.volume.seconds != 1.1) { return 182; }
+            }
+        }
+        os_console(utf8_bytes("Foliage refits, RTGI history, daylight cut and live graphics edits passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
             if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
+            if ak_edit_equal(&mode,utf8_bytes("--foliage")) { return probe_foliage(); }
             if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
             return 2;
