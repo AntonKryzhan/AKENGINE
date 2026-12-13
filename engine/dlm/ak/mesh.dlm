@@ -25,7 +25,11 @@ native {
         ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>; levels: Buffer<AkMeshLod>; rig: AkRig;
     }
     record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
+    record AkGpuPolicy repr(C) {
+        no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
+    }
     record AkMeshLibrary repr(C) {
+        policy: AkGpuPolicy;
         ui_images: Buffer<USize>;
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;

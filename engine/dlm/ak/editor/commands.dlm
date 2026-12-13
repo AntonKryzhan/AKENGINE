@@ -15,7 +15,7 @@ native {
     record AkPalette repr(C) { ids: Array<U32,42>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
-        perf: AkProfile; meter: AkHud; capture: Bool; workers: USize;
+        perf: AkProfile; meter: AkHud; capture: Bool; workers: USize; gpu: AkGpuPolicy;
         ui: AkUiDesign; media: AkMediaEditor; ai: AkAiEditor; fx: AkFxEditor;
         project: AkProject; project_panel: Bool; project_row: USize;
         browser: AkBrowser; drop: AkDrop; folded: Buffer<AkEntityId>;
@@ -564,6 +564,7 @@ native {
         ak_prof_open(&mut app.perf,budget);
         frame.perf.serial = ak_prof_serial(&app.perf);
         ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
+        app.doc.library.policy = app.gpu;
         let result: AkVkStatus = ak_vk_render_series(&mut frame,&app.doc.live.scene.world,camera,&app.doc.library,true,&layer.layer,&mut app.perf,count);
         app.play.previous = os_monotonic_ns();
         if result.result != 0 {

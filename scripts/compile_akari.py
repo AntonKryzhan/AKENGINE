@@ -11,7 +11,7 @@ modules = {}
 akari = []
 
 
-def emit(source, name, caller, module=None, define=None):
+def emit(source, name, caller, module=None, define=None, collection=None):
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / "shader.spv"
         flags = ["-D" + define, "-g0"] if define else ["-Os"]
@@ -27,7 +27,9 @@ def emit(source, name, caller, module=None, define=None):
     function = f"ak_vk_{name}_shader"
     code = (f"    fn {function}() -> {kind} {{\n        return array<{kind}>(\n            "
             + ",\n            ".join(lines) + ");\n    }")
-    if module:
+    if collection is not None:
+        collection.append(code)
+    elif module:
         path = dlm / (module + ".dlm")
         text = modules.get(path, path.read_text())
         modules[path], count = re.subn(r"    fn " + function + r"\(\).*?\n    }", code, text, flags=re.S)
@@ -41,11 +43,20 @@ def emit(source, name, caller, module=None, define=None):
     print(name, size)
 
 
+def visibility():
+    shaders = []
+    emit("ak_visibility.comp", "visibility", "vk_compute", collection=shaders)
+    emit("ak_hiz.comp", "hiz", "vk_compute", collection=shaders)
+    emit("ak_depth.frag", "depth", "vk_deferred", define="AK_DEPTH", collection=shaders)
+    modules[dlm / "vk_compute_shaders.dlm"] = ("module ak.vk_compute_shaders\n\nnative {\n"
+                                                + "\n\n".join(shaders) + "\n}\n")
+
+
 if __name__ == "__main__":
     for stage in ("prepare", "atlas", "trace", "denoise", "temporal"):
         emit("ak_akari.comp", "akari_" + stage, "vk_akari", define="AKARI_" + stage.upper())
     emit("ak_deferred.frag", "akari_resolve", "vk_deferred", define="AK_AKARI")
-    emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
+    visibility()
     emit("ak_surface.vert", "surface_vertex", "vk_deferred", "vk_deferred_shaders")
     emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
     modules[dlm / "vk_akari_shaders.dlm"] = "module ak.vk_akari_shaders\n\nnative {\n" + "\n\n".join(akari) + "\n}\n"

@@ -4,7 +4,7 @@ import ak.vk_wsi_abi
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32;
+        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
@@ -160,7 +160,7 @@ native {
             else if properties.deviceType == 3 { score = 2; }
             if score > device.adapter.score {
                 device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
-                    queues.timestamp_bits,limits.timestampPeriod);
+                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -197,6 +197,16 @@ native {
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
         let names: Array<Ptr<U8>,1> = array<Array<Ptr<U8>,1>>(data(utf8_bytes("VK_KHR_swapchain\0")));
         let mut logical: VkDeviceCreateInfo = zero<VkDeviceCreateInfo>();
+        // VkPhysicalDeviceFeatures has 55 VkBool32 members. Only request
+        // multiDrawIndirect (9) and drawIndirectFirstInstance (10) as a pair.
+        let mut supported: Array<U32,55> = zero<Array<U32,55>>();
+        let mut enabled: Array<U32,55> = zero<Array<U32,55>>();
+        call_trusted(vkGetPhysicalDeviceFeatures,api.getPhysicalDeviceFeatures,device.adapter.physical,
+            as_raw(borrowed_ptr(&mut supported[0])));
+        if supported[9] != 0 && supported[10] != 0 && device.adapter.indirect_limit > 1 {
+            enabled[9] = 1; enabled[10] = 1;
+            logical.pEnabledFeatures = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&enabled[0]))));
+        } else { device.adapter.indirect_limit = 1; }
         logical.sType = 3;
         logical.queueCreateInfoCount = 1;
         if device.adapter.queue_family != device.adapter.present_family { logical.queueCreateInfoCount = 2; }

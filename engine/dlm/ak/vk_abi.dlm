@@ -234,6 +234,8 @@ native {
     extern "C" fn vkDestroyInstance(instance: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkEnumeratePhysicalDevices(instance: OpaqueHandle, pPhysicalDeviceCount: Ptr<U32>,
         pPhysicalDevices: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkGetPhysicalDeviceFeatures(physicalDevice: OpaqueHandle,
+        pFeatures: Ptr<U32>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetPhysicalDeviceProperties(physicalDevice: OpaqueHandle,
         pProperties: Ptr<VkPhysicalDeviceProperties>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice: OpaqueHandle,
@@ -365,6 +367,7 @@ native {
         createInstance: RawFnPtr;
         destroyInstance: RawFnPtr;
         enumeratePhysicalDevices: RawFnPtr;
+        getPhysicalDeviceFeatures: RawFnPtr;
         getPhysicalDeviceProperties: RawFnPtr;
         getPhysicalDeviceQueueFamilyProperties: RawFnPtr;
         getPhysicalDeviceMemoryProperties: RawFnPtr;
@@ -447,6 +450,7 @@ native {
                 os_library_procedure(library,utf8_bytes("vkCreateInstance")),
                 os_library_procedure(library,utf8_bytes("vkDestroyInstance")),
                 os_library_procedure(library,utf8_bytes("vkEnumeratePhysicalDevices")),
+                os_library_procedure(library,utf8_bytes("vkGetPhysicalDeviceFeatures")),
                 os_library_procedure(library,utf8_bytes("vkGetPhysicalDeviceProperties")),
                 os_library_procedure(library,utf8_bytes("vkGetPhysicalDeviceQueueFamilyProperties")),
                 os_library_procedure(library,utf8_bytes("vkGetPhysicalDeviceMemoryProperties")),
@@ -528,6 +532,7 @@ native {
         if api.createInstance == zero<RawFnPtr>() { return "vkCreateInstance"; }
         if api.destroyInstance == zero<RawFnPtr>() { return "vkDestroyInstance"; }
         if api.enumeratePhysicalDevices == zero<RawFnPtr>() { return "vkEnumeratePhysicalDevices"; }
+        if api.getPhysicalDeviceFeatures == zero<RawFnPtr>() { return "vkGetPhysicalDeviceFeatures"; }
         if api.getPhysicalDeviceProperties == zero<RawFnPtr>() { return "vkGetPhysicalDeviceProperties"; }
         if api.getPhysicalDeviceQueueFamilyProperties == zero<RawFnPtr>() { return "vkGetPhysicalDeviceQueueFamilyProperties"; }
         if api.getPhysicalDeviceMemoryProperties == zero<RawFnPtr>() { return "vkGetPhysicalDeviceMemoryProperties"; }

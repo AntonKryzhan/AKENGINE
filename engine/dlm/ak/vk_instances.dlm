@@ -12,9 +12,14 @@ native {
     record AkGpuCollector repr(C) {
         lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
     }
-    record AkGpuCall repr(C) { command: USize; visible: USize; source: USize; casters: U32; }
-    record AkGpuOccluders repr(C) { weights: Array<F32,64>; count: USize; }
-    record AkGpuPacket repr(C) { words: Buffer<U32>; groups: USize; shadow: U32; }
+    record AkGpuCall repr(C) {
+        command: USize; visible: USize; source: USize; casters: U32; commands: USize;
+    }
+    record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
+    record AkGpuPacket repr(C) {
+        words: Buffer<U32>; groups: USize; shadow: U32;
+        seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
+    }
 
     // Keep insertion order in buckets. The table stores one-based indices, never pointers.
     fn ak_gpu_lookup(c: &AkGpuCollector, binding: AkMeshBinding) -> USize {
@@ -127,11 +132,7 @@ native {
             push(&mut collector.poses,move skin);
         }
         let bucket: USize = ak_gpu_bucket(collector,binding);
-        if len(&collector.buckets[bucket-1].objects)%64 == 0 {
-            let mut sections: USize = 1;
-            if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
-            collector.groups = collector.groups+sections;
-        }
+        if len(&collector.buckets[bucket-1].objects)%64 == 0 { collector.groups = collector.groups+1; }
         push(&mut collector.buckets[bucket-1].objects,object);
         return true;
     }
@@ -178,20 +179,29 @@ native {
         return AkGpuRange(cast<U32>(first),cast<U32>(len(&mesh.indices)),cast<I32>(base));
     }
 
-    fn ak_gpu_occluder(list: &mut AkGpuOccluders, words: &mut Buffer<U32>, item: AkGpuObject, offset: USize, camera: AkRasterCamera) -> Unit {
+    // Prepass candidates affect cost only. Visibility comes from rasterized
+    // triangles at the actual sample locations, including texture alpha tests.
+    fn ak_gpu_seed(packet: &mut AkGpuPacket, item: AkGpuObject, offset: USize, camera: AkRasterCamera,
+        range: AkGpuRange, material: USize) -> Unit {
         let p: AkVec3 = item.center;
         let r: F32 = item.radius;
-        if p.z-r <= camera.near || p.z+r >= camera.far || r*48.0 < (p.z-r)*camera.tangent_y ||
+        if p.z <= camera.near || p.z-r >= camera.far || r < p.z*camera.tangent_y*0.10 ||
             abs(p.x) > (p.z+r)*camera.tangent_x+r || abs(p.y) > (p.z+r)*camera.tangent_y+r { return; }
-        let score: F32 = r/p.z;
-        let mut at: USize = list.count;
-        if at == 64 {
-            at = 0;
-            for i in 1..64 { if list.weights[i] < list.weights[at] { at = i; } }
-            if list.weights[at] >= score { return; }
-        } else { list.count = list.count+1; }
-        list.weights[at] = score;
-        words[6224+at] = cast<U32>(offset);
+        let score: F32 = r/(p.z*sqrt(1.0+cast<F32>(range.count)/1536.0));
+        let mut at: USize = len(&packet.seeds);
+        let seed: AkGpuSeed = AkGpuSeed(range,material,score);
+        if at < 64 {
+            push(&mut packet.seeds,seed);
+            if score < packet.seeds[packet.weakest].score { packet.weakest = at; }
+        } else {
+            at = packet.weakest;
+            if packet.seeds[at].score >= score { return; }
+            packet.seeds[at] = seed;
+            for i in 0..64 {
+                if packet.seeds[i].score < packet.seeds[packet.weakest].score { packet.weakest = i; }
+            }
+        }
+        packet.words[6224+at] = cast<U32>(offset);
     }
 
     fn ak_gpu_weights(words: &mut Buffer<U32>, rig: &AkRig, sets: USize) -> USize {
@@ -264,8 +274,20 @@ native {
         words[at+12] = bits(o.center.x); words[at+13] = bits(o.center.y); words[at+14] = bits(o.center.z);
     }
 
+    fn ak_vk_camera_projection(camera: AkRasterCamera) -> Array<F32,4> {
+        let scale: F64 = 1.0-cast<F64>(camera.near)/cast<F64>(camera.far);
+        let near: F64 = cast<F64>(camera.near);
+        let mut a: F64 = 1.0/scale;
+        let mut b: F64 = -near/scale;
+        if camera.reversed_z {
+            a = -near/cast<F64>(camera.far)/scale;
+            b = near/scale;
+        }
+        return array<Array<F32,4>>(1.0/camera.tangent_x,1.0/camera.tangent_y,cast<F32>(a),cast<F32>(b));
+    }
+
     fn ak_gpu_begin(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
-        // Words 32..3103 hold light masks, 3104..6223 hold the two depth levels.
+        // Words 32..3103 hold light masks. Visibility counters start at 3104.
         resize(&mut packet.words,6352+groups*16);
         packet.groups = groups;
         packet.words[0] = cast<U32>(groups);

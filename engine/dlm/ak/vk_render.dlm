@@ -56,18 +56,6 @@ native {
         return AkVkFrameGraph(ak_vk_graph_compile(&graph),upload,draw,download);
     }
 
-    fn ak_vk_camera_projection(camera: AkRasterCamera) -> Array<F32,4> {
-        let scale: F64 = 1.0-cast<F64>(camera.near)/cast<F64>(camera.far);
-        let near: F64 = cast<F64>(camera.near);
-        let mut a: F64 = 1.0/scale;
-        let mut b: F64 = -near/scale;
-        if camera.reversed_z {
-            a = -near/cast<F64>(camera.far)/scale;
-            b = near/scale;
-        }
-        return array<Array<F32,4>>(1.0/camera.tangent_x,1.0/camera.tangent_y,cast<F32>(a),cast<F32>(b));
-    }
-
     unsafe fn ak_vk_record_draw(api: &AkVkApi, frame: &AkVkFrame, size: VkExtent2D, scene: &AkVkScene, plan: &AkVkUpload,
         camera: AkRasterCamera, library: &AkMeshLibrary, sets: &Buffer<OpaqueHandle>, geometry: OpaqueHandle) -> Unit {
         let command: OpaqueHandle = frame.commands;
@@ -144,9 +132,9 @@ native {
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
         let mut count: USize = len(&frame.pixels);
-        if stats { count = count+8; }
+        if stats { count = count+16; }
         let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),count);
-        if stats { for i in 0..8 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; } }
+        if stats { for i in 0..16 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; } }
         for i in 0..len(&frame.pixels) {
             let rgba: U32 = pixels[i];
             frame.pixels[i] = (rgba & U32(0xff00ff00)) | ((rgba & U32(0x000000ff)) << 16) | ((rgba & U32(0x00ff0000)) >> 16);

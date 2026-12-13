@@ -10,7 +10,12 @@ native {
     extern "C" fn K32GetProcessMemoryInfo(process: OpaqueHandle, counters: Ptr<U8>, bytes: U32) -> I32 from "ak.perf" guarantees(NoUnwind);
 
     record AkPerfProcess repr(C) { rss: U64; peak: U64; private_: U64; }
+    record AkPerfVisibility repr(C) {
+        instances: USize; seeds: USize; clusters: USize; indirect: USize; calls: USize;
+        measured: Bool; counts: Array<U32,16>;
+    }
     record AkPerfMemory repr(C) {
+        visibility: AkPerfVisibility;
         process: AkPerfProcess;
         resident: U64; limit: U64; staging: U64; arena: U64; active: U64; pending: U64; failures: U64;
         allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
@@ -20,7 +25,7 @@ native {
     record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }
     record AkPerfGpu repr(C) {
         serial: U64; anchor: U64; status: I32; count: USize;
-        ids: Array<USize,32>; ns: Array<U64,32>; total: U64;
+        ids: Array<USize,64>; ns: Array<U64,64>; total: U64;
     }
     record AkPerfDraw repr(C) {
         serial: U64; gpu: AkPerfGpu; memory: AkPerfMemory;
@@ -199,6 +204,7 @@ native {
         for i in 0..d.used { ak_prof_cpu(p,d.ids[i],d.starts[i],d.ns[i]); }
         {
             let m: &mut AkPerfMemory = &mut p.current.memory;
+            m.visibility = d.memory.visibility;
             m.jobs = d.memory.jobs; m.slots = d.memory.slots; m.prepared = d.memory.prepared;
             m.vk = d.memory.vk; m.local = d.memory.local; m.host = d.memory.host;
             m.images = d.memory.images; m.buffers = d.memory.buffers; m.blocks = d.memory.blocks;
@@ -236,6 +242,7 @@ native {
         p.total = p.total+1; p.current = zero<AkPerfSample>();
         p.current.memory = m;
         p.current.memory.jobs = zero<AkJobStats>(); p.current.memory.ecs = zero<AkJobStats>();
+        p.current.memory.visibility = zero<AkPerfVisibility>();
         p.current.memory.prepared = 0;
     }
 

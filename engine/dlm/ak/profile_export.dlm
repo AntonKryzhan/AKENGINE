@@ -49,6 +49,17 @@ native {
         ak_prof_field(out,"ecsJobs",cast<U64>(m.ecs.ranges)); ak_prof_field(out,"ecsItems",cast<U64>(m.ecs.items));
         ak_prof_field(out,"ecsChanges",cast<U64>(m.ecs.changes)); ak_prof_field(out,"ecsWaves",cast<U64>(m.ecs.waves));
         ak_prof_field(out,"framesInFlight",cast<U64>(m.slots)); ak_prof_field(out,"prepareAheadNs",m.prepared);
+        let v: AkPerfVisibility = m.visibility;
+        ak_prof_field(out,"gpuInstances",cast<U64>(v.instances)); ak_prof_field(out,"hiZOccluders",cast<U64>(v.seeds));
+        ak_prof_field(out,"meshletCommands",cast<U64>(v.clusters)); ak_prof_field(out,"indirectCommands",cast<U64>(v.indirect));
+        ak_prof_field(out,"indirectCalls",cast<U64>(v.calls));
+        if v.measured {
+            ak_prof_field(out,"lod0",cast<U64>(v.counts[0])); ak_prof_field(out,"lod1",cast<U64>(v.counts[1]));
+            ak_prof_field(out,"lod2",cast<U64>(v.counts[2])); ak_prof_field(out,"frustumRejected",cast<U64>(v.counts[3]));
+            ak_prof_field(out,"occluded",cast<U64>(v.counts[4])); ak_prof_field(out,"meshletsTested",cast<U64>(v.counts[8]));
+            ak_prof_field(out,"meshletsRejected",cast<U64>(v.counts[9])); ak_prof_field(out,"nonemptyDraws",cast<U64>(v.counts[10]));
+            ak_prof_field(out,"visibleTriangles",cast<U64>(v.counts[11]));
+        }
         ak_prof_field(out,"upload",m.upload); ak_prof_field(out,"vertices",m.vertices);
         ak_prof_field(out,"batches",m.batches); ak_prof_field(out,"triangles",m.triangles);
     }

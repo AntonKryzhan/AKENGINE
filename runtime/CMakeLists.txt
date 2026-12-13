@@ -32,7 +32,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_abi.dlm" "${dlm_modules}/ak/vk_device.dlm" "${dlm_modules}/ak/vk_memory.dlm"
         "${dlm_modules}/ak/vk_pipeline.dlm" "${dlm_modules}/ak/vk_shaders.dlm" "${dlm_modules}/ak/vk_scene.dlm"
         "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
-        "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
+        "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_clusters.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
         "${dlm_modules}/ak/vk_vfx_shaders.dlm"
         "${dlm_modules}/ak/vk_shadow_shaders.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
@@ -216,6 +216,19 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_jobsprobe PROPERTIES FOLDER "Tools")
+
+    set(gpu_probe "${dlm_binary_directory}/ak_gpuprobe${dlm_suffix}")
+    add_custom_target(ak_gpuprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/gpuprobe/dlm/gpuprobe.dlm" -o "${gpu_probe}"
+        COMMAND "${gpu_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/gpuprobe/test_gpu.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${player_binary}"
+        BYPRODUCTS "${gpu_probe}" "${gpu_probe}.c" "${gpu_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_gpuprobe PROPERTIES FOLDER "Tools")
 
     set(AK_GAME_PROJECT "" CACHE PATH "AKPROJECT directory for the standalone ak_game target")
     if(AK_GAME_PROJECT)

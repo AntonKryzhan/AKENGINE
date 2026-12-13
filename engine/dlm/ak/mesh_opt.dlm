@@ -96,11 +96,76 @@ native {
         return len(&mesh.ranges);
     }
 
+    fn ak_mesh_spread(v: F32, low: F32, extent: F32) -> U32 {
+        if extent <= 0.000001 || !is_finite(extent) || !is_finite(v) { return 0; }
+        let mut x: U32 = cast<U32>(floor(ak_geo_max_scalar(0.0,ak_geo_min_scalar(255.0,(v-low)/extent*256.0))));
+        x = (x | (x << 16)) & U32(0x030000ff);
+        x = (x | (x << 8)) & U32(0x0300f00f);
+        x = (x | (x << 4)) & U32(0x030c30c3);
+        return (x | (x << 2)) & U32(0x09249249);
+    }
+
+    // With no shared vertices, adjacency cannot build compact clusters. Stable
+    // Morton order groups nearby triangles without crossing a material boundary.
+    fn ak_mesh_spatial(mesh: &mut AkMesh) -> Bool {
+        let low: AkVec3 = mesh.bounds.minimum;
+        let size: AkVec3 = ak_geo_size(mesh.bounds);
+        let mut changed: Bool = false;
+        let mut keys: Buffer<U32> = buffer<U32>(0);
+        let mut faces: Buffer<U32> = buffer<U32>(0);
+        let mut temp: Buffer<U32> = buffer<U32>(0);
+        let mut result: Buffer<U32> = buffer<U32>(0);
+        for j in 0..ak_mesh_sections(&*mesh) {
+            let span: AkMeshRange = ak_mesh_section(&*mesh,j);
+            let n: USize = span.count/3;
+            if n < 64 { continue; }
+            resize(&mut keys,n); resize(&mut faces,n); resize(&mut temp,n);
+            for i in 0..n {
+                let mut p: AkVec3 = zero<AkVec3>();
+                for k in 0..3 {
+                    let v: USize = cast<USize>(mesh.indices[span.first+i*3+k]);
+                    p = ak_geo_add(p,ak_geo_scale(mesh.vertices[v].position,0.3333333333333333));
+                }
+                keys[i] = ak_mesh_spread(p.x,low.x,size.x) | (ak_mesh_spread(p.y,low.y,size.y) << 1) |
+                    (ak_mesh_spread(p.z,low.z,size.z) << 2);
+                faces[i] = cast<U32>(i);
+            }
+            for pass_ in 0..3 {
+                let shift: U32 = cast<U32>(pass_*8);
+                let mut offsets: Array<USize,256> = zero<Array<USize,256>>();
+                for i in 0..n {
+                    let bin: USize = cast<USize>((keys[i] >> shift) & U32(255));
+                    offsets[bin] = offsets[bin]+1;
+                }
+                let mut start: USize = 0;
+                for i in 0..256 {
+                    let count: USize = offsets[i]; offsets[i] = start; start = start+count;
+                }
+                for i in 0..n {
+                    let face: USize = cast<USize>(faces[i]);
+                    let bin: USize = cast<USize>((keys[face] >> shift) & U32(255));
+                    temp[offsets[bin]] = faces[i]; offsets[bin] = offsets[bin]+1;
+                }
+                let saved: Buffer<U32> = move faces;
+                faces = move temp; temp = move saved;
+            }
+            resize(&mut result,span.count);
+            for i in 0..n {
+                let face: USize = cast<USize>(faces[i]);
+                if face != i { changed = true; }
+                for k in 0..3 { result[i*3+k] = mesh.indices[span.first+face*3+k]; }
+            }
+            for i in 0..span.count { mesh.indices[span.first+i] = result[i]; }
+        }
+        return changed;
+    }
+
     // Consume each incident edge once. Restart at the next source triangle for disconnected islands.
     fn ak_mesh_reorder(mesh: &mut AkMesh) -> Bool {
         let n: USize = len(&mesh.vertices);
         let count: USize = len(&mesh.indices);
         if count <= 96 || n <= 32 { return false; }
+        if count == n && count >= 192 { return ak_mesh_spatial(mesh); }
         let mut changed: Bool = false;
         let mut heads: Buffer<U32> = buffer<U32>(n);
         let mut links: Buffer<U32> = buffer<U32>(count);

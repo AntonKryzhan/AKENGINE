@@ -10,7 +10,7 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
+    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }

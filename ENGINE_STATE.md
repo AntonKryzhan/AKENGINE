@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S91–S94 GPU visibility and instancing
+
+- Vulkan Deferred and Hybrid classify 64 instances per workgroup and compact up to 2048 per indirect batch. Opaque LOD0 meshlets use up to 64 vertices and 96 triangles. Incomplete partitions and workloads beyond the 2,097,152 meshlet-instance budget use whole sections. Shadows retain their full caster list.
+- Up to 64 static single-LOD occluders seed a four-level Hi-Z pyramid from current alpha-tested depth. Player and Editor accept `--lod-error-px 0..8` (default 1.5, zero locks LOD0), `--no-hiz`, `--no-meshlets` and `--no-mdi`. Multi-draw requires both indirect features.
+- `akProfile` reports instances, depth seeds, indirect calls and commands. The final captured frame includes LOD, rejection and visible triangle counts. Run the `ak_gpuprobe` target, then `ak_gpuprobe --vulkan` and `tools/gpuprobe/test_gpu.py <editor> <player> --vulkan`.
+
 ## S87–S90 DLM job system and frame scheduling
 
 - Player and Editor accept `--workers 0..16`. Zero runs ECS and render kernels serially. The default pool starts on demand with four workers. Hierarchy jobs run by depth. Physics transforms and render packets commit in stable order.

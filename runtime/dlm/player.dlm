@@ -21,7 +21,7 @@ import std.native_os
 native {
     record AkFlowOrder repr(C) { tick: USize; index: USize; }
     record AkPlayerArgs repr(C) {
-        trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64; workers: USize;
+        trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64; workers: USize; gpu: AkGpuPolicy;
         orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool;
         scene: Buffer<U8>;
         package_: Buffer<U8>;
@@ -237,6 +237,18 @@ native {
                 if i == count || len(&args.trace) != 0 { return move args; }
                 args.trace = os_arg(i); i = i+1;
                 if !ak_asset_has_extension(slice(&args.trace,0,len(&args.trace)),utf8_bytes(".json")) { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--no-hiz")) {
+                args.gpu.no_hiz = true;
+            } else if ak_text_equal(text,utf8_bytes("--no-meshlets")) {
+                args.gpu.no_clusters = true;
+            } else if ak_text_equal(text,utf8_bytes("--no-mdi")) {
+                args.gpu.single_draw = true;
+            } else if ak_text_equal(text,utf8_bytes("--lod-error-px")) {
+                if i == count || args.gpu.lod_override { return move args; }
+                let raw: Buffer<U8> = os_arg(i); i = i+1;
+                let px: F32 = parse_decimal_f32(slice(&raw,0,len(&raw)));
+                if len(&raw) == 0 || !is_finite(px) || px < 0.0 || px > 8.0 { return move args; }
+                args.gpu.lod_override = true; args.gpu.error_px = px;
             } else if ak_text_equal(text,utf8_bytes("--workers")) {
                 if i == count || args.workers != 0 { return move args; }
                 let raw: Buffer<U8> = os_arg(i); i = i+1;
@@ -703,6 +715,7 @@ native {
             ak_prof_end(profile,0,level_start);
             let stream_start: U64 = ak_prof_start(&*profile);
             ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+            state.library.policy = args.gpu;
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
                 if gpu && state.textures_changed {
@@ -1086,7 +1099,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1362,6 +1375,7 @@ native {
         if save_only && !args.stream_stats && !profile.active { return 0; }
         if ((!args.stream_stats && !profile.active) || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
         ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+        state.library.policy = args.gpu;
         state.library.canvas_time = user.view.time;
         if summary || save_only || len(&args.image) != 0 {
             let mut view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,state.library.canvas_time);
@@ -1419,8 +1433,9 @@ native {
                 ak_player_stream_info(&state);
                 if renderer >= 3 && !camera.canvas {
                     let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("GPU"));
-                    let keys: Array<Utf8,8> = array<Array<Utf8,8>>(" lod0="," lod1="," lod2="," frustum="," occluded="," batches="," commands="," vertices=");
-                    for i in 0..8 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
+                    let keys: Array<Utf8,16> = array<Array<Utf8,16>>(" lod0="," lod1="," lod2="," frustum="," occluded="," batches="," commands="," vertices=",
+                        " meshlets="," rejected="," nonempty="," triangles="," hiz="," clusterDraws="," instances="," indirect=");
+                    for i in 0..16 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
                     ak_player_metric(&mut line,utf8_bytes(" fxJobs="),cast<U64>(frame.fx_jobs));
                     ak_player_metric(&mut line,utf8_bytes(" fxGPU="),cast<U64>(frame.fx_particles));
                     push(&mut line,U8(10));

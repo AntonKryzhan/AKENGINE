@@ -208,7 +208,7 @@ native {
             image.image,image.framebuffer,false);
         if recorded.result != 0 { return recorded; }
         if serial != 0 {
-            let mut m: AkPerfMemory = ak_vk_profile_memory(&*state,&scene,&plan);
+            let mut m: AkPerfMemory = ak_vk_profile_memory(&*state,&scene,&plan,device.adapter.indirect_limit);
             m.slots = slots; m.vk = m.vk+peer.vk; m.local = m.local+peer.local; m.host = m.host+peer.host;
             m.images = m.images+peer.images; m.buffers = m.buffers+peer.buffers; m.blocks = m.blocks+peer.blocks;
             state.perf.memory = m;

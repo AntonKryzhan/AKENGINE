@@ -132,7 +132,10 @@ native {
         ak_text_append(&mut line,utf8_bytes("Budget  ")); ak_prof_label(&mut line,p.budget);
         ak_prof_value(&mut line," ms    Over  ",p.slow);
         let ranges: USize = s.memory.jobs.ranges+s.memory.ecs.ranges;
-        if ranges == 0 { ak_prof_value(&mut line,"    Batches  ",s.memory.batches); }
+        if p.tab == 1 && s.memory.visibility.indirect != 0 {
+            ak_prof_value(&mut line,"    Draws  ",cast<U64>(s.memory.visibility.indirect));
+            ak_prof_value(&mut line," / ",cast<U64>(s.memory.visibility.calls));
+        } else if ranges == 0 { ak_prof_value(&mut line,"    Batches  ",s.memory.batches); }
         else {
             ak_prof_value(&mut line,"    Jobs  ",cast<U64>(ranges));
             let mut lanes: USize = s.memory.jobs.lanes;

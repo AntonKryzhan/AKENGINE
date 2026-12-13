@@ -1,7 +1,7 @@
 module ak.vk_scene
 import ak.raster
 import ak.vk_pipeline
-import ak.vk_instances
+import ak.vk_clusters
 
 native {
     record AkVkLight repr(C) {
@@ -128,38 +128,6 @@ native {
         return move scene;
     }
 
-    fn ak_vk_gpu_group(scene: &mut AkVkScene, group: USize, objects: USize, count: USize, geometry: AkGpuGeometry,
-        mesh: &AkMesh, section_id: USize, material: AkMeshMaterial, material_slot: USize) -> Unit {
-        let header: USize = 6352+group*16;
-        let output: USize = len(&scene.gpu.words);
-        let levels: USize = geometry.levels;
-        resize(&mut scene.gpu.words,output+levels*(count+5));
-        scene.gpu.words[header] = cast<U32>(objects);
-        scene.gpu.words[header+1] = cast<U32>(count);
-        scene.gpu.words[header+2] = cast<U32>(levels);
-        scene.gpu.words[header+3] = cast<U32>(output);
-        if section_id == 0 || section_id == len(&mesh.ranges) { scene.gpu.words[header+15] = 1; }
-        for lod in 0..levels {
-            let mut range: AkGpuRange = geometry.ranges[lod];
-            if section_id < len(&mesh.ranges) {
-                let mut span: AkMeshRange = mesh.ranges[section_id];
-                if lod != 0 && lod <= len(&mesh.levels) { span = mesh.levels[lod-1].ranges[section_id]; }
-                range.first = range.first+cast<U32>(span.first);
-                range.count = cast<U32>(span.count);
-            }
-            if lod != 0 && lod <= len(&mesh.levels) {
-                scene.gpu.words[header+12+lod] = bits(mesh.levels[lod-1].error);
-            }
-            let at: USize = header+4+lod*3;
-            scene.gpu.words[at] = range.first;
-            scene.gpu.words[at+1] = range.count;
-            scene.gpu.words[at+2] = cast<U32>(range.base);
-            let mut gpu: AkGpuCall = AkGpuCall(output+lod*5,output+levels*5+lod*count,objects,0);
-            if lod == 0 { gpu.casters = cast<U32>(count); }
-            push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,material,gpu,material_slot));
-        }
-    }
-
     fn ak_vk_shadow_snap(origin: AkWorldPosition, axis: AkVec3) -> F32 {
         let p: AkWorldDelta = ak_world_delta(origin,zero<AkWorldPosition>(),1024.0);
         let coordinate: F64 = p.x*cast<F64>(axis.x)+p.y*cast<F64>(axis.y)+p.z*cast<F64>(axis.z);
@@ -225,6 +193,7 @@ native {
     // packet before filling it so every indirect group keeps its original offsets.
     fn ak_vk_packet_words(collector: &AkGpuCollector, lib: &AkMeshLibrary) -> USize {
         let mut words: USize = 6352+collector.groups*16;
+        let mut remaining: USize = 2097152;
         for i in 0..len(&collector.buckets) {
             let bucket: &AkGpuBucket = &collector.buckets[i];
             let index: USize = bucket.binding.mesh;
@@ -234,7 +203,17 @@ native {
             if bucket.binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
             let mut levels: USize = 1+len(&mesh.levels);
             if levels > 3 || (index >= 4 && index <= 6) { levels = 3; }
-            words = words+n*16+sections*levels*(n+5*((n+63)/64));
+            let chunks: USize = (n+2047)/2048;
+            words = words+n*17+sections*levels*(n+25*chunks);
+            if !lib.policy.no_clusters && len(&mesh.meshlets) > sections && remaining > 0 && len(&mesh.rig.weights) == 0 {
+                let extra: USize = len(&mesh.meshlets)-sections;
+                let mut pairs: USize = n*extra;
+                if pairs > remaining { pairs = remaining; }
+                remaining = remaining-pairs;
+                let mut jobs: USize = chunks*extra;
+                if jobs > pairs { jobs = pairs; }
+                words = words+pairs+25*jobs;
+            }
             if words > 268435455 { return 0; }
         }
         for i in 0..len(&collector.poses) {
@@ -251,7 +230,7 @@ native {
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
         let mut group: USize = 0;
-        let mut occluders: AkGpuOccluders = zero<AkGpuOccluders>();
+        let mut stream: AkGpuStream = zero<AkGpuStream>();
         for i in 0..len(&collector.buckets) {
             let bucket: &AkGpuBucket = &collector.buckets[i];
             let index: USize = bucket.binding.mesh;
@@ -292,10 +271,20 @@ native {
                 }
                 collector.geometry[index] = geometry;
             }
+            let sections: Bool = material == 0 && len(&mesh.ranges) != 0;
+            let mut parts: USize = 1;
+            if sections { parts = len(&mesh.ranges); }
+            let mut mode: U32 = 1;
+            if len(&mesh.rig.weights) != 0 { mode = 0; }
+            else if library.materials[material].effect != 0 { mode = 2; }
+            else if sections {
+                for j in 0..parts { if library.materials[mesh.ranges[j].material].effect != 0 { mode = 2; } }
+            }
+            let seed: Bool = !library.policy.no_hiz && mode == 1 && geometry.levels == 1 && parts == 1;
             let mut first: USize = 0;
             while first < len(&bucket.objects) {
                 let mut count: USize = len(&bucket.objects)-first;
-                if count > 64 { count = 64; }
+                if count > 2048 { count = 2048; }
                 let objects: USize = len(&scene.gpu.words);
                 if objects > 268435455 { return AkVkStatus(-1003,"Vulkan instance storage"); }
                 resize(&mut scene.gpu.words,objects+count*16);
@@ -305,20 +294,29 @@ native {
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
                     }
-                    if index >= 2 && index <= 7 && library.materials[material].texture.index == 0 {
-                        scene.gpu.words[objects+k*16+11] = (item.key << 8) | cast<U32>(index);
-                        ak_gpu_occluder(&mut occluders,&mut scene.gpu.words,item,objects+k*16,camera);
+                    if seed {
+                        let mut slot: USize = material;
+                        if sections { slot = mesh.ranges[0].material; }
+                        ak_gpu_seed(&mut scene.gpu,item,objects+k*16,camera,geometry.ranges[0],slot);
                     }
                 }
-                if material == 0 && len(&mesh.ranges) != 0 {
-                    for j in 0..len(&mesh.ranges) {
-                        let section_: AkMeshRange = mesh.ranges[j];
-                        ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,j,library.materials[section_.material],section_.material);
-                        group = group+1;
-                    }
-                } else {
-                    ak_vk_gpu_group(scene,group,objects,count,geometry,mesh,len(&mesh.ranges),library.materials[material],material);
-                    group = group+1;
+                let choices: USize = len(&scene.gpu.words);
+                resize(&mut scene.gpu.words,choices+count);
+                group = ak_gpu_tiles(&mut scene.gpu,group,objects,count,choices,mesh,index,geometry.levels,mode);
+                let mut cursor: USize = 0;
+                for j in 0..parts {
+                    let begin: USize = cursor;
+                    let mut section: USize = len(&mesh.ranges);
+                    let mut slot: USize = material;
+                    if sections {
+                        section = j; slot = mesh.ranges[j].material;
+                        while cursor < len(&mesh.meshlets) && mesh.meshlets[cursor].section == j { cursor = cursor+1; }
+                    } else { cursor = len(&mesh.meshlets); }
+                    let range: AkGpuRange = ak_gpu_section(geometry,mesh,section,0);
+                    let split: Bool = mode == 1 && !library.policy.no_clusters;
+                    let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices);
+                    if gpu.command == 0 { return AkVkStatus(-1003,"Vulkan indirect storage"); }
+                    push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,library.materials[slot],gpu,slot));
                 }
                 first = first+count;
             }
@@ -335,7 +333,9 @@ native {
         scene.gpu.words[6288] = cast<U32>(len(&scene.gpu.words));
         scene.gpu.words[6289] = bits(cast<F32>(library.canvas_time-floor(library.canvas_time/65536.0)*65536.0));
         for i in 0..len(&library.programs) { push(&mut scene.gpu.words,library.programs[i]); }
-        scene.gpu.words[1] = cast<U32>(occluders.count);
+        if group != collector.groups || !ak_gpu_finish(&mut scene.gpu,&stream,camera,library.policy) {
+            return AkVkStatus(-1003,"Vulkan visibility storage");
+        }
         scene.gpu.words[29] = cast<U32>(group);
         return ak_vk_ok();
     }
@@ -497,7 +497,7 @@ native {
             for i in 0..12 { scene.gpu.words[at+56+i] = bits(f.curves[i]); }
             let base: USize = len(&scene.vertices); let start: USize = len(&scene.indices);
             m.surface.particle = true; m.surface.blend = true; m.surface.opacity = 1.0; m.effect = f.blend;
-            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,n,0),material));
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,n,0,0),material));
             push(&mut scene.vertices,AkVkVertex(p,m.diffuse,0.0,0.0));
             push(&mut scene.vertices,AkVkVertex(p,m.diffuse,1.0,0.0));
             push(&mut scene.vertices,AkVkVertex(p,m.diffuse,1.0,1.0));

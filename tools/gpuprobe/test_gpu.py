@@ -1,0 +1,167 @@
+"""S91-S94 visibility, LOD and indirect draw regression tests."""
+import argparse
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+CUBE, SPHERE = "builtin:cube", "builtin:sphere"
+WALL = (CUBE, 0, 0, 5, 6, 3, 0.2)
+
+
+def scene(root, name, objects):
+    lines = ["AKSCENE 6", 'name "Visibility"', 'entity 1 1 "Eye" 0 0 0 0 0 0 1 1 1', "camera 1 1 60 0.05 500 1"]
+    for i, (mesh, x, y, z, sx, sy, sz) in enumerate(objects, 2):
+        lines += [f'entity {i} 1 "M{i}" {x} {y} {z} 0 0 0 {sx} {sy} {sz}',
+                  f'mesh {i} 1 "{mesh}" "builtin:default"']
+    path = root / (name + ".akscene")
+    path.write_text("\n".join(lines)+"\n", encoding="utf-8")
+    return path
+
+
+def run(binary, path, *args, reject=False):
+    cmd = [binary, path, "--headless", "--assets", path.parent, *args]
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    log = p.stdout.decode("utf-8", "replace")
+    if p.returncode not in ((1, 2) if reject else (0,)) or any(
+        flag in log for flag in ("DLM native error", "Validation Error", "VUID-", "SYNC-HAZARD")
+    ):
+        raise AssertionError((cmd, p.returncode, log))
+    return log
+
+
+def capture(binary, path, *args, editor=False, frames=1, mode="vulkan-deferred"):
+    trace, bmp = path.with_suffix(".json"), path.with_suffix(".bmp")
+    trace.unlink(missing_ok=True)
+    bmp.unlink(missing_ok=True)
+    options = ["--edit", f"profile.vulkan {frames}"] if editor else [
+        "--renderer", mode, "--profile-frames", str(frames), "--stream-stats"]
+    log = run(binary, path, "--profile", trace, "--render", bmp, *options, *args)
+    if not editor:
+        assert "GPU lod0=" in log, log
+    profile = json.loads(trace.read_bytes())["akProfile"]
+    samples = [r for r in profile["samples"] if r["gpuInstances"]]
+    assert len(samples) == frames and all(r["indirectCommands"] >= r["indirectCalls"] > 0 for r in samples)
+    row = samples[-1]
+    assert sum(row[k] for k in ("lod0", "lod1", "lod2", "frustumRejected", "occluded")) == row["gpuInstances"]
+    assert row["meshletsRejected"] <= row["meshletsTested"] and row["nonemptyDraws"] <= row["indirectCommands"]
+    image = bmp.read_bytes()
+    assert image[:2] == b"BM" and len(image) > 1024
+    return row, image
+
+
+def visibility(root, player, editor):
+    objects = [(CUBE, (i % 24-12)*.28, (i//24-6)*.28, 12, .18, .18, .18) for i in range(288)]
+    path = scene(root, "blocked", [WALL, *objects, (CUBE, 7, 0, 9, .5, .5, .5), (CUBE, 22, 0, 3, .25, .25, .25)])
+    row, image = capture(player, path, frames=3)
+    ref, raw = capture(player, path, "--no-hiz")
+    assert raw == image and row["hiZOccluders"] == 1 and row["frustumRejected"] == 1
+    assert row["occluded"] == 288 and row["visibleTriangles"] == 24
+    assert not ref["hiZOccluders"] and not ref["occluded"] and ref["visibleTriangles"] == 3480
+    edit, _ = capture(editor, path, editor=True, frames=2)
+    assert edit["occluded"] == 288 and edit["hiZOccluders"] == 1
+    edit, _ = capture(editor, path, "--no-hiz", editor=True)
+    assert edit["occluded"] == edit["hiZOccluders"] == 0
+    # A thin opening straddles the center tile. Large depth bounds must not seal it.
+    gap = [(CUBE, x, 0, 5, 2.98, 3, .2) for x in (-1.51, 1.51)]
+    path = scene(root, "slit", [*gap, (CUBE, 0, 0, 10, .3, .3, .3), (CUBE, 2, 0, 10, .3, .3, .3)])
+    row, image = capture(player, path, mode="vulkan-hybrid")
+    ref, raw = capture(player, path, "--no-hiz", mode="vulkan-hybrid")
+    assert image == raw and row["occluded"] == 1 and row["lod0"] == 3 and ref["lod0"] == 4
+    path = scene(root, "alpha", [WALL, (CUBE, 0, 0, 10, .5, .5, .5), (CUBE, 3, 0, 10, .4, .4, .4)])
+    path.write_text(path.read_text(encoding="utf-8").replace("builtin:default", "fence.mtl", 1), encoding="utf-8")
+    (root / "fence.mtl").write_text("newmtl Cutout\nKd 1 1 1\nmap_Kd holes.tga\n", encoding="ascii")
+    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 32, 32, 32, 40)
+    stripe = b"".join(bytes([255, 255, 255, 0 if 12 <= x < 20 else 255]) for x in range(32))
+    (root / "holes.tga").write_bytes(header + stripe*32)
+    row, image = capture(player, path)
+    ref, raw = capture(player, path, "--no-hiz")
+    assert image == raw and row["hiZOccluders"] == 1 and row["occluded"] == 1 and ref["lod0"] == 3
+    print("Hi-Z, slit, alpha cutout, editor and player OK, 3480 -> 24 GBuffer triangles")
+
+
+def detail(root, player, editor):
+    path = scene(root, "detail", [(SPHERE, x, y, z, 1, 1, 1) for x, y, z in
+                                 ((0, 1.1, 5), (2, 0, 20), (-2, -1, 50), (-8, 3, 200))])
+    row, image = capture(player, path)
+    assert (row["lod0"], row["lod1"], row["lod2"]) == (1, 1, 2)
+    assert row["meshletCommands"] == row["meshletsTested"] > 1
+    split, raw = capture(player, path, "--no-mdi")
+    assert split["indirectCalls"] == row["indirectCommands"] == split["indirectCommands"] and image == raw
+    whole, raw = capture(player, path, "--no-meshlets")
+    assert whole["indirectCommands"] == 3 and not whole["meshletsTested"] and raw == image
+    full, _ = capture(player, path, "--lod-error-px", "0")
+    cheap, _ = capture(player, path, "--lod-error-px", "8")
+    assert full["lod0"] == 4 and cheap["visibleTriangles"] < row["visibleTriangles"] < full["visibleTriangles"]
+    edit, _ = capture(editor, path, "--lod-error-px", "0", "--no-meshlets", "--no-mdi", editor=True)
+    assert edit["lod0"] == 4 and not edit["meshletCommands"] and edit["indirectCalls"] == 3
+    print("Projected LOD 1/1/2 and fallback OK, commands", row["indirectCommands"], "calls", row["indirectCalls"])
+
+
+def clusters(root, player):
+    triangles = []
+    for i in range(1024):
+        x, y, k = (i % 32-16)/4, (i//32-16)/4, 3*i+1
+        triangles += [f"v {x} {y} 0", f"v {x} {y+.2} 0", f"v {x+.2} {y} 0", f"f {k} {k+1} {k+2}"]
+    (root / "grid.obj").write_text("\n".join(triangles)+"\n", encoding="ascii")
+    for name, items in (("partial", [WALL, ("grid.obj", 1, 0, 9, 1, 1, 1)]),
+                        ("boundary", [("grid.obj", -7, 0, 10, 3, 1, 1)])):
+        path = scene(root, name, items)
+        row, image = capture(player, path)
+        ref, raw = capture(player, path, "--no-hiz", "--no-meshlets", "--no-mdi")
+        assert image == raw and row["visibleTriangles"] < ref["visibleTriangles"]
+        assert row["meshletsTested"] == 49 and 0 < row["meshletsRejected"] < 49 and not row["occluded"]
+        if name == "partial":
+            unclipped, raw = capture(player, path, "--no-hiz")
+            assert raw == image and unclipped["meshletsRejected"] == 0
+        print(name, row["meshletsRejected"], "of 49 meshlets rejected, identical pixels")
+
+
+def instances(root, player):
+    path = scene(root, "instances", [(CUBE, (i % 64-32)*.11, (i//64 % 32-16)*.11, 7+i//2048, .085, .085, .085)
+                                     for i in range(8193)])
+    row, image = capture(player, path, "--workers", "4")
+    ref, raw = capture(player, path, "--workers", "0", "--no-mdi")
+    assert raw == image and row["lod0"] == ref["lod0"] == 8193 and row["visibleTriangles"] == 8193*12
+    assert row["indirectCalls"] == row["indirectCommands"] == row["nonemptyDraws"] == 5
+    print("8193 instances, 5 draws, serial and parallel identical")
+    # Cross 32-, 64- and 2048-instance boundaries with holes in every visibility mask.
+    objects = []
+    for i in range(2117):
+        z = (5, 20, 70, 5)[i % 4]
+        x = 20 if i % 4 == 3 else (i//4 % 23-11)*z*.06
+        y = (i//92-11)*z*.038
+        objects.append((SPHERE, x, y, z, 1, 1, 1))
+    path = scene(root, "sparse", objects)
+    row, image = capture(player, path)
+    ref, raw = capture(player, path, "--no-mdi", "--no-meshlets", "--workers", "0")
+    assert raw == image and row["frustumRejected"] == 529 and row["meshletsTested"] > 2048
+    for field in ("lod0", "lod1", "lod2"):
+        assert row[field] == ref[field] > 0
+    print("Sparse 2117-instance LOD lists match whole-mesh fallback")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("editor", type=Path)
+    parser.add_argument("player", type=Path)
+    parser.add_argument("--vulkan", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = scene(root, "controls", [WALL])
+        for binary in (args.player, args.editor):
+            for bad in ((), ("",), ("-1",), ("9",), ("NaN",), ("0.1x",), ("2", "--lod-error-px", "1")):
+                run(binary, path, "--lod-error-px", *bad, reject=True)
+            run(binary, path, "--lod-error-px", "0.75", "--no-hiz", "--no-mdi", "--no-meshlets")
+        print("GPU argument checks OK")
+        if args.vulkan:
+            visibility(root, args.player, args.editor)
+            detail(root, args.player, args.editor)
+            clusters(root, args.player)
+            instances(root, args.player)
+
+
+if __name__ == "__main__":
+    main()

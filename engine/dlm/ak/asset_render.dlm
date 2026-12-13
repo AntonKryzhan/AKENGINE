@@ -4,7 +4,7 @@ import ak.ecs
 import ak.obj
 import ak.material
 import ak.image_png
-import ak.mesh_opt
+import ak.mesh_lod
 import ak.gltf
 
 native {
@@ -258,6 +258,10 @@ native {
         ak_mesh_workers(&mut store_.library,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {
             ak_render_fail(&mut store_,utf8_bytes("Invalid indexed geometry"),0,-19);
+        } else {
+            for i in 10..len(&store_.library.meshes) {
+                if len(&store_.library.meshes[i].rig.weights) == 0 { ak_mesh_lods(&mut store_.library.meshes[i]); }
+            }
         }
         return move store_;
     }

@@ -1,0 +1,43 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=3) uniform sampler2D cameraDepth;
+layout(std430,set=0,binding=4) buffer Scene { uint data[]; };
+layout(push_constant) uniform Work { uint phase; uint first; uint width; uint height; } work;
+shared float levelZ[64];
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uvec2 tile = gl_WorkGroupID.xy*8u+uvec2(lane%8u,lane/8u);
+    uvec2 size = uvec2(work.width,work.height);
+    // Floor/ceil overlap keeps boundary pixels conservative at odd resolutions.
+    uvec2 lo = tile*size/uvec2(128,96);
+    uvec2 hi = ((tile+1u)*size+uvec2(127,95))/uvec2(128,96);
+    float signZ = data[data[1]+3115]!=0u ? -1.0 : 1.0;
+    float z = -1.0;
+    for (uint y=lo.y;y<hi.y;++y)
+        for (uint x=lo.x;x<hi.x;++x)
+            z = max(z,signZ*texelFetch(cameraDepth,ivec2(x,y),0).r);
+    uint base = data[1]+data[data[1]+3112];
+    data[base+tile.y*128u+tile.x]=floatBitsToUint(z);
+    levelZ[lane]=z;
+    barrier();
+    uint width = 128u;
+    for (uint side=4u;side>0u;side>>=1u) {
+        uint count = side*side;
+        base += width*(width*3u/4u);
+        width /= 2u;
+        uint x = lane%side;
+        uint y = lane/side;
+        if (lane<count) {
+            uint at = x*2u+y*4u*side;
+            z = max(max(levelZ[at],levelZ[at+1]),max(levelZ[at+2*side],levelZ[at+2*side+1]));
+        }
+        barrier();
+        if (lane<count) {
+            levelZ[lane]=z;
+            uvec2 cell = gl_WorkGroupID.xy*side+uvec2(x,y);
+            data[base+cell.y*width+cell.x]=floatBitsToUint(z);
+        }
+        barrier();
+    }
+}

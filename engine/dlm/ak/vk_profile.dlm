@@ -23,14 +23,14 @@ native {
         if perf.serial == 0 { return; }
         let g: &mut AkPerfGpu = &mut perf.gpu;
         g.serial = perf.serial; g.status = 1; g.count = 0; g.total = 0;
-        if steps == 0 || steps > 32 { g.status = -1; return; }
+        if steps == 0 || steps > 64 { g.status = -1; return; }
         let adapter: AkVkAdapter = device.adapter;
         if adapter.timestamp_bits == 0 || adapter.timestamp_bits > 64 || !is_finite(adapter.timestamp_period) ||
             adapter.timestamp_period <= 0.0 || api.createQueryPool == zero<RawFnPtr>() || api.destroyQueryPool == zero<RawFnPtr>() ||
             api.cmdResetQueryPool == zero<RawFnPtr>() || api.cmdWriteTimestamp == zero<RawFnPtr>() ||
             api.getQueryPoolResults == zero<RawFnPtr>() { return; }
         if len(&*timers) == 0 {
-            let info: VkQueryPoolCreateInfo = VkQueryPoolCreateInfo(11,null<U8>(),0,2,33,0);
+            let info: VkQueryPoolCreateInfo = VkQueryPoolCreateInfo(11,null<U8>(),0,2,65,0);
             let mut pool: OpaqueHandle = ak_vk_null();
             let status: I32 = call_trusted(vkCreateQueryPool,api.createQueryPool,device.logical,as_raw(borrowed_ptr(&info)),
                 null<U8>(),as_raw(borrowed_ptr(&mut pool)));
@@ -45,7 +45,7 @@ native {
     }
     unsafe fn ak_vk_timer_mark(api: &AkVkApi, cmd: OpaqueHandle, timers: &Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>,
         g: &mut AkPerfGpu, group: USize) -> Unit {
-        if g.status != 2 || g.count >= 32 { return; }
+        if g.status != 2 || g.count >= 64 { return; }
         g.ids[g.count] = group;
         g.count = g.count+1;
         call_trusted(vkCmdWriteTimestamp,api.cmdWriteTimestamp,cmd,0x2000,resource_get(&timers[0]).pool,cast<U32>(g.count));
@@ -55,7 +55,7 @@ native {
     unsafe fn ak_vk_timer_collect(api: &AkVkApi, timers: &Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>, g: &mut AkPerfGpu) -> Unit {
         if g.status != 2 || len(timers) == 0 { return; }
         let timer: &AkVkTimer = resource_get(&timers[0]);
-        let mut stamps: Array<U64,33> = zero<Array<U64,33>>();
+        let mut stamps: Array<U64,65> = zero<Array<U64,65>>();
         let count: USize = g.count+1;
         let status: I32 = call_trusted(vkGetQueryPoolResults,api.getQueryPoolResults,timer.device,timer.pool,0,cast<U32>(count),
             count*8,as_raw(borrowed_ptr(&mut stamps[0])),8,1);
