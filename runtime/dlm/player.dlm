@@ -106,6 +106,11 @@ native {
             let item: Buffer<U8> = os_arg(i);
             let text: Slice<U8> = slice(&item, 0, len(&item));
             i = i + 1;
+            let vt_option: U32 = ak_vt_option(slice(&item,0,len(&item)));
+            if vt_option != 0 {
+                if !ak_vt_parse(&mut args.gpu,vt_option,&mut i) { return move args; }
+                continue;
+            }
             if ak_text_equal(text, utf8_bytes("--help")) {
                 args.help = true;
             } else if ak_text_equal(text, utf8_bytes("--headless")) {
@@ -675,10 +680,11 @@ native {
         }
         while true {
             let frame_start: U64 = os_monotonic_ns();
-            if gpu && profile.total != 0 {
+            if gpu && (profile.total != 0 || !redraw) {
                 unsafe {
                     let poll: AkVkStatus = ak_vk_window_poll(resource_get_mut(&mut swap[0]),profile,flow.mode == 6);
                     if poll.result != 0 && poll.result != 2 && poll.result != 1 { ak_player_vulkan_error(poll); return 1; }
+                    if !redraw && ak_vk_window_refine(resource_get(&swap[0])) { redraw = true; }
                 }
             }
             if flow.mode == 6 { return 0; }
@@ -1099,7 +1105,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1438,6 +1444,16 @@ native {
                     for i in 0..16 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
                     ak_player_metric(&mut line,utf8_bytes(" fxJobs="),cast<U64>(frame.fx_jobs));
                     ak_player_metric(&mut line,utf8_bytes(" fxGPU="),cast<U64>(frame.fx_particles));
+                    let vt: AkPerfTextures = frame.perf.memory.textures;
+                    ak_player_metric(&mut line,utf8_bytes(" textureBytes="),vt.bytes);
+                    ak_player_metric(&mut line,utf8_bytes(" textureBudget="),vt.limit);
+                    ak_player_metric(&mut line,utf8_bytes(" virtual="),cast<U64>(vt.virtual_count));
+                    ak_player_metric(&mut line,utf8_bytes(" residentPages="),cast<U64>(vt.resident));
+                    ak_player_metric(&mut line,utf8_bytes(" pageRequests="),cast<U64>(vt.requests));
+                    ak_player_metric(&mut line,utf8_bytes(" pageMisses="),cast<U64>(vt.missed));
+                    ak_player_metric(&mut line,utf8_bytes(" pageUploads="),cast<U64>(vt.streamed));
+                    ak_player_metric(&mut line,utf8_bytes(" evicted="),cast<U64>(vt.evictions));
+                    ak_player_metric(&mut line,utf8_bytes(" qualityStep="),cast<U64>(vt.quality));
                     push(&mut line,U8(10));
                     os_console(slice(&line,0,len(&line)),false);
                 }

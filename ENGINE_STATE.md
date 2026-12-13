@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S95–S98 Virtual textures and adaptive quality
+
+- Vulkan Deferred and Hybrid use fragment feedback for maps over 512 pixels on either axis. `--vt` lowers the threshold to 128, `--no-vt` forces direct images. Canvas and devices without fragment stores keep direct images. GPU uploads use 128² pages with gutters and pinned small mips. The CPU retains decoded mip chains.
+- Player and Editor accept `--vram-mb 1..8192` for the texture images and page tables across all frame slots. This also lowers the threshold to 128. The default cache limit is the smaller of 256 MiB and one eighth of the largest local heap. `--texture-upload-kb 67..65536` limits detail transfers per frame (default 4096 KiB). Initial pinned mips are separate.
+- `--auto-quality` targets 60 FPS or use `--target-fps 15..360` for adaptive LOD, texture bias and eligible windowed Film resolution. F10 and `akProfile` report cache and quality counters. Run `ak_vtprobe`, `tools/vtprobe/test_vt.py <editor> <player> --vulkan` and, with VK_EXT_headless_surface, `ak_vtprobe --surface`.
+
 ## S91–S94 GPU visibility and instancing
 
 - Vulkan Deferred and Hybrid classify 64 instances per workgroup and compact up to 2048 per indirect batch. Opaque LOD0 meshlets use up to 64 vertices and 96 triangles. Incomplete partitions and workloads beyond the 2,097,152 meshlet-instance budget use whole sections. Shadows retain their full caster list.

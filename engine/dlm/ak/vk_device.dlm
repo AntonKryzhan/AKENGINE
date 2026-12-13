@@ -4,7 +4,7 @@ import ak.vk_wsi_abi
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32;
+        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
@@ -160,7 +160,7 @@ native {
             else if properties.deviceType == 3 { score = 2; }
             if score > device.adapter.score {
                 device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
-                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount);
+                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -207,6 +207,13 @@ native {
             enabled[9] = 1; enabled[10] = 1;
             logical.pEnabledFeatures = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&enabled[0]))));
         } else { device.adapter.indirect_limit = 1; }
+        // Fragment feedback is optional. Devices without fragment stores
+        // continue to use conventional images and the original shader set.
+        if supported[26] != 0 {
+            enabled[26] = 1;
+            device.adapter.feedback = true;
+            logical.pEnabledFeatures = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&enabled[0]))));
+        }
         logical.sType = 3;
         logical.queueCreateInfoCount = 1;
         if device.adapter.queue_family != device.adapter.present_family { logical.queueCreateInfoCount = 2; }

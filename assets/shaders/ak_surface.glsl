@@ -5,6 +5,9 @@ layout(push_constant) uniform Surface {
     vec4 factors;
     vec4 emission;
     vec4 maps;
+#ifdef AK_VIRTUAL
+    uvec4 pages;
+#endif
 } surface;
 
 #ifdef AK_SURFACE_TEXTURE
@@ -17,8 +20,14 @@ vec2 akSurfaceUV(vec2 texcoord) {
     return uv;
 }
 
+#ifdef AK_VIRTUAL
+#include "ak_virtual.glsl"
+#else
+#define akMapSample(tex,coord,channel) texture(tex,coord)
+#endif
+
 vec4 akSampleDiffuse(vec2 texcoord) {
-    return texture(diffuseMap, akSurfaceUV(texcoord));
+    return akMapSample(diffuseMap, akSurfaceUV(texcoord), 0u);
 }
 
 vec3 akBaseColor(vec4 texel) {
@@ -51,7 +60,7 @@ AkSurfaceSample akReadSurface(vec3 p, vec3 normal, vec2 texcoord) {
         vec3 t = (dx * dv.y - dy * du.y) * sign(det);
         vec3 b = (dy * du.x - dx * dv.x) * sign(det);
         t -= n * dot(t, n);
-        vec3 local = texture(normalMap, uv).rgb * 2.0 - 1.0;
+        vec3 local = akMapSample(normalMap, uv, 1u).rgb * 2.0 - 1.0;
         local.xy *= surface.maps.x;
         if (dot(t,t) > 1e-24 && dot(local,local) > 1e-12 && abs(det) > 1e-18) {
             t = normalize(t);
@@ -61,12 +70,12 @@ AkSurfaceSample akReadSurface(vec3 p, vec3 normal, vec2 texcoord) {
         }
     }
     if ((flags & 2u) != 0u) {
-        vec2 rm = texture(metalRoughMap, uv).gb;
+        vec2 rm = akMapSample(metalRoughMap, uv, 2u).gb;
         s.roughness *= rm.x;
         s.metallic *= rm.y;
     }
-    if ((flags & 4u) != 0u) s.ao = mix(1.0, texture(occlusionMap, uv).r, surface.maps.y);
-    if ((flags & 8u) != 0u) s.emission *= texture(emissionMap, uv).rgb;
+    if ((flags & 4u) != 0u) s.ao = mix(1.0, akMapSample(occlusionMap, uv, 3u).r, surface.maps.y);
+    if ((flags & 8u) != 0u) s.emission *= akMapSample(emissionMap, uv, 4u).rgb;
     return s;
 }
 #endif

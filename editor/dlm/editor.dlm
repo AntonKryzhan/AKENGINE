@@ -18,6 +18,11 @@ native {
         while i < os_arg_count() {
             let item: Buffer<U8> = os_arg(i);
             i = i+1;
+            let vt_option: U32 = ak_vt_option(slice(&item,0,len(&item)));
+            if vt_option != 0 {
+                if !ak_vt_parse(&mut args.gpu,vt_option,&mut i) { return move args; }
+                continue;
+            }
             if ak_edit_equal(&item,utf8_bytes("--help")) { args.help = true; break; }
             if ak_edit_equal(&item,utf8_bytes("--new-2d")) || ak_edit_equal(&item,utf8_bytes("--new-3d")) {
                 if args.create != 0 { return move args; }
@@ -351,7 +356,7 @@ native {
         }
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--workers 0..16] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--workers 0..16] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }

@@ -11,6 +11,7 @@ native {
         requested: VkExtent2D;
         dirty: Bool;
         reload_textures: Bool;
+        quality: AkVkQuality;
     }
 
     record AkVkWindow repr(C) {
@@ -56,7 +57,9 @@ native {
         let missing: Utf8 = ak_vk_surface_missing(query);
         if len(utf8_bytes(missing)) != 0 { return AkVkStatus(-1004,missing); }
         let requested: VkExtent2D = VkExtent2D(cast<U32>(native_[3]),cast<U32>(native_[4]));
-        let opened: AkVkStatus = ak_vk_logical_open(&api,resource_get_mut(&mut owner),requested,ak_vk_max_texture(library),16,query);
+        let mut dimension: U32 = ak_vk_max_texture(library);
+        if ak_vt_wanted(library,false,true) { dimension = 1; }
+        let opened: AkVkStatus = ak_vk_logical_open(&api,resource_get_mut(&mut owner),requested,dimension,16,query);
         if opened.result != 0 { return opened; }
         let wsi: AkVkWsiApi = ak_vk_wsi_api(get_device,resource_get(&owner).logical);
         let missing_device: Utf8 = ak_vk_wsi_missing(wsi);
@@ -78,10 +81,13 @@ native {
             let previous: AkPost = active_frame.post.settings;
             let same_bloom: Bool = (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0);
             let same_scale: Bool = !ak_film_active(post) || post.film[6] == previous.film[6];
-            if len(&current.frames) == slots && same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
+            let same_vt: Bool = !current.reload_textures || active_frame.vt.active == ak_vt_wanted(library,canvas,device.adapter.feedback);
+            if same_vt && len(&current.frames) == slots && same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
         }
+        let mut quality: AkVkQuality = zero<AkVkQuality>();
+        if !canvas { quality.target = library.policy.target_ns; }
         let desc: AkVkSwapchainDesc = ak_vk_swapchain_desc(api,device,query,requested);
         if desc.status.result != 0 { return desc.status; }
         if len(live) != 0 {
@@ -89,6 +95,7 @@ native {
             if idle != 0 { return AkVkStatus(idle,"vkDeviceWaitIdle swapchain"); }
             let done: AkVkStatus = ak_vk_swap_poll(api,&mut live[0],profile,true);
             if done.result != 0 { return done; }
+            if live[0].quality.target == quality.target { quality = live[0].quality; }
             *live = buffer<AkVkWindowSwap>(0);
         }
 
@@ -111,6 +118,7 @@ native {
             {
                 let ready: &mut AkVkDeferredFrame = resource_get_mut(&mut frame);
                 ready.canvas = canvas;
+                ready.vt.slots = slots;
                 ready.post.settings = post;
             }
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,resource_get_mut(&mut frame),library);
@@ -131,7 +139,7 @@ native {
             if created.result != 0 { return created; }
             push(&mut images,move image);
         }
-        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false));
+        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,quality));
         return ak_vk_ok();
     }
 
@@ -150,6 +158,7 @@ native {
             let status: AkVkStatus = ak_vk_deferred_wait(api,frame,timeout);
             if status.result == 0 {
                 if frame.perf.serial != 0 { ak_prof_gpu(profile,&frame.perf.gpu); }
+                ak_quality_sample(&mut swap.quality,frame.submitted_ns,frame.vt.stats.pressure);
                 frame.perf.gpu.status = 0;
             } else if !finish && (status.result == 1 || status.result == 2) {
                 if i == swap.cursor { ready = status; }
@@ -164,11 +173,16 @@ native {
         let slots: USize = len(&swap.frames);
         let slot: USize = swap.cursor;
         let mut peer: AkPerfMemory = zero<AkPerfMemory>();
-        if slots == 2 && serial != 0 { ak_vk_frame_allocations(resource_get(&swap.frames[1-slot]),&mut peer); }
+        if slots == 2 && serial != 0 {
+            let other: &AkVkDeferredFrame = resource_get(&swap.frames[1-slot]);
+            ak_vk_frame_allocations(other,&mut peer);
+            peer.textures = other.vt.stats;
+        }
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frames[slot]);
         if state.pending { return AkVkStatus(2,"Vulkan frame pending"); }
         if serial != 0 { state.perf = zero<AkPerfDraw>(); }
         state.perf.serial = serial;
+        state.quality = swap.quality;
         let prep: U64 = ak_prof_clock(serial);
         let ui: AkVkStatus = ak_vk_ui_prepare(api,device,&mut state.ui,layer,state.post.output,state.present_format,resource_get(&state.tone).pass_);
         if ui.result != 0 { return ui; }
@@ -198,6 +212,7 @@ native {
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
         let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
         if scene.status.result != 0 { return scene.status; }
+        if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
         ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
         if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); }
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
@@ -211,6 +226,10 @@ native {
             let mut m: AkPerfMemory = ak_vk_profile_memory(&*state,&scene,&plan,device.adapter.indirect_limit);
             m.slots = slots; m.vk = m.vk+peer.vk; m.local = m.local+peer.local; m.host = m.host+peer.host;
             m.images = m.images+peer.images; m.buffers = m.buffers+peer.buffers; m.blocks = m.blocks+peer.blocks;
+            if slots == 2 {
+                m.textures.limit = m.textures.limit*2;
+                m.textures.bytes = m.textures.bytes+peer.textures.bytes;
+            }
             state.perf.memory = m;
         }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
@@ -230,6 +249,16 @@ native {
             swap.dirty = true;
         }
         return shown;
+    }
+
+    fn ak_vk_window_refine(state: &AkVkWindow) -> Bool {
+        if len(&state.swap) == 0 { return false; }
+        let swap: &AkVkWindowSwap = &state.swap[0];
+        for i in 0..len(&swap.frames) {
+            let frame: &AkVkDeferredFrame = resource_get(&swap.frames[i]);
+            if frame.vt.active && !frame.pending && (frame.vt.refine || !frame.resident) { return true; }
+        }
+        return false;
     }
 
     unsafe fn ak_vk_window_draw(state: &mut AkVkWindow, size: VkExtent2D, world: &AkWorld, camera: AkRasterCamera,
@@ -254,7 +283,17 @@ native {
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
         let mut post: AkPost = world.post;
-        if !camera.canvas { post.film[6] = ak_film_scale(&mut state.budget,post); }
+        if !camera.canvas {
+            post.film[6] = ak_film_scale(&mut state.budget,post);
+            // Preserve a scene's own Film controller and its authored floor.
+            if ak_film_active(world.post) && post.film[8] <= 0.0 && len(&state.swap) != 0 {
+                let step: USize = state.swap[0].quality.level;
+                if step >= 2 {
+                    let scaled: F32 = post.film[6]-0.0625*cast<F32>(step-1);
+                    post.film[6] = ak_geo_max_scalar(scaled,ak_geo_min_scalar(post.film[7],post.film[6]));
+                }
+            }
+        }
         let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,profile,state.limit,size,camera.reversed_z,camera.canvas,post,library);
         if recreated.result != 0 { return recreated; }
         ak_prof_end(profile,15,setup);

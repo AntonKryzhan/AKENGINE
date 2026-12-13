@@ -20,7 +20,12 @@ native {
     }
     unsafe fn ak_vk_timer_begin(api: &AkVkApi, device: &AkVkDevice, timers: &mut Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>,
         cmd: OpaqueHandle, perf: &mut AkPerfDraw, steps: USize) -> Unit {
-        if perf.serial == 0 { return; }
+        ak_vk_timer_begin_auto(api,device,timers,cmd,perf,steps,false);
+    }
+
+    unsafe fn ak_vk_timer_begin_auto(api: &AkVkApi, device: &AkVkDevice, timers: &mut Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>,
+        cmd: OpaqueHandle, perf: &mut AkPerfDraw, steps: USize, auto_: Bool) -> Unit {
+        if perf.serial == 0 && !auto_ { return; }
         let g: &mut AkPerfGpu = &mut perf.gpu;
         g.serial = perf.serial; g.status = 1; g.count = 0; g.total = 0;
         if steps == 0 || steps > 64 { g.status = -1; return; }

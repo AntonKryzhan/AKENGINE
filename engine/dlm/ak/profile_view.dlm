@@ -110,7 +110,14 @@ native {
             ak_prof_value(&mut line,"    Failures  ",m.failures); ak_prof_row(h,x,161,w,0xffd0dbe7,&line);
             resize(&mut line,0); ak_prof_mb(&mut line,"RSS growth  +",stats.growth); ak_prof_mb(&mut line,"    Arena peak  ",p.peak.arena);
             let mut warning: U32 = 0xffd0dbe7;
-            if stats.pressure || m.failures != 0 { warning = 0xffffb957; }
+            if m.textures.virtual_count != 0 {
+                resize(&mut line,0);
+                ak_prof_mb(&mut line,"Textures  ",m.textures.bytes);
+                ak_prof_mb(&mut line," / ",m.textures.limit);
+                ak_prof_value(&mut line,"   Pages  ",cast<U64>(m.textures.resident));
+                ak_prof_value(&mut line," / ",cast<U64>(m.textures.capacity));
+            }
+            if stats.pressure || m.failures != 0 || m.textures.pressure { warning = 0xffffb957; }
             ak_prof_row(h,x,183,w,warning,&line);
         } else {
             for j in 0..4 {
@@ -132,7 +139,10 @@ native {
         ak_text_append(&mut line,utf8_bytes("Budget  ")); ak_prof_label(&mut line,p.budget);
         ak_prof_value(&mut line," ms    Over  ",p.slow);
         let ranges: USize = s.memory.jobs.ranges+s.memory.ecs.ranges;
-        if p.tab == 1 && s.memory.visibility.indirect != 0 {
+        if p.tab == 2 && s.memory.textures.virtual_count != 0 {
+            ak_prof_value(&mut line,"    Miss  ",cast<U64>(s.memory.textures.missed));
+            ak_prof_value(&mut line,"    Q  ",cast<U64>(s.memory.textures.quality));
+        } else if p.tab == 1 && s.memory.visibility.indirect != 0 {
             ak_prof_value(&mut line,"    Draws  ",cast<U64>(s.memory.visibility.indirect));
             ak_prof_value(&mut line," / ",cast<U64>(s.memory.visibility.calls));
         } else if ranges == 0 { ak_prof_value(&mut line,"    Batches  ",s.memory.batches); }

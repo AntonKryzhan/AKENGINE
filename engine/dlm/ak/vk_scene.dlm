@@ -686,6 +686,7 @@ native {
             *white = U32(4294967295);
         }
         for i in 1..len(&plan.offsets) {
+            if plan.offsets[i] == 0 { continue; }
             let source: &Buffer<U32> = &library.textures[i].pixels;
             let start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[i])));
             let mut target: ForeignBuffer<U32> = foreign(handle_ptr<U32>(start),len(source));
@@ -747,8 +748,10 @@ native {
         }
         if len(&plan.offsets) == 0 { return; }
         let mut regions: Buffer<VkBufferImageCopy> = buffer<VkBufferImageCopy>(1);
-        for i in 0..len(images) {
+        let mut physical: USize = 0;
+        for i in 0..len(&plan.offsets) {
             let start: U64 = plan.offsets[i];
+            if i != 0 && start == 0 { continue; }
             let zero_offset: VkOffset3D = VkOffset3D(0,0,0);
             if i == 0 {
                 regions[0] = VkBufferImageCopy(start,0,0,VkImageSubresourceLayers(1,0,0,1),zero_offset,VkExtent3D(1,1,1));
@@ -762,8 +765,9 @@ native {
                         VkImageSubresourceLayers(1,cast<U32>(j),0,1),zero_offset,extent);
                 }
             }
-            call_trusted(vkCmdCopyBufferToImage,api.cmdCopyBufferToImage,command,staging,resource_get(&images[i]).image,7,
+            call_trusted(vkCmdCopyBufferToImage,api.cmdCopyBufferToImage,command,staging,resource_get(&images[physical]).image,7,
                 cast<U32>(len(&regions)),data(&regions));
+            physical = physical+1;
         }
     }
 }

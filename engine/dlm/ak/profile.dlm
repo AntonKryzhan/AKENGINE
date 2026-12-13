@@ -14,7 +14,14 @@ native {
         instances: USize; seeds: USize; clusters: USize; indirect: USize; calls: USize;
         measured: Bool; counts: Array<U32,16>;
     }
+    record AkPerfTextures repr(C) {
+        heap: U64; limit: U64; bytes: U64; source: U64; uploaded: U64; table: U64;
+        virtual_count: USize; pages: USize; capacity: USize; resident: USize; requests: USize;
+        hits: USize; missed: USize; evictions: USize; queued: USize; streamed: USize;
+        bias_half: USize; quality: USize; target_ns: U64; average: U64; pressure: Bool;
+    }
     record AkPerfMemory repr(C) {
+        textures: AkPerfTextures;
         visibility: AkPerfVisibility;
         process: AkPerfProcess;
         resident: U64; limit: U64; staging: U64; arena: U64; active: U64; pending: U64; failures: U64;
@@ -205,6 +212,7 @@ native {
         {
             let m: &mut AkPerfMemory = &mut p.current.memory;
             m.visibility = d.memory.visibility;
+            m.textures = d.memory.textures;
             m.jobs = d.memory.jobs; m.slots = d.memory.slots; m.prepared = d.memory.prepared;
             m.vk = d.memory.vk; m.local = d.memory.local; m.host = d.memory.host;
             m.images = d.memory.images; m.buffers = d.memory.buffers; m.blocks = d.memory.blocks;
@@ -243,6 +251,7 @@ native {
         p.current.memory = m;
         p.current.memory.jobs = zero<AkJobStats>(); p.current.memory.ecs = zero<AkJobStats>();
         p.current.memory.visibility = zero<AkPerfVisibility>();
+        p.current.memory.textures = zero<AkPerfTextures>();
         p.current.memory.prepared = 0;
     }
 
