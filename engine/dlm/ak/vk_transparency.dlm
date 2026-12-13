@@ -20,34 +20,39 @@ native {
         return nearest*0.5+farthest*0.5;
     }
 
-    fn ak_vk_sort_blend(sorted: &mut Buffer<AkVkBlendDraw>) -> Unit {
-        let count: USize = len(sorted);
-        if count < 2 { return; }
-        let mut merge: Buffer<AkVkBlendDraw> = buffer<AkVkBlendDraw>(count);
-        let mut width: USize = 1;
-        while width < count {
-            let mut start: USize = 0;
-            while start < count {
-                let mut middle: USize = start+width;
-                if middle > count { middle = count; }
-                let mut end: USize = middle+width;
-                if end > count { end = count; }
-                let mut left: USize = start;
-                let mut right: USize = middle;
-                for out in start..end {
-                    if right == end || (left < middle && sorted[left].depth >= sorted[right].depth) {
-                        merge[out] = sorted[left];
-                        left = left+1;
-                    } else {
-                        merge[out] = sorted[right];
-                        right = right+1;
-                    }
-                }
-                start = end;
+    fn ak_vk_sort_blend_pass(items: &Buffer<AkVkBlendDraw>, scratch: &mut Buffer<AkVkBlendDraw>, width: USize) -> Unit {
+        let n: USize = len(items);
+        let mut first: USize = 0;
+        while first < n {
+            let mut mid: USize = first+width;
+            if mid > n { mid = n; }
+            let mut end: USize = mid+width;
+            if end > n { end = n; }
+            let mut left: USize = first;
+            let mut right: USize = mid;
+            for i in first..end {
+                if right == end || (left < mid && items[left].depth >= items[right].depth) {
+                    scratch[i] = items[left]; left = left+1;
+                } else { scratch[i] = items[right]; right = right+1; }
             }
-            for i in 0..count { sorted[i] = merge[i]; }
-            width = width*2;
+            first = end;
         }
+    }
+
+    fn ak_vk_sort_blend(items: &mut Buffer<AkVkBlendDraw>) -> Unit {
+        let n: USize = len(&*items);
+        let mut at: USize = 1;
+        while at < n && items[at-1].depth >= items[at].depth { at = at+1; }
+        if at >= n { return; }
+        let mut scratch: Buffer<AkVkBlendDraw> = buffer<AkVkBlendDraw>(n);
+        let mut width: USize = 1;
+        let mut flip: Bool = false;
+        while width < n {
+            if flip { ak_vk_sort_blend_pass(&scratch,items,width); }
+            else { ak_vk_sort_blend_pass(&*items,&mut scratch,width); }
+            flip = !flip; width = width*2;
+        }
+        if flip { *items = move scratch; }
     }
 
     fn ak_vk_draw_order(scene: &AkVkScene, hybrid: Bool) -> AkVkDrawOrder {

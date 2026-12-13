@@ -4,9 +4,9 @@ import ak.vk_wsi_abi
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32;
+        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32;
     }
-    record AkVkQueues repr(C) { graphics: U32; present: U32; }
+    record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
         instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; present: OpaqueHandle; adapter: AkVkAdapter;
         memory: VkPhysicalDeviceMemoryProperties;
@@ -41,7 +41,7 @@ native {
 
     unsafe fn ak_vk_queues_for(api: &AkVkApi, physical: OpaqueHandle, query: AkVkSurfaceQuery, compute: Bool) -> AkVkQueues {
         let missing: U32 = 4294967295;
-        let mut queues: AkVkQueues = AkVkQueues(missing,missing);
+        let mut queues: AkVkQueues = AkVkQueues(missing,missing,0);
         let mut count: U32 = 0;
         call_trusted(vkGetPhysicalDeviceQueueFamilyProperties,api.getPhysicalDeviceQueueFamilyProperties,
             physical,as_raw(borrowed_ptr(&mut count)),null<VkQueueFamilyProperties>());
@@ -55,15 +55,15 @@ native {
             let graphics: Bool = (families[i].queueFlags & U32(1)) != 0 &&
                 (!compute || (families[i].queueFlags & U32(2)) != 0);
             if query.surface == ak_vk_null() {
-                if graphics { return AkVkQueues(index,index); }
+                if graphics { return AkVkQueues(index,index,families[i].timestampValidBits); }
                 continue;
             }
             let mut present: U32 = 0;
             let status: I32 = call_trusted(vkGetPhysicalDeviceSurfaceSupportKHR,query.support,physical,index,query.surface,
                 as_raw(borrowed_ptr(&mut present)));
-            if status != 0 { return AkVkQueues(missing,missing); }
-            if graphics && present != 0 { return AkVkQueues(index,index); }
-            if graphics && queues.graphics == missing { queues.graphics = index; }
+            if status != 0 { return AkVkQueues(missing,missing,0); }
+            if graphics && present != 0 { return AkVkQueues(index,index,families[i].timestampValidBits); }
+            if graphics && queues.graphics == missing { queues.graphics = index; queues.timestamp_bits = families[i].timestampValidBits; }
             if present != 0 && queues.present == missing { queues.present = index; }
         }
         return queues;
@@ -159,7 +159,8 @@ native {
             else if properties.deviceType == 1 { score = 3; }
             else if properties.deviceType == 3 { score = 2; }
             if score > device.adapter.score {
-                device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score);
+                device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
+                    queues.timestamp_bits,limits.timestampPeriod);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }

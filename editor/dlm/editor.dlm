@@ -4,6 +4,7 @@ import std.native_os
 
 native {
     record AkEditorArgs repr(C) {
+        trace: Buffer<U8>; profiler: Bool;
         project: Buffer<U8>; new_project: Bool;
         publish: Buffer<U8>; options: AkPublishOptions;
         scene: Buffer<U8>; assets: Buffer<U8>; scripts: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
@@ -24,12 +25,17 @@ native {
                 if ak_edit_equal(&item,utf8_bytes("--new-2d")) { args.create = 2; }
                 continue;
             }
+            if ak_edit_equal(&item,utf8_bytes("--profiler")) { args.profiler = true; continue; }
             if ak_edit_equal(&item,utf8_bytes("--headless")) { args.headless = true; continue; }
             if len(&item) != 0 && item[0] != 45 && len(&args.scene) == 0 { args.scene = move item; continue; }
             if i == os_arg_count() { return move args; }
             let value: Buffer<U8> = os_arg(i);
             if len(&value) == 0 { return move args; }
             if ak_edit_equal(&item,utf8_bytes("--edit")) { push(&mut args.edits,i); }
+            else if ak_edit_equal(&item,utf8_bytes("--profile")) && len(&args.trace) == 0 {
+                if !ak_asset_has_extension(slice(&value,0,len(&value)),utf8_bytes(".json")) { return move args; }
+                args.trace = move value;
+            }
             else if ak_edit_equal(&item,utf8_bytes("--autosave")) {
                 let seconds: AkTextNumber = ak_text_number(slice(&value,0,len(&value)),10);
                 if !seconds.valid || seconds.value > 86400 { return move args; }
@@ -332,11 +338,16 @@ native {
         }
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
         let mut app: AkEditor = zero<AkEditor>();
+        if len(&args.trace) != 0 || args.profiler {
+            if ak_text_equal(slice(&args.trace,0,len(&args.trace)),slice(&args.image,0,len(&args.image))) && len(&args.trace) != 0 { return 2; }
+            ak_prof_open(&mut app.perf,0); app.perf.visible = args.profiler; app.capture = len(&args.trace) != 0;
+        }
+        let init: U64 = ak_prof_start(&app.perf);
         app.play.scripts = move args.scripts;
         if len(&args.project) == 0 { app.doc.path = ak_edit_copy(&args.scene); }
         app.doc.root = ak_asset_root(slice(&args.assets,0,len(&args.assets)));
@@ -358,6 +369,7 @@ native {
             ak_editor_frame_scene(&mut app);
         }
         if !app.project.valid { ak_editor_watch(&mut app,args.interval); }
+        ak_prof_end(&mut app.perf,0,init); ak_prof_commit(&mut app.perf,3);
         for i in 0..len(&args.edits) {
             let line: Buffer<U8> = os_arg(args.edits[i]);
             if app.quit || !ak_editor_line(&mut app,&line) { return ak_editor_error(&app.doc,slice(&line,0,len(&line))); }
@@ -373,6 +385,7 @@ native {
         }
         if len(&args.image) == 0 && (args.headless || app.quit) {
             if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
+            if !ak_prof_save(&app.perf,slice(&args.trace,0,len(&args.trace))) { return 1; }
             return 0;
         }
         let mut canvas: AkCanvas = ak_canvas_new();
@@ -390,6 +403,7 @@ native {
         let mut status: I32 = 0;
         if !args.headless && !app.quit { status = ak_editor_window(&mut app,&mut canvas,&mut target); }
         if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
+        if status == 0 && !ak_prof_save(&app.perf,slice(&args.trace,0,len(&args.trace))) { return 1; }
         return status;
     }
 }

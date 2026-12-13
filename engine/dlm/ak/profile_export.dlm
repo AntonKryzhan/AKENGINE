@@ -1,0 +1,160 @@
+module ak.profile_export
+import ak.profile
+import ak.residency
+
+native {
+    fn ak_prof_stream(p: &mut AkProfile, state: &AkResidency) -> Unit {
+        if ak_prof_serial(&*p) == 0 { return; }
+        let m: &mut AkPerfMemory = &mut p.current.memory;
+        let resources: AkResourceStats = state.stream.manager.stats;
+        let staging: AkMemoryStats = state.stream.manager.memory.stats;
+        m.resident = resources.bytes; m.limit = state.stream.budget.resident;
+        m.staging = staging.current; m.arena = cast<U64>(state.scratch.peak);
+        m.active = cast<U64>(resources.live); m.pending = cast<U64>(resources.pending);
+        m.failures = staging.failures+state.stream.stats.failed;
+        m.allocated = staging.allocated; m.freed = staging.freed;
+        if resources.peak > p.peak.resident { p.peak.resident = resources.peak; }
+        if staging.peak > p.peak.staging { p.peak.staging = staging.peak; }
+    }
+
+    fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
+        ak_text_append(out,utf8_bytes(key)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_field(out: &mut Buffer<U8>, name: Utf8, value: U64) -> Unit {
+        push(out,U8(44)); ak_text_quoted(out,utf8_bytes(name)); push(out,U8(58)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_string(out: &mut Buffer<U8>, name: Utf8, value: Utf8) -> Unit {
+        push(out,U8(44)); ak_text_quoted(out,utf8_bytes(name)); push(out,U8(58)); ak_text_quoted(out,utf8_bytes(value));
+    }
+    fn ak_prof_time(out: &mut Buffer<U8>, ns: U64) -> Unit {
+        ak_text_unsigned(out,ns/1000); push(out,U8(46));
+        push(out,48+cast<U8>((ns/100)%10)); push(out,48+cast<U8>((ns/10)%10)); push(out,48+cast<U8>(ns%10));
+    }
+    fn ak_prof_label(out: &mut Buffer<U8>, ns: U64) -> Unit {
+        ak_text_unsigned(out,ns/1000000); push(out,U8(46));
+        push(out,48+cast<U8>((ns/100000)%10)); push(out,48+cast<U8>((ns/10000)%10));
+    }
+    fn ak_prof_memory_json(out: &mut Buffer<U8>, m: AkPerfMemory) -> Unit {
+        ak_prof_field(out,"rss",m.process.rss); ak_prof_field(out,"rssPeak",m.process.peak);
+        ak_prof_field(out,"privateCommit",m.process.private_); ak_prof_field(out,"resident",m.resident);
+        ak_prof_field(out,"residentLimit",m.limit); ak_prof_field(out,"staging",m.staging); ak_prof_field(out,"arenaPeak",m.arena);
+        ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
+        ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
+        ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);
+        ak_prof_field(out,"vkImages",m.images); ak_prof_field(out,"vkBuffers",m.buffers); ak_prof_field(out,"vkBlocks",m.blocks);
+        ak_prof_field(out,"upload",m.upload); ak_prof_field(out,"vertices",m.vertices);
+        ak_prof_field(out,"batches",m.batches); ak_prof_field(out,"triangles",m.triangles);
+    }
+
+    fn ak_prof_groups(out: &mut Buffer<U8>, device: Bool, times: &Array<U64,16>) -> Unit {
+        push(out,U8(123));
+        for i in 0..16 {
+            if i != 0 { push(out,U8(44)); }
+            ak_text_quoted(out,utf8_bytes(ak_prof_name(device,i))); push(out,U8(58)); ak_text_unsigned(out,times[i]);
+        }
+        push(out,U8(125));
+    }
+    fn ak_prof_state(status: I32) -> Utf8 {
+        if status == 0 { return "off"; }
+        if status == 1 { return "unsupported"; }
+        if status == 2 { return "pending"; }
+        if status == 3 { return "measured"; }
+        return "error";
+    }
+
+    fn ak_prof_json(p: &AkProfile) -> Buffer<U8> {
+        let r: AkPerfSummary = ak_prof_summary(p);
+        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("{\"displayTimeUnit\":\"ms\",\"traceEvents\":["));
+        for i in 0..len(&p.spans) {
+            let at: USize = (cast<USize>(p.written%8192)+8192-len(&p.spans)+i)%8192;
+            let item: AkPerfSpan = p.spans[at];
+            if i != 0 { push(&mut out,U8(44)); }
+            ak_text_append(&mut out,utf8_bytes("{\"ph\":\"X\",\"pid\":1,\"tid\":"));
+            if item.gpu { ak_text_append(&mut out,utf8_bytes("2,\"cat\":\"GPU\"")); }
+            else { ak_text_append(&mut out,utf8_bytes("1,\"cat\":\"CPU\"")); }
+            ak_prof_string(&mut out,"name",ak_prof_name(item.gpu,item.group));
+            ak_text_append(&mut out,utf8_bytes(",\"ts\":")); ak_prof_time(&mut out,item.start-p.origin);
+            ak_text_append(&mut out,utf8_bytes(",\"dur\":")); ak_prof_time(&mut out,item.ns);
+            ak_prof_value(&mut out,",\"args\":{\"sample\":",item.serial);
+            ak_text_append(&mut out,utf8_bytes("}}"));
+        }
+        for i in 0..len(&p.samples) {
+            let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
+            if i != 0 || len(&p.spans) != 0 { push(&mut out,U8(44)); }
+            ak_text_append(&mut out,utf8_bytes("{\"ph\":\"C\",\"name\":\"Memory (bytes)\",\"pid\":1,\"tid\":1,\"ts\":"));
+            ak_prof_time(&mut out,s.stamp-p.origin);
+            ak_prof_value(&mut out,",\"args\":{\"RSS\":",s.memory.process.rss);
+            ak_prof_field(&mut out,"Stream",s.memory.resident); ak_prof_field(&mut out,"Staging",s.memory.staging);
+            ak_prof_field(&mut out,"Vulkan",s.memory.vk);
+            ak_text_append(&mut out,utf8_bytes("}}"));
+        }
+        ak_text_append(&mut out,utf8_bytes("],\"akProfile\":{\"version\":1,\"gpuClock\":\"relative to CPU submit\",\"summary\":{\"samples\":"));
+        ak_text_unsigned(&mut out,p.total); ak_prof_field(&mut out,"frames",p.frames); ak_prof_field(&mut out,"ticks",p.ticks);
+        ak_prof_field(&mut out,"budgetNs",p.budget); ak_prof_field(&mut out,"overBudget",p.slow);
+        ak_prof_field(&mut out,"overwrittenSpans",saturating_sub(p.written,8192));
+        ak_prof_field(&mut out,"window",cast<U64>(r.count)); ak_prof_field(&mut out,"gpuSamples",p.gpu_frames);
+        ak_prof_field(&mut out,"gpuMissed",p.missed); ak_prof_string(&mut out,"gpuStatus",ak_prof_state(p.last_gpu));
+        ak_prof_field(&mut out,"cpuP50Ns",r.p50); ak_prof_field(&mut out,"cpuP95Ns",r.p95); ak_prof_field(&mut out,"cpuP99Ns",r.p99);
+        ak_prof_field(&mut out,"cpuMaxNs",r.peak); ak_prof_field(&mut out,"worstCpuSample",r.worst);
+        ak_prof_field(&mut out,"gpuP50Ns",r.gpu50); ak_prof_field(&mut out,"gpuP95Ns",r.gpu95); ak_prof_field(&mut out,"gpuP99Ns",r.gpu99);
+        ak_prof_field(&mut out,"gpuMaxNs",r.gpu_peak); ak_prof_field(&mut out,"worstGpuSample",r.gpu_worst);
+        ak_prof_string(&mut out,"bottleneck",ak_prof_reason(r.bound));
+        if p.frames > 1 {
+            let warm: AkPerfSummary = ak_prof_window(p,true);
+            if warm.count != 0 {
+                ak_prof_field(&mut out,"warmFrames",cast<U64>(warm.count));
+                ak_prof_field(&mut out,"warmCpuP95Ns",warm.p95);
+                if warm.devices != 0 { ak_prof_field(&mut out,"warmGpuP95Ns",warm.gpu95); }
+                ak_prof_string(&mut out,"warmBottleneck",ak_prof_reason(warm.bound));
+                ak_prof_string(&mut out,"warmCpuHotspot",ak_prof_name(false,warm.hot_cpu));
+                if warm.devices != 0 { ak_prof_string(&mut out,"warmGpuHotspot",ak_prof_name(true,warm.hot_gpu)); }
+            }
+        }
+        if r.count != 0 { ak_prof_string(&mut out,"cpuHotspot",ak_prof_name(false,r.hot_cpu)); }
+        if r.devices != 0 { ak_prof_string(&mut out,"gpuHotspot",ak_prof_name(true,r.hot_gpu)); }
+        ak_prof_field(&mut out,"rssPeak",p.peak.process.peak); ak_prof_field(&mut out,"rssGrowth",r.growth);
+        ak_prof_field(&mut out,"rssConsecutiveIncreases",cast<U64>(r.rss_rises));
+        ak_prof_field(&mut out,"vkPeak",p.peak.vk); ak_prof_field(&mut out,"residentPeak",p.peak.resident);
+        ak_prof_field(&mut out,"stagingPeak",p.peak.staging); ak_prof_field(&mut out,"arenaPeak",p.peak.arena);
+        ak_prof_field(&mut out,"failures",p.peak.failures);
+        if r.pressure { ak_text_append(&mut out,utf8_bytes(",\"memoryPressure\":true")); }
+        else { ak_text_append(&mut out,utf8_bytes(",\"memoryPressure\":false")); }
+        ak_text_append(&mut out,utf8_bytes("},\"samples\":["));
+        for i in 0..len(&p.samples) {
+            let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
+            if i != 0 { push(&mut out,U8(44)); }
+            ak_prof_value(&mut out,"{\"id\":",s.serial);
+            if s.kind == 0 { ak_prof_string(&mut out,"kind","tick"); }
+            else if s.kind == 1 { ak_prof_string(&mut out,"kind","frame"); }
+            else if s.kind == 3 { ak_prof_string(&mut out,"kind","load"); }
+            else { ak_prof_string(&mut out,"kind","editor"); }
+            ak_prof_field(&mut out,"endNs",s.stamp-p.origin); ak_prof_field(&mut out,"cpuNs",s.work);
+            ak_prof_string(&mut out,"gpuStatus",ak_prof_state(s.status));
+            if s.status == 3 { ak_prof_field(&mut out,"gpuNs",s.device); }
+            else { ak_text_append(&mut out,utf8_bytes(",\"gpuNs\":null")); }
+            ak_text_append(&mut out,utf8_bytes(",\"cpu\":")); ak_prof_groups(&mut out,false,&s.cpu);
+            ak_text_append(&mut out,utf8_bytes(",\"gpu\":")); ak_prof_groups(&mut out,true,&s.gpu);
+            ak_prof_memory_json(&mut out,s.memory);
+            push(&mut out,U8(125));
+        }
+        ak_text_append(&mut out,utf8_bytes("]}}\n"));
+        return move out;
+    }
+
+    fn ak_prof_save(p: &AkProfile, path: Slice<U8>) -> Bool {
+        if len(path) == 0 { return true; }
+        if !ak_asset_has_extension(path,utf8_bytes(".json")) { return false; }
+        let content: Buffer<U8> = ak_prof_json(p);
+        let status: I32 = os_file_write_atomic(path,slice(&content,0,len(&content)));
+        if status != 0 { os_console(utf8_bytes("Cannot write profile trace\n"),true); return false; }
+        let r: AkPerfSummary = ak_prof_summary(p);
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("Profile"));
+        ak_prof_value(&mut message," samples=",p.total); ak_prof_value(&mut message," cpuP95Ns=",r.p95);
+        ak_text_append(&mut message,utf8_bytes(" gpu=")); ak_text_append(&mut message,utf8_bytes(ak_prof_state(p.last_gpu)));
+        if r.devices != 0 { ak_prof_value(&mut message," gpuP95Ns=",r.gpu95); }
+        ak_prof_value(&mut message," rssPeak=",p.peak.process.peak); ak_prof_value(&mut message," vkPeak=",p.peak.vk);
+        ak_text_append(&mut message,utf8_bytes(" limit=")); ak_text_append(&mut message,utf8_bytes(ak_prof_reason(r.bound)));
+        push(&mut message,U8(10)); os_console(slice(&message,0,len(&message)),false);
+        return true;
+    }
+}

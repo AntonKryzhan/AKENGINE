@@ -466,6 +466,11 @@ native {
     }
 
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
+        let started: U64 = ak_prof_start(&app.perf);
+        if started != 0 || target.frame.perf.serial != 0 {
+            target.frame.perf = zero<AkPerfDraw>();
+            target.frame.perf.serial = ak_prof_serial(&app.perf);
+        }
         let mut poses: Buffer<AkStudioPose> = buffer<AkStudioPose>(0);
         if app.drag.changed && app.drag.id.index != 0 && len(&app.doc.live.scene.world.tree) != 0 {
             let ids: Buffer<AkEntityId> = ak_family_group(&app.doc.live.scene.world,app.drag.id);
@@ -495,6 +500,25 @@ native {
             ak_label(canvas,AkRect(box_.x+16,y+2,box_.w-32,34),ak_editor_input_title(app.field_),0xffa8f4e0);
             ak_ui_field(canvas,AkRect(box_.x+12,y+38,box_.w-24,33),&*app);
             ak_label(canvas,AkRect(box_.x+16,y+75,box_.w-32,31),"Enter   Confirm          Esc   Cancel",0xffb9c9dd);
+        }
+        if started != 0 {
+            let mut cursor: U64 = started;
+            let d: &AkPerfDraw = &target.frame.perf;
+            for i in 0..d.used {
+                if d.starts[i] > cursor { ak_prof_cpu(&mut app.perf,11,cursor,d.starts[i]-cursor); }
+                cursor = d.starts[i]+d.ns[i];
+            }
+            ak_prof_draw(&mut app.perf,d);
+            ak_prof_end(&mut app.perf,11,cursor);
+            ak_prof_commit(&mut app.perf,2);
+        }
+        if app.perf.visible && app.field_ == 0 && !app.project_panel {
+            let vp: AkRect = layout.viewport;
+            ak_prof_overlay(&mut app.meter,&app.perf,cast<USize>(vp.w),cast<USize>(vp.h));
+            ak_ui_compose(&mut canvas.frame,&app.meter.layer,vp.x,vp.y);
+            if vp.w >= 324 && vp.h >= 292 {
+                ak_label(canvas,AkRect(vp.x+vp.w-212,vp.y+261,201,23),"F9   Capture Vulkan 720p",0xff99dbff);
+            }
         }
         return true;
     }

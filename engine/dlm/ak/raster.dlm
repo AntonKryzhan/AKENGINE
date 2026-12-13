@@ -1,5 +1,6 @@
 module ak.raster
 import ak.ecs
+import ak.profile
 import ak.film
 import ak.vfx_render
 import ak.canvas
@@ -9,7 +10,7 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
+    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,8>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
@@ -876,30 +877,39 @@ native {
         id: U32; material: USize; center: AkVec3; half: F32; angle: F32; color: AkVec3; alpha: F32; additive: Bool;
     }
 
+    fn ak_billboard_sort_pass(items: &Buffer<AkBillboard>, scratch: &mut Buffer<AkBillboard>, width: USize) -> Unit {
+        let n: USize = len(items);
+        let mut first: USize = 0;
+        while first < n {
+            let mut mid: USize = first+width;
+            if mid > n { mid = n; }
+            let mut end: USize = mid+width;
+            if end > n { end = n; }
+            let mut left: USize = first;
+            let mut right: USize = mid;
+            for i in first..end {
+                if right == end || (left < mid && items[left].center.z >= items[right].center.z) {
+                    scratch[i] = items[left]; left = left+1;
+                } else { scratch[i] = items[right]; right = right+1; }
+            }
+            first = end;
+        }
+    }
+
     fn ak_billboard_sort(items: &mut Buffer<AkBillboard>) -> Unit {
         let n: USize = len(&*items);
-        if n < 2 { return; }
+        let mut at: USize = 1;
+        while at < n && items[at-1].center.z >= items[at].center.z { at = at+1; }
+        if at >= n { return; }
         let mut scratch: Buffer<AkBillboard> = buffer<AkBillboard>(n);
         let mut width: USize = 1;
+        let mut flip: Bool = false;
         while width < n {
-            let mut first: USize = 0;
-            while first < n {
-                let mut mid: USize = first+width;
-                if mid >= n { break; }
-                let mut end: USize = mid+width;
-                if end > n { end = n; }
-                let mut left: USize = first;
-                let mut right: USize = mid;
-                for i in first..end {
-                    if right == end || (left < mid && items[left].center.z >= items[right].center.z) {
-                        scratch[i] = items[left]; left = left+1;
-                    } else { scratch[i] = items[right]; right = right+1; }
-                }
-                for i in first..end { items[i] = scratch[i]; }
-                first = end;
-            }
-            width = width*2;
+            if flip { ak_billboard_sort_pass(&scratch,items,width); }
+            else { ak_billboard_sort_pass(&*items,&mut scratch,width); }
+            flip = !flip; width = width*2;
         }
+        if flip { *items = move scratch; }
     }
 
     fn ak_billboards(world: &AkWorld, library: &AkMeshLibrary, camera: AkRasterCamera, ortho: Bool) -> Buffer<AkBillboard> {
@@ -1304,6 +1314,7 @@ native {
 
     fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, source:  AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
+        let mut stamp: U64 = ak_prof_clock(frame.perf.serial);
         let width: USize = frame.width;
         let height: USize = frame.height;
         let film: Bool = !source.canvas && !pass_.orthographic && ak_film_active(world.post);
@@ -1340,6 +1351,7 @@ native {
             pass_.forward = false; pass_.has_blend = false;
             ak_raster_geometry(frame,world,camera,library,pass_);
             if indirect {
+                stamp = ak_prof_draw_end(&mut frame.perf,10,stamp);
                 ak_akari_volume_update(&mut frame.akari.volume,world,camera,library);
                 let mut ambient: AkVec3 = ak_akari_grey(0.16);
                 if world.weather.enabled { ambient = ak_sky_ambient(ak_sky_frame(world.weather,camera.position,library.canvas_time)); }
@@ -1349,6 +1361,7 @@ native {
                 } else {
                     ak_akari_render(&mut frame.akari,&mut frame.hdr,world,camera,frame.width,frame.height,ambient,&library.workers);
                 }
+                stamp = ak_prof_draw_end(&mut frame.perf,13,stamp);
             }
             if world.weather.enabled && !pass_.orthographic && !debug {
                 ak_raster_atmosphere(frame,camera,ak_sky_frame(world.weather,camera.position,library.canvas_time),&library.linear);
@@ -1365,6 +1378,7 @@ native {
             }
         }
         if len(&frame.hdr) != 0 {
+            stamp = ak_prof_draw_end(&mut frame.perf,10,stamp);
             let mut grade: AkPost = world.post;
             if film {
                 if len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
@@ -1375,6 +1389,7 @@ native {
             } else { grade.film[5] = 0.0; grade.film[13] = 0.0; }
             if debug { grade.values[2] = 0.0; }
             ak_raster_grade(frame,grade,&world.lut);
+            stamp = ak_prof_draw_end(&mut frame.perf,14,stamp);
             if start != 0 { ak_film_cost(&mut frame.film.budget,os_monotonic_ns()-start); }
         }
         if (camera.canvas || pass_.orthographic) && len(&library.sprite_slots) != 0 {
@@ -1384,6 +1399,7 @@ native {
                     camera.tangent_x,camera.tangent_y,items[i],library);
             }
         }
+        ak_prof_draw_end(&mut frame.perf,10,stamp);
     }
 
     fn ak_raster_geometry(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,

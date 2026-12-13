@@ -1,5 +1,6 @@
 module ak.player
 import ak.clock
+import ak.profile_view
 import ak.timeline
 import ak.ui_events
 import ak.asset_render
@@ -20,6 +21,7 @@ import std.native_os
 native {
     record AkFlowOrder repr(C) { tick: USize; index: USize; }
     record AkPlayerArgs repr(C) {
+        trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64;
         orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool;
         scene: Buffer<U8>;
         package_: Buffer<U8>;
@@ -231,6 +233,24 @@ native {
                 args.save = os_arg(i);
                 if len(&args.save) == 0 { return move args; }
                 i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--profile")) {
+                if i == count || len(&args.trace) != 0 { return move args; }
+                args.trace = os_arg(i); i = i+1;
+                if !ak_asset_has_extension(slice(&args.trace,0,len(&args.trace)),utf8_bytes(".json")) { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--profiler")) {
+                args.profiler = true;
+            } else if ak_text_equal(text,utf8_bytes("--profile-frames")) || ak_text_equal(text,utf8_bytes("--frame-budget-us")) {
+                if i == count { return move args; }
+                let raw: Buffer<U8> = os_arg(i); i = i+1;
+                let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
+                if !n.valid || n.value == 0 { return move args; }
+                if ak_text_equal(text,utf8_bytes("--profile-frames")) {
+                    if n.value > 10000 || args.profile_frames != 0 { return move args; }
+                    args.profile_frames = cast<USize>(n.value);
+                } else {
+                    if n.value > 1000000 || args.budget != 0 { return move args; }
+                    args.budget = n.value*1000;
+                }
             } else if ak_text_equal(text, utf8_bytes("--render")) {
                 if i == count || len(&args.image) != 0 { return move args; }
                 args.image = os_arg(i);
@@ -287,6 +307,9 @@ native {
             ak_text_equal(slice(&args.save_game,0,len(&args.save_game)),slice(&args.package_,0,len(&args.package_)))) { return move args; }
         if args.renderer == 2 && len(&args.image) == 0 { return move args; }
         if len(&args.audio_out) != 0 && args.ticks == 0 { return move args; }
+        if args.profile_frames != 0 && (len(&args.image) == 0 || len(&args.trace) == 0) { return move args; }
+        if args.profile_frames == 0 { args.profile_frames = 1; }
+        if len(&args.trace) != 0 && ak_text_equal(slice(&args.trace,0,len(&args.trace)),slice(&args.image,0,len(&args.image))) { return move args; }
         args.valid = true;
         return move args;
     }
@@ -579,7 +602,8 @@ native {
     }
 
     fn ak_player_run(scene: &mut AkScene, game: &mut AkGameState, media: &mut AkMediaState, source: &mut AkAssetSource, state: &mut AkResidency,
-        settings: &AkProjectSettings, renderer: U8, report: Bool, args: &AkPlayerArgs, u: &mut AkPlayerUser, flow: &mut AkFlow, stage: &mut AkLevelStage) -> I32 {
+        settings: &AkProjectSettings, renderer: U8, report: Bool, args: &AkPlayerArgs, u: &mut AkPlayerUser, flow: &mut AkFlow, stage: &mut AkLevelStage,
+        profile: &mut AkProfile) -> I32 {
         let mut hud: AkHud = zero<AkHud>();
         media.mixer.live = true;
         let mut images: AkRenderStore = zero<AkRenderStore>();
@@ -630,7 +654,14 @@ native {
         }
         while true {
             let frame_start: U64 = os_monotonic_ns();
+            if gpu && profile.total != 0 {
+                unsafe {
+                    let poll: AkVkStatus = ak_vk_window_poll(resource_get_mut(&mut swap[0]),profile,flow.mode == 6);
+                    if poll.result != 0 && poll.result != 2 && poll.result != 1 { ak_player_vulkan_error(poll); return 1; }
+                }
+            }
             if flow.mode == 6 { return 0; }
+            let level_start: U64 = ak_prof_start(&*profile);
             let last_progress: U32 = flow.progress;
             let last_mode: U32 = flow.mode;
             ak_level_pump(flow,stage,source,settings,slice(&args.scripts,0,len(&args.scripts)),len(&args.title) != 0,false,false);
@@ -660,6 +691,8 @@ native {
             if last_mode != flow.mode || (flow.mode == 2 && last_progress != flow.progress) {
                 redraw = true; hud.dirty = true; next_draw = 0;
             }
+            ak_prof_end(profile,0,level_start);
+            let stream_start: U64 = ak_prof_start(&*profile);
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
                 if gpu && state.textures_changed {
@@ -671,21 +704,26 @@ native {
                 if report { ak_player_stream_info(state); }
             }
             if ak_player_stream_error(state) { return 1; }
+            ak_prof_end(profile,1,stream_start);
+            if profile.visible && !profile.frozen && !input.unfocused && !u.menu.open && flow.mode == 0 { redraw = true; }
             if u.toast != 0 && frame_start >= u.until { u.toast = 0; redraw = true; hud.dirty = true; }
             if redraw && visible && frame_start >= next_draw {
+                let ui_start: U64 = ak_prof_start(&*profile);
                 let overlay: Bool = u.menu.open || u.toast != 0 || flow.mode >= 2;
-                if len(&scene.world.widgets) != 0 || overlay || hud.layer.bounds.w != 0 {
-                    if overlay { hud.dirty = true; }
+                if len(&scene.world.widgets) != 0 || overlay || profile.visible || hud.layer.bounds.w != 0 {
+                    if overlay || profile.visible { hud.dirty = true; }
                     if !ak_ui_layout(&mut hud,&scene.world,cast<USize>(size.width),cast<USize>(size.height),0,true) { return 1; }
                     ak_ui_paint(&mut hud,&scene.world,&images.library);
                     if flow.mode >= 2 { ak_flow_paint(&mut hud,&*flow); }
                     else if overlay { ak_user_paint(&mut hud,u,cast<USize>(size.width),cast<USize>(size.height)); }
                 }
+                ak_prof_end(profile,4,ui_start);
+                if profile.visible { ak_prof_paint(&mut hud,&*profile); }
                 let scene_post: AkPost = scene.world.post;
                 scene.world.post = ak_user_post(&u.preferences,scene_post);
                 if gpu {
                     unsafe {
-                        let drawn: AkVkStatus = ak_vk_window_draw_ui(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4,&hud.layer);
+                        let drawn: AkVkStatus = ak_vk_window_draw_profile(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile);
                         if drawn.result == 0 { redraw = false; }
                         else if drawn.result != 1 && drawn.result != 2 && drawn.result != 1000001003 && drawn.result != -1000001004 {
                             ak_player_vulkan_error(drawn);
@@ -693,12 +731,21 @@ native {
                         }
                     }
                 } else {
+                    if profile.active || frame.perf.serial != 0 { frame.perf = zero<AkPerfDraw>(); frame.perf.serial = ak_prof_serial(&*profile); }
                     if flow.mode < 2 { ak_raster_scene(&mut frame,&scene.world,camera,&state.library); }
+                    ak_prof_draw(profile,&frame.perf);
+                    let composite: U64 = ak_prof_start(&*profile);
                     ak_ui_compose(&mut frame,&hud.layer,0,0);
+                    ak_prof_end(profile,4,composite);
+                    let present: U64 = ak_prof_start(&*profile);
                     window_pixels(&window,&frame.pixels,frame.width,frame.height);
+                    ak_prof_end(profile,12,present);
                     redraw = false;
                 }
                 scene.world.post = scene_post;
+                if !redraw || profile.current.status == 2 {
+                    ak_prof_stream(profile,&*state); ak_prof_commit(profile,1);
+                }
                 if !redraw {
                     next_draw = frame_start+ak_user_interval(&u.preferences);
                     ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
@@ -715,7 +762,11 @@ native {
                 let event: Array<U64,4> = window_poll(&window,timeout);
                 timeout = 0;
                 if event[0] == 0 { break; }
-                if event[0] == 1 { flow.mode = 6; return 0; }
+                if event[0] == 1 { flow.mode = 6; break; }
+                if event[0] == 10 && event[2] == 0 && !input.unfocused && !u.menu.open && !modal &&
+                    ak_prof_key(profile,cast<U32>(event[1]),len(&args.trace) != 0) {
+                    hud.dirty = true; redraw = true; next_draw = 0; continue;
+                }
                 if event[0] == 12 || event[0] == 13 {
                     ak_control_reset(&mut controls,&mut input);
                     controls.port = 0; u.menu.drag = false; previous = os_monotonic_ns();
@@ -766,6 +817,7 @@ native {
                 }
                 if event[0] == 7 { redraw = true; }
             }
+            if flow.mode == 6 { continue; }
             let now: U64 = os_monotonic_ns();
             let sample: AkPadSample = ak_pad_poll(&mut pad_device,u.preferences.value[17],now);
             ak_control_pad(&mut controls,sample,u.preferences.value[13],visible && !input.unfocused);
@@ -794,7 +846,7 @@ native {
                 ak_preferences_mixer(&u.preferences,&mut media.mixer);
                 previous = now; next_draw = 0; redraw = true;
             }
-            if u.menu.request == 15 { flow.mode = 6; return 0; }
+            if u.menu.request == 15 { flow.mode = 6; continue; }
             if u.menu.request == 16 || u.menu.request == 17 {
                 let mut order: U32 = 334;
                 if u.menu.request == 17 { order = 336; }
@@ -838,6 +890,7 @@ native {
                     u.menu.request = 7; if ak_input_triggered(actions.pressed,41) { u.menu.request = 14; }
                     ak_control_finish(&mut controls,&mut input,actions.active); break;
                 }
+                let sim_start: U64 = ak_prof_start(&*profile);
                 let mut motion: AkPlayerMotion = ak_player_motion(c,clock.fixed_delta);
                 if camera.canvas && len(&players) != 0 {
                     motion.x = 0.0;
@@ -887,8 +940,11 @@ native {
                         redraw = true;
                     }
                 }
+                ak_prof_end(profile,2,sim_start);
+                let media_start: U64 = ak_prof_start(&*profile);
                 let revision: U64 = scene.world.ui_revision;
                 if !ak_media_advance(media,&mut scene.world,&mut game.host,camera,clock.fixed_delta) { return 1; }
+                ak_prof_end(profile,3,media_start);
                 if revision != scene.world.ui_revision { redraw = true; }
                 u.menu.request = ak_player_request(game,&u.preferences);
                 flow.ticks = flow.ticks+1;
@@ -1005,16 +1061,30 @@ native {
     }
 
     fn main() -> I32 {
+        let mut profile: AkProfile = zero<AkProfile>();
+        let mut trace: Buffer<U8> = buffer<U8>(0);
+        let result: I32 = ak_player_main(&mut profile,&mut trace);
+        if result == 0 && !ak_prof_save(&profile,slice(&trace,0,len(&trace))) { return 1; }
+        return result;
+    }
+
+    fn ak_player_main(profile: &mut AkProfile, trace: &mut Buffer<U8>) -> I32 {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
         if (args.verify || args.list_levels) && !args.has_ticks && !args.stream_stats && len(&args.image) == 0 &&
             len(&args.save) == 0 && len(&args.save_settings) == 0 && len(&args.save_game) == 0 && args.save_slot == 0 &&
             len(&args.load_game) == 0 && args.load_slot == 0 && len(&args.clicks) == 0 && args.menu == 0 && len(&args.orders) == 0 && !args.flow_stats && len(&args.loading_frame) == 0 { return 0; }
+        profile.budget = args.budget;
+        if len(&args.trace) != 0 || args.profiler {
+            *trace = ak_text_copy(slice(&args.trace,0,len(&args.trace)));
+            ak_prof_open(profile,args.budget); profile.visible = args.profiler;
+        }
+        let init: U64 = ak_prof_start(&*profile);
         let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
             slice(&args.package_,0,len(&args.package_)));
         let settings_path: Buffer<U8> = ak_player_settings_path(&args);
@@ -1078,13 +1148,14 @@ native {
                 if status == 1 { os_console(utf8_bytes("Game recovered from backup\n"),true); }
                 else if status != 0 { ak_player_error(utf8_bytes("Game load"),name,status,0); return 1; }
             }
-            if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+            if args.stream_stats || profile.active { state = ak_residency_create(&scene.world,&config.value); }
         }
         let mut renderer: U8 = args.renderer;
         if renderer == 0 {
             renderer = cast<U8>(user.preferences.value[1]);
             if renderer > 1 { renderer = renderer+1; }
         }
+        ak_prof_end(profile,0,init); ak_prof_commit(profile,3);
         let mut base_tick: F64 = floor(user.view.time/dt+0.5);
         let mut start_tick: USize = 0;
         let mut samples: U64 = 0;
@@ -1117,13 +1188,14 @@ native {
         let mut previews: AkRenderStore = zero<AkRenderStore>();
         let mut captured: Bool = false;
         let mut next: USize = 0;
-        if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (len(&args.orders) != 0 || len(&args.held) != 0 ||
+        if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (profile.active || len(&args.orders) != 0 || len(&args.held) != 0 ||
             len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running ||
             media.mixer.record_ || len(&media.mixer.emitters) != 0)) {
             let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
             let mut step: USize = 0;
             while true {
                 let tick: USize = step;
+                let level_start: U64 = ak_prof_start(&*profile);
                 ak_flow_script(&mut flow,&mut game.host);
                 while next < len(&args.orders) && args.orders[next].tick == tick && flow.mode != 6 {
                     let order: Buffer<U8> = os_arg(args.orders[next].index);
@@ -1152,9 +1224,11 @@ native {
                     }
                 }
                 if !ak_flow_notify(&mut flow,&mut game.host) { return 1; }
+                ak_prof_end(profile,0,level_start);
                 if tick == args.ticks { break; }
                 step = step+1;
                 if flow.mode != 0 {
+                    ak_prof_stream(profile,&state); ak_prof_commit(profile,0);
                     start_tick = start_tick+1;
                     if media.mixer.record_ {
                         let exact: F64 = media.fraction+dt*48000.0;
@@ -1167,6 +1241,7 @@ native {
                     continue;
                 }
                 flow.ticks = flow.ticks+1;
+                let sim_start: U64 = ak_prof_start(&*profile);
                 user.view.time = (base_tick+cast<F64>(tick+1-start_tick))*dt;
                 let mut command: AkCharacterInput = zero<AkCharacterInput>();
                 if len(&args.held) != 0 {
@@ -1178,6 +1253,8 @@ native {
                     ak_control_finish(&mut controls,&mut input,c.buttons.active);
                 }
                 if !ak_player_physics_step(&mut scene,&mut game,command,dt) { ak_scripts_close(&mut game,&mut scene); return 1; }
+                ak_prof_end(profile,2,sim_start);
+                let media_start: U64 = ak_prof_start(&*profile);
                 if media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0 || len(&scene.world.requests) != 0 {
                     if !ak_game_active(&game) { ak_physics_write_transforms(&scene.physics,&mut scene.world); }
                     let eye: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
@@ -1187,22 +1264,26 @@ native {
                     if media.mixer.record_ { samples = samples+cast<U64>(len(&media.mixer.pcm)/4); }
                     if media.mixer.record_ && os_write_chunk(&mut writers[0],slice(&media.mixer.pcm,0,len(&media.mixer.pcm))) != 0 { return 1; }
                 }
+                ak_prof_end(profile,3,media_start);
                 let op: U32 = ak_player_request(&mut game,&user.preferences);
                 if op != 0 {
                     if !ak_player_slot(op,&args,&mut source,&mut user,&mut scene,&mut game,&mut media,dt) { return 1; }
                     if op > 7 {
                         ak_flow_cancel(&mut flow); flow.mode = 0; flow.rate = 1.0;
                         start_tick = tick+1; base_tick = floor(user.view.time/dt+0.5);
-                        if args.stream_stats { state = ak_residency_create(&scene.world,&config.value); }
+                        if args.stream_stats || profile.active { state = ak_residency_create(&scene.world,&config.value); }
                     }
                 }
-                if args.stream_stats {
+                if args.stream_stats || profile.active {
+                    let stream_start: U64 = ak_prof_start(&*profile);
                     if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
                         ak_player_track_game(&mut state,&scene,&game);
                         ak_player_stream_bodies(&mut state,&scene);
                     }
                     let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
+                    ak_prof_end(profile,1,stream_start);
+                    ak_prof_stream(profile,&state); ak_prof_commit(profile,0);
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
@@ -1259,21 +1340,25 @@ native {
             ak_player_scene_info(&scene);
             ak_player_physics_info(&scene.physics);
             ak_player_character_info(&scene.characters);
-            if !args.stream_stats { return 0; }
+            if !args.stream_stats && !profile.active { return 0; }
         }
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
-        if save_only && !args.stream_stats { return 0; }
-        if (!args.stream_stats || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
+        if save_only && !args.stream_stats && !profile.active { return 0; }
+        if ((!args.stream_stats && !profile.active) || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
         state.library.canvas_time = user.view.time;
         if summary || save_only || len(&args.image) != 0 {
             let mut view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,state.library.canvas_time);
             ak_player_camera(&mut view,user.view);
+            let stream_start: U64 = ak_prof_start(&*profile);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
+            ak_prof_end(profile,1,stream_start); ak_prof_stream(profile,&state);
+            ak_prof_commit(profile,3);
             if args.stream_stats && (summary || save_only) { ak_player_stream_info(&state); }
             if ak_player_stream_error(&state) { return 1; }
             if summary || save_only { return 0; }
         }
         if len(&args.image) != 0 {
+            let ui_start: U64 = ak_prof_start(&*profile);
             let mut hud: AkHud = zero<AkHud>();
             let width: USize = ak_user_width(&user.preferences); let height: USize = width*9/16;
             if len(&scene.world.widgets) != 0 || user.menu.open || flow.mode >= 2 {
@@ -1284,24 +1369,35 @@ native {
                 if flow.mode >= 2 { ak_flow_paint(&mut hud,&flow); }
                 else if user.menu.open { ak_pause_paint(&mut hud,&mut user.menu,width,height); }
             }
+            ak_prof_end(profile,4,ui_start);
             scene.world.post = ak_user_post(&user.preferences,scene.world.post);
             let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
             assert(ak_frame_resize(&mut frame,width,height));
             let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);
             ak_player_camera(&mut camera,user.view);
             let frame_start: U64 = os_monotonic_ns();
+            frame.perf.serial = ak_prof_serial(&*profile);
             if renderer >= 3 || (renderer == 2 && (camera.canvas || state.library.particles || len(&scene.world.decals) != 0 || len(&scene.world.trails) != 0 || ak_akari_enabled(scene.world.post))) {
-                let rendered: AkVkStatus = ak_vk_render_deferred_ui(&mut frame,&scene.world,camera,&state.library,renderer == 4,&hud.layer);
+                let rendered: AkVkStatus = ak_vk_render_series(&mut frame,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile,args.profile_frames);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
-            } else if renderer == 2 {
-                let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&state.library);
-                ak_ui_compose(&mut frame,&hud.layer,0,0);
-                if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
+                ak_prof_draw(profile,&frame.perf); ak_prof_commit(profile,1);
             } else {
-                ak_raster_scene(&mut frame,&scene.world,camera,&state.library);
-                ak_ui_compose(&mut frame,&hud.layer,0,0);
+                for i in 0..args.profile_frames {
+                    if i != 0 { frame.perf = zero<AkPerfDraw>(); frame.perf.serial = ak_prof_serial(&*profile); }
+                    if renderer == 2 {
+                        let rendered: AkVkStatus = ak_vk_render(&mut frame,&scene.world,camera,&state.library);
+                        if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
+                    } else { ak_raster_scene(&mut frame,&scene.world,camera,&state.library); }
+                    ak_prof_draw(profile,&frame.perf);
+                    let composite: U64 = ak_prof_start(&*profile);
+                    ak_ui_compose(&mut frame,&hud.layer,0,0);
+                    ak_prof_end(profile,4,composite); ak_prof_commit(profile,1);
+                }
             }
-            ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
+            ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start)/cast<U64>(args.profile_frames));
+            if profile.visible {
+                ak_prof_overlay(&mut hud,&*profile,width,height); ak_ui_compose(&mut frame,&hud.layer,0,0);
+            }
             if args.stream_stats {
                 ak_player_stream_info(&state);
                 if renderer >= 3 && !camera.canvas {
@@ -1320,7 +1416,7 @@ native {
             if flow.mode == 3 { return 1; }
             return 0;
         }
-        let result: I32 = ak_player_run(&mut scene,&mut game,&mut media,&mut source,&mut state,&config.value,renderer,args.stream_stats,&args,&mut user,&mut flow,&mut stage);
+        let result: I32 = ak_player_run(&mut scene,&mut game,&mut media,&mut source,&mut state,&config.value,renderer,args.stream_stats,&args,&mut user,&mut flow,&mut stage,profile);
         if args.flow_stats { ak_flow_info(&flow); }
         if !ak_scripts_close(&mut game,&mut scene) && result == 0 { ak_player_script_error(&game); return 1; }
         return result;

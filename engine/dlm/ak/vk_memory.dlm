@@ -4,7 +4,7 @@ import ak.vk_device
 native {
     record AkVkMemory repr(C) {
         logical: OpaqueHandle; buffer_: OpaqueHandle; image: OpaqueHandle; view: OpaqueHandle; memory: OpaqueHandle;
-        coherent: Bool;
+        coherent: Bool; bytes: U64; flags: U32;
         drop_buffer: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_image: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_view: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
@@ -31,7 +31,7 @@ native {
     }
 
     unsafe fn ak_vk_memory_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkMemory,ak_vk_memory_destroy> {
-        return resource(AkVkMemory(device.logical,ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),false,
+        return resource(AkVkMemory(device.logical,ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),false,0,0,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyBuffer),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyImage),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyImageView),
@@ -57,7 +57,9 @@ native {
         let status: I32 = call_trusted(vkAllocateMemory,api.allocateMemory,device.logical,as_raw(borrowed_ptr(&info)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.memory)));
         if status != 0 { return AkVkStatus(status,"vkAllocateMemory"); }
-        resource_.coherent = (device.memory.memoryTypes[cast<USize>(slot)].propertyFlags & 4) != 0;
+        resource_.bytes = details.size;
+        resource_.flags = device.memory.memoryTypes[cast<USize>(slot)].propertyFlags;
+        resource_.coherent = (resource_.flags & 4) != 0;
         return ak_vk_ok();
     }
 

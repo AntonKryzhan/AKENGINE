@@ -23,6 +23,8 @@ native {
         display: Resource<AkVkMemory,ak_vk_memory_destroy>;
     }
     record AkVkDeferredFrame repr(C) {
+        timers: Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>;
+        perf: AkPerfDraw;
         ui: Buffer<AkVkUi>;
         images: AkVkDeferredImages;
         staging: Resource<AkVkMemory,ak_vk_memory_destroy>;
@@ -451,7 +453,7 @@ native {
 
     unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool, present_format: U32) ->
         Resource<AkVkDeferredFrame,ak_vk_deferred_finish> {
-        return resource(AkVkDeferredFrame(buffer<AkVkUi>(0),
+        return resource(AkVkDeferredFrame(buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>(0),zero<AkPerfDraw>(),buffer<AkVkUi>(0),
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
             ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
@@ -704,17 +706,59 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_vk_profile_pass(graph: &AkVkDeferredGraph, id: USize, canvas: Bool, post: &AkVkPostState) -> USize {
+        if id == graph.upload { return 0; }
+        if id == graph.coverage { return 1; }
+        if id == graph.cull { return 2; }
+        if id == graph.shadow { return 3; }
+        if id == graph.opaque { return 4; }
+        if id == graph.lighting { return 5; }
+        if id == graph.transparent { return 6; }
+        if id == graph.tone { if canvas { return 11; } return 10; }
+        if id == graph.download { return 12; }
+        for i in 0..7 { if graph.akari.ids[i] == id+1 { return 7; } }
+        for i in 0..len(&post.passes) {
+            if graph.post.ids[i] == id+1 { if post.passes[i].kind < 4 { return 8; } return 9; }
+        }
+        return 13;
+    }
+
+    unsafe fn ak_vk_profile_memory(state: &AkVkDeferredFrame, scene: &AkVkScene, plan: &AkVkUpload) -> AkPerfMemory {
+        let mut m: AkPerfMemory = zero<AkPerfMemory>();
+        ak_vk_prof_scene(&mut m,scene,plan);
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.base));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.normal));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.emission));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.depth));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.shadow));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.hdr));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.images.display));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.staging));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.geometry));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.readback));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.lights));
+        ak_vk_prof_allocation(&mut m,resource_get(&state.akari.field));
+        for i in 0..len(&state.textures) { ak_vk_prof_allocation(&mut m,resource_get(&state.textures[i])); }
+        for i in 0..len(&state.ui) { ak_vk_prof_allocation(&mut m,resource_get(&state.ui[i].memory)); }
+        for i in 0..len(&state.post.passes) { ak_vk_prof_allocation(&mut m,resource_get(&state.post.passes[i].image)); }
+        return m;
+    }
+
     unsafe fn ak_vk_deferred_wait(api: &AkVkApi, state: &mut AkVkDeferredFrame, timeout: U64) -> AkVkStatus {
         if !state.pending { return ak_vk_ok(); }
         let fence: OpaqueHandle = resource_get(&state.commands).fence;
         let status: I32 = call_trusted(vkWaitForFences,api.waitForFences,state.device,1,as_raw(borrowed_ptr(&fence)),1,timeout);
-        if status == 0 { state.pending = false; }
+        if status == 0 {
+            state.pending = false;
+            if state.perf.serial != 0 { ak_vk_timer_collect(api,&state.timers,&mut state.perf.gpu); }
+        }
         return AkVkStatus(status,"vkWaitForFences");
     }
 
     unsafe fn ak_vk_deferred_record(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary,
         output_image: OpaqueHandle, output_framebuffer: OpaqueHandle) -> AkVkStatus {
+        let record_: U64 = ak_prof_clock(state.perf.serial);
         if state.pending { return AkVkStatus(-1006,"Vulkan frame still in use"); }
         if plan.lights_bytes > cast<U64>(device.adapter.storage_range) { return AkVkStatus(-1003,"Vulkan light buffer range"); }
         let frame: &AkVkFrame = resource_get(&state.commands);
@@ -765,13 +809,17 @@ native {
         if !state.canvas {
             ak_vk_post_bind(api,frame,&state.post,bindings.tone,resource_get(&state.images.hdr).view);
         }
+        ak_vk_timer_begin(api,device,&mut state.timers,cmd,&mut state.perf,len(&graph.schedule.steps));
         let view: AkVkViewPush = ak_vk_view_constants(size,camera,library);
         for i in 0..len(&graph.schedule.steps) {
             let step: AkVkGraphStep = graph.schedule.steps[i];
             ak_vk_graph_transition(api,cmd,&graph.schedule,step);
             if step.pass_ == graph.upload {
                 ak_vk_record_upload(api,cmd,plan,targets.staging,targets.geometry,library,&state.textures);
-                if state.canvas { continue; }
+                if state.canvas {
+                    if state.perf.serial != 0 { ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,0); }
+                    continue;
+                }
                 let copy: VkBufferCopy = VkBufferCopy(plan.lights_offset,0,plan.lights_bytes-cast<U64>(scene.fx_particles)*48);
                 call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,targets.staging,light_buffer,1,as_raw(borrowed_ptr(&copy)));
             } else if step.pass_ == graph.coverage {
@@ -832,8 +880,13 @@ native {
                     call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
                 }
             }
+            if state.perf.serial != 0 {
+                let group: USize = ak_vk_profile_pass(&graph,step.pass_,state.canvas,&state.post);
+                ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,group);
+            }
         }
         let ended: I32 = call_trusted(vkEndCommandBuffer,api.endCommandBuffer,cmd);
+        ak_prof_draw_end(&mut state.perf,6,record_);
         return AkVkStatus(ended,"vkEndCommandBuffer");
     }
 
@@ -854,7 +907,10 @@ native {
             info.signalSemaphoreCount = 1;
             info.pSignalSemaphores = as_raw(borrowed_ptr(&rendered));
         }
+        let submit: U64 = ak_prof_clock(state.perf.serial);
+        state.perf.gpu.anchor = submit;
         let sent: I32 = call_trusted(vkQueueSubmit,api.queueSubmit,device.queue,1,as_raw(borrowed_ptr(&info)),frame.fence);
+        ak_prof_draw_end(&mut state.perf,7,submit);
         if sent == 0 {
             if state.akari.bytes != 0 { ak_akari_end(&mut state.akari.history); }
             if !state.canvas && ak_film_active(state.post.settings) { ak_akari_end(&mut state.post.clock.history); }
@@ -866,15 +922,22 @@ native {
 
     unsafe fn ak_vk_deferred_capture(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame, output: &mut AkFrameBuffer,
         scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+        if output.perf.serial != 0 { state.perf = output.perf; } else { state.perf.serial = 0; }
         let image: OpaqueHandle = resource_get(&state.images.display).image;
         let framebuffer: OpaqueHandle = resource_get(&state.tone).framebuffer;
         let mut status: AkVkStatus = ak_vk_deferred_record(api,device,state,scene,order,plan,camera,library,image,framebuffer);
         if status.result != 0 { return status; }
+        if state.perf.serial != 0 { state.perf.memory = ak_vk_profile_memory(&*state,scene,plan); }
         status = ak_vk_deferred_submit(api,device,state,ak_vk_null(),ak_vk_null());
         if status.result != 0 { return status; }
+        let wait: U64 = ak_prof_clock(state.perf.serial);
         status = ak_vk_deferred_wait(api,state,U64(18446744073709551615));
         if status.result != 0 { return status; }
-        return ak_vk_read_capture(api,resource_get(&state.readback),output,!state.canvas);
+        let read: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
+        status = ak_vk_read_capture(api,resource_get(&state.readback),output,!state.canvas);
+        ak_prof_draw_end(&mut state.perf,9,read);
+        if state.perf.serial != 0 { output.perf = state.perf; }
+        return status;
     }
 
     fn ak_vk_render_deferred(output: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
@@ -885,9 +948,17 @@ native {
 
     fn ak_vk_render_deferred_ui(output: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
         hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
+        let mut disabled: AkProfile = zero<AkProfile>();
+        return ak_vk_render_series(output,world,source,library,hybrid,layer,&mut disabled,1);
+    }
+
+    fn ak_vk_render_series(output: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
+        hybrid: Bool, layer: &AkUiLayer, profile: &mut AkProfile, count: USize) -> AkVkStatus {
+        let init: U64 = ak_prof_clock(output.perf.serial);
         let loader: AkVkLoader = ak_vk_loader();
         if loader.status.result != 0 { return loader.status; }
         let api: &AkVkApi = &loader.api;
+        let prepare: U64 = ak_prof_draw_end(&mut output.perf,15,init);
         let mut scale: F32 = 1.0;
         if !source.canvas && ak_film_active(world.post) { scale = world.post.film[6]; }
         let w: USize = ak_film_size(output.width,scale);
@@ -907,6 +978,7 @@ native {
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || ak_akari_enabled(world.post));
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         unsafe {
+            let create: U64 = ak_prof_draw_end(&mut output.perf,5,prepare);
             let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
             let device: &mut AkVkDevice = resource_get_mut(&mut owner);
             let initialized: AkVkStatus = ak_vk_device_open(api,device,size,plan.max_texture,plan.lights_bytes);
@@ -916,11 +988,33 @@ native {
             state.canvas = camera.canvas;
             state.post.settings = world.post;
             state.post.clock = move clock;
+            state.akari.volume = move volume;
+            state.akari.history = move history;
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,state,library);
             if setup.result != 0 { return setup; }
             let ui: AkVkStatus = ak_vk_ui_prepare(api,device,&mut state.ui,layer,state.post.output,0,resource_get(&state.tone).pass_);
             if ui.result != 0 { return ui; }
-            return ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
+            ak_prof_draw_end(&mut output.perf,15,create);
+            let first: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
+            if first.result != 0 { return first; }
+            for i in 1..count {
+                ak_prof_draw(profile,&output.perf);
+                ak_prof_commit(profile,1);
+                output.perf = zero<AkPerfDraw>(); output.perf.serial = ak_prof_serial(&*profile);
+                let start: U64 = ak_prof_clock(output.perf.serial);
+                let view: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,source,w,h,library.canvas_time);
+                let mut batch: AkVkScene = ak_vk_scene(world,view,library,true);
+                if batch.status.result != 0 { return batch.status; }
+                ak_vk_akari_pack(&mut batch.gpu.words,world,view,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+                if !view.canvas { ak_vk_film_pack(&mut batch.gpu.words,world,&state.post.clock); }
+                let upload: AkVkUpload = ak_vk_upload_plan(&batch,library,!view.canvas,false);
+                let mut draws: AkVkDrawOrder = ak_vk_draw_order(&batch,hybrid || state.akari.bytes != 0);
+                if !view.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut draws.transparent,0); }
+                ak_prof_draw_end(&mut output.perf,5,start);
+                let again: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&batch,&draws,&upload,view,library);
+                if again.result != 0 { return again; }
+            }
+            return ak_vk_ok();
         }
     }
 }

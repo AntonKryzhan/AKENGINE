@@ -6,13 +6,16 @@ import ak.editor.scripts
 import ak.editor.weather
 import ak.editor.recovery
 import ak.input
+import ak.profile_view
+import ak.vk_deferred
 import ak.assets
 import ak.editor.text_input
 
 native {
-    record AkPalette repr(C) { ids: Array<U32,41>; count: USize; selected: USize; }
+    record AkPalette repr(C) { ids: Array<U32,42>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
+        perf: AkProfile; meter: AkHud; capture: Bool;
         ui: AkUiDesign; media: AkMediaEditor; ai: AkAiEditor; fx: AkFxEditor;
         project: AkProject; project_panel: Bool; project_row: USize;
         browser: AkBrowser; drop: AkDrop; folded: Buffer<AkEntityId>;
@@ -30,14 +33,14 @@ native {
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
-        let names: Array<Utf8,41> = array<Array<Utf8,41>>("editor.close","scene.new_entity","scene.new_mesh",
+        let names: Array<Utf8,42> = array<Array<Utf8,42>>("editor.close","scene.new_entity","scene.new_mesh",
             "scene.new_camera","scene.new_light","scene.delete_selection","scene.save","scene.load","assets.rescan",
             "edit.undo","edit.redo","edit.duplicate_selection","viewport.focus_selection","viewport.reset",
             "viewport.toggle_grid_snap","selection.previous","selection.next","selection.rename","tools.translate",
             "tools.rotate","tools.scale","tools.space_world","tools.space_local","view.scene_2d","view.scene_3d",
             "view.frame_all","view.axis_top","view.axis_front","view.axis_right",
             "scene.save_as","scene.checkpoint","scene.recover","view.colliders","scene.new_sprite","scene.new_camera2d",
-            "scene.export_game","scene.new_2d","scene.new_3d","scene.open","scene.new_particles2d","scene.new_particles3d");
+            "scene.export_game","scene.new_2d","scene.new_3d","scene.open","scene.new_particles2d","scene.new_particles3d","view.profiler");
         return names[cast<USize>(id)];
     }
 
@@ -48,7 +51,7 @@ native {
         if id == 9 { return doc.cursor > 0; }
         if id == 10 { return doc.cursor < doc.count; }
         if id == 15 || id == 16 || id == 25 { return len(&doc.live.scene.world.order) != 0; }
-        return id <= 40;
+        return id <= 41;
     }
 
     fn ak_editor_reset_message(app: &mut AkEditor) -> Unit {
@@ -545,7 +548,66 @@ native {
         return true;
     }
 
+    fn ak_editor_gpu_capture(app: &mut AkEditor, count: USize) -> Bool {
+        if count == 0 || count > 240 { return false; }
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut frame,1280,720) { return false; }
+        let camera: AkRasterCamera = ak_shot_camera(&app.doc.live.scene.world,1280,720,app.play.camera.reversed_z,app.doc.library.canvas_time);
+        let mut layer: AkHud = zero<AkHud>();
+        if len(&app.doc.live.scene.world.widgets) != 0 {
+            if !ak_ui_layout(&mut layer,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
+            if app.play.flow.activated == 0 { ak_ui_paint(&mut layer,&app.doc.live.scene.world,&app.doc.library); }
+            else { ak_ui_paint(&mut layer,&app.doc.live.scene.world,&app.play.images.library); }
+        }
+        let budget: U64 = app.perf.budget;
+        let frozen: Bool = app.perf.frozen;
+        ak_prof_open(&mut app.perf,budget);
+        frame.perf.serial = ak_prof_serial(&app.perf);
+        let result: AkVkStatus = ak_vk_render_series(&mut frame,&app.doc.live.scene.world,camera,&app.doc.library,true,&layer.layer,&mut app.perf,count);
+        app.play.previous = os_monotonic_ns();
+        if result.result != 0 {
+            app.perf.frozen = frozen;
+            return ak_edit_fail(&mut app.doc,"GPU profile",utf8_bytes(result.operation),result.result);
+        }
+        ak_prof_draw(&mut app.perf,&frame.perf); ak_prof_commit(&mut app.perf,1);
+        app.perf.tab = 1; app.perf.visible = true; app.perf.frozen = true; app.perf.selected = 0;
+        return true;
+    }
+
+    fn ak_editor_perf(app: &mut AkEditor, name: Slice<U8>, arg: Slice<U8>) -> Bool {
+        if ak_text_equal(name,utf8_bytes("save")) {
+            return len(arg) != 0 && app.perf.total != 0 && ak_prof_save(&app.perf,arg);
+        }
+        if ak_text_equal(name,utf8_bytes("vulkan")) {
+            let count: AkTextNumber = ak_text_number(arg,10);
+            return count.valid && count.value <= 240 && ak_editor_gpu_capture(app,cast<USize>(count.value));
+        }
+        if ak_text_equal(name,utf8_bytes("budget")) {
+            let us: AkTextNumber = ak_text_number(arg,10);
+            if !us.valid || us.value == 0 || us.value > 1000000 { return false; }
+            app.perf.budget = us.value*1000; return true;
+        }
+        if len(arg) != 0 { return false; }
+        if ak_text_equal(name,utf8_bytes("start")) || ak_text_equal(name,utf8_bytes("resume")) {
+            let budget: U64 = app.perf.budget; ak_prof_open(&mut app.perf,budget);
+            app.perf.selected = 0; app.capture = true;
+        } else if ak_text_equal(name,utf8_bytes("freeze")) {
+            if !app.perf.active { return false; }
+            app.perf.frozen = true; app.perf.selected = 0;
+        } else if ak_text_equal(name,utf8_bytes("clear")) {
+            let budget: U64 = app.perf.budget; let visible: Bool = app.perf.visible;
+            app.perf = zero<AkProfile>(); ak_prof_open(&mut app.perf,budget); app.perf.visible = visible;
+        } else if ak_text_equal(name,utf8_bytes("cpu")) || ak_text_equal(name,utf8_bytes("gpu")) || ak_text_equal(name,utf8_bytes("memory")) {
+            if !app.perf.visible { ak_prof_key(&mut app.perf,0x1ffc9,app.capture); }
+            app.perf.tab = 0;
+            if ak_text_equal(name,utf8_bytes("gpu")) { app.perf.tab = 1; }
+            if ak_text_equal(name,utf8_bytes("memory")) { app.perf.tab = 2; }
+        } else { return false; }
+        return true;
+    }
+
     fn ak_editor_command(app: &mut AkEditor, id: U32, argument: Slice<U8>, interactive: Bool) -> Bool {
+        if id == 41 { return ak_prof_key(&mut app.perf,0x1ffc9,app.capture); }
         if app.play.active {
             if id != 0 { return false; }
             ak_play_stop(&mut app.play,&mut app.doc,false);
@@ -610,8 +672,11 @@ native {
     }
 
     fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
-        if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return false; }
-        return ak_editor_play_pump(app,true);
+        if !ak_play_profile(&mut app.play,&mut app.doc,zero<AkCharacterInput>(),&mut app.perf) { return false; }
+        let level: U64 = ak_prof_start(&app.perf);
+        let ok: Bool = ak_editor_play_pump(app,true);
+        ak_prof_end(&mut app.perf,0,level); ak_prof_commit(&mut app.perf,0);
+        return ok;
     }
 
     fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
@@ -645,7 +710,9 @@ native {
         if !app.play.active || app.input.unfocused { return false; }
         let mode: U32 = app.play.flow.mode;
         let progress: U32 = app.play.flow.progress;
+        let level: U64 = ak_prof_start(&app.perf);
         if !ak_editor_play_pump(app,false) || !app.play.active { return true; }
+        ak_prof_end(&mut app.perf,0,level);
         let changed: Bool = mode != app.play.flow.mode || progress != app.play.flow.progress;
         if app.play.flow.mode >= 2 || (changed && mode >= 2) {
             if app.play.flow.mode >= 2 {
@@ -683,7 +750,7 @@ native {
             }
             app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
-            if !ak_play_advance(&mut app.play,&mut app.doc,input) { return true; }
+            if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
             if app.play.paused || app.play.flow.mode != 0 {
                 app.ui.hud.dirty = true;
                 ak_control_reset(&mut app.play.controls,&mut app.input);
@@ -718,6 +785,12 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         let arg: Slice<U8> = slice(line,cursor.next,len(line)-cursor.next);
         ak_editor_reset_message(app);
+        if command.count > 8 && ak_text_equal(slice(&input,command.start,8),utf8_bytes("profile.")) {
+            return ak_editor_perf(app,slice(&input,command.start+8,command.count-8),arg);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.profiler")) {
+            return len(arg) == 0 && ak_editor_command(app,41,arg,false);
+        }
         if command.count > 5 && ak_text_equal(slice(&input,command.start,5),utf8_bytes("play.")) {
             if !ak_editor_play_start(app) { return false; }
             let order: Slice<U8> = slice(&input,command.start+5,len(input)-command.start-5);
@@ -933,7 +1006,7 @@ native {
             }
             return false;
         }
-        for i in 0..41 {
+        for i in 0..42 {
             let id: U32 = cast<U32>(i);
             if !ak_scene_equals(input,command,utf8_bytes(ak_command_name(id))) { continue; }
             if (id == 17 || id == 29 || id == 35 || id == 38) && len(arg) == 0 { return false; }
@@ -944,19 +1017,19 @@ native {
     }
 
     fn ak_palette_title(id: U32) -> Utf8 {
-        let titles: Array<Utf8,41> = array<Array<Utf8,41>>("Close editor","New entity","New mesh","New camera",
+        let titles: Array<Utf8,42> = array<Array<Utf8,42>>("Close editor","New entity","New mesh","New camera",
             "New light","Delete selection","Save scene","Reload scene","Rescan assets","Undo","Redo","Duplicate",
             "Focus selection","Reset view","Toggle snap","Previous entity","Next entity","Rename selection","Move",
             "Rotate","Scale","World space","Local space","2D view","3D view","Frame all","View top","View front",
             "View right","Save as","Create snapshot","Recover scene","Show colliders","New sprite","New 2D camera",
-            "Build game package","New 2D scene","New 3D scene","Open scene","New 2D particles","New 3D particles");
+            "Build game package","New 2D scene","New 3D scene","Open scene","New 2D particles","New 3D particles","Performance profiler");
         return titles[cast<USize>(id)];
     }
 
     fn ak_palette_shortcut(id: U32) -> Utf8 {
-        let keys: Array<Utf8,41> = array<Array<Utf8,41>>("Esc","N","","","","Del","Ctrl+S","Ctrl+L","R",
+        let keys: Array<Utf8,42> = array<Array<Utf8,42>>("Esc","N","","","","Del","Ctrl+S","Ctrl+L","R",
             "Ctrl+Z","Ctrl+Y","Ctrl+D","F","Home","G","Up","Down","F2","","","","","","","","","","","",
-            "Ctrl+Shift+S","Ctrl+Shift+R","Ctrl+R","F4","","","","","","","","");
+            "Ctrl+Shift+S","Ctrl+Shift+R","Ctrl+R","F4","","","","","","","","","F12");
         return keys[cast<USize>(id)];
     }
 
@@ -981,10 +1054,10 @@ native {
 
     fn ak_palette_search(app: &mut AkEditor) -> Unit {
         let mut palette: AkPalette = zero<AkPalette>();
-        let mut scores: Array<USize,41> = zero<Array<USize,41>>();
+        let mut scores: Array<USize,42> = zero<Array<USize,42>>();
         let query: Slice<U8> = slice(&app.text,0,len(&app.text));
-        for i in 0..41 {
-            let id: U32 = cast<U32>((i+1)%41);
+        for i in 0..42 {
+            let id: U32 = cast<U32>((i+1)%42);
             if !ak_command_enabled(&app.doc,id) || (id == 31 && app.recovery.index.count == 0) { continue; }
             let mut score: USize = ak_palette_score(utf8_bytes(ak_palette_title(id)),query);
             let by_name: USize = ak_palette_score(utf8_bytes(ak_command_name(id)),query);
@@ -1033,6 +1106,12 @@ native {
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
+        if event[0] == 10 && event[2] == 0 && app.field_ == 0 && !app.input.unfocused {
+            if app.perf.visible && event[1] == 0x1ffc6 {
+                ak_editor_gpu_capture(app,4); return true;
+            }
+            if ak_prof_key(&mut app.perf,cast<U32>(event[1]),app.capture) { return true; }
+        }
         if event[0] == 10 && event[1] == 0x1ff1b && (app.ai.palette || app.ai.link != 0) {
             ak_editor_cancel_drag(app); return true;
         }

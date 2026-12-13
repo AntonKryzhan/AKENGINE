@@ -1,0 +1,294 @@
+module ak.profile
+import ak.text
+import std.native_library
+import std.native_os
+
+native {
+    trust "ak.perf";
+    extern "C" fn GetCurrentProcess() -> OpaqueHandle from "ak.perf" guarantees(NoUnwind);
+    extern "C" fn K32GetProcessMemoryInfo(process: OpaqueHandle, counters: Ptr<U8>, bytes: U32) -> I32 from "ak.perf" guarantees(NoUnwind);
+
+    record AkPerfProcess repr(C) { rss: U64; peak: U64; private_: U64; }
+    record AkPerfMemory repr(C) {
+        process: AkPerfProcess;
+        resident: U64; limit: U64; staging: U64; arena: U64; active: U64; pending: U64; failures: U64;
+        allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
+        blocks: U64; upload: U64; vertices: U64; batches: U64; triangles: U64;
+    }
+    record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }
+    record AkPerfGpu repr(C) {
+        serial: U64; anchor: U64; status: I32; count: USize;
+        ids: Array<USize,32>; ns: Array<U64,32>; total: U64;
+    }
+    record AkPerfDraw repr(C) {
+        serial: U64; gpu: AkPerfGpu; memory: AkPerfMemory;
+        starts: Array<U64,16>; ns: Array<U64,16>; ids: Array<USize,16>; used: USize;
+    }
+    record AkPerfSample repr(C) {
+        serial: U64; kind: U32; stamp: U64; cpu: Array<U64,16>; gpu: Array<U64,16>;
+        work: U64; device: U64; status: I32; memory: AkPerfMemory;
+    }
+    record AkProfile repr(C) {
+        active: Bool; visible: Bool; frozen: Bool; tab: USize; selected: USize; origin: U64; total: U64; budget: U64;
+        spans: Buffer<AkPerfSpan>; written: U64; samples: Buffer<AkPerfSample>; current: AkPerfSample;
+        rss: AkPerfProcess; next_rss: U64; peak: AkPerfMemory; frames: U64; ticks: U64;
+        first_frame: U64; slow: U64; gpu_frames: U64; missed: U64; last_gpu: I32; last_memory: AkPerfMemory;
+    }
+    record AkPerfSummary repr(C) {
+        count: USize; devices: USize; p50: U64; p95: U64; p99: U64; peak: U64; worst: U64;
+        gpu50: U64; gpu95: U64; gpu99: U64; gpu_peak: U64; gpu_worst: U64;
+        cpu: Array<U64,16>; gpu: Array<U64,16>; hot_cpu: USize; hot_gpu: USize;
+        growth: U64; rss_rises: USize; pressure: Bool; stalled: Bool; bound: U32;
+    }
+
+    fn ak_prof_name(device: Bool, id: USize) -> Utf8 {
+        if id >= 16 { return "Other"; }
+        if device {
+            let names: Array<Utf8,16> = array<Array<Utf8,16>>("Upload","Coverage","Cull + VFX","Shadow","GBuffer","Lighting","Transparency",
+                "AKARI","Bloom","Film","Tone + UI","Sprites + UI","Readback","Barrier","Forward","Post");
+            return names[id];
+        }
+        let names: Array<Utf8,16> = array<Array<Utf8,16>>("Level","Streaming","Simulation","Audio + Timeline","UI","Scene preparation",
+            "Record","Submit","GPU wait","Readback","Raster","Editor","Present","AKARI","Film + grade","Vulkan setup");
+        return names[id];
+    }
+
+    fn ak_prof_reason(code: U32) -> Utf8 {
+        let labels: Array<Utf8,8> = array<Array<Utf8,8>>("Within budget","CPU","GPU","Fence wait","Present","Streaming","Readback","Vulkan setup");
+        return labels[cast<USize>(code)];
+    }
+
+    fn ak_prof_kb(data_: Slice<U8>, name: Slice<U8>) -> U64 {
+        let mut i: USize = 0;
+        while i+len(name) < len(data_) {
+            if ak_text_equal(slice(&data_,i,len(name)),name) {
+                i = i+len(name);
+                while i < len(data_) && (data_[i] == 32 || data_[i] == 9) { i = i+1; }
+                let at: USize = i;
+                while i < len(data_) && data_[i] >= 48 && data_[i] <= 57 { i = i+1; }
+                let n: AkTextNumber = ak_text_number(slice(&data_,at,i-at),10);
+                if n.valid && n.value <= U64(18014398509481983) { return n.value*1024; }
+                return 0;
+            }
+            while i < len(data_) && data_[i] != 10 { i = i+1; }
+            i = i+1;
+        }
+        return 0;
+    }
+
+    fn ak_prof_process() -> AkPerfProcess {
+        let mut usage: AkPerfProcess = zero<AkPerfProcess>();
+        if os_path_separator(U8(92)) {
+            let lib: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+            if !os_library_is_open(&lib) || size_of<USize>() != 8 { return usage; }
+            unsafe {
+                let current: RawFnPtr = os_library_procedure(&lib,utf8_bytes("GetCurrentProcess"));
+                let counters: RawFnPtr = os_library_procedure(&lib,utf8_bytes("K32GetProcessMemoryInfo"));
+                if current == zero<RawFnPtr>() || counters == zero<RawFnPtr>() { return usage; }
+                let mut values: Buffer<U8> = buffer<U8>(80);
+                let process: OpaqueHandle = call_trusted(GetCurrentProcess,current);
+                if call_trusted(K32GetProcessMemoryInfo,counters,process,data(&mut values),80) != 0 {
+                    usage.rss = read_le<U64>(&values,16); usage.peak = read_le<U64>(&values,8);
+                    usage.private_ = read_le<U64>(&values,72);
+                }
+            }
+        } else {
+            let mut reader: OsReader = os_open_reader(utf8_bytes("/proc/self/status"));
+            if reader.status != 0 { return usage; }
+            let mut buf: Buffer<U8> = buffer<U8>(4096);
+            let step: OsReadStep = os_read_chunk(&mut reader,&mut buf);
+            if step.status == 0 {
+                let input: Slice<U8> = slice(&buf,0,step.count);
+                usage.rss = ak_prof_kb(input,utf8_bytes("VmRSS:"));
+                usage.peak = ak_prof_kb(input,utf8_bytes("VmHWM:"));
+            }
+        }
+        return usage;
+    }
+
+    fn ak_prof_open(p: &mut AkProfile, budget: U64) -> Unit {
+        p.active = true; p.frozen = false; p.budget = budget;
+        if p.budget == 0 { p.budget = 16666667; }
+        if p.origin == 0 { p.origin = os_monotonic_ns(); }
+    }
+
+    fn ak_prof_serial(p: &AkProfile) -> U64 {
+        if !p.active || p.frozen { return 0; }
+        return p.total+1;
+    }
+
+    fn ak_prof_clock(serial: U64) -> U64 {
+        if serial == 0 { return 0; }
+        return os_monotonic_ns();
+    }
+
+    fn ak_prof_start(p: &AkProfile) -> U64 { return ak_prof_clock(ak_prof_serial(p)); }
+
+    fn ak_prof_span(p: &mut AkProfile, span: AkPerfSpan) -> Unit {
+        if span.ns == 0 || span.start < p.origin || span.group >= 16 { return; }
+        let at: USize = cast<USize>(p.written%8192);
+        if at == len(&p.spans) { push(&mut p.spans,span); }
+        else { p.spans[at] = span; }
+        p.written = p.written+1;
+    }
+
+    fn ak_prof_cpu(p: &mut AkProfile, group: USize, start: U64, ns: U64) -> Unit {
+        if start == 0 || ns == 0 || group >= 16 || !p.active || p.frozen { return; }
+        p.current.cpu[group] = saturating_add(p.current.cpu[group],ns);
+        p.current.work = saturating_add(p.current.work,ns);
+        let serial: U64 = p.total+1; ak_prof_span(p,AkPerfSpan(start,ns,serial,group,false));
+    }
+    fn ak_prof_end(p: &mut AkProfile, group: USize, start: U64) -> Unit {
+        if start != 0 { ak_prof_cpu(p,group,start,saturating_sub(os_monotonic_ns(),start)); }
+    }
+    fn ak_prof_draw_end(d: &mut AkPerfDraw, group: USize, start: U64) -> U64 {
+        if start == 0 || group >= 16 { return 0; }
+        let now: U64 = os_monotonic_ns();
+        if d.used < 16 {
+            d.ids[d.used] = group; d.starts[d.used] = start;
+            d.ns[d.used] = saturating_sub(now,start); d.used = d.used+1;
+        }
+        return now;
+    }
+
+    fn ak_prof_apply(sample: &mut AkPerfSample, gpu: &AkPerfGpu) -> Unit {
+        sample.status = gpu.status;
+        if gpu.status != 3 { return; }
+        sample.device = gpu.total;
+        for i in 0..gpu.count {
+            let id: USize = gpu.ids[i];
+            sample.gpu[id] = sample.gpu[id]+gpu.ns[i];
+        }
+    }
+
+    // Window queries complete after their originating CPU frame. Match by serial, never by polling time.
+    fn ak_prof_gpu(p: &mut AkProfile, gpu: &AkPerfGpu) -> Unit {
+        if gpu.serial == 0 || gpu.status == 0 || gpu.status == 2 { return; }
+        if gpu.serial == p.total+1 {
+            if p.current.status == 3 { return; }
+            ak_prof_apply(&mut p.current,gpu);
+        } else {
+            let slot: USize = cast<USize>((gpu.serial-1)%240);
+            if slot >= len(&p.samples) || p.samples[slot].serial != gpu.serial { p.missed = p.missed+1; return; }
+            if p.samples[slot].status == 3 { return; }
+            if p.samples[slot].work <= p.budget && gpu.total > p.budget { p.slow = p.slow+1; }
+            ak_prof_apply(&mut p.samples[slot],gpu);
+        }
+        p.last_gpu = gpu.status;
+        if gpu.status != 3 { if gpu.status < 0 { p.missed = p.missed+1; } return; }
+        p.gpu_frames = p.gpu_frames+1;
+        let mut at: U64 = gpu.anchor;
+        for i in 0..gpu.count {
+            ak_prof_span(p,AkPerfSpan(at,gpu.ns[i],gpu.serial,gpu.ids[i],true));
+            at = saturating_add(at,gpu.ns[i]);
+        }
+    }
+
+    fn ak_prof_draw(p: &mut AkProfile, d: &AkPerfDraw) -> Unit {
+        if d.serial == 0 || d.serial != ak_prof_serial(&*p) { return; }
+        for i in 0..d.used { ak_prof_cpu(p,d.ids[i],d.starts[i],d.ns[i]); }
+        {
+            let m: &mut AkPerfMemory = &mut p.current.memory;
+            m.vk = d.memory.vk; m.local = d.memory.local; m.host = d.memory.host;
+            m.images = d.memory.images; m.buffers = d.memory.buffers; m.blocks = d.memory.blocks;
+            m.upload = d.memory.upload; m.vertices = d.memory.vertices; m.batches = d.memory.batches; m.triangles = d.memory.triangles;
+        }
+        p.current.status = d.gpu.status;
+        if d.gpu.status != 2 { p.current.status = 0; ak_prof_gpu(p,&d.gpu); }
+    }
+
+    fn ak_prof_commit(p: &mut AkProfile, kind: U32) -> Unit {
+        if !p.active || p.frozen { return; }
+        let now: U64 = os_monotonic_ns();
+        if now >= p.next_rss || (p.frames == 0 && kind != 0) {
+            p.rss = ak_prof_process(); p.next_rss = now+250000000;
+        }
+        p.current.stamp = now; p.current.serial = p.total+1; p.current.kind = kind;
+        p.current.memory.process = p.rss;
+        if kind == 0 { p.ticks = p.ticks+1; }
+        else if kind != 3 {
+            if p.frames == 0 { p.first_frame = p.current.serial; }
+            p.frames = p.frames+1;
+        }
+        let m: AkPerfMemory = p.current.memory;
+        if m.vk > p.peak.vk { p.peak.vk = m.vk; }
+        if m.resident > p.peak.resident { p.peak.resident = m.resident; }
+        if m.staging > p.peak.staging { p.peak.staging = m.staging; }
+        if m.arena > p.peak.arena { p.peak.arena = m.arena; }
+        if m.process.peak > p.peak.process.peak { p.peak.process.peak = m.process.peak; }
+        if m.failures > p.peak.failures { p.peak.failures = m.failures; }
+        if kind != 3 && (p.current.work > p.budget || p.current.device > p.budget) { p.slow = p.slow+1; }
+        let slot: USize = cast<USize>(p.total%240);
+        if slot == len(&p.samples) { push(&mut p.samples,p.current); }
+        else { p.samples[slot] = p.current; }
+        p.last_memory = m;
+        p.total = p.total+1; p.current = zero<AkPerfSample>();
+        p.current.memory = m;
+    }
+
+    fn ak_prof_insert(values: &mut Array<U64,240>, at: USize, value: U64) -> Unit {
+        let mut j: USize = at;
+        while j > 0 && values[j-1] > value { values[j] = values[j-1]; j = j-1; }
+        values[j] = value;
+    }
+    fn ak_prof_at(p: &AkProfile, i: USize) -> USize {
+        return (cast<USize>(p.total%240)+240-len(&p.samples)+i)%240;
+    }
+    fn ak_prof_summary(p: &AkProfile) -> AkPerfSummary { return ak_prof_window(p,false); }
+
+    fn ak_prof_window(p: &AkProfile, warm: Bool) -> AkPerfSummary {
+        let mut r: AkPerfSummary = zero<AkPerfSummary>();
+        let mut cpu: Array<U64,240> = zero<Array<U64,240>>();
+        let mut gpu: Array<U64,240> = zero<Array<U64,240>>();
+        let mut first: U64 = 0; let mut last: U64 = 0;
+        let mut frames: Bool = false; let mut ticks: Bool = false;
+        for i in 0..len(&p.samples) {
+            let kind: U32 = p.samples[i].kind;
+            if kind == 1 || kind == 2 { frames = true; break; }
+            if kind == 0 { ticks = true; }
+        }
+        for i in 0..len(&p.samples) {
+            let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
+            if s.memory.process.rss != 0 {
+                if first == 0 { first = s.memory.process.rss; }
+                if last != 0 && s.memory.process.rss > last { r.rss_rises = r.rss_rises+1; }
+                if s.memory.process.rss < last { r.rss_rises = 0; }
+                last = s.memory.process.rss;
+            }
+            if s.memory.limit != 0 && s.memory.resident >= s.memory.limit-s.memory.limit/10 { r.pressure = true; }
+            if (s.kind == 3 && (frames || ticks)) || (s.kind == 0 && frames) { continue; }
+            if warm && (!frames || s.serial == p.first_frame) { continue; }
+            ak_prof_insert(&mut cpu,r.count,s.work); r.count = r.count+1;
+            if s.work >= r.peak { r.peak = s.work; r.worst = s.serial; }
+            if s.status == 3 {
+                ak_prof_insert(&mut gpu,r.devices,s.device); r.devices = r.devices+1;
+                if s.device >= r.gpu_peak { r.gpu_peak = s.device; r.gpu_worst = s.serial; }
+            }
+            for j in 0..16 {
+                r.cpu[j] = saturating_add(r.cpu[j],s.cpu[j]); r.gpu[j] = saturating_add(r.gpu[j],s.gpu[j]);
+            }
+        }
+        r.growth = saturating_sub(last,first);
+        if r.count != 0 {
+            r.p50 = cpu[(r.count-1)/2]; r.p95 = cpu[(r.count*95-1)/100]; r.p99 = cpu[(r.count*99-1)/100];
+        }
+        if r.devices != 0 {
+            r.gpu50 = gpu[(r.devices-1)/2]; r.gpu95 = gpu[(r.devices*95-1)/100]; r.gpu99 = gpu[(r.devices*99-1)/100];
+        }
+        for i in 1..16 {
+            if r.cpu[i] > r.cpu[r.hot_cpu] { r.hot_cpu = i; }
+            if r.gpu[i] > r.gpu[r.hot_gpu] { r.hot_gpu = i; }
+        }
+        r.stalled = r.hot_cpu == 8 && r.cpu[8] != 0;
+        if r.p95 > p.budget {
+            r.bound = 1;
+            if r.stalled { r.bound = 3; }
+            if r.hot_cpu == 12 { r.bound = 4; }
+            if r.hot_cpu == 9 { r.bound = 6; }
+            if r.hot_cpu == 15 { r.bound = 7; }
+            if r.hot_cpu == 1 || r.hot_cpu == 0 { r.bound = 5; }
+        }
+        if r.gpu95 > p.budget && (r.gpu95 >= r.p95 || r.stalled) { r.bound = 2; }
+        return r;
+    }
+}

@@ -2,13 +2,14 @@ if(NOT AK_USE_LEGACY_EDITOR)
     set(dlm_editor "${CMAKE_CURRENT_SOURCE_DIR}/dlm/editor.dlm")
     set(editor_binary "${dlm_binary_directory}/ak_editor${dlm_suffix}")
     file(GLOB editor_modules CONFIGURE_DEPENDS "${dlm_modules}/ak/editor/*.dlm")
+    file(GLOB profiler_vulkan_modules CONFIGURE_DEPENDS "${dlm_modules}/ak/vk_*.dlm")
     add_custom_command(
         OUTPUT "${editor_binary}"
         BYPRODUCTS "${editor_binary}.c" "${editor_binary}.h"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${dlm_binary_directory}"
         COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
             --target executable "${dlm_editor}" -o "${editor_binary}"
-        DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${dlm_editor}" ${editor_modules}
+        DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${dlm_editor}" ${editor_modules} ${profiler_vulkan_modules}
             "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_font.dlm"
             "${AK_DLM_LIBRARY}/std/native_binary.dlm"
             "${dlm_modules}/ak/asset_package.dlm" "${dlm_modules}/ak/assets.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"

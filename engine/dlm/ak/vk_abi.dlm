@@ -282,6 +282,16 @@ native {
         pCommandBuffers: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkBeginCommandBuffer(commandBuffer: OpaqueHandle, pBeginInfo: Ptr<VkCommandBufferBeginInfo>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkEndCommandBuffer(commandBuffer: OpaqueHandle) -> I32 from "vulkan" guarantees(NoUnwind);
+    record VkQueryPoolCreateInfo repr(C) {
+        sType: U32; pNext: Ptr<U8>; flags: U32; queryType: U32; queryCount: U32; pipelineStatistics: U32;
+    }
+    extern "C" fn vkCreateQueryPool(device: OpaqueHandle, info: Ptr<VkQueryPoolCreateInfo>, allocator: Ptr<U8>,
+        pool: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkDestroyQueryPool(device: OpaqueHandle, pool: OpaqueHandle, allocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdResetQueryPool(cmd: OpaqueHandle, pool: OpaqueHandle, first: U32, count: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdWriteTimestamp(cmd: OpaqueHandle, stage: U32, pool: OpaqueHandle, index: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkGetQueryPoolResults(device: OpaqueHandle, pool: OpaqueHandle, first: U32, count: U32, size: USize,
+        values: Ptr<U64>, stride: U64, flags: U32) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateFence(device: OpaqueHandle, pCreateInfo: Ptr<VkFenceCreateInfo>, pAllocator: Ptr<U8>,
         pFence: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkDestroyFence(device: OpaqueHandle, fence: OpaqueHandle, pAllocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
@@ -385,6 +395,11 @@ native {
         allocateCommandBuffers: RawFnPtr;
         beginCommandBuffer: RawFnPtr;
         endCommandBuffer: RawFnPtr;
+        createQueryPool: RawFnPtr;
+        destroyQueryPool: RawFnPtr;
+        cmdResetQueryPool: RawFnPtr;
+        cmdWriteTimestamp: RawFnPtr;
+        getQueryPoolResults: RawFnPtr;
         createFence: RawFnPtr;
         destroyFence: RawFnPtr;
         resetFences: RawFnPtr;
@@ -462,6 +477,11 @@ native {
                 os_library_procedure(library,utf8_bytes("vkAllocateCommandBuffers")),
                 os_library_procedure(library,utf8_bytes("vkBeginCommandBuffer")),
                 os_library_procedure(library,utf8_bytes("vkEndCommandBuffer")),
+                os_library_procedure(library,utf8_bytes("vkCreateQueryPool")),
+                os_library_procedure(library,utf8_bytes("vkDestroyQueryPool")),
+                os_library_procedure(library,utf8_bytes("vkCmdResetQueryPool")),
+                os_library_procedure(library,utf8_bytes("vkCmdWriteTimestamp")),
+                os_library_procedure(library,utf8_bytes("vkGetQueryPoolResults")),
                 os_library_procedure(library,utf8_bytes("vkCreateFence")),
                 os_library_procedure(library,utf8_bytes("vkDestroyFence")),
                 os_library_procedure(library,utf8_bytes("vkResetFences")),

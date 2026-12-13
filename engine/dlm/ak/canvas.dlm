@@ -40,6 +40,9 @@ native {
 
     fn ak_canvas_sort(items: &mut Buffer<AkSpriteQuad>) -> Unit {
         let mut count: USize = len(items);
+        let mut first: USize = 1;
+        while first < count && !ak_canvas_after(items[first-1],items[first]) { first = first+1; }
+        if first >= count { return; }
         let mut i: USize = count/2;
         while i > 0 { i = i-1; ak_canvas_sift(items,i,count); }
         while count > 1 {

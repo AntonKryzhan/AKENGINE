@@ -39,6 +39,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"
         "${dlm_modules}/ak/vk_deferred.dlm" "${dlm_modules}/ak/vk_deferred_pipeline.dlm" "${dlm_modules}/ak/vk_deferred_shaders.dlm"
         "${dlm_modules}/ak/vk_transparency.dlm" "${dlm_modules}/ak/vk_transparent_shaders.dlm"
+        "${dlm_modules}/ak/vk_profile.dlm"
         "${dlm_modules}/ak/vk_wsi_abi.dlm" "${dlm_modules}/ak/vk_swapchain.dlm" "${dlm_modules}/ak/vk_window.dlm"
         "${dlm_modules}/ak/vk_present_shaders.dlm" "${dlm_modules}/ak/vk_sprite_shaders.dlm"
     VERBATIM
@@ -189,6 +190,19 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_flowprobe PROPERTIES FOLDER "Tools")
+
+    set(profile_probe "${dlm_binary_directory}/ak_profileprobe${dlm_suffix}")
+    add_custom_target(ak_profileprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/profileprobe/dlm/profileprobe.dlm" -o "${profile_probe}"
+        COMMAND "${profile_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/profileprobe/test_profile.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${player_binary}"
+        BYPRODUCTS "${profile_probe}" "${profile_probe}.c" "${profile_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_profileprobe PROPERTIES FOLDER "Tools")
 
     set(AK_GAME_PROJECT "" CACHE PATH "AKPROJECT directory for the standalone ak_game target")
     if(AK_GAME_PROJECT)

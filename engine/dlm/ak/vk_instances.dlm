@@ -10,11 +10,53 @@ native {
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
-        geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
+        lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
     }
     record AkGpuCall repr(C) { command: USize; visible: USize; source: USize; casters: U32; }
     record AkGpuOccluders repr(C) { weights: Array<F32,64>; count: USize; }
     record AkGpuPacket repr(C) { words: Buffer<U32>; groups: USize; shadow: U32; }
+
+    // Keep insertion order in buckets. The table stores one-based indices, never pointers.
+    fn ak_gpu_lookup(c: &AkGpuCollector, binding: AkMeshBinding) -> USize {
+        let mask: USize = len(&c.lookup)-1;
+        let mix: U64 = wrapping_mul(cast<U64>(binding.mesh),U64(0x9e3779b97f4a7c15)) ^
+            wrapping_mul(cast<U64>(binding.material),U64(0xc2b2ae3d27d4eb4f));
+        let mut at: USize = cast<USize>(mix ^ (mix >> 32)) & mask;
+        while c.lookup[at] != 0 {
+            let item: AkMeshBinding = c.buckets[c.lookup[at]-1].binding;
+            if item.mesh == binding.mesh && item.material == binding.material { break; }
+            at = (at+1) & mask;
+        }
+        return at;
+    }
+
+    fn ak_gpu_bucket(c: &mut AkGpuCollector, binding: AkMeshBinding) -> USize {
+        let previous: USize = c.geometry[binding.mesh].bucket;
+        if previous != 0 && c.buckets[previous-1].binding.material == binding.material { return previous; }
+        let count: USize = len(&c.buckets);
+        if count >= 16 && count*2 >= len(&c.lookup) {
+            c.lookup = buffer<USize>(count*4);
+            for i in 0..count {
+                let key: USize = ak_gpu_lookup(&*c,c.buckets[i].binding);
+                c.lookup[key] = i+1;
+            }
+        }
+        let mut at: USize = 0;
+        if len(&c.lookup) == 0 {
+            let mut item: USize = previous;
+            while item != 0 {
+                if c.buckets[item-1].binding.material == binding.material { return item; }
+                item = c.buckets[item-1].next;
+            }
+        } else {
+            at = ak_gpu_lookup(&*c,binding);
+            if c.lookup[at] != 0 { return c.lookup[at]; }
+        }
+        push(&mut c.buckets,AkGpuBucket(binding,previous,buffer<AkGpuObject>(0)));
+        c.geometry[binding.mesh].bucket = count+1;
+        if len(&c.lookup) != 0 { c.lookup[at] = count+1; }
+        return count+1;
+    }
 
     fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
         library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
@@ -43,16 +85,7 @@ native {
         let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return true; }
-        let mut bucket: USize = collector.geometry[index].bucket;
-        while bucket != 0 && collector.buckets[bucket-1].binding.material != binding.material {
-            bucket = collector.buckets[bucket-1].next;
-        }
-        if bucket == 0 {
-            let previous: USize = collector.geometry[index].bucket;
-            push(&mut collector.buckets,AkGpuBucket(binding,previous,buffer<AkGpuObject>(0)));
-            bucket = len(&collector.buckets);
-            collector.geometry[index].bucket = bucket;
-        }
+        let bucket: USize = ak_gpu_bucket(collector,binding);
         if len(&collector.buckets[bucket-1].objects)%64 == 0 {
             let mut sections: USize = 1;
             if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }

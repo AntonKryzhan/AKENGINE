@@ -1,0 +1,146 @@
+module ak.profile_view
+import ak.profile_export
+import ak.pause
+
+native {
+    fn ak_prof_key(p: &mut AkProfile, key: U32, keep: Bool) -> Bool {
+        if key == 0x1ffc9 {
+            p.visible = !p.visible;
+            if p.visible { let budget: U64 = p.budget; ak_prof_open(p,budget); }
+            else { p.frozen = false; p.active = keep; }
+            p.selected = 0;
+        } else if !p.visible { return false; }
+        else if key == 0x1ffc7 { p.tab = (p.tab+1)%3; }
+        else if key == 0x1ffc8 { p.frozen = !p.frozen; p.selected = 0; }
+        else if p.frozen && key == 0x1ff51 { if p.selected+1 < len(&p.samples) { p.selected = p.selected+1; } }
+        else if p.frozen && key == 0x1ff53 { if p.selected != 0 { p.selected = p.selected-1; } }
+        else { return false; }
+        return true;
+    }
+
+    fn ak_prof_row(h: &mut AkHud, x: I32, y: I32, w: I32, ink: U32, line: &Buffer<U8>) -> Unit {
+        ak_pause_text(h,AkRect(x,y,w,20),14,3,ink,slice(line,0,len(line)));
+    }
+
+    fn ak_prof_mb(line: &mut Buffer<U8>, label: Utf8, value: U64) -> Unit {
+        ak_prof_value(line,label,value/1048576);
+        push(line,U8(46)); push(line,48+cast<U8>((value%1048576)*10/1048576));
+    }
+
+    fn ak_prof_graph(h: &mut AkHud, p: &AkProfile, x: I32, w: I32, ink: U32) -> Unit {
+        ak_pause_fill(h,AkRect(x,62,w,49),0xff08101b,3);
+        let width: USize = cast<USize>(w);
+        let count: USize = len(&p.samples);
+        let mut columns: USize = count;
+        if columns < 24 { columns = 24; }
+        let mut scale: U64 = p.budget*2;
+        if p.tab == 2 { scale = p.peak.process.peak; if scale < p.peak.vk { scale = p.peak.vk; } }
+        if scale == 0 { return; }
+        for i in 0..count {
+            let at: I32 = x+w-cast<I32>((count-i)*width/columns);
+            let next: I32 = x+w-cast<I32>((count-i-1)*width/columns);
+            let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
+            let mut value: U64 = s.work;
+            if p.tab == 1 { value = s.device; }
+            if p.tab == 2 { value = s.memory.process.rss; }
+            let mut color: U32 = ink;
+            if p.tab != 2 && value > p.budget { color = 0xffffb957; }
+            if p.frozen && i+p.selected+1 == count { ak_pause_fill(h,AkRect(at,62,2,49),0xffeef6ff,0); color = 0xffffffff; }
+            if value == 0 || next <= at { continue; }
+            if value > scale { value = scale; }
+            let bar: I32 = ak_ui_max(1,cast<I32>(floor(cast<F64>(value)*48.0/cast<F64>(scale))));
+            ak_pause_fill(h,AkRect(at,111-bar,next-at,bar),color,0);
+        }
+        if p.tab != 2 { ak_pause_fill(h,AkRect(x,87,w,1),0xb2ffc771,0); }
+    }
+
+    fn ak_prof_paint(h: &mut AkHud, p: &AkProfile) -> Unit {
+        if !p.visible || h.layer.width < 324 || h.layer.height < 270 { return; }
+        if len(&h.paint) == 0 { push(&mut h.paint,ak_canvas_new()); }
+        let width: I32 = cast<I32>(h.layer.width);
+        let w: I32 = ak_ui_min(410,width-44);
+        let x: I32 = width-w-22;
+        let panel: AkRect = AkRect(x-12,9,w+24,251);
+        let old: AkRect = h.layer.bounds;
+        h.layer.bounds = panel;
+        if old.w > 0 {
+            let left: I32 = ak_ui_min(old.x,panel.x); let top: I32 = ak_ui_min(old.y,panel.y);
+            h.layer.bounds = AkRect(left,top,ak_ui_max(old.x+old.w,panel.x+panel.w)-left,ak_ui_max(old.y+old.h,panel.y+panel.h)-top);
+        }
+        h.layer.serial = wrapping_add(h.layer.serial,U64(1));
+        ak_pause_fill(h,panel,0xf6101b2b,9);
+        let colors: Array<U32,3> = array<Array<U32,3>>(0xff67e4c4,0xff85bcff,0xffcfabff);
+        let titles: Array<Utf8,3> = array<Array<Utf8,3>>("CPU","GPU","MEMORY");
+        let ink: U32 = colors[p.tab];
+        let mut s: AkPerfSample = zero<AkPerfSample>();
+        if p.selected < len(&p.samples) { s = p.samples[ak_prof_at(p,len(&p.samples)-1-p.selected)]; }
+        let mut stats: AkPerfSummary = ak_prof_window(p,p.frames > 1);
+        if stats.count == 0 { stats = ak_prof_summary(p); }
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes(titles[p.tab]));
+        if p.frozen { ak_prof_value(&mut line,"    HOLD   #",s.serial); }
+        else { ak_prof_value(&mut line,"    LIVE   #",s.serial); }
+        ak_prof_row(h,x,15,w,ink,&line);
+        let mut status: Buffer<U8> = buffer<U8>(0);
+        if stats.bound != 0 { ak_text_append(&mut status,utf8_bytes("Limit   ")); }
+        ak_text_append(&mut status,utf8_bytes(ak_prof_reason(stats.bound)));
+        ak_pause_text(h,AkRect(x,15,w,20),14,5,0xffebf1fa,slice(&status,0,len(&status)));
+        resize(&mut line,0);
+        let gpu: Bool = p.tab == 1;
+        let mut total: U64 = s.work; let mut median: U64 = stats.p50; let mut pct: U64 = stats.p95;
+        let mut times: Array<U64,16> = s.cpu;
+        if gpu { times = s.gpu; total = s.device; median = stats.gpu50; pct = stats.gpu95; }
+        if p.tab == 2 {
+            ak_prof_mb(&mut line,"RSS  ",s.memory.process.rss); ak_prof_mb(&mut line,"    Peak  ",p.peak.process.peak);
+            ak_text_append(&mut line,utf8_bytes("  MiB"));
+        } else if gpu && s.status != 3 {
+            ak_text_append(&mut line,utf8_bytes("GPU timestamps    ")); ak_text_append(&mut line,utf8_bytes(ak_prof_state(s.status)));
+        } else {
+            ak_prof_label(&mut line,total); ak_text_append(&mut line,utf8_bytes(" ms    P50  ")); ak_prof_label(&mut line,median);
+            ak_text_append(&mut line,utf8_bytes("    P95  ")); ak_prof_label(&mut line,pct);
+        }
+        ak_prof_row(h,x,37,w,0xffedf3fe,&line);
+        ak_prof_graph(h,p,x,w,ink);
+        if p.tab == 2 {
+            let m: AkPerfMemory = s.memory;
+            resize(&mut line,0); ak_prof_mb(&mut line,"Vulkan  ",m.vk); ak_prof_mb(&mut line,"    Local  ",m.local);
+            ak_prof_mb(&mut line,"    Host  ",m.host); ak_prof_row(h,x,117,w,ink,&line);
+            resize(&mut line,0); ak_prof_mb(&mut line,"Resident  ",m.resident); ak_prof_mb(&mut line,"  /  ",m.limit);
+            ak_prof_mb(&mut line,"    Staging  ",m.staging); ak_prof_row(h,x,139,w,0xffd0dbe7,&line);
+            resize(&mut line,0); ak_prof_value(&mut line,"Live  ",m.active); ak_prof_value(&mut line,"    Pending  ",m.pending);
+            ak_prof_value(&mut line,"    Failures  ",m.failures); ak_prof_row(h,x,161,w,0xffd0dbe7,&line);
+            resize(&mut line,0); ak_prof_mb(&mut line,"RSS growth  +",stats.growth); ak_prof_mb(&mut line,"    Arena peak  ",p.peak.arena);
+            let mut warning: U32 = 0xffd0dbe7;
+            if stats.pressure || m.failures != 0 { warning = 0xffffb957; }
+            ak_prof_row(h,x,183,w,warning,&line);
+        } else {
+            for j in 0..4 {
+                let mut top: USize = 0;
+                for i in 1..16 { if times[i] > times[top] { top = i; } }
+                if times[top] == 0 || total == 0 { break; }
+                let y: I32 = 117+cast<I32>(j)*22;
+                let bar: I32 = cast<I32>(floor(cast<F64>(w-227)*cast<F64>(times[top])/cast<F64>(total)));
+                ak_pause_fill(h,AkRect(x+147,y+8,w-227,5),0xff26364a,2);
+                ak_pause_fill(h,AkRect(x+147,y+8,ak_ui_max(1,bar),5),ink,2);
+                ak_pause_text(h,AkRect(x,y,146,20),14,3,0xffe6edf8,utf8_bytes(ak_prof_name(gpu,top)));
+                resize(&mut line,0); ak_prof_label(&mut line,times[top]);
+                ak_pause_text(h,AkRect(x+w-78,y,78,20),14,5,ink,slice(&line,0,len(&line)));
+                times[top] = 0;
+            }
+        }
+        resize(&mut line,0);
+        if p.frames > 1 { ak_text_append(&mut line,utf8_bytes("Warm   ")); }
+        ak_text_append(&mut line,utf8_bytes("Budget  ")); ak_prof_label(&mut line,p.budget);
+        ak_prof_value(&mut line," ms    Over  ",p.slow); ak_prof_value(&mut line,"    Batches  ",s.memory.batches);
+        ak_prof_row(h,x,207,w,0xffb4c3d6,&line);
+        if p.frozen { ak_pause_text(h,AkRect(x,231,w,20),13,3,ink,utf8_bytes("Left / Right    Inspect     F11    Resume")); }
+        else { ak_pause_text(h,AkRect(x,231,w,20),13,3,0xff93adc6,utf8_bytes("F10    View      F11    Freeze      F12    Hide")); }
+    }
+
+    fn ak_prof_overlay(h: &mut AkHud, p: &AkProfile, width: USize, height: USize) -> Unit {
+        if !p.visible { return; }
+        let world: AkWorld = zero<AkWorld>(); let library: AkMeshLibrary = zero<AkMeshLibrary>();
+        h.dirty = true;
+        if !ak_ui_layout(h,&world,width,height,0,true) { return; }
+        ak_ui_paint(h,&world,&library); ak_prof_paint(h,p);
+    }
+}

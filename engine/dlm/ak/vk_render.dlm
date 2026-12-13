@@ -1,6 +1,7 @@
 module ak.vk_render
 import ak.vk_scene
 import ak.vk_graph
+import ak.vk_profile
 
 native {
     record AkVkPush repr(C) { projection: Array<F32,4>; tint: Array<F32,4>; transform: Array<F32,4>; }
@@ -109,6 +110,13 @@ native {
     }
 
     unsafe fn ak_vk_submit_frame(api: &AkVkApi, device: &AkVkDevice, frame: &AkVkFrame) -> AkVkStatus {
+        let mut perf: AkPerfDraw = zero<AkPerfDraw>();
+        return ak_vk_profile_submit(api,device,frame,&mut perf);
+    }
+
+    unsafe fn ak_vk_profile_submit(api: &AkVkApi, device: &AkVkDevice, frame: &AkVkFrame, perf: &mut AkPerfDraw) -> AkVkStatus {
+        let submit: U64 = ak_prof_clock(perf.serial);
+        perf.gpu.anchor = submit;
         let ended: I32 = call_trusted(vkEndCommandBuffer,api.endCommandBuffer,frame.commands);
         if ended != 0 { return AkVkStatus(ended,"vkEndCommandBuffer"); }
         let mut info: VkSubmitInfo = zero<VkSubmitInfo>();
@@ -117,8 +125,10 @@ native {
         info.pCommandBuffers = as_raw(borrowed_ptr(&frame.commands));
         let sent: I32 = call_trusted(vkQueueSubmit,api.queueSubmit,device.queue,1,as_raw(borrowed_ptr(&info)),frame.fence);
         if sent != 0 { return AkVkStatus(sent,"vkQueueSubmit"); }
+        let wait: U64 = ak_prof_draw_end(perf,7,submit);
         let waited: I32 = call_trusted(vkWaitForFences,api.waitForFences,device.logical,1,as_raw(borrowed_ptr(&frame.fence)),
             1,U64(18446744073709551615));
+        ak_prof_draw_end(perf,8,wait);
         if waited != 0 { call_trusted(vkDeviceWaitIdle,device.wait_idle,device.logical); }
         return AkVkStatus(waited,"vkWaitForFences");
     }
@@ -144,10 +154,18 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_vk_prof_scene(m: &mut AkPerfMemory, scene: &AkVkScene, plan: &AkVkUpload) -> Unit {
+        m.upload = plan.size;
+        m.vertices = cast<U64>(len(&scene.vertices)); m.triangles = cast<U64>(len(&scene.indices)/3);
+        m.batches = cast<U64>(len(&scene.draws));
+    }
+
     unsafe fn ak_vk_render_frame(api: &AkVkApi, device: &AkVkDevice, output: &mut AkFrameBuffer, scene: &AkVkScene,
         plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
         let extent: VkExtent3D = VkExtent3D(size.width,size.height,1);
+        let mut timers: Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>> = buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>(0);
+        let setup: U64 = ak_prof_clock(output.perf.serial);
         let mut color: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
         let mut depth: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
         let mut stage: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
@@ -196,6 +214,15 @@ native {
             ak_vk_update_texture(api,vk,sets[i*2+1],view,true);
         }
 
+        if output.perf.serial != 0 {
+            let m: &mut AkPerfMemory = &mut output.perf.memory;
+            ak_vk_prof_scene(m,scene,plan);
+            ak_vk_prof_allocation(m,resource_get(&color)); ak_vk_prof_allocation(m,resource_get(&depth));
+            ak_vk_prof_allocation(m,resource_get(&stage)); ak_vk_prof_allocation(m,resource_get(&geometry));
+            ak_vk_prof_allocation(m,resource_get(&readback));
+            for i in 0..len(&textures) { ak_vk_prof_allocation(m,resource_get(&textures[i])); }
+        }
+        let record_: U64 = ak_prof_draw_end(&mut output.perf,15,setup);
         let targets: AkVkFrameTargets = AkVkFrameTargets(resource_get(&stage).buffer_,resource_get(&geometry).buffer_,
             resource_get(&color).image,resource_get(&depth).image,resource_get(&readback).buffer_);
         let graph: AkVkFrameGraph = ak_vk_frame_graph(targets,device.adapter.depth_format,library,&textures);
@@ -204,6 +231,7 @@ native {
         let begin: VkCommandBufferBeginInfo = VkCommandBufferBeginInfo(42,null<U8>(),1,null<U8>());
         let started: I32 = call_trusted(vkBeginCommandBuffer,api.beginCommandBuffer,commands,as_raw(borrowed_ptr(&begin)));
         if started != 0 { return AkVkStatus(started,"vkBeginCommandBuffer"); }
+        ak_vk_timer_begin(api,device,&mut timers,commands,&mut output.perf,len(&graph.schedule.steps));
         for i in 0..len(&graph.schedule.steps) {
             let step: AkVkGraphStep = graph.schedule.steps[i];
             ak_vk_graph_transition(api,commands,&graph.schedule,step);
@@ -216,10 +244,22 @@ native {
                 call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,commands,targets.color,6,targets.readback,
                     1,as_raw(borrowed_ptr(&copy)));
             }
+            if output.perf.serial != 0 {
+                let mut id: USize = 13;
+                if step.pass_ == graph.upload { id = 0; }
+                else if step.pass_ == graph.draw { id = 14; }
+                else if step.pass_ == graph.download { id = 12; }
+                ak_vk_timer_mark(api,commands,&timers,&mut output.perf.gpu,id);
+            }
         }
-        status = ak_vk_submit_frame(api,device,vk);
+        ak_prof_draw_end(&mut output.perf,6,record_);
+        status = ak_vk_profile_submit(api,device,vk,&mut output.perf);
         if status.result != 0 { return status; }
-        return ak_vk_read_frame(api,resource_get(&readback),output);
+        let read: U64 = ak_prof_clock(output.perf.serial);
+        ak_vk_timer_collect(api,&timers,&mut output.perf.gpu);
+        status = ak_vk_read_frame(api,resource_get(&readback),output);
+        ak_prof_draw_end(&mut output.perf,9,read);
+        return status;
     }
 
     fn ak_vk_loader() -> AkVkLoader {
@@ -234,9 +274,11 @@ native {
     }
 
     fn ak_vk_render(output: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+        let init: U64 = ak_prof_clock(output.perf.serial);
         let loader: AkVkLoader = ak_vk_loader();
         if loader.status.result != 0 { return loader.status; }
         let api: &AkVkApi = &loader.api;
+        let prepare: U64 = ak_prof_draw_end(&mut output.perf,15,init);
         let scene: AkVkScene = ak_vk_scene(world,camera,library,false);
         if scene.status.result != 0 { return scene.status; }
         if len(&library.textures) > 2147483647 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
@@ -245,8 +287,10 @@ native {
         unsafe {
             let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
             let device: &mut AkVkDevice = resource_get_mut(&mut owner);
+            let create: U64 = ak_prof_draw_end(&mut output.perf,5,prepare);
             let initialized: AkVkStatus = ak_vk_device_open(api,device,size,plan.max_texture,0);
             if initialized.result != 0 { return initialized; }
+            ak_prof_draw_end(&mut output.perf,15,create);
             return ak_vk_render_frame(api,device,output,&scene,&plan,camera,library);
         }
     }

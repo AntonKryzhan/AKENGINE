@@ -118,11 +118,29 @@ native {
         return ak_vk_ok();
     }
 
+    unsafe fn ak_vk_window_poll(state: &mut AkVkWindow, profile: &mut AkProfile, finish: Bool) -> AkVkStatus {
+        if len(&state.swap) == 0 { return ak_vk_ok(); }
+        let frame: &mut AkVkDeferredFrame = resource_get_mut(&mut state.swap[0].frame);
+        if frame.perf.gpu.status != 2 { return ak_vk_ok(); }
+        let mut timeout: U64 = 0;
+        if finish { timeout = U64(18446744073709551615); }
+        let status: AkVkStatus = ak_vk_deferred_wait(&state.loader.api,frame,timeout);
+        if status.result == 0 {
+            ak_prof_gpu(profile,&frame.perf.gpu);
+            frame.perf.gpu.status = 0;
+        }
+        return status;
+    }
+
     unsafe fn ak_vk_swap_frame(api: &AkVkApi, device: &AkVkDevice, wsi: AkVkWsiApi, swap: &mut AkVkWindowSwap,
-        world: &AkWorld, view: AkRasterCamera, library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
+        world: &AkWorld, view: AkRasterCamera, library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer, profile: &mut AkProfile) -> AkVkStatus {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frame);
         let waited: AkVkStatus = ak_vk_deferred_wait(api,state,0);
         if waited.result != 0 { return waited; }
+        let serial: U64 = ak_prof_serial(&*profile);
+        if serial != 0 { state.perf = zero<AkPerfDraw>(); }
+        state.perf.serial = serial;
+        let prep: U64 = ak_prof_clock(serial);
         let ui: AkVkStatus = ak_vk_ui_prepare(api,device,&mut state.ui,layer,state.post.output,state.present_format,resource_get(&state.tone).pass_);
         if ui.result != 0 { return ui; }
         let scale: F32 = state.post.settings.film[6];
@@ -137,6 +155,7 @@ native {
             swap.reload_textures = false;
         }
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut swap.chain);
+        let wait: U64 = ak_prof_draw_end(&mut state.perf,4,prep);
         let acquired: AkVkAcquiredImage = ak_vk_acquire(api,wsi,chain);
         if acquired.status.result == -1000001004 { swap.dirty = true; }
         if acquired.status.result != 0 && acquired.status.result != 1000001003 { return acquired.status; }
@@ -144,6 +163,7 @@ native {
         if index >= len(&swap.images) { return AkVkStatus(-1007,"Vulkan swapchain image index"); }
         let image: &AkVkPresentImage = resource_get(&swap.images[index]);
 
+        let scene_start: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
@@ -154,12 +174,17 @@ native {
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
+        ak_prof_draw_end(&mut state.perf,5,scene_start);
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
             image.image,image.framebuffer);
         if recorded.result != 0 { return recorded; }
+        if serial != 0 { state.perf.memory = ak_vk_profile_memory(&*state,&scene,&plan); }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
         if sent.result != 0 { return sent; }
+        let present: U64 = ak_prof_clock(serial);
         let shown: AkVkStatus = ak_vk_present(wsi,device.present,chain.handle_,acquired.index,image.rendered);
+        ak_prof_draw_end(&mut state.perf,12,present);
+        if serial != 0 { ak_prof_draw(profile,&state.perf); }
         if shown.result == -1000001004 || shown.result == 1000001003 || acquired.status.result == 1000001003 {
             swap.dirty = true;
         }
@@ -174,13 +199,25 @@ native {
 
     unsafe fn ak_vk_window_draw_ui(state: &mut AkVkWindow, size: VkExtent2D, world: &AkWorld, camera: AkRasterCamera,
         library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
+        let mut off: AkProfile = zero<AkProfile>();
+        return ak_vk_window_draw_profile(state,size,world,camera,library,hybrid,layer,&mut off);
+    }
+
+    unsafe fn ak_vk_window_draw_profile(state: &mut AkVkWindow, size: VkExtent2D, world: &AkWorld, camera: AkRasterCamera,
+        library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer, profile: &mut AkProfile) -> AkVkStatus {
+        let start: U64 = ak_prof_start(&*profile);
+        let ready: AkVkStatus = ak_vk_window_poll(state,profile,false);
+        ak_prof_end(profile,8,start);
+        if ready.result != 0 { return ready; }
+        let setup: U64 = ak_prof_start(&*profile);
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
         let mut post: AkPost = world.post;
         if !camera.canvas { post.film[6] = ak_film_scale(&mut state.budget,post); }
         let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,post,library);
         if recreated.result != 0 { return recreated; }
-        let outcome: AkVkStatus = ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid,layer);
+        ak_prof_end(profile,15,setup);
+        let outcome: AkVkStatus = ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid,layer,profile);
         if outcome.result == 0 && !camera.canvas && ak_film_active(post) && post.film[8] > 0.0 {
             let now: U64 = os_monotonic_ns();
             if state.last_frame != 0 && now-state.last_frame < 250000000 { ak_film_cost(&mut state.budget,now-state.last_frame); }

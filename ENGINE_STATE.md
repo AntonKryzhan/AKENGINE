@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S83–S86 DLM profiler
+
+- F12 toggles the profiler in Player and Editor. F10 cycles CPU, GPU and memory. F11 freezes capture for Left/Right inspection. In Editor, F9 captures four Vulkan Hybrid frames at 1280×720. Use `profile.vulkan N` for 1–240 frames, `profile.budget 16667` for a budget in µs and `profile.save trace.json` for export.
+- Both hosts accept `--profiler` and `--profile trace.json`. Player accepts `--frame-budget-us N` and `--profile-frames N` with `--render` and `--profile` to repeat the final snapshot. Deferred and Hybrid reuse the device and temporal history. The panel shows warm percentiles from the second frame. The trace retains first-frame setup.
+- Chrome Trace JSON includes `akProfile` v1, 240 samples and up to 8192 spans. CPU durations include labelled waits. GPU timestamps are relative to submission and unavailable results use null. Vulkan totals count tracked allocations. Host-visible and device-local bytes may overlap. Run `ak_profileprobe` and add `--vulkan` to `tools/profileprobe/test_profile.py` for render tests.
+
 ## S79–S82 DLM game loop and asynchronous levels
 
 - Play and the player share level routing, background scene and media decoding, spawn-area streaming and activation between fixed steps. Preloading keeps simulation running. Blocking loads show progress and accept cancellation. Failed loads offer retry or return. Stop restores the original editor scene. Apply rejects a switched level.

@@ -1,0 +1,159 @@
+module ak.profileprobe
+import ak.vk_transparency
+import ak.text
+import ak.vk_profile
+import ak.profile_view
+
+native {
+    fn bench(label: Utf8, start: U64) -> Unit {
+        let ns: U64 = os_monotonic_ns()-start;
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes(label));
+        ak_text_unsigned(&mut line,ns); push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+    }
+
+    fn batches() -> I32 {
+        let mut library: AkMeshLibrary = ak_mesh_library();
+        let mut e: AkEntity = zero<AkEntity>();
+        e.components = 17;
+        e.transform.value.scale = AkVec3(1.0,1.0,1.0);
+        let mut cam: AkRasterCamera = zero<AkRasterCamera>();
+        cam.view.w = 1.0;
+        let n: USize = 4096;
+        let material: AkMeshMaterial = library.materials[0];
+        for i in 0..n {
+            push(&mut library.materials,material);
+            push(&mut library.bindings,AkMeshBinding(1,1+((i*97)%n)));
+        }
+        let mut c: AkGpuCollector = ak_gpu_collector(&library);
+        let start: U64 = os_monotonic_ns();
+        for j in 0..4 {
+            for i in 0..n { if !ak_gpu_collect(&mut c,&e,i,&library,cam) { return 11; } }
+        }
+        bench("materialNs=",start);
+        if len(&c.buckets) != n || c.groups != n { return 12; }
+        for i in 0..n {
+            if len(&c.buckets[i].objects) != 4 || c.buckets[i].binding.material != library.bindings[i].material { return 13; }
+        }
+        return 0;
+    }
+
+    fn ordering() -> I32 {
+        let n: USize = 65536;
+        let mut list: Buffer<AkVkBlendDraw> = buffer<AkVkBlendDraw>(n);
+        let mut quads: Buffer<AkSpriteQuad> = buffer<AkSpriteQuad>(n);
+        let mut particles: Buffer<AkBillboard> = buffer<AkBillboard>(n);
+        for i in 0..n {
+            let z: F32 = cast<F32>(n-i);
+            list[i] = AkVkBlendDraw(i,z);
+            particles[i].center.z = z; particles[i].id = cast<U32>(i);
+            quads[i].row = i;
+        }
+        let start: U64 = os_monotonic_ns();
+        ak_vk_sort_blend(&mut list); ak_billboard_sort(&mut particles); ak_canvas_sort(&mut quads);
+        bench("orderedNs=",start);
+        for i in 0..n {
+            if list[i].index != i || particles[i].id != cast<U32>(i) || quads[i].row != i { return 14; }
+            let z: F32 = cast<F32>((i*37)%199);
+            list[i].depth = z; particles[i].center.z = z; quads[i].layer = cast<I32>(z);
+        }
+        let mixed: U64 = os_monotonic_ns();
+        ak_vk_sort_blend(&mut list); ak_billboard_sort(&mut particles); ak_canvas_sort(&mut quads);
+        bench("mixedNs=",mixed);
+        for i in 1..n {
+            if ak_canvas_after(quads[i-1],quads[i]) || list[i].depth > list[i-1].depth ||
+                (list[i].depth == list[i-1].depth && list[i].index <= list[i-1].index) ||
+                particles[i].id != cast<U32>(list[i].index) { return 15; }
+        }
+        return 0;
+    }
+
+    fn timing() -> I32 {
+        if ak_vk_timer_delta(100,136,64,0.5) != 18 || ak_vk_timer_delta(4294967294,1,32,2.0) != 6 ||
+            ak_vk_timer_delta(U64(18446744073709551614),2,64,1.0) != 4 ||
+            ak_vk_timer_delta(1,2,65,1.0) != 0 || ak_vk_timer_delta(9,8,0,1.0) != 0 ||
+            ak_vk_timer_delta(1,2,32,0.0) != 0 { return 20; }
+        let mut p: AkProfile = zero<AkProfile>();
+        ak_prof_commit(&mut p,1);
+        if ak_prof_start(&p) != 0 || p.total != 0 || len(&p.samples) != 0 || len(&p.spans) != 0 { return 21; }
+        ak_prof_open(&mut p,100);
+        let t: U64 = p.origin;
+        ak_prof_cpu(&mut p,0,t,9999); ak_prof_commit(&mut p,3);
+        ak_prof_cpu(&mut p,2,t,700); ak_prof_commit(&mut p,0);
+        for i in 0..100 {
+            ak_prof_cpu(&mut p,8,t,cast<U64>(i)+1);
+            ak_prof_commit(&mut p,1);
+        }
+        let r: AkPerfSummary = ak_prof_summary(&p);
+        if r.count != 100 || r.p50 != 50 || r.p95 != 95 || r.p99 != 99 || r.peak != 100 || r.worst != 102 ||
+            !r.stalled || r.devices != 0 || p.slow != 1 || p.frames != 100 || p.ticks != 1 { return 22; }
+        let warm: AkPerfSummary = ak_prof_window(&p,true);
+        if warm.count != 99 || warm.p50 != 51 { return 23; }
+        let mut g: AkPerfGpu = zero<AkPerfGpu>();
+        g.status = 3; g.serial = 101; g.anchor = t+1; g.count = 3;
+        g.ids[0] = 4; g.ids[1] = 8; g.ids[2] = 8;
+        g.ns[0] = 30; g.ns[1] = 60; g.ns[2] = 81; g.total = 171;
+        ak_prof_gpu(&mut p,&g); ak_prof_gpu(&mut p,&g);
+        let late: AkPerfSummary = ak_prof_summary(&p);
+        if late.devices != 1 || late.gpu95 != 171 || late.gpu[8] != 141 || late.gpu_worst != 101 || late.bound != 2 ||
+            late.hot_gpu != 8 || p.samples[101].device != 0 || p.gpu_frames != 1 || p.slow != 2 { return 24; }
+        if !ak_prof_key(&mut p,0x1ffc9,true) || !ak_prof_key(&mut p,0x1ffc8,true) { return 25; }
+        for i in 0..300 { ak_prof_key(&mut p,0x1ff51,true); }
+        ak_prof_cpu(&mut p,4,t,500); ak_prof_commit(&mut p,1);
+        if p.total != 102 || ak_prof_serial(&p) != 0 || p.selected != 101 || p.current.work != 0 { return 26; }
+        if !ak_prof_key(&mut p,0x1ff53,true) || p.selected != 100 || !ak_prof_key(&mut p,0x1ffc8,true) { return 27; }
+        for i in 0..252 {
+            for j in 0..33 { ak_prof_cpu(&mut p,2,t+cast<U64>(j),1); }
+            ak_prof_commit(&mut p,0);
+        }
+        ak_prof_gpu(&mut p,&g);
+        if p.missed != 1 || p.gpu_frames != 1 || len(&p.spans) != 8192 || len(&p.samples) != 240 ||
+            p.samples[ak_prof_at(&p,0)].serial != 115 || p.samples[ak_prof_at(&p,239)].serial != 354 { return 28; }
+        let ticks: AkPerfSummary = ak_prof_summary(&p);
+        if ticks.count != 240 || ticks.devices != 0 || ticks.p50 != 33 || ticks.hot_cpu != 2 { return 29; }
+        let mut hud: AkHud = zero<AkHud>();
+        for i in 0..3 {
+            if p.tab != i { return 30; }
+            ak_prof_overlay(&mut hud,&p,324,270);
+            if hud.layer.bounds.w == 0 || hud.layer.bounds.y+hud.layer.bounds.h > 270 { return 31; }
+            ak_prof_key(&mut p,0x1ffc7,true);
+        }
+        ak_prof_overlay(&mut hud,&p,100,100);
+        if hud.layer.bounds.w != 0 || !ak_prof_key(&mut p,0x1ffc9,false) || p.active || p.visible { return 32; }
+        return 0;
+    }
+
+    fn memory() -> I32 {
+        let mut state: AkResidency = zero<AkResidency>();
+        let mut p: AkProfile = zero<AkProfile>();
+        ak_prof_open(&mut p,0);
+        state.stream.manager.stats.bytes = 90; state.stream.manager.stats.peak = 99;
+        state.stream.budget.resident = 100;
+        state.stream.manager.memory.stats.allocated = 84; state.stream.manager.memory.stats.freed = 36;
+        state.stream.manager.memory.stats.current = 48; state.stream.manager.memory.stats.peak = 64;
+        state.stream.manager.memory.stats.failures = 1; state.stream.stats.failed = 3;
+        ak_prof_stream(&mut p,&state);
+        let mut sample: AkPerfDraw = zero<AkPerfDraw>();
+        sample.serial = 1; sample.memory.vk = 1024; sample.memory.buffers = 1024;
+        sample.memory.blocks = 1; sample.memory.host = 1024; sample.memory.local = 1024;
+        ak_prof_draw(&mut p,&sample);
+        ak_prof_commit(&mut p,1);
+        let r: AkPerfSummary = ak_prof_summary(&p);
+        let m: AkPerfMemory = p.last_memory;
+        if !r.pressure || p.peak.resident != 99 || p.peak.staging != 64 || p.peak.failures != 4 || p.peak.vk != 1024 ||
+            m.allocated-m.freed != m.staging || m.blocks != 1 || m.local != m.vk || m.host != m.vk || m.buffers != 1024 { return 33; }
+        let mut d: AkPerfDraw = zero<AkPerfDraw>();
+        d.serial = 2; d.gpu.status = 1; d.gpu.serial = 2;
+        ak_prof_draw(&mut p,&d); ak_prof_commit(&mut p,1);
+        if p.samples[1].status != 1 || p.gpu_frames != 0 || p.last_gpu != 1 { return 34; }
+        return 0;
+    }
+
+    fn main() -> I32 {
+        let clock: I32 = timing(); if clock != 0 { return clock; }
+        let mem: I32 = memory(); if mem != 0 { return mem; }
+        let code: I32 = batches(); if code != 0 { return code; }
+        let order: I32 = ordering(); if order != 0 { return order; }
+        os_console(utf8_bytes("Profile ring, percentiles, late Vulkan queries, memory, HUD and stable draw order passed\n"),false);
+        return 0;
+    }
+}

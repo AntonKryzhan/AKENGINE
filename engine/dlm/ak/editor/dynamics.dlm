@@ -1,6 +1,7 @@
 module ak.editor.dynamics
 import ak.editor.view
 import ak.simulation
+import ak.profile_export
 import ak.timeline
 import ak.settings
 import ak.level_runtime
@@ -412,7 +413,13 @@ native {
     }
 
     fn ak_play_advance(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput) -> Bool {
+        let mut off: AkProfile = zero<AkProfile>();
+        return ak_play_profile(session,doc,command,&mut off);
+    }
+
+    fn ak_play_profile(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput, p: &mut AkProfile) -> Bool {
         if !session.active || session.invalid || session.flow.mode != 0 { return false; }
+        let simulation: U64 = ak_prof_start(&*p);
         if !ak_simulation_frame(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta) {
             session.invalid = true; session.paused = true;
             if session.game.host.fault != 0 {
@@ -430,13 +437,20 @@ native {
         }
         doc.library.canvas_time = cast<F64>(session.ticks-session.entered)*session.config.fixed_delta;
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.camera.reversed_z,doc.library.canvas_time);
+        ak_prof_end(p,2,simulation);
+        let audio: U64 = ak_prof_start(&*p);
         if !ak_media_advance(&mut session.media,&mut doc.live.scene.world,&mut session.game.host,session.camera,session.config.fixed_delta) {
             session.invalid = true; session.paused = true;
             return ak_edit_fail(doc,"Timeline event queue overflow",utf8_bytes(""),-28);
         }
+        ak_prof_end(p,3,audio);
         session.flow.ticks = session.ticks;
         ak_flow_script(&mut session.flow,&mut session.game.host);
         if session.flow.mode == 1 { session.paused = true; }
-        return ak_play_stream(session,doc);
+        let stream: U64 = ak_prof_start(&*p);
+        let ok: Bool = ak_play_stream(session,doc);
+        ak_prof_end(p,1,stream);
+        if session.flow.activated != 0 { ak_prof_stream(p,&session.resident); }
+        return ok;
     }
 }
