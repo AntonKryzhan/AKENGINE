@@ -121,30 +121,109 @@ native {
     fn ak_editor_window(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport) -> I32 {
         let window: Window = window_open("AK Engine   /   Scene Editor",canvas.frame.width,canvas.frame.height);
         window_key_events(&window);
+        if target.mode == 1 || target.mode == 2 {
+            unsafe { ak_view_attach(target,window_surface(&window)); }
+        }
+        let status: I32 = ak_editor_loop(app,canvas,target,&window);
+        ak_view_attach(target,zero<Array<USize,5>>());
+        return status;
+    }
+
+    fn ak_editor_loop(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport, window: &Window) -> I32 {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
+        let mut retry: Bool = false;
+        let mut waiting: Bool = false;
+        let mut refresh: Bool = false;
+        let mut reading: Bool = false;
+        let mut click: Array<U64,4> = zero<Array<U64,4>>();
+        let mut queue: Buffer<Array<U64,4>> = buffer<Array<U64,4>>(0);
+        let mut cursor: USize = 0;
         while !app.quit {
             let now: U64 = os_monotonic_ns();
+            let ready: AkVkStatus = ak_view_ready(target,&mut app.perf);
+            let mut busy: Bool = ready.result == 1 || ready.result == 2;
+            if ready.result == -1000001004 { retry = true; }
+            else if !busy && ready.result != 0 {
+                if !ak_view_failed(target,ready) { return 1; }
+                reading = false; refresh = waiting; redraw = true;
+            }
+            if reading && !busy {
+                if !ak_view_resolve_id(target) { return 1; }
+                ak_editor_pointer(app,layout,&*target,&click);
+                waiting = false; reading = false; redraw = true;
+            }
             if ak_editor_autosave(app,now) { redraw = true; }
             if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
             if target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
             if visible && ak_editor_play_frame(app,now) { redraw = true; }
-            if redraw && visible {
-                layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
-                if !ak_studio_draw(canvas,target,app,layout) { return 1; }
-                window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
-                redraw = app.desk.pending_thumb || (target.gpu.refine && app.media.panel == 0 && !app.ui.open &&
-                    app.desk.split == 0 && target.resize_at == 0);
+            if !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
+                !app.ui.open && app.desk.split == 0 && target.resize_at == 0 { redraw = true; }
+            if !busy && visible && ((redraw && (!waiting || refresh)) || retry) {
+                // Retry a busy swapchain with the same canvas unless input superseded it.
+                if redraw && (!waiting || refresh) {
+                    layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
+                    if !ak_studio_draw(canvas,target,app,layout) { return 1; }
+                }
+                let shown: AkVkStatus = ak_view_present(target,app,&canvas.frame);
+                retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
+                if shown.result == 3 {
+                    window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                } else if shown.result == 1 || shown.result == 2 || shown.result == -1000001004 {
+                    retry = true; busy = true;
+                } else if shown.result != 0 && shown.result != 1000001003 {
+                    if !ak_view_failed(target,shown) { return 1; }
+                    refresh = waiting; redraw = true; busy = true;
+                } else { busy = true; }
+            }
+            if waiting && !busy && !reading {
+                if ak_view_needs_id(&*target,&*app,layout,&click) {
+                    let pick: AkVkStatus = ak_view_request_id(target,cast<I32>(click[1])-layout.viewport.x,cast<I32>(click[2])-layout.viewport.y);
+                    if pick.result != 0 {
+                        if !ak_view_failed(target,pick) { return 1; }
+                        refresh = true; redraw = true;
+                    } else { reading = true; busy = true; }
+                } else {
+                    if ak_editor_pointer(app,layout,&*target,&click) { redraw = true; }
+                    waiting = false;
+                }
             }
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
+            if busy || waiting { timeout = 1; }
+            if !waiting && cursor < len(&queue) { timeout = 0; }
+            let mut motion: Array<U64,4> = zero<Array<U64,4>>();
             for batch in 0..64 {
-                let event: Array<U64,4> = window_poll(&window,timeout);
+                let mut event: Array<U64,4> = zero<Array<U64,4>>();
+                if !waiting && cursor < len(&queue) {
+                    event = queue[cursor]; cursor = cursor+1;
+                    if cursor == len(&queue) { resize(&mut queue,0); cursor = 0; }
+                } else { event = window_poll(window,timeout); }
                 timeout = 0;
                 let kind: U64 = event[0];
                 if kind == 0 { break; }
+                if waiting && kind == 1 {
+                    // Closing a minimized or out-of-date surface cannot depend on a future acquire.
+                    waiting = false; reading = false; retry = false;
+                    resize(&mut queue,0); cursor = 0;
+                }
+                if waiting {
+                    let n: USize = len(&queue);
+                    if kind == 4 && n > cursor && queue[n-1][0] == 4 { queue[n-1] = event; }
+                    else { push(&mut queue,event); }
+                    continue;
+                }
+                // Orbit and pan use absolute positions relative to the initial press.
+                // Keep button, wheel and key boundaries in the original event order.
+                if kind == 4 && visible && !app.play.active && app.media.panel == 0 && ak_view_navigating(&*app) {
+                    motion = event; continue;
+                }
+                if motion[0] != 0 {
+                    if ak_editor_pointer(app,layout,&*target,&motion) { redraw = true; }
+                    motion[0] = 0;
+                }
                 if kind == 1 {
                     ak_editor_cancel_drag(app);
                     ak_editor_command(app,0,utf8_bytes(""),true);
@@ -163,15 +242,18 @@ native {
                     redraw = true;
                 } else if kind == 7 { redraw = true; }
                 else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
-                    if kind == 2 && target.resize_at != 0 { target.resize_at = 0; redraw = true; }
-                    if visible && kind == 2 && redraw {
-                        layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
-                        if !ak_studio_draw(canvas,target,app,layout) { return 1; }
+                    if (kind == 2 || (kind == 3 && app.drop.active)) && target.resize_at != 0 {
+                        target.resize_at = 0; redraw = true;
                     }
-                    if visible && ak_editor_pointer(app,layout,target,&event) { redraw = true; }
+                    if visible && (ak_view_needs_id(&*target,&*app,layout,&event) || (kind == 2 && event[3] == 1 && redraw)) {
+                        click = event; waiting = true; refresh = redraw;
+                    } else {
+                        if visible && ak_editor_pointer(app,layout,&*target,&event) { redraw = true; }
+                    }
                 } else if ak_shell_key(app,layout,&event) { redraw = true; }
                 if app.quit { break; }
             }
+            if motion[0] != 0 && ak_editor_pointer(app,layout,&*target,&motion) { redraw = true; }
         }
         return 0;
     }

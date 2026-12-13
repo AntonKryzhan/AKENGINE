@@ -63,3 +63,11 @@ cmake --build --preset windows-vs-debug --target ak_vulkanprobe
 ## Vulkan SDK
 
 The RHI uses dynamic loader calls, but Windows development should still use the LunarG Vulkan SDK for headers, validation layers, tools, `vulkaninfo`, and future shader tooling. The runtime loader must find `vulkan-1.dll` and a GPU driver/ICD.
+
+## DLM editor window
+
+`ak_editor --viewport auto` uses the hardware swapchain for perspective Scene and Game. Look for **Vulkan Direct**. Use `--viewport cpu` for the CPU path. Explicit `--viewport vulkan` also accepts software adapters. Orthographic drawing stays on CPU.
+
+`editor/present.dlm` composites the GPU scene, ID contour, grid and uploaded UI. It reuses one frame slot after zero-timeout fence checks. If a driver spends over 2 ms inside presentation, subsequent frames defer that call until the composition fence signals. The profiler charges both stages to Present. A pick copies a single R32_UINT texel. Explicit captures still read the requested image.
+
+Run `ak_workspaceprobe --present` on a driver with `VK_EXT_headless_surface`. The probe exercises swapchain recreation, both present paths, camera reuse and delayed picking. Use `--vulkan` for the offscreen capture checks. Rebuild embedded SPIR-V with `python scripts/compile_editor.py`.

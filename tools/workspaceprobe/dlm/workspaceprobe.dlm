@@ -490,10 +490,92 @@ native {
         return 0;
     }
 
+    fn probe_retire(target: &mut AkViewport, app: &mut AkEditor) -> Bool {
+        let start: U64 = os_monotonic_ns();
+        while os_monotonic_ns()-start < 10000000000 {
+            let status: AkVkStatus = ak_view_ready(target,&mut app.perf);
+            if status.result == 0 { return true; }
+            if status.result != 1 && status.result != 2 { ak_view_failed(target,status); return false; }
+        }
+        return false;
+    }
+
+    fn probe_present() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.desk.no_gizmos = true; app.scanned = true;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 151; }
+        ak_editor_frame_scene(&mut app);
+        let id: AkEntityId = app.doc.live.selected;
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        ak_prof_open(&mut app.perf,0);
+        let surface: Array<USize,5> = array<Array<USize,5>>(3,0,0,960,640);
+        ak_view_attach(&mut target,surface);
+        for i in 0..20 {
+            let mut r: AkWorkspace = ak_workspace(960,640);
+            if i >= 12 { r = ak_workspace(1003,653); }
+            if !ak_frame_resize(&mut canvas.frame,cast<USize>(r.width),cast<USize>(r.height)) { return 152; }
+            if i < 10 { app.view.yaw = app.view.yaw+0.9; }
+            if i == 2 { target.gpu.defer_present = true; }
+            if i == 13 { app.desk.game = true; }
+            if i == 14 { app.desk.game = false; app.view.ortho = true; }
+            if i == 15 { app.view.ortho = false; app.desk.no_grid = true; }
+            if i == 16 {
+                app.doc.live.scene.world.post = ak_post_defaults();
+                app.doc.live.scene.world.post.film[6] = 0.625;
+                app.doc.live.scene.world.post.values[13] = 0.9;
+                app.doc.live.scene.world.weather = ak_weather_default();
+                app.doc.live.scene.world.weather.water = true;
+                target.stamp.valid = false;
+            }
+            if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) { return 153; }
+            if i != 14 && (!ak_view_direct(&target) || len(&target.pass_.ids) != 0 || target.region.w < 1) { return 154; }
+            if i == 14 && (target.active || target.region.w != 0) { return 155; }
+            if i < 10 && target.gpu.builds != 1 { return 156; }
+            if i == 10 && target.renders != 10 { return 157; }
+            unsafe {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                if !frame.pick.preview || resource_get(&frame.readback).buffer_ != ak_vk_null() || frame.read_map.address_ != ak_vk_null() { return 158; }
+            }
+            let start: U64 = os_monotonic_ns();
+            while true {
+                let status: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+                if status.result == 0 || status.result == 1000001003 { break; }
+                if (status.result != 1 && status.result != 2 && status.result != -1000001004) ||
+                    os_monotonic_ns()-start > 10000000000 { ak_view_failed(&mut target,status); return 159; }
+            }
+            if !probe_retire(&mut target,&mut app) { return 160; }
+            if target.gpu.presents != cast<U64>(i)+1 { return 169; }
+            if i == 10 || i == 11 || i == 17 {
+                let mut x: I32 = r.viewport.w/2; let mut y: I32 = r.viewport.h/2;
+                let mut expected: U32 = id.index;
+                if i == 11 { x = 0; y = 0; expected = 0; }
+                if ak_view_request_id(&mut target,x,y).result != 0 || ak_view_resolve_id(&mut target) { return 161; }
+                if !probe_retire(&mut target,&mut app) || !ak_view_resolve_id(&mut target) { return 162; }
+                if ak_view_index(&target,x,y) != expected { return 163; }
+                ak_view_press(&mut app,&target,x,y,1);
+                if app.doc.live.selected.index != expected { return 164; }
+            }
+        }
+        if target.gpu.presents != 20 || target.gpu.picks != 3 || target.gpu.chains != 2 { return 165; }
+        if app.perf.frames != 20 { return 167; }
+        for i in 0..len(&app.perf.samples) {
+            let s: &AkPerfSample = &app.perf.samples[i];
+            if s.cpu[8] != 0 || s.cpu[9] != 0 || (i != 14 && s.cpu[12] == 0) { return 168; }
+        }
+        ak_view_attach(&mut target,zero<Array<USize,5>>());
+        os_console(utf8_bytes("20 Vulkan presents, 2 swapchains, camera reuse, 3 asynchronous texels, Film, 2D and Game passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
             if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
             return 2;

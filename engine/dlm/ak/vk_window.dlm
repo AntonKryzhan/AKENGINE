@@ -17,7 +17,7 @@ native {
     record AkVkWindow repr(C) {
         loader: AkVkLoader;
         device: Resource<AkVkDevice,ak_vk_device_destroy>;
-        surface: Resource<AkVkSurface,ak_vk_surface_destroy>;
+        surfaces: Buffer<Resource<AkVkSurface,ak_vk_surface_destroy>>;
         swap: Buffer<AkVkWindowSwap>;
         query: AkVkSurfaceQuery;
         wsi: AkVkWsiApi;
@@ -31,6 +31,11 @@ native {
 
     unsafe fn ak_vk_window_open(out: &mut Buffer<Resource<AkVkWindow,ak_vk_window_finish>>, native_: Array<USize,5>,
         library: &AkMeshLibrary) -> AkVkStatus {
+        return ak_vk_window_open_mode(out,native_,library,false);
+    }
+
+    unsafe fn ak_vk_window_open_mode(out: &mut Buffer<Resource<AkVkWindow,ak_vk_window_finish>>, native_: Array<USize,5>,
+        library: &AkMeshLibrary, inspect: Bool) -> AkVkStatus {
         let mut extension: Utf8 = "VK_KHR_xlib_surface\0";
         if native_[0] == 1 { extension = "VK_KHR_win32_surface\0"; }
         else if native_[0] == 3 { extension = "VK_EXT_headless_surface\0"; }
@@ -44,9 +49,10 @@ native {
         if get_instance == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetInstanceProcAddr"); }
         if get_device == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetDeviceProcAddr"); }
         let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
-        if library.policy.rays != 0 {
+        if library.policy.rays != 0 || inspect {
             let pending: &mut AkVkDevice = resource_get_mut(&mut owner);
-            ak_ray_request(&mut pending.rt,&loader.library,library.policy.rays);
+            ak_ray_request(&mut pending.rt,&loader.library,3);
+            pending.rt.requested = library.policy.rays;
         }
         let names: Array<Ptr<U8>,2> = array<Array<Ptr<U8>,2>>(data(utf8_bytes("VK_KHR_surface\0")),data(utf8_bytes(extension)));
         let initialized: AkVkStatus = ak_vk_instance_open(&api,resource_get_mut(&mut owner),slice(&names,0,2));
@@ -68,7 +74,9 @@ native {
         let wsi: AkVkWsiApi = ak_vk_wsi_api(get_device,resource_get(&owner).logical);
         let missing_device: Utf8 = ak_vk_wsi_missing(wsi);
         if len(utf8_bytes(missing_device)) != 0 { return AkVkStatus(-1004,missing_device); }
-        let state: AkVkWindow = AkVkWindow(move loader,move owner,move surface,buffer<AkVkWindowSwap>(0),query,wsi,zero<AkFilmBudget>(),0,2);
+        let mut surfaces: Buffer<Resource<AkVkSurface,ak_vk_surface_destroy>> = buffer<Resource<AkVkSurface,ak_vk_surface_destroy>>(0);
+        push(&mut surfaces,move surface);
+        let state: AkVkWindow = AkVkWindow(move loader,move owner,move surfaces,buffer<AkVkWindowSwap>(0),query,wsi,zero<AkFilmBudget>(),0,2);
         push(out,resource(move state));
         return ak_vk_ok();
     }

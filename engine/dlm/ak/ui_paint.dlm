@@ -283,7 +283,7 @@ native {
             for i in cast<USize>(b.x)..cast<USize>(b.x+b.w) {
                 let src: U32 = layer.pixels[j*layer.width+i];
                 if src >> 24 == 0 { continue; }
-                frame.pixels[start+i] = ak_ui_blend(frame.pixels[start+i],src,src >> 24);
+                frame.pixels[start+i] = ak_ui_over(frame.pixels[start+i],src);
             }
         }
     }

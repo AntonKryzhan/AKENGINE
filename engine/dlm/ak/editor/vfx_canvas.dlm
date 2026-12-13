@@ -277,6 +277,7 @@ native {
         let ok: Bool = ak_view_render(target,&*app,w,h);
         if dragging { app.doc.live.scene.world.entities[cast<USize>(id.index)-1].vfx = f; }
         if !ok { return false; }
+        if ak_view_direct(&*target) { target.region = AkRect(vp.x,top,vp.w,bottom-top); }
         for y in 0..h {
             let dst: USize = (y+cast<USize>(top))*canvas.frame.width+cast<USize>(vp.x);
             for x in 0..w { canvas.frame.pixels[dst+x] = target.frame.pixels[y*w+x]; }

@@ -1,5 +1,6 @@
 module ak.editor.canvas
 import ak.painter
+import ak.ui_paint
 
 native {
     fn ak_ui_text(canvas: &mut AkCanvas, r: AkRect, bytes: Slice<U8>, size: U32, color: U32) -> I32 {
@@ -24,7 +25,7 @@ native {
                     let alpha: U32 = cast<U32>(glyph.coverage[row*glyph.width+col]);
                     if alpha == 0 { continue; }
                     let slot: USize = cast<USize>(y)*canvas.frame.width+cast<USize>(x);
-                    canvas.frame.pixels[slot] = ak_ui_blend(canvas.frame.pixels[slot],color,alpha);
+                    canvas.frame.pixels[slot] = ak_ui_over(canvas.frame.pixels[slot],(color & 0x00ffffff) | (alpha << 24));
                 }
             }
             pen = pen+glyph.advance64;

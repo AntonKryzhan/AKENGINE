@@ -9,7 +9,9 @@ native {
         valid: Bool; mode: U32; revision: U64; generation: U64; time: F64;
         view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
     }
+    record AkViewHit repr(C) { x: I32; y: I32; id: U32; }
     record AkViewport repr(C) {
+        region: AkRect; markers: Buffer<AkViewHit>; hit: AkViewHit;
         graphics: AkGraphics;
         frame: AkFrameBuffer; pass_: AkRasterPass;
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
@@ -37,7 +39,8 @@ native {
             unsafe {
                 let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
                 // A ray mode can change device extensions, descriptors and pipeline layouts.
-                if resource_get(&session.device).rt.requested != policy.rays { reopen = true; }
+                let host: &AkVkWindow = resource_get(&session.host[0]);
+                if resource_get(&host.device).rt.requested != policy.rays { reopen = true; }
                 else if rebuild { session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0); }
                 else if len(&session.frames) != 0 {
                     let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
@@ -51,16 +54,20 @@ native {
         }
         if reopen {
             let builds: U64 = target.gpu.builds;
-            target.gpu = zero<AkViewGpu>(); target.gpu.builds = builds; target.reported = 0;
+            let native_: Array<USize,5> = target.gpu.native_;
+            target.gpu = zero<AkViewGpu>(); target.gpu.builds = builds; target.gpu.native_ = native_; target.reported = 0;
         }
+    }
+
+    fn ak_view_navigating(app: &AkEditor) -> Bool {
+        return app.drag.id.index == 0 && (app.drag.button == 2 || app.drag.button == 3 ||
+            (app.drag.button == 1 && (app.drag.axis == 10 || app.drag.axis == 11)));
     }
 
     fn ak_view_stamp(app: &AkEditor, mode: U32) -> AkViewStamp {
         // Orbit and pan are fully described by the view. A transform or property
         // drag can mutate the scene before its revision changes on release.
-        let navigating: Bool = app.drag.id.index == 0 && (app.drag.button == 2 || app.drag.button == 3 ||
-            (app.drag.button == 1 && (app.drag.axis == 10 || app.drag.axis == 11)));
-        let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || navigating);
+        let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || ak_view_navigating(app));
         return AkViewStamp(eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
             app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
     }
@@ -283,12 +290,36 @@ native {
         }
     }
 
+    fn ak_view_direct(target: &AkViewport) -> Bool {
+        return target.active && target.gpu.native_[0] != 0;
+    }
+
+    fn ak_view_index(target: &AkViewport, x: I32, y: I32) -> U32 {
+        if x < 0 || y < 0 || cast<USize>(x) >= target.frame.width || cast<USize>(y) >= target.frame.height { return 0; }
+        if ak_view_direct(target) {
+            for j in 0..len(&target.markers) {
+                let box_: AkViewHit = target.markers[len(&target.markers)-1-j];
+                if x >= box_.x-10 && x <= box_.x+10 && y >= box_.y-10 && y <= box_.y+10 { return box_.id; }
+            }
+            if target.hit.x == x && target.hit.y == y { return target.hit.id; }
+            return 0;
+        }
+        let i: USize = cast<USize>(y)*target.frame.width+cast<USize>(x);
+        if i >= len(&target.pass_.ids) { return 0; }
+        return target.pass_.ids[i];
+    }
+
     fn ak_view_marker(target: &mut AkViewport, entity: &AkEntity, id: U32, p: AkViewPoint, selected: Bool) -> Unit {
         let x: I32 = cast<I32>(floor(p.x+0.5));
         let y: I32 = cast<I32>(floor(p.y+0.5));
         if selected { ak_rect(&mut target.frame,AkRect(x-11,y-11,23,23),0xff66f6d2); }
         ak_rect(&mut target.frame,AkRect(x-10,y-10,21,21),0xff101924);
-        for i in 0..21 {
+        let mut rows: USize = 21;
+        if ak_view_direct(&*target) {
+            push(&mut target.markers,AkViewHit(x,y,id));
+            rows = 0;
+        }
+        for i in 0..rows {
             let py: I32 = y-10+cast<I32>(i);
             if py < 0 || py >= cast<I32>(target.frame.height) { continue; }
             let base: USize = cast<USize>(py)*target.frame.width;
@@ -430,6 +461,8 @@ native {
             camera = ak_shot_camera(world,width,height,!app.play.active || app.play.camera.reversed_z,app.doc.library.canvas_time);
             target.pass_.orthographic = camera.canvas;
         }
+        resize(&mut target.markers,0);
+        target.hit = zero<AkViewHit>();
         if !ak_view_scene(target,world,camera,&app.doc.library,!game) { return false; }
         target.stamp = stamp;
         if !stamp.valid { target.detail_at = 0; }
@@ -437,8 +470,10 @@ native {
         if game { return true; }
         if app.media.panel == 5 && app.fx.tab == 0 { return true; }
         let selected: U32 = app.doc.live.selected.index;
-        if app.desk.no_grid { ak_view_outline(&mut target.frame,&target.pass_,selected); }
-        else { ak_view_grid_selection(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers,selected); }
+        if !ak_view_direct(&*target) {
+            if app.desk.no_grid { ak_view_outline(&mut target.frame,&target.pass_,selected); }
+            else { ak_view_grid_selection(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers,selected); }
+        }
         if app.desk.no_gizmos { return true; }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
@@ -494,9 +529,7 @@ native {
         if button == 1 && app.desk.hand { app.drag.axis = 10; return; }
         if button != 1 || (!app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
         app.drag = zero<AkDrag>();
-        let pixel: USize = cast<USize>(y)*target.frame.width+cast<USize>(x);
-        if pixel >= len(&target.pass_.ids) { return; }
-        let index: U32 = target.pass_.ids[pixel];
+        let index: U32 = ak_view_index(target,x,y);
         let mut id: AkEntityId = zero<AkEntityId>();
         if index != 0 && cast<USize>(index) <= len(&app.doc.live.scene.world.slots) {
             id = AkEntityId(index,app.doc.live.scene.world.slots[cast<USize>(index)-1].generation);

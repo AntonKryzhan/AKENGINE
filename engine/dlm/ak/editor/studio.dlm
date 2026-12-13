@@ -152,9 +152,8 @@ native {
             let path: &Buffer<U8> = &app.manifest.records[drag.key-7].source;
             if ak_asset_has_extension(slice(path,0,len(path)),utf8_bytes(".mtl")) {
                 let px: USize = cast<USize>(x-vp.x); let py: USize = cast<USize>(y-vp.y);
-                let i: USize = py*target.frame.width+px;
-                if px >= target.frame.width || py >= target.frame.height || i >= len(&target.pass_.ids) { return false; }
-                let index: U32 = target.pass_.ids[i];
+                if px >= target.frame.width || py >= target.frame.height { return false; }
+                let index: U32 = ak_view_index(target,x-vp.x,y-vp.y);
                 if index == 0 || cast<USize>(index) > len(&app.doc.live.scene.world.slots) {
                     return ak_edit_fail(&mut app.doc,"Drop the material on a mesh",utf8_bytes(""),0);
                 }
@@ -503,6 +502,7 @@ native {
             }
             ak_tree_sync(&mut app.doc.live.scene.world);
         }
+        target.region = zero<AkRect>();
         let ok: Bool = ak_workspace_draw(canvas,target,app,layout);
         for i in 0..len(&poses) {
             let p: AkStudioPose = poses[i];
@@ -538,6 +538,7 @@ native {
             let mut tint: U32 = 0xffb5c3d6;
             if target.active {
                 backend = "Vulkan GPU"; tint = 0xff7adbc5;
+                if ak_view_direct(&*target) { backend = "Vulkan Direct"; }
                 if target.gpu.software { backend = "Vulkan CPU"; tint = 0xffffc578; }
             } else if target.scaled { backend = "CPU preview"; tint = 0xffffc578; }
             else if target.gpu.disabled { backend = "CPU fallback"; tint = 0xffffc578; }
@@ -563,7 +564,7 @@ native {
             }
             ak_prof_draw(&mut app.perf,d);
             ak_prof_end(&mut app.perf,11,cursor);
-            ak_prof_commit(&mut app.perf,2);
+            if !ak_view_direct(&*target) { ak_prof_commit(&mut app.perf,2); }
         }
         if app.perf.visible && app.field_ == 0 && !app.project_panel {
             let vp: AkRect = layout.viewport;

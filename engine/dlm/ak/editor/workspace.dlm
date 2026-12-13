@@ -799,6 +799,7 @@ native {
         } else if design {
             if !ak_designer_draw(canvas,app,vp) { return false; }
         } else if (app.desk.split != 0 || target.resize_at != 0) && target.active && target.frame.width != 0 && target.frame.height != 0 {
+            if ak_view_direct(&*target) { target.region = vp; }
             // Defer image and pipeline recreation until the layout settles.
             let w: USize = cast<USize>(vp.w);
             let h: USize = cast<USize>(vp.h);
@@ -816,6 +817,7 @@ native {
             app.doc.live.scene.world.post = post;
             app.doc.live.scene.world.weather = weather;
             if !rendered { return false; }
+            if ak_view_direct(&*target) { target.region = vp; }
             for y in 0..target.frame.height {
                 let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
                 let src: USize = y*target.frame.width;

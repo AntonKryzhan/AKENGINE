@@ -2,6 +2,85 @@ module ak.editor.interaction
 import ak.editor.studio
 
 native {
+    fn ak_view_attach(target: &mut AkViewport, surface: Array<USize,5>) -> Unit {
+        // Retire any prior offscreen capture before attaching or releasing the native window.
+        target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
+        target.gpu.native_ = surface;
+        target.stamp.valid = false;
+        target.active = false;
+        target.reported = 0;
+    }
+
+    fn ak_view_ready(target: &mut AkViewport, profile: &mut AkProfile) -> AkVkStatus {
+        unsafe { return ak_screen_poll(&mut target.gpu,profile); }
+    }
+
+    fn ak_view_present(target: &mut AkViewport, app: &mut AkEditor, canvas: &AkFrameBuffer) -> AkVkStatus {
+        if target.gpu.native_[0] == 0 || len(&target.gpu.live) == 0 { return AkVkStatus(3,"CPU canvas"); }
+        unsafe {
+            {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                if len(&session.frames) == 0 { return AkVkStatus(3,"CPU canvas"); }
+            }
+            let scene: Bool = target.region.w > 0 && !target.stamp.game && (!app.play.active || app.colliders) &&
+                (app.media.panel != 5 || app.fx.tab != 0);
+            let mut selected: U32 = 0;
+            if scene { selected = target.stamp.selected.index; }
+            let started: U64 = ak_prof_start(&app.perf);
+            let shown: AkVkStatus = ak_screen_show(&mut target.gpu,canvas,target.region,target.stamp.view,
+                scene && target.stamp.grid,selected,target.frame.perf.serial);
+            if started != 0 && target.frame.perf.serial == ak_prof_serial(&app.perf) {
+                ak_prof_end(&mut app.perf,12,started);
+                ak_prof_commit(&mut app.perf,2);
+            }
+            return shown;
+        }
+    }
+
+    fn ak_view_failed(target: &mut AkViewport, status: AkVkStatus) -> Bool {
+        target.gpu.failure = status;
+        target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
+        target.gpu.disabled = true; target.active = false;
+        target.stamp.valid = false; target.gpu.refine = false;
+        os_console(utf8_bytes("Vulkan editor presentation failed: "),true);
+        os_console(utf8_bytes(status.operation),true);
+        os_console(utf8_bytes("\n"),true);
+        return target.mode != 2;
+    }
+
+    fn ak_view_needs_id(target: &AkViewport, app: &AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
+        if !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
+            app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.play.active || app.desk.game ||
+            event[1] > 2147483647 || event[2] > 2147483647 || event[3] != 1 { return false; }
+        if event[0] == 2 {
+            if app.desk.hand || app.field_ != 0 || app.drag.button != 0 || ak_input_key(&app.input,0x1ffe9).down ||
+                ak_input_key(&app.input,0x1ffea).down { return false; }
+        } else if event[0] != 3 || !app.drop.active { return false; }
+        return ak_rect_hit(r.viewport,cast<I32>(event[1]),cast<I32>(event[2]));
+    }
+
+    fn ak_view_request_id(target: &mut AkViewport, x: I32, y: I32) -> AkVkStatus {
+        if !ak_view_direct(&*target) || len(&target.gpu.live) == 0 || x < 0 || y < 0 { return AkVkStatus(-1003,"Editor pick unavailable"); }
+        target.hit = AkViewHit(x,y,0);
+        unsafe {
+            {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                if len(&session.frames) == 0 || len(&session.screens) == 0 { return AkVkStatus(-1003,"Editor pick before present"); }
+            }
+            return ak_screen_pick(&mut target.gpu,cast<USize>(x),cast<USize>(y));
+        }
+    }
+
+    fn ak_view_resolve_id(target: &mut AkViewport) -> Bool {
+        if len(&target.gpu.live) == 0 { return false; }
+        unsafe {
+            let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+            if len(&session.screens) == 0 || session.screens[0].reading { return false; }
+            target.hit.id = session.screens[0].object;
+        }
+        return true;
+    }
+
     fn ak_editor_press(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
         if app.drag.button != 0 || app.drop.kind != 0 || app.ui.drag.id.index != 0 || (app.field_ >= 270 && app.field_ <= 281) { return; }
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }

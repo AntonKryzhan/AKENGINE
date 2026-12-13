@@ -34,7 +34,7 @@ native {
     record AkVkPick repr(C) {
         image: Resource<AkVkMemory,ak_vk_memory_destroy>;
         target: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
-        enabled: Bool;
+        enabled: Bool; preview: Bool;
     }
     record AkVkDeferredFrame repr(C) {
         rt: AkRayFrame; indirect: AkRtGi;
@@ -90,7 +90,7 @@ native {
     }
 
     unsafe fn ak_vk_deferred_images(api: &AkVkApi, device: &AkVkDevice, images: &mut AkVkDeferredImages,
-        extent: VkExtent3D, output: VkExtent2D, capture: Bool, atlas: VkExtent2D) -> AkVkStatus {
+        extent: VkExtent3D, output: VkExtent2D, display_usage: U32, atlas: VkExtent2D) -> AkVkStatus {
         let mut status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut images.base),extent,43,1,0x14,1);
         if status.result != 0 { return status; }
         status = ak_vk_image(api,device,resource_get_mut(&mut images.normal),extent,97,1,0x14,1);
@@ -103,8 +103,8 @@ native {
         if status.result != 0 { return status; }
         status = ak_vk_image(api,device,resource_get_mut(&mut images.hdr),extent,97,1,0x14,1);
         if status.result != 0 { return status; }
-        if !capture { return ak_vk_ok(); }
-        return ak_vk_image(api,device,resource_get_mut(&mut images.display),VkExtent3D(output.width,output.height,1),43,1,0x11,1);
+        if display_usage == 0 { return ak_vk_ok(); }
+        return ak_vk_image(api,device,resource_get_mut(&mut images.display),VkExtent3D(output.width,output.height,1),43,1,display_usage,1);
     }
 
     fn ak_vk_gbuffer_views(images: &AkVkDeferredImages) -> Array<OpaqueHandle,4> {
@@ -447,6 +447,11 @@ native {
             ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x1000,0x1000,0,true,false));
             ak_vk_graph_pass(&mut graph);
             ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x4000,0x2000,0,false,true));
+        } else if ids != skipped {
+            // The editor samples both attachments on the graphics queue.
+            ak_vk_graph_pass(&mut graph);
+            ak_vk_graph_use(&mut graph,display,sampled);
+            ak_vk_graph_use(&mut graph,ids,sampled);
         }
         return AkVkDeferredGraph(field,bounce,ak_vk_graph_compile(&graph),fx,gi,upload,feedback,gather,volume,coverage,seed,hiz,cull,emit,shadow,opaque,lighting,transparent,tone,download,pick);
     }
@@ -738,7 +743,7 @@ native {
             buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>(0),zero<AkPerfDraw>(),buffer<AkVkUi>(0),
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
-            AkVkPick(ak_vk_memory_owner(api,device),ak_vk_target_owner(api,device.logical),false),
+            AkVkPick(ak_vk_memory_owner(api,device),ak_vk_target_owner(api,device.logical),false,false),
             ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
             ak_vk_mapping(api,device.logical,ak_vk_null()),ak_vk_memory_owner(api,device),
             buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0),ak_vk_light_descriptor_owner(api,device.logical),
@@ -848,11 +853,14 @@ native {
         let mut status: AkVkStatus = ak_vk_ok();
         if !state.canvas {
             state.sun.extent = ak_shadow_size(library.policy);
-            status = ak_vk_deferred_images(api,device,&mut state.images,extent,output,capture,state.sun.extent);
+            let mut display_usage: U32 = 0;
+            if capture { display_usage = 0x11; }
+            if state.pick.preview { display_usage = 0x14; }
+            status = ak_vk_deferred_images(api,device,&mut state.images,extent,output,display_usage,state.sun.extent);
         }
         else if capture { status = ak_vk_image(api,device,resource_get_mut(&mut state.images.display),extent,43,1,0x11,1); }
         if status.result != 0 { return status; }
-        if capture {
+        if capture && !state.pick.preview {
             let mut bytes: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+72;
             if state.pick.enabled { bytes = bytes+cast<U64>(size.width)*cast<U64>(size.height)*4; }
             status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),bytes,2,true);
@@ -1305,7 +1313,7 @@ native {
             output_image,resource_get(&state.images.depth).image,resource_get(&state.readback).buffer_);
         if !capture { targets.readback = ak_vk_null(); }
         let mut pick_image: OpaqueHandle = ak_vk_null();
-        if capture && state.pick.enabled { pick_image = resource_get(&state.pick.image).image; }
+        if (capture && state.pick.enabled) || state.pick.preview { pick_image = resource_get(&state.pick.image).image; }
         let graph: AkVkDeferredGraph = ak_vk_deferred_graph(targets,&state.images,device.adapter.depth_format,light_buffer,
             library,&state.post,&state.akari,&state.textures,&state.vt,resource_get(&state.table).buffer_,&state.sun,&state.probes,&state.indirect,blends,state.resident,state.present_format != 0,prepass,pick_image);
         if graph.schedule.status.result != 0 { return graph.schedule.status; }
