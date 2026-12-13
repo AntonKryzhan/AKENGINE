@@ -49,6 +49,17 @@ native {
         ak_prof_field(out,"ecsJobs",cast<U64>(m.ecs.ranges)); ak_prof_field(out,"ecsItems",cast<U64>(m.ecs.items));
         ak_prof_field(out,"ecsChanges",cast<U64>(m.ecs.changes)); ak_prof_field(out,"ecsWaves",cast<U64>(m.ecs.waves));
         ak_prof_field(out,"framesInFlight",cast<U64>(m.slots)); ak_prof_field(out,"prepareAheadNs",m.prepared);
+        let sun: AkPerfShadows = m.shadows;
+        ak_prof_field(out,"shadowCapacity",cast<U64>(sun.capacity));
+        ak_prof_field(out,"shadowRequested",cast<U64>(sun.pages));
+        ak_prof_field(out,"shadowResident",cast<U64>(sun.selected));
+        ak_prof_field(out,"shadowCacheHits",cast<U64>(sun.hits));
+        ak_prof_field(out,"shadowRedrawn",cast<U64>(sun.dirty));
+        ak_prof_field(out,"shadowFeedback",cast<U64>(sun.feedback));
+        ak_prof_field(out,"shadowDraws",cast<U64>(sun.batches));
+        ak_prof_field(out,"shadowInstances",cast<U64>(sun.instances));
+        ak_prof_field(out,"shadowFlags",cast<U64>(sun.flags));
+        ak_prof_field(out,"shadowBytes",sun.bytes);
         let t: AkPerfTextures = m.textures;
         ak_prof_field(out,"vramHeapBytes",t.heap);
         ak_prof_field(out,"textureBudget",t.limit);

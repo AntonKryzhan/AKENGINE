@@ -26,6 +26,7 @@ native {
     }
     record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
     record AkGpuPolicy repr(C) {
+        shadow_pages: USize; no_shadows: Bool; no_pcss: Bool; no_contact: Bool; no_shadow_cache: Bool;
         virtual_mode: U32; texture_mb: USize; upload_kb: USize; target_ns: U64;
         no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
     }

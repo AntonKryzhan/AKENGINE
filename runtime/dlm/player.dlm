@@ -106,6 +106,11 @@ native {
             let item: Buffer<U8> = os_arg(i);
             let text: Slice<U8> = slice(&item, 0, len(&item));
             i = i + 1;
+            let shadow_option: U32 = ak_shadow_option(text);
+            if shadow_option != 0 {
+                if !ak_shadow_parse(&mut args.gpu,shadow_option,&mut i) { return move args; }
+                continue;
+            }
             let vt_option: U32 = ak_vt_option(slice(&item,0,len(&item)));
             if vt_option != 0 {
                 if !ak_vt_parse(&mut args.gpu,vt_option,&mut i) { return move args; }
@@ -1105,7 +1110,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1444,6 +1449,14 @@ native {
                     for i in 0..16 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
                     ak_player_metric(&mut line,utf8_bytes(" fxJobs="),cast<U64>(frame.fx_jobs));
                     ak_player_metric(&mut line,utf8_bytes(" fxGPU="),cast<U64>(frame.fx_particles));
+                    let sun: AkPerfShadows = frame.perf.memory.shadows;
+                    ak_player_metric(&mut line,utf8_bytes(" shadowCapacity="),cast<U64>(sun.capacity));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowRequested="),cast<U64>(sun.pages));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowResident="),cast<U64>(sun.selected));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowCacheHits="),cast<U64>(sun.hits));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowRedrawn="),cast<U64>(sun.dirty));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowFeedback="),cast<U64>(sun.feedback));
+                    ak_player_metric(&mut line,utf8_bytes(" shadowDraws="),cast<U64>(sun.batches));
                     let vt: AkPerfTextures = frame.perf.memory.textures;
                     ak_player_metric(&mut line,utf8_bytes(" textureBytes="),vt.bytes);
                     ak_player_metric(&mut line,utf8_bytes(" textureBudget="),vt.limit);

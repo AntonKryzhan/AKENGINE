@@ -6,7 +6,6 @@
 layout(location = 0) in vec3 position;
 layout(location = 2) in vec2 uv;
 layout(location = 0) out vec2 texcoord;
-layout(location = 1) out float clipX;
 
 float shadowAxis(uint p, vec3 point) {
     return dot(instanceVector(p),point)+uintBitsToFloat(data[p+3]);
@@ -14,15 +13,13 @@ float shadowAxis(uint p, vec3 point) {
 
 void main() {
     uint header = data[1];
-    uint level = uint(gl_InstanceIndex) & 1u;
-    uint at = header + floatBitsToUint(surface.baseColor.w) + uint(gl_InstanceIndex/2)*16u;
+    uint list = header + floatBitsToUint(surface.baseColor.w);
+    uint at = header + data[list+gl_InstanceIndex];
     vec3 p = position;
     vec3 n = vec3(0,1,0);
     instanceTransform(at,p,n);
-    float extent = uintBitsToFloat(data[header+21+level]);
-    vec2 xy = vec2(shadowAxis(header+8,p),shadowAxis(header+12,p))/extent;
-    clipX = xy.x;
-    xy.x = 0.5*xy.x + (level == 0u ? -0.5 : 0.5);
+    vec2 xy = vec2(shadowAxis(header+8,p),shadowAxis(header+12,p));
+    xy = (xy-surface.projection.xy)*surface.projection.z;
     gl_Position = vec4(xy,shadowAxis(header+16,p),1.0);
     texcoord = uv;
 }

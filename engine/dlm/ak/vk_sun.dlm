@@ -1,0 +1,324 @@
+module ak.vk_sun
+import ak.vk_tiles
+import ak.vk_compute
+import ak.vk_shadow_shaders
+
+native {
+    record AkSunGrid repr(C) { x: F32; y: F32; pitch: F32; side: USize; }
+    record AkSunTile repr(C) {
+        key: U64; slot: USize; objects: USize; receiver: Bool; dynamic: Bool;
+        begin: USize; end: USize; cursor: USize; update: Bool;
+    }
+    record AkSunBatch repr(C) { first: USize; count: USize; list: USize; instances: U32; next: USize; }
+    record AkSunSaved repr(C) { key: U64; slot: USize; }
+    record AkSunBox repr(C) { left: USize; right: USize; top: USize; bottom: USize; }
+    record AkSunCache repr(C) {
+        initialized: Bool; trace: Bool; refine: Bool; cell: AkWorldCell; basis: U64;
+        grid: Array<AkSunGrid,4>; previous: Array<AkSunGrid,4>;
+        saved: Buffer<AkSunSaved>; feedback: Array<U32,24>; source: U64; destination: U64;
+        tiles: Buffer<AkSunTile>; dirty: Buffer<U32>; batches: Buffer<AkSunBatch>; words: Buffer<U32>;
+        stats: AkPerfShadows; extent: VkExtent2D;
+    }
+
+    fn ak_shadow_option(name: Slice<U8>) -> U32 {
+        if ak_text_equal(name,utf8_bytes("--no-shadows")) { return 1; }
+        if ak_text_equal(name,utf8_bytes("--no-pcss")) { return 2; }
+        if ak_text_equal(name,utf8_bytes("--no-contact-shadows")) { return 3; }
+        if ak_text_equal(name,utf8_bytes("--no-shadow-cache")) { return 4; }
+        if ak_text_equal(name,utf8_bytes("--shadow-pages")) { return 5; }
+        return 0;
+    }
+
+    fn ak_shadow_parse(p: &mut AkGpuPolicy, option: U32, cursor: &mut USize) -> Bool {
+        if option == 1 && !p.no_shadows { p.no_shadows = true; return true; }
+        if option == 2 && !p.no_pcss { p.no_pcss = true; return true; }
+        if option == 3 && !p.no_contact { p.no_contact = true; return true; }
+        if option == 4 && !p.no_shadow_cache { p.no_shadow_cache = true; return true; }
+        if option != 5 || p.shadow_pages != 0 || *cursor >= os_arg_count() { return false; }
+        let raw: Buffer<U8> = os_arg(*cursor);
+        *cursor = *cursor+1;
+        let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
+        if !n.valid || n.value < 64 || n.value > 256 { return false; }
+        p.shadow_pages = cast<USize>(n.value);
+        return true;
+    }
+
+    fn ak_shadow_capacity(p: AkGpuPolicy) -> USize {
+        if p.no_shadows { return 0; }
+        if p.shadow_pages >= 64 && p.shadow_pages <= 256 { return p.shadow_pages; }
+        return 256;
+    }
+
+    fn ak_shadow_size(p: AkGpuPolicy) -> VkExtent2D {
+        if p.no_shadows { return VkExtent2D(1,1); }
+        return VkExtent2D(2048,cast<U32>((ak_shadow_capacity(p)+15)/16)*128);
+    }
+
+    fn ak_shadow_grid(s: &AkSunFrame, level: USize) -> AkSunGrid {
+        let pitches: Array<F32,4> = array<Array<F32,4>>(1.0,3.0,8.0,32.0);
+        let width: F32 = pitches[level];
+        let mut n: USize = 16;
+        if level == 3 { n = 8; }
+        let half: F32 = cast<F32>(n/2);
+        return AkSunGrid(floor(s.eye_x/width+0.5)-half,floor(s.eye_y/width+0.5)-half,width,n);
+    }
+
+    fn ak_shadow_box(g: AkSunGrid, s: &AkSunFrame, o: AkSunCaster) -> AkSunBox {
+        let x: F32 = (o.x+s.eye_x)/g.pitch-g.x;
+        let y: F32 = (o.y+s.eye_y)/g.pitch-g.y;
+        let r: F32 = o.radius/g.pitch+0.072;
+        let end: F32 = cast<F32>(g.side);
+        return AkSunBox(cast<USize>(ak_math_clamp(floor(x-r),0.0,end)),cast<USize>(ak_math_clamp(floor(x+r)+1.0,0.0,end)),
+            cast<USize>(ak_math_clamp(floor(y-r),0.0,end)),cast<USize>(ak_math_clamp(floor(y+r)+1.0,0.0,end)));
+    }
+
+    fn ak_shadow_material(draw: AkVkDraw) -> U64 {
+        let map: AkTextureMap = draw.material.texture;
+        let mut key: U64 = ak_sun_mix(cast<U64>(draw.slot),cast<U64>(map.index));
+        key = ak_sun_vec(key,AkVec3(map.scale_u,map.scale_v,map.offset_u));
+        key = ak_sun_mix(key,cast<U64>(bits(map.offset_v)));
+        if map.clamp_ { key = key ^ U64(0x20a4a8d7b1); }
+        return ak_sun_mix(key,cast<U64>(draw.count));
+    }
+
+    // Bin light-space bounds, including casters behind the eye. Visibility
+    // controls residency priority only. A removed caster changes the old bin.
+    fn ak_shadow_bins(c: &mut AkSunCache, scene: &AkVkScene, vt: &AkVkTiles) -> Unit {
+        let mut last: USize = len(&scene.draws);
+        let mut material: U64 = 0;
+        let mut changed: Bool = false;
+        for i in 0..len(&scene.sun.casters) {
+            let item: AkSunCaster = scene.sun.casters[i];
+            if item.first != last {
+                last = item.first;
+                material = 0; changed = false;
+                for j in last..last+item.count {
+                    let draw: AkVkDraw = scene.draws[j];
+                    material = ak_sun_mix(material,ak_shadow_material(draw));
+                    let index: USize = draw.material.texture.index;
+                    if vt.active && index != 0 {
+                        material = ak_sun_mix(material,cast<U64>(vt.words[2]));
+                        if vt.maps[index].meta != 0 && vt.stats.uploaded != 0 { changed = true; }
+                    }
+                }
+            }
+            let key: U64 = ak_sun_mix(item.stamp,material);
+            for level in 0..4 {
+                let g: AkSunGrid = c.grid[level];
+                let box: AkSunBox = ak_shadow_box(g,&scene.sun,item);
+                for y in box.top..box.bottom {
+                    let row: USize = level*256+y*g.side;
+                    for x in box.left..box.right {
+                        let t: &mut AkSunTile = &mut c.tiles[row+x];
+                        t.key = ak_sun_mix(t.key,key);
+                        t.objects = t.objects+1;
+                        t.receiver = t.receiver || item.visible;
+                        t.dynamic = t.dynamic || item.animated || changed;
+                    }
+                }
+            }
+        }
+    }
+
+    // Coarsest coverage always fits, even at the 64-page minimum. Fine
+    // pages seen in the last depth pass precede speculative prefetch.
+    fn ak_shadow_select(c: &mut AkSunCache, reuse: Bool, cache: Bool) -> USize {
+        let mut heads: Array<U32,65> = zero<Array<U32,65>>();
+        let mut next: Buffer<U32> = buffer<U32>(832);
+        let mut owners: Array<Bool,256> = zero<Array<Bool,256>>();
+        for i in 0..832 {
+            let page: USize = 831-i;
+            let t: &mut AkSunTile = &mut c.tiles[page];
+            if t.objects == 0 { continue; }
+            c.stats.pages = c.stats.pages+1;
+            let level: USize = page/256;
+            let grid: AkSunGrid = c.grid[level];
+            let x: USize = page%grid.side;
+            let y: USize = (page%256)/grid.side;
+            let mut demand: Bool = false;
+            if reuse {
+                let old: AkSunGrid = c.previous[level];
+                let px: F32 = grid.x-old.x+cast<F32>(x);
+                let py: F32 = grid.y-old.y+cast<F32>(y);
+                if px >= 0.0 && py >= 0.0 && px < cast<F32>(grid.side) && py < cast<F32>(grid.side) {
+                    let id: USize = level*256+cast<USize>(py)*grid.side+cast<USize>(px);
+                    let saved: AkSunSaved = c.saved[id];
+                    // Keep the viewport origin stable even on refresh. Moving
+                    // a tile can change fixed-point rasterization at its edge.
+                    if saved.slot <= c.stats.capacity { t.slot = saved.slot; }
+                    if !cache || saved.key != t.key { t.dynamic = true; }
+                    if id < 768 && (c.feedback[id/32] & (U32(1) << cast<U32>(id%32))) != 0 {
+                        demand = true; c.stats.feedback = c.stats.feedback+1;
+                    }
+                }
+            }
+            let mut rank: USize = 0;
+            if level < 3 {
+                let rx: USize = cast<USize>(floor(abs(cast<F32>(x)-7.5)));
+                let ry: USize = cast<USize>(floor(abs(cast<F32>(y)-7.5)));
+                let mut ring: USize = rx;
+                if ry > rx { ring = ry; }
+                rank = 1+ring*2+level;
+                if !demand { rank = rank+20; }
+                if !demand && !t.receiver { rank = rank+20; }
+            }
+            next[page] = heads[rank];
+            heads[rank] = cast<U32>(page+1);
+            c.words[20+page] = U32(0xffffffff);
+        }
+        let mut extra: USize = 0;
+        for rank in 0..65 {
+            let mut cursor: U32 = heads[rank];
+            while cursor != 0 && c.stats.selected < c.stats.capacity {
+                let page: USize = cast<USize>(cursor)-1;
+                cursor = next[page];
+                let t: &mut AkSunTile = &mut c.tiles[page];
+                c.stats.selected = c.stats.selected+1;
+                if t.slot != 0 { owners[t.slot-1] = true; }
+                if t.slot != 0 && !t.dynamic {
+                    c.stats.hits = c.stats.hits+1;
+                    c.words[20+page] = cast<U32>(t.slot);
+                } else {
+                    t.update = true;
+                    t.cursor = 876+extra;
+                    extra = extra+t.objects;
+                    push(&mut c.dirty,cast<U32>(page));
+                }
+            }
+        }
+        let mut free_: USize = 0;
+        for i in 0..len(&c.dirty) {
+            let page: USize = cast<USize>(c.dirty[i]);
+            if c.tiles[page].slot == 0 {
+                while free_ < c.stats.capacity && owners[free_] { free_ = free_+1; }
+                free_ = free_+1;
+                c.tiles[page].slot = free_;
+            }
+            c.words[20+page] = cast<U32>(c.tiles[page].slot);
+        }
+        for i in 0..832 {
+            let entry: U32 = c.words[20+i];
+            c.saved[i] = zero<AkSunSaved>();
+            if entry != 0 && entry != U32(0xffffffff) { c.saved[i] = AkSunSaved(c.tiles[i].key,cast<USize>(entry)); }
+        }
+        c.stats.dirty = len(&c.dirty);
+        c.trace = c.stats.pages > c.stats.capacity;
+        return extra;
+    }
+
+    // A compact instance list per dirty page. Sections sharing an object
+    // range reuse this list, including skinned and morphed vertex data.
+    fn ak_shadow_lists(c: &mut AkSunCache, scene: &AkVkScene) -> Unit {
+        let base: USize = len(&scene.gpu.words);
+        for i in 0..len(&scene.sun.casters) {
+            let item: AkSunCaster = scene.sun.casters[i];
+            for level in 0..4 {
+                let g: AkSunGrid = c.grid[level];
+                let box: AkSunBox = ak_shadow_box(g,&scene.sun,item);
+                for y in box.top..box.bottom {
+                    let row: USize = level*256+y*g.side;
+                    for x in box.left..box.right {
+                        let t: &mut AkSunTile = &mut c.tiles[row+x];
+                        if !t.update { continue; }
+                        if t.end == 0 || c.batches[t.end-1].first != item.first {
+                            let end: USize = len(&c.batches)+1;
+                            if t.end == 0 { t.begin = end; }
+                            else { c.batches[t.end-1].next = end; }
+                            t.end = end;
+                            push(&mut c.batches,AkSunBatch(item.first,item.count,base+t.cursor,0,0));
+                            c.stats.batches = c.stats.batches+item.count;
+                        }
+                        c.batches[t.end-1].instances = c.batches[t.end-1].instances+1;
+                        c.words[t.cursor] = cast<U32>(item.object);
+                        t.cursor = t.cursor+1;
+                        c.stats.instances = c.stats.instances+item.count;
+                    }
+                }
+            }
+        }
+    }
+
+    fn ak_shadow_plan(c: &mut AkSunCache, scene: &AkVkScene, camera: AkRasterCamera, policy: AkGpuPolicy,
+        vt: &AkVkTiles, quality: USize, upload: &mut AkVkUpload) -> AkVkStatus {
+        let reuse: Bool = c.initialized && c.basis == scene.sun.basis && ak_world_cells_equal(c.cell,camera.position.cell)
+            && len(&c.saved) == 832;
+        c.basis = scene.sun.basis;
+        c.cell = camera.position.cell;
+        c.stats = zero<AkPerfShadows>();
+        c.stats.capacity = ak_shadow_capacity(policy);
+        c.refine = false; c.trace = false;
+        resize(&mut c.batches,0); resize(&mut c.dirty,0); resize(&mut c.words,0);
+        if scene.gpu.shadow == 0 || policy.no_shadows {
+            resize(&mut c.saved,0);
+            return ak_vk_ok();
+        }
+        if !policy.no_pcss { c.stats.flags = 1; }
+        if !policy.no_contact { c.stats.flags = c.stats.flags | U32(2); }
+        resize(&mut c.saved,832);
+        resize(&mut c.tiles,832);
+        for i in 0..832 { c.tiles[i] = zero<AkSunTile>(); }
+        resize(&mut c.words,876);
+        for i in 0..876 { c.words[i] = 0; }
+        for i in 0..4 {
+            let g: AkSunGrid = ak_shadow_grid(&scene.sun,i);
+            c.grid[i] = g;
+            c.words[i*4] = bits(g.x*g.pitch-scene.sun.eye_x);
+            c.words[i*4+1] = bits(g.y*g.pitch-scene.sun.eye_y);
+            c.words[i*4+2] = bits(g.pitch);
+            c.words[i*4+3] = bits(F32(1.0)/g.pitch);
+        }
+        c.words[16] = c.stats.flags;
+        c.words[17] = 4;
+        // Variable loop bounds keep nested resolve paths compact on drivers
+        // that otherwise unroll all cascades, light samples and screen rays.
+        c.words[18] = 12; c.words[19] = 10;
+        if quality >= 2 { c.words[18] = 10; c.words[19] = 8; }
+        if quality >= 4 { c.words[18] = 8; c.words[19] = 6; }
+        ak_shadow_bins(c,scene,vt);
+        let n: USize = ak_shadow_select(c,reuse,!policy.no_shadow_cache);
+        c.previous = c.grid;
+        c.feedback = zero<Array<U32,24>>();
+        if n > 16777216 || n+876+len(&scene.gpu.words) > 268435455 { return AkVkStatus(-1003,"Vulkan shadow instance storage"); }
+        if n != 0 {
+            resize(&mut c.words,876+n);
+            ak_shadow_lists(c,scene);
+        }
+        c.source = 16+cast<U64>(len(&scene.lights))*64+cast<U64>(len(&scene.gpu.words)+852)*4;
+        c.destination = upload.lights_offset+c.source;
+        let bytes: U64 = cast<U64>(len(&c.words))*4;
+        upload.lights_bytes = upload.lights_bytes+bytes;
+        upload.size = upload.size+bytes;
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_shadow_read(api: &AkVkApi, c: &mut AkSunCache, staging: &AkVkMemory) -> AkVkStatus {
+        let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
+        let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
+        if status.result != 0 { return status; }
+        let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
+        if sync.result != 0 { return sync; }
+        let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
+        let ptr: Ptr<U8> = ptr_offset(base,cast<USize>(c.destination));
+        let src: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr)),24);
+        for i in 0..24 {
+            if src[i] != 0 && c.stats.feedback == 0 {
+                for j in 0..32 {
+                    if (src[i] & (U32(1) << cast<U32>(j))) != 0 && c.words[20+i*32+j] == U32(0xffffffff) { c.refine = true; }
+                }
+            }
+            c.feedback[i] = src[i];
+        }
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_shadow_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
+        let code: Array<U32,1212> = ak_vk_shadow_feedback_shader();
+        return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
+    }
+
+    unsafe fn ak_shadow_trace(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, set: OpaqueHandle, size: VkExtent2D) -> Unit {
+        call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
+        call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
+        call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,(size.width+31)/32,(size.height+31)/32,1);
+    }
+}

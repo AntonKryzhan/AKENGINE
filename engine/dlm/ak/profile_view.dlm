@@ -142,6 +142,9 @@ native {
         if p.tab == 2 && s.memory.textures.virtual_count != 0 {
             ak_prof_value(&mut line,"    Miss  ",cast<U64>(s.memory.textures.missed));
             ak_prof_value(&mut line,"    Q  ",cast<U64>(s.memory.textures.quality));
+        } else if p.tab == 1 && s.memory.shadows.selected != 0 {
+            ak_prof_value(&mut line,"    Shadow hits  ",cast<U64>(s.memory.shadows.hits));
+            ak_prof_value(&mut line," / ",cast<U64>(s.memory.shadows.selected));
         } else if p.tab == 1 && s.memory.visibility.indirect != 0 {
             ak_prof_value(&mut line,"    Draws  ",cast<U64>(s.memory.visibility.indirect));
             ak_prof_value(&mut line," / ",cast<U64>(s.memory.visibility.calls));

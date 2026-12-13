@@ -2,12 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 #define AK_LIGHT_SET 0
 #define AKARI_COMPUTE
+#define AK_CONTACT
+layout(set=0,binding=3) uniform sampler2D depthMap;
 #include "ak_pbr.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform sampler2D baseMetalMap;
 layout(set=0,binding=1) uniform sampler2D normalMap;
 layout(set=0,binding=2) uniform sampler2D emissiveMap;
-layout(set=0,binding=3) uniform sampler2D depthMap;
 layout(push_constant) uniform Camera { vec4 projection; vec4 dimensions; vec4 background; } camera;
 #include "ak_akari_view.glsl"
 #include "ak_akari.glsl"

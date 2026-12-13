@@ -34,7 +34,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
         "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_clusters.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
         "${dlm_modules}/ak/vk_vfx_shaders.dlm"
-        "${dlm_modules}/ak/vk_shadow_shaders.dlm"
+        "${dlm_modules}/ak/vk_shadow_shaders.dlm" "${dlm_modules}/ak/vk_sun.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
         "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"
         "${dlm_modules}/ak/vk_deferred.dlm" "${dlm_modules}/ak/vk_deferred_pipeline.dlm" "${dlm_modules}/ak/vk_deferred_shaders.dlm"
@@ -243,6 +243,19 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_vtprobe PROPERTIES FOLDER "Tools")
+
+    set(shadow_probe "${dlm_binary_directory}/ak_shadowprobe${dlm_suffix}")
+    add_custom_target(ak_shadowprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/shadowprobe/dlm/shadowprobe.dlm" -o "${shadow_probe}"
+        COMMAND "${shadow_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/shadowprobe/test_shadows.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${player_binary}"
+        BYPRODUCTS "${shadow_probe}" "${shadow_probe}.c" "${shadow_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_shadowprobe PROPERTIES FOLDER "Tools")
 
     set(AK_GAME_PROJECT "" CACHE PATH "AKPROJECT directory for the standalone ak_game target")
     if(AK_GAME_PROJECT)

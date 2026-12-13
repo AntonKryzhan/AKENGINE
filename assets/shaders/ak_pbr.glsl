@@ -17,49 +17,7 @@ vec4 akRead4(uint p) {
     return uintBitsToFloat(uvec4(sceneWords[p],sceneWords[p+1],sceneWords[p+2],sceneWords[p+3]));
 }
 
-float akPCF(vec3 loc, vec2 slope, uint level) {
-    int resolution = textureSize(shadowAtlas,0).y;
-    float extent = akFloat(21u+level);
-    float texel = 2.0*extent/float(resolution);
-    vec2 center = (loc.xy/extent*0.5+0.5)*float(resolution);
-    ivec2 pixel = ivec2(floor(center));
-    float lit = 0.0;
-    float unit = texel*akFloat(20u);
-    float bias = max(0.000002,unit*(0.14+0.11*length(slope)));
-    for (int j = -1; j <= 1; ++j) {
-        for (int i = -1; i <= 1; ++i) {
-            ivec2 q = pixel+ivec2(i,j);
-            vec2 delta = vec2(q)+0.5-center;
-            vec2 weight = min(vec2(1.0),1.5-abs(delta));
-            q = clamp(q,ivec2(0),ivec2(resolution-1));
-            q.x += int(level)*resolution;
-            float depth = texelFetch(shadowAtlas,q,0).r;
-            float reference = loc.z+dot(slope,delta)*unit-bias;
-            lit += weight.x*weight.y*step(reference,depth);
-        }
-    }
-    return lit*0.25;
-}
-
-float akSunVisibility(vec3 position, vec3 n, vec3 direction) {
-    float cosine = dot(n,direction);
-    if (cosine <= 0.0) return 0.0;
-    uint p = lightHeader.y-4u+8u;
-    vec4 x = akRead4(p);
-    vec4 y = akRead4(p+4u);
-    vec4 z = akRead4(p+8u);
-    vec4 point = vec4(position,1.0);
-    vec3 loc = vec3(dot(x,point),dot(y,point),dot(z,point));
-    float dist = max(abs(loc.x),abs(loc.y));
-    float outer = akFloat(22u);
-    if (dist >= outer || loc.z <= 0.0 || loc.z >= 1.0) return 1.0;
-    vec2 slope = vec2(dot(n,x.xyz),dot(n,y.xyz))/max(cosine,0.12);
-    float blend = smoothstep(0.8,0.98,dist/akFloat(21u));
-    if (blend == 0.0) return akPCF(loc,slope,0u);
-    float farLight = akPCF(loc,slope,1u);
-    if (blend < 1.0) return mix(akPCF(loc,slope,0u),farLight,blend);
-    return mix(farLight,1.0,smoothstep(0.91,0.995,dist/outer));
-}
+#include "ak_sun.glsl"
 
 vec3 akUnit(vec3 value, vec3 fallback) {
     float magnitude = dot(value, value);
@@ -97,6 +55,11 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
     vec2 ndc = position.xy/(tangent*max(position.z,1e-8));
     uvec2 tile = uvec2(clamp((ndc+1.0)*vec2(32,24),vec2(0),vec2(63,47)));
     uint tileIndex = tile.y*64u+tile.x;
+    float sun = 1.0;
+    if (lightHeader.w!=0u) {
+        uint at = (lightHeader.w-1u)*16u;
+        sun = akSunVisibility(position,n,-akRead4(at+4u).xyz);
+    }
     uint base = 0u;
     uint pending = 0u;
     while (base < lightHeader.x || pending != 0u) {
@@ -134,7 +97,7 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
                 }
             }
         }
-        if (lightHeader.w == i+1u) attenuation *= akSunVisibility(position,n,direction);
+        if (lightHeader.w == i+1u) attenuation *= sun;
         vec3 incoming = light.colorStrength.rgb * (light.colorStrength.w * attenuation);
         result += incoming * akLightBRDF(n, v, direction, albedo, f0, metallic, alpha * alpha);
     }

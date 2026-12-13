@@ -8,7 +8,16 @@ native {
         position_range: Array<F32,4>; direction_kind: Array<F32,4>; color_strength: Array<F32,4>; cones: Array<F32,4>;
     }
     record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; gpu: AkGpuCall; slot: USize; }
+    record AkSunCaster repr(C) {
+        x: F32; y: F32; radius: F32; stamp: U64; animated: Bool; visible: Bool;
+        object: USize; first: USize; count: USize;
+    }
+    record AkSunFrame repr(C) {
+        x: AkVec3; y: AkVec3; eye_x: F32; eye_y: F32; basis: U64;
+        casters: Buffer<AkSunCaster>;
+    }
     record AkVkScene repr(C) {
+        sun: AkSunFrame;
         jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
@@ -128,13 +137,6 @@ native {
         return move scene;
     }
 
-    fn ak_vk_shadow_snap(origin: AkWorldPosition, axis: AkVec3) -> F32 {
-        let p: AkWorldDelta = ak_world_delta(origin,zero<AkWorldPosition>(),1024.0);
-        let coordinate: F64 = p.x*cast<F64>(axis.x)+p.y*cast<F64>(axis.y)+p.z*cast<F64>(axis.z);
-        let grid: F64 = 192.0/1024.0;
-        return cast<F32>(coordinate-floor(coordinate/grid+0.5)*grid);
-    }
-
     fn ak_vk_shadow_row(packet: &mut AkGpuPacket, start: USize, axis: AkVec3, shift: F32) -> Unit {
         packet.words[start] = bits(axis.x);
         packet.words[start+1] = bits(axis.y);
@@ -142,7 +144,7 @@ native {
         packet.words[start+3] = bits(shift);
     }
 
-    fn ak_vk_sun(scene: &mut AkVkScene, collector: &AkGpuCollector, camera: AkRasterCamera) -> Unit {
+    fn ak_vk_sun(scene: &mut AkVkScene, collector: &AkGpuCollector, camera: AkRasterCamera, lights: &Buffer<AkRasterLight>) -> Unit {
         if collector.groups == 0 { return; }
         let mut strongest: F32 = 0.0;
         let mut sun: USize = 0;
@@ -154,11 +156,9 @@ native {
             if energy > strongest { strongest = energy; sun = i; }
         }
         if strongest == 0.0 { return; }
-        let d: Array<F32,4> = scene.lights[sun].direction_kind;
-        let forward: AkVec3 = ak_geo_normalize(AkVec3(d[0],d[1],d[2]),AkVec3(0.0,-1.0,0.0));
+        let world: AkVec3 = ak_geo_normalize(lights[sun].forward,AkVec3(0.0,-1.0,0.0));
         let q: AkQuat = camera.view;
-        let inverse: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
-        let world: AkVec3 = ak_geo_rotate(inverse,forward);
+        let forward: AkVec3 = ak_geo_rotate(q,world);
         let mut up: AkVec3 = AkVec3(0.0,1.0,0.0);
         if abs(world.y) > 0.97 { up = AkVec3(0.0,0.0,1.0); }
         let right: AkVec3 = ak_geo_normalize(ak_geo_cross(up,world),AkVec3(1.0,0.0,0.0));
@@ -171,22 +171,45 @@ native {
             let bucket: &AkGpuBucket = &collector.buckets[i];
             for j in 0..len(&bucket.objects) {
                 let item: AkGpuObject = bucket.objects[j];
-                if abs(ak_geo_dot(x,item.center)) > 96.2+item.radius ||
-                    abs(ak_geo_dot(y,item.center)) > 96.2+item.radius { continue; }
+                if abs(ak_geo_dot(x,item.center)) > 152.0+item.radius ||
+                    abs(ak_geo_dot(y,item.center)) > 152.0+item.radius { continue; }
                 let z: F32 = ak_geo_dot(forward,item.center);
                 low = ak_geo_min_scalar(low,z-item.radius);
                 high = ak_geo_max_scalar(high,z+item.radius);
             }
         }
         if high < low || !is_finite(high-low) { return; }
-        let unit: F32 = 1.0/(high-low+2.0);
+        // A cell-local grid avoids losing low bits at distant world cells.
+        // Quantize the depth interval too, so camera motion within a page
+        // does not change the meaning of its cached depth samples.
+        let eye: AkVec3 = ak_world_local_float(camera.position);
+        let eye_z: F32 = ak_geo_dot(world,eye);
+        low = 16.0*floor((low+eye_z-2.0)/16.0);
+        high = -16.0*floor(-(high+eye_z+2.0)/16.0);
+        if high <= low || !is_finite(high-low) { return; }
+        let unit: F32 = 1.0/(high-low);
+        scene.sun.x = x; scene.sun.y = y;
+        scene.sun.eye_x = ak_geo_dot(right,eye);
+        scene.sun.eye_y = ak_geo_dot(vertical,eye);
+        scene.sun.basis = ak_sun_mix(ak_sun_mix(ak_sun_vec(1,world),cast<U64>(bits(low))),cast<U64>(bits(high)));
         scene.gpu.shadow = cast<U32>(sun+1);
-        ak_vk_shadow_row(&mut scene.gpu,8,x,ak_vk_shadow_snap(camera.position,right));
-        ak_vk_shadow_row(&mut scene.gpu,12,y,ak_vk_shadow_snap(camera.position,vertical));
-        ak_vk_shadow_row(&mut scene.gpu,16,ak_geo_scale(forward,unit),(1.0-low)*unit);
+        ak_vk_shadow_row(&mut scene.gpu,8,x,0.0);
+        ak_vk_shadow_row(&mut scene.gpu,12,y,0.0);
+        ak_vk_shadow_row(&mut scene.gpu,16,ak_geo_scale(forward,unit),(eye_z-low)*unit);
         scene.gpu.words[20] = bits(unit);
-        scene.gpu.words[21] = bits(F32(12.0));
-        scene.gpu.words[22] = bits(F32(96.0));
+    }
+
+    fn ak_vk_sun_object(sun: &mut AkSunFrame, item: AkGpuObject, camera: AkRasterCamera, mode: U32,
+        object: USize, draw: USize, count: USize) -> Unit {
+        let x: F32 = ak_geo_dot(sun.x,item.center);
+        let y: F32 = ak_geo_dot(sun.y,item.center);
+        let mut r: F32 = item.radius;
+        if mode == 2 { r = r+0.25*ak_geo_length(item.scale); }
+        if abs(x) > 152.0+r || abs(y) > 152.0+r { return; }
+        let p: AkVec3 = item.center;
+        let visible: Bool = p.z+r >= camera.near && p.z-r <= camera.far &&
+            abs(p.x) <= (p.z+r)*camera.tangent_x+r && abs(p.y) <= (p.z+r)*camera.tangent_y+r;
+        push(&mut sun.casters,AkSunCaster(x,y,r,item.stamp,mode!=1,visible,object,draw,count));
     }
 
     // DLM resize grows to the requested length. Reserve the complete static
@@ -223,12 +246,13 @@ native {
         return words;
     }
 
-    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
         let words: USize = ak_vk_packet_words(&*collector,library);
         if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
+        if !library.policy.no_shadows { ak_vk_sun(scene,collector,camera,lights); }
         let mut group: USize = 0;
         let mut stream: AkGpuStream = zero<AkGpuStream>();
         for i in 0..len(&collector.buckets) {
@@ -294,6 +318,9 @@ native {
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
                     }
+                    if scene.gpu.shadow != 0 {
+                        ak_vk_sun_object(&mut scene.sun,item,camera,mode,objects+k*16,len(&scene.draws),parts);
+                    }
                     if seed {
                         let mut slot: USize = material;
                         if sections { slot = mesh.ranges[0].material; }
@@ -329,7 +356,6 @@ native {
             scene.gpu.words[23] = cast<U32>(offset);
             resize(&mut scene.gpu.words,offset+3072*extra);
         }
-        ak_vk_sun(scene,collector,camera);
         scene.gpu.words[6288] = cast<U32>(len(&scene.gpu.words));
         scene.gpu.words[6289] = bits(cast<F32>(library.canvas_time-floor(library.canvas_time/65536.0)*65536.0));
         for i in 0..len(&library.programs) { push(&mut scene.gpu.words,library.programs[i]); }
@@ -569,7 +595,7 @@ native {
             }
         }
         if deferred {
-            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library);
+            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights);
             if scene.status.result != 0 { return move scene; }
             if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
             ak_vk_ribbons(&mut scene,world,camera,library);
@@ -661,6 +687,11 @@ native {
 
     unsafe fn ak_vk_staging_write(api: &AkVkApi, staging: &AkVkMemory, plan: &AkVkUpload, scene: &AkVkScene,
         library: &AkMeshLibrary) -> AkVkStatus {
+        return ak_vk_stage_packet(api,staging,plan,scene,library,slice(&scene.gpu.words,0,0));
+    }
+
+    unsafe fn ak_vk_stage_packet(api: &AkVkApi, staging: &AkVkMemory, plan: &AkVkUpload, scene: &AkVkScene,
+        library: &AkMeshLibrary, extra: Slice<U32>) -> AkVkStatus {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
         let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if status.result != 0 { return status; }
@@ -710,8 +741,13 @@ native {
             header[2] = 0;
             header[3] = scene.gpu.shadow;
             let address_: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+start*4));
-            let mut packet: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),len(&scene.gpu.words));
+            let mut packet: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),len(&scene.gpu.words)+len(extra));
             for i in 0..len(&scene.gpu.words) { packet[i] = scene.gpu.words[i]; }
+            if len(extra) != 0 {
+                let base_: USize = len(&scene.gpu.words);
+                packet[6327] = cast<U32>(base_);
+                for i in 0..len(extra) { packet[base_+i] = extra[i]; }
+            }
             let light_start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+16));
             let mut target: ForeignBuffer<AkVkLight> = foreign(handle_ptr<AkVkLight>(light_start),len(&scene.lights));
             for i in 0..len(&scene.lights) { target[i] = scene.lights[i]; }

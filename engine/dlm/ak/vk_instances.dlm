@@ -4,7 +4,7 @@ import ak.vk_pipeline
 
 native {
     record AkGpuObject repr(C) {
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
@@ -65,16 +65,35 @@ native {
 
     record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; }
 
+    fn ak_sun_mix(key: U64, word: U64) -> U64 {
+        return wrapping_mul(key ^ word,U64(0x9e3779b185ebca87));
+    }
+
+    fn ak_sun_vec(key: U64, value: AkVec3) -> U64 {
+        let xy: U64 = (cast<U64>(bits(value.x)) << 32) | cast<U64>(bits(value.y));
+        return ak_sun_mix(ak_sun_mix(key,xy),cast<U64>(bits(value.z)));
+    }
+
+    // Hash the authoritative transform, independently of camera view, jitter
+    // and screen-space LOD. Rebase cell coordinates before converting to float.
+    fn ak_sun_stamp(p: AkWorldPosition, t: AkEulerTransform, cell: AkWorldCell, binding: AkMeshBinding) -> U64 {
+        let mut h: U64 = ak_sun_mix(cast<U64>(binding.mesh),cast<U64>(binding.material));
+        h = ak_sun_vec(h,ak_world_cell_delta(cell,p.cell,1024.0));
+        h = ak_sun_mix(ak_sun_mix(ak_sun_mix(h,bits(p.x)),bits(p.y)),bits(p.z));
+        return ak_sun_vec(ak_sun_vec(h,t.rotation),t.scale);
+    }
+
     fn ak_gpu_object(entity: &AkEntity, slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera, pose: USize) -> AkGpuReady {
         let t: AkEulerTransform = entity.transform.value;
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
-        let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
+        let origin: AkWorldPosition = ak_ecs_position(entity);
+        let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(origin,camera.position,1024.0));
         let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return zero<AkGpuReady>(); }
         let mut key: U32 = 0;
         if slot < 2047 { key = cast<U32>(slot+2); }
-        return AkGpuReady(binding,AkGpuObject(rotation,position,radius,t.scale,center,pose,key),1);
+        return AkGpuReady(binding,AkGpuObject(rotation,position,radius,t.scale,center,pose,key,ak_sun_stamp(origin,t,camera.position.cell,binding)),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,

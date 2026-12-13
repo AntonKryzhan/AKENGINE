@@ -227,6 +227,11 @@ native {
     record VkRenderPassBeginInfo repr(C) { sType: U32; pNext: Ptr<U8>; renderPass: OpaqueHandle;
         framebuffer: OpaqueHandle; renderArea: VkRect2D; clearValueCount: U32; pClearValues: Ptr<VkClearValue>;
     }
+    record VkPipelineDynamicStateCreateInfo repr(C) {
+        sType: U32; pNext: Ptr<U8>; flags: U32; dynamicStateCount: U32; pDynamicStates: Ptr<U32>;
+    }
+    record VkClearAttachment repr(C) { aspectMask: U32; colorAttachment: U32; clearValue: VkClearValue; }
+    record VkClearRect repr(C) { rect: VkRect2D; baseArrayLayer: U32; layerCount: U32; }
     record VkClearValue repr(C) { words: Array<U32,4>; }
 
     extern "C" fn vkCreateInstance(pCreateInfo: Ptr<VkInstanceCreateInfo>, pAllocator: Ptr<U8>,
@@ -344,6 +349,10 @@ native {
         regionCount: U32, pRegions: Ptr<VkBufferCopy>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdCopyBufferToImage(commandBuffer: OpaqueHandle, srcBuffer: OpaqueHandle, dstImage: OpaqueHandle,
         dstImageLayout: U32, regionCount: U32, pRegions: Ptr<VkBufferImageCopy>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdSetViewport(commandBuffer: OpaqueHandle, firstViewport: U32, viewportCount: U32, pViewports: Ptr<VkViewport>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdSetScissor(commandBuffer: OpaqueHandle, firstScissor: U32, scissorCount: U32, pScissors: Ptr<VkRect2D>) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdClearAttachments(commandBuffer: OpaqueHandle, attachmentCount: U32, pAttachments: Ptr<VkClearAttachment>,
+        rectCount: U32, pRects: Ptr<VkClearRect>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdBeginRenderPass(commandBuffer: OpaqueHandle, pRenderPassBegin: Ptr<VkRenderPassBeginInfo>,
         contents: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdEndRenderPass(commandBuffer: OpaqueHandle) -> Unit from "vulkan" guarantees(NoUnwind);
@@ -429,6 +438,9 @@ native {
         cmdPipelineBarrier: RawFnPtr;
         cmdCopyBuffer: RawFnPtr;
         cmdCopyBufferToImage: RawFnPtr;
+        cmdSetViewport: RawFnPtr;
+        cmdSetScissor: RawFnPtr;
+        cmdClearAttachments: RawFnPtr;
         cmdBeginRenderPass: RawFnPtr;
         cmdEndRenderPass: RawFnPtr;
         cmdBindPipeline: RawFnPtr;
@@ -512,6 +524,9 @@ native {
                 os_library_procedure(library,utf8_bytes("vkCmdPipelineBarrier")),
                 os_library_procedure(library,utf8_bytes("vkCmdCopyBuffer")),
                 os_library_procedure(library,utf8_bytes("vkCmdCopyBufferToImage")),
+                os_library_procedure(library,utf8_bytes("vkCmdSetViewport")),
+                os_library_procedure(library,utf8_bytes("vkCmdSetScissor")),
+                os_library_procedure(library,utf8_bytes("vkCmdClearAttachments")),
                 os_library_procedure(library,utf8_bytes("vkCmdBeginRenderPass")),
                 os_library_procedure(library,utf8_bytes("vkCmdEndRenderPass")),
                 os_library_procedure(library,utf8_bytes("vkCmdBindPipeline")),
@@ -589,6 +604,9 @@ native {
         if api.cmdPipelineBarrier == zero<RawFnPtr>() { return "vkCmdPipelineBarrier"; }
         if api.cmdCopyBuffer == zero<RawFnPtr>() { return "vkCmdCopyBuffer"; }
         if api.cmdCopyBufferToImage == zero<RawFnPtr>() { return "vkCmdCopyBufferToImage"; }
+        if api.cmdSetViewport == zero<RawFnPtr>() { return "vkCmdSetViewport"; }
+        if api.cmdSetScissor == zero<RawFnPtr>() { return "vkCmdSetScissor"; }
+        if api.cmdClearAttachments == zero<RawFnPtr>() { return "vkCmdClearAttachments"; }
         if api.cmdBeginRenderPass == zero<RawFnPtr>() { return "vkCmdBeginRenderPass"; }
         if api.cmdEndRenderPass == zero<RawFnPtr>() { return "vkCmdEndRenderPass"; }
         if api.cmdBindPipeline == zero<RawFnPtr>() { return "vkCmdBindPipeline"; }

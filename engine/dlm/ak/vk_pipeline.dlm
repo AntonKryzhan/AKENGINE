@@ -207,7 +207,7 @@ native {
         let mut attributes: Array<VkVertexInputAttributeDescription,3> = array<Array<VkVertexInputAttributeDescription,3>>(
             VkVertexInputAttributeDescription(0,0,106,0),VkVertexInputAttributeDescription(1,0,106,12),
             VkVertexInputAttributeDescription(2,0,103,24));
-        if target.vertex_mode == 2 { attributes[1] = VkVertexInputAttributeDescription(3,0,106,12); }
+        if target.vertex_mode == 2 || target.vertex_mode == 3 { attributes[1] = VkVertexInputAttributeDescription(3,0,106,12); }
         let mut vertices: VkPipelineVertexInputStateCreateInfo = zero<VkPipelineVertexInputStateCreateInfo>();
         vertices.sType = 19;
         if target.vertex_mode != 0 {
@@ -256,6 +256,9 @@ native {
         info.pMultisampleState = as_raw(borrowed_ptr(&samples));
         info.pDepthStencilState = as_raw(borrowed_ptr(&depth));
         info.pColorBlendState = as_raw(borrowed_ptr(&blend));
+        let dynamic: Array<U32,2> = array<Array<U32,2>>(0,1);
+        let states: VkPipelineDynamicStateCreateInfo = VkPipelineDynamicStateCreateInfo(27,null<U8>(),0,2,data(&dynamic));
+        if target.vertex_mode == 3 { info.pDynamicState = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&states)))); }
         info.layout = target.layout;
         info.renderPass = target.pass_;
         info.basePipelineIndex = -1;

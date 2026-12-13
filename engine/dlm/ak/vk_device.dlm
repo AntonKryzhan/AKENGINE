@@ -145,8 +145,8 @@ native {
             if lights_size != 0 {
                 if (ak_vk_format_features(api,physical,37) & U32(0x1001)) != U32(0x1001) ||
                     limits.maxColorAttachments < 3 || limits.maxImageDimension2D < 2048 || limits.maxFramebufferWidth < 2048 ||
-                    limits.maxFramebufferHeight < 1024 || limits.maxViewportDimensions[0] < 2048 ||
-                    limits.maxViewportDimensions[1] < 1024 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
+                    limits.maxFramebufferHeight < 2048 || limits.maxViewportDimensions[0] < 2048 ||
+                    limits.maxViewportDimensions[1] < 2048 || cast<U64>(limits.maxStorageBufferRange) < lights_size ||
                     (ak_vk_format_features(api,physical,97) & U32(0x181)) != U32(0x181) { continue; }
             }
             let queues: AkVkQueues = ak_vk_queues_for(api,physical,query,lights_size != 0);

@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #define AK_LIGHT_SET 0
+#define AK_CONTACT
+layout(set = 0, binding = 3) uniform sampler2D depthMap;
 #include "ak_pbr.glsl"
 #include "ak_noise.glsl"
 #include "ak_atmosphere.glsl"
@@ -8,7 +10,6 @@
 layout(set = 0, binding = 0) uniform sampler2D baseMetalMap;
 layout(set = 0, binding = 1) uniform sampler2D normalMap;
 layout(set = 0, binding = 2) uniform sampler2D emissiveMap;
-layout(set = 0, binding = 3) uniform sampler2D depthMap;
 
 layout(location = 0) out vec4 radiance;
 
@@ -35,9 +36,11 @@ vec3 akOpaque(ivec2 pixel,vec3 position) {
     return light;
 }
 
-vec4 akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave) {
+float akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave,out ivec2 coord,out vec3 position) {
+    coord=ivec2(0);
+    position=vec3(0);
     vec3 reflected=reflect(ray,normalize(vec3(-wave.x,1.0,-wave.z)));
-    if (ray.y>=0.0 || reflected.y<=0.01) return vec4(0.0);
+    if (ray.y>=0.0 || reflected.y<=0.01) return 0.0;
     vec3 dir=akWorldRay(vec4(-f.rotation.xyz,f.rotation.w),reflected);
     ivec2 extent=textureSize(depthMap,0);
     float stepSize=max(0.08,start.z*0.004);
@@ -67,12 +70,14 @@ vec4 akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave) {
             vec2 edge=min(uv,1.0-uv);
             float trust=smoothstep(0.0,0.07,min(edge.x,edge.y))*smoothstep(0.0,0.3,altitude);
             trust*=smoothstep(0.01,0.11,reflected.y)*exp(-hi*(0.012+f.fog));
-            return vec4(akOpaque(q,hit),trust);
+            coord=q;
+            position=hit;
+            return trust;
         }
         lo=hi;
         stepSize*=1.24;
     }
-    return vec4(0.0);
+    return 0.0;
 }
 
 void main() {
@@ -90,35 +95,53 @@ void main() {
         radiance=vec4(color*(mode==17?probe.axis.w:probe.light.w),1.0);
         return;
     }
-    if (option(7)>1.0) {
-        radiance=vec4(emission.a==0.0?vec3(0):akOpaque(pixel,direction*z),1.0);
-        return;
-    }
+    bool debugView = option(7)>1.0;
+#else
+    bool debugView = false;
 #endif
-    if (akWord(6290u)==0u) {
-        radiance=vec4(emission.a==0.0 ? camera.background.rgb : akOpaque(pixel,direction*z),1.0);
-        return;
+    bool atmosphere = !debugView && akWord(6290u)!=0u;
+    bool surface = emission.a!=0.0;
+    bool submerged = false;
+    vec3 light = debugView ? vec3(0) : camera.background.rgb;
+    vec3 point = direction*z;
+    vec3 viewDir = normalize(direction);
+    float dist = length(point);
+    AkAtmosphere f;
+    vec3 ray, wave;
+    float water = dist;
+    vec4 shore = vec4(0);
+    ivec2 reflectedPixel = ivec2(0);
+    vec3 reflectedPoint = vec3(0);
+    if (atmosphere) {
+        f=akWeather();
+        ray=akWorldRay(f.rotation,viewDir);
+        water=akWaterDistance(f,ray,dist);
+        submerged=water<dist;
+        if (submerged) {
+            wave=akWaves(f,f.eye.xz+water*ray.xz);
+            vec2 shift=wave.xz*min(1.0,(dist-water)*0.45)*16.0;
+            ivec2 q=clamp(ivec2(gl_FragCoord.xy+shift),ivec2(0),textureSize(depthMap,0)-1);
+            vec3 bottom=akViewDir(vec2(q)+0.5)*akViewZ(q);
+            if (length(bottom)>=water) { pixel=q; point=bottom; }
+            surface=texelFetch(emissiveMap,pixel,0).a!=0.0;
+            light=vec3(0);
+            shore.a=akReflectScene(f,viewDir*water,ray,wave,reflectedPixel,reflectedPoint);
+        } else if (!surface) {
+            light=akSky(f,ray,true);
+            dist=min(dist,600.0);
+        }
     }
-    AkAtmosphere f=akWeather();
-    vec3 viewDir=normalize(direction);
-    vec3 ray=akWorldRay(f.rotation,viewDir);
-    float dist=length(direction)*z;
-    float water=akWaterDistance(f,ray,dist);
-    vec3 light;
-    if (water<dist) {
-        vec3 wave=akWaves(f,f.eye.xz+water*ray.xz);
-        vec2 shift=wave.xz*min(1.0,(dist-water)*0.45)*16.0;
-        ivec2 q=clamp(ivec2(gl_FragCoord.xy+shift),ivec2(0),textureSize(depthMap,0)-1);
-        vec3 point=akViewDir(vec2(q)+0.5)*akViewZ(q);
-        if (length(point)<water) { q=pixel; point=direction*z; }
-        vec3 bottom=vec3(0.0);
-        if (texelFetch(emissiveMap,q,0).a!=0.0) bottom=akOpaque(q,point);
-        vec4 shore=akReflectScene(f,viewDir*water,ray,wave);
-        light=akWater(f,ray,wave,dist-water,bottom,shore);
+    // One call site for the BRDF, virtual shadows and GI. Reflections
+    // require a second evaluation only when a valid hit was found.
+    for (int i=surface ? 0 : 1; i<(shore.a>0.0 ? 2 : 1); ++i) {
+        vec3 color=akOpaque(i==0 ? pixel : reflectedPixel,i==0 ? point : reflectedPoint);
+        if (i==0) light=color;
+        else shore.rgb=color;
+    }
+    if (submerged) {
+        light=akWater(f,ray,wave,dist-water,light,shore);
         dist=water;
-    } else if (emission.a==0.0) {
-        light=akSky(f,ray,true);
-        dist=min(dist,600.0);
-    } else { light=akOpaque(pixel,direction*z); }
-    radiance=vec4(akVolume(f,viewDir,ray,dist,light),1.0);
+    }
+    if (atmosphere) light=akVolume(f,viewDir,ray,dist,light);
+    radiance=vec4(light,1.0);
 }

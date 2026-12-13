@@ -177,6 +177,7 @@ native {
             let other: &AkVkDeferredFrame = resource_get(&swap.frames[1-slot]);
             ak_vk_frame_allocations(other,&mut peer);
             peer.textures = other.vt.stats;
+            peer.shadows.bytes = resource_get(&other.images.shadow).bytes;
         }
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frames[slot]);
         if state.pending { return AkVkStatus(2,"Vulkan frame pending"); }
@@ -227,6 +228,7 @@ native {
             m.slots = slots; m.vk = m.vk+peer.vk; m.local = m.local+peer.local; m.host = m.host+peer.host;
             m.images = m.images+peer.images; m.buffers = m.buffers+peer.buffers; m.blocks = m.blocks+peer.blocks;
             if slots == 2 {
+                m.shadows.bytes = m.shadows.bytes+peer.shadows.bytes;
                 m.textures.limit = m.textures.limit*2;
                 m.textures.bytes = m.textures.bytes+peer.textures.bytes;
             }
@@ -256,6 +258,7 @@ native {
         let swap: &AkVkWindowSwap = &state.swap[0];
         for i in 0..len(&swap.frames) {
             let frame: &AkVkDeferredFrame = resource_get(&swap.frames[i]);
+            if !frame.pending && frame.sun.refine { return true; }
             if frame.vt.active && !frame.pending && (frame.vt.refine || !frame.resident) { return true; }
         }
         return false;

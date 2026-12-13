@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S99–S102 Virtual shadow maps
+
+- Vulkan Deferred and Hybrid cache the strongest directional light in four snapped cascades. Each frame slot maps 832 virtual pages to 128² atlas tiles with an 8-texel guard. Coarse coverage takes priority. Depth feedback selects fine detail under pressure. PCSS filters the atlas and screen-space rays add contacts on opaque receivers.
+- Editor and Player accept `--shadow-pages 64..256` (default 256), `--no-shadows`, `--no-pcss`, `--no-contact-shadows` and `--no-shadow-cache`. F10 and `akProfile` expose page residency, reuse and redraw counts. Scene and package formats are unchanged.
+- Rebuild shader modules with `python scripts/compile_shadows.py`. Run `ak_shadowprobe --vulkan`, `tools/shadowprobe/test_shadows.py <editor> <player> --vulkan` and, with VK_EXT_headless_surface, `ak_shadowprobe --surface`.
+
 ## S95–S98 Virtual textures and adaptive quality
 
 - Vulkan Deferred and Hybrid use fragment feedback for maps over 512 pixels on either axis. `--vt` lowers the threshold to 128, `--no-vt` forces direct images. Canvas and devices without fragment stores keep direct images. GPU uploads use 128² pages with gutters and pinned small mips. The CPU retains decoded mip chains.

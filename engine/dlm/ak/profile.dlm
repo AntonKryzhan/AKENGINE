@@ -20,7 +20,12 @@ native {
         hits: USize; missed: USize; evictions: USize; queued: USize; streamed: USize;
         bias_half: USize; quality: USize; target_ns: U64; average: U64; pressure: Bool;
     }
+    record AkPerfShadows repr(C) {
+        capacity: USize; pages: USize; selected: USize; hits: USize; dirty: USize; feedback: USize;
+        batches: USize; instances: USize; flags: U32; bytes: U64;
+    }
     record AkPerfMemory repr(C) {
+        shadows: AkPerfShadows;
         textures: AkPerfTextures;
         visibility: AkPerfVisibility;
         process: AkPerfProcess;
@@ -212,6 +217,7 @@ native {
         {
             let m: &mut AkPerfMemory = &mut p.current.memory;
             m.visibility = d.memory.visibility;
+            m.shadows = d.memory.shadows;
             m.textures = d.memory.textures;
             m.jobs = d.memory.jobs; m.slots = d.memory.slots; m.prepared = d.memory.prepared;
             m.vk = d.memory.vk; m.local = d.memory.local; m.host = d.memory.host;
@@ -251,6 +257,7 @@ native {
         p.current.memory = m;
         p.current.memory.jobs = zero<AkJobStats>(); p.current.memory.ecs = zero<AkJobStats>();
         p.current.memory.visibility = zero<AkPerfVisibility>();
+        p.current.memory.shadows = zero<AkPerfShadows>();
         p.current.memory.textures = zero<AkPerfTextures>();
         p.current.memory.prepared = 0;
     }
