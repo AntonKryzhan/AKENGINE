@@ -1,6 +1,12 @@
-"""Rebuild all consumers of the virtual sun atlas."""
+"""Rebuild the shadow atlas, clustered lighting and fog consumers."""
 from compile_akari import dlm, emit, modules
 
+emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
+emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
+emit("ak_gbuffer.frag", "vt_gbuffer", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
+volume = []
+emit("ak_volume.comp", "volume", "vk_compute", define="AK_VOLUME", collection=volume)
+modules[dlm / "vk_volume_shader.dlm"] = ("module ak.vk_volume_shader\n\nnative {\n" + volume[0] + "\n}\n")
 stages = []
 for name, source, caller in (("shadow_vertex","ak_shadow.vert","vk_deferred"),
                              ("shadow_fragment","ak_shadow.frag","vk_deferred"),

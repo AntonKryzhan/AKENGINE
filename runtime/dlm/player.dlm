@@ -292,6 +292,7 @@ native {
                 else if ak_text_equal(kind,utf8_bytes("vulkan")) { args.renderer = 2; }
                 else if ak_text_equal(kind,utf8_bytes("vulkan-deferred")) { args.renderer = 3; }
                 else if ak_text_equal(kind,utf8_bytes("vulkan-hybrid")) { args.renderer = 4; }
+                else if ak_text_equal(kind,utf8_bytes("vulkan-forward-plus")) { args.renderer = 4; args.gpu.forward_plus = true; }
                 else { return move args; }
                 i = i + 1;
             } else {
@@ -1110,7 +1111,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1457,6 +1458,18 @@ native {
                     ak_player_metric(&mut line,utf8_bytes(" shadowRedrawn="),cast<U64>(sun.dirty));
                     ak_player_metric(&mut line,utf8_bytes(" shadowFeedback="),cast<U64>(sun.feedback));
                     ak_player_metric(&mut line,utf8_bytes(" shadowDraws="),cast<U64>(sun.batches));
+                    let lamps: AkPerfLighting = sun.lighting;
+                    ak_player_metric(&mut line,utf8_bytes(" localLights="),cast<U64>(lamps.visible));
+                    ak_player_metric(&mut line,utf8_bytes(" localCulled="),cast<U64>(lamps.culled));
+                    ak_player_metric(&mut line,utf8_bytes(" localShadowLights="),cast<U64>(lamps.shadowed));
+                    ak_player_metric(&mut line,utf8_bytes(" localFaces="),cast<U64>(lamps.faces));
+                    ak_player_metric(&mut line,utf8_bytes(" localFaceHits="),cast<U64>(lamps.reused));
+                    ak_player_metric(&mut line,utf8_bytes(" localShadowDraws="),cast<U64>(lamps.draws));
+                    ak_player_metric(&mut line,utf8_bytes(" lightClusters="),cast<U64>(lamps.grid));
+                    ak_player_metric(&mut line,utf8_bytes(" volumeSlices="),cast<U64>(lamps.slices));
+                    ak_player_metric(&mut line,utf8_bytes(" lightingBufferBytes="),cast<U64>(lamps.bytes));
+                    ak_player_metric(&mut line,utf8_bytes(" clusterLinks="),cast<U64>(lamps.links));
+                    ak_player_metric(&mut line,utf8_bytes(" clusterPeak="),cast<U64>(lamps.maximum));
                     let vt: AkPerfTextures = frame.perf.memory.textures;
                     ak_player_metric(&mut line,utf8_bytes(" textureBytes="),vt.bytes);
                     ak_player_metric(&mut line,utf8_bytes(" textureBudget="),vt.limit);

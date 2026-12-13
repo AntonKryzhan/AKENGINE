@@ -3,7 +3,9 @@ import ak.raster
 import ak.vk_pipeline
 
 native {
+    record AkCasterPose repr(C) { orientation: AkQuat; origin: AkVec3; }
     record AkGpuObject repr(C) {
+        caster: AkCasterPose;
         rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
@@ -85,15 +87,16 @@ native {
 
     fn ak_gpu_object(entity: &AkEntity, slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera, pose: USize) -> AkGpuReady {
         let t: AkEulerTransform = entity.transform.value;
-        let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
         let origin: AkWorldPosition = ak_ecs_position(entity);
-        let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(origin,camera.position,1024.0));
+        let caster: AkCasterPose = AkCasterPose(ak_transform_quat_from_euler(t.rotation),ak_world_relative(origin,camera.position,1024.0));
+        let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,caster.orientation));
+        let position: AkVec3 = ak_geo_rotate(camera.view,caster.origin);
         let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return zero<AkGpuReady>(); }
         let mut key: U32 = 0;
         if slot < 2047 { key = cast<U32>(slot+2); }
-        return AkGpuReady(binding,AkGpuObject(rotation,position,radius,t.scale,center,pose,key,ak_sun_stamp(origin,t,camera.position.cell,binding)),1);
+        return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,ak_sun_stamp(origin,t,camera.position.cell,binding)),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
@@ -306,7 +309,7 @@ native {
     }
 
     fn ak_gpu_begin(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
-        // Words 32..3103 hold light masks. Visibility counters start at 3104.
+        // Keep the packet layout stable. Visibility counters start at 3104.
         resize(&mut packet.words,6352+groups*16);
         packet.groups = groups;
         packet.words[0] = cast<U32>(groups);

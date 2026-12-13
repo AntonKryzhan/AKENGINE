@@ -132,9 +132,12 @@ native {
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
         let mut count: USize = len(&frame.pixels);
-        if stats { count = count+16; }
+        if stats { count = count+18; }
         let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),count);
-        if stats { for i in 0..16 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; } }
+        if stats {
+            for i in 0..16 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; }
+            for i in 0..2 { frame.light_stats[i] = pixels[len(&frame.pixels)+16+i]; }
+        }
         for i in 0..len(&frame.pixels) {
             let rgba: U32 = pixels[i];
             frame.pixels[i] = (rgba & U32(0xff00ff00)) | ((rgba & U32(0x000000ff)) << 16) | ((rgba & U32(0x00ff0000)) >> 16);

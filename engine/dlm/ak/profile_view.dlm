@@ -142,6 +142,11 @@ native {
         if p.tab == 2 && s.memory.textures.virtual_count != 0 {
             ak_prof_value(&mut line,"    Miss  ",cast<U64>(s.memory.textures.missed));
             ak_prof_value(&mut line,"    Q  ",cast<U64>(s.memory.textures.quality));
+        } else if p.tab == 1 && s.memory.shadows.lighting.visible != 0 {
+            let lamps: AkPerfLighting = s.memory.shadows.lighting;
+            ak_prof_value(&mut line,"    Lights  ",cast<U64>(lamps.visible));
+            ak_prof_value(&mut line,"    Face hits  ",cast<U64>(lamps.reused));
+            ak_prof_value(&mut line," / ",cast<U64>(lamps.faces));
         } else if p.tab == 1 && s.memory.shadows.selected != 0 {
             ak_prof_value(&mut line,"    Shadow hits  ",cast<U64>(s.memory.shadows.hits));
             ak_prof_value(&mut line," / ",cast<U64>(s.memory.shadows.selected));

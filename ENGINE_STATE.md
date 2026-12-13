@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S103–S106 Clustered local lighting
+
+- Vulkan Deferred, Hybrid and AKARI share a 32×24×24 logarithmic light grid. Player `--renderer vulkan-forward-plus` or Editor `--forward-plus` shades opaque local lights during geometry rendering. Transparent surfaces and height fog use the same grid. Lights beyond the first 4096 are evaluated directly.
+- Point lights and spots wider than 82° use six cached 256² faces. Other spots use one. `--local-shadow-faces 6..64` defaults to 32. Lights outside that budget still illuminate surfaces and fog. `--volume-slices 16..64` defaults to 48 before adaptive quality. Scene and package formats are unchanged.
+- Compare with `--no-clustered`, `--no-local-shadows`, `--no-shadow-cache` or `--no-volumetrics`. F10 and `akProfile` report lighting costs and reuse. Run the shadow probes below for moving lights, cache invalidation, fog, virtual textures, TAA and full traversal comparisons.
+
 ## S99–S102 Virtual shadow maps
 
 - Vulkan Deferred and Hybrid cache the strongest directional light in four snapped cascades. Each frame slot maps 832 virtual pages to 128² atlas tiles with an 8-texel guard. Coarse coverage takes priority. Depth feedback selects fine detail under pressure. PCSS filters the atlas and screen-space rays add contacts on opaque receivers.

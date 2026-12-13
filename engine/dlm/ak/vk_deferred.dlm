@@ -25,6 +25,7 @@ native {
         display: Resource<AkVkMemory,ak_vk_memory_destroy>;
     }
     record AkVkDeferredFrame repr(C) {
+        volume: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         sun: AkSunCache; gather: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         vt: AkVkTiles; quality: AkVkQuality; submitted_ns: U64;
         table: Resource<AkVkMemory,ak_vk_memory_destroy>;
@@ -65,7 +66,7 @@ native {
         wait_idle: FnPtr<OpaqueHandle,I32>;
     }
     record AkVkDeferredGraph repr(C) {
-        schedule: AkVkGraphPlan; post: AkVkPostPlan; akari: AkVkAkariPlan; upload: USize; feedback: USize; gather: USize; coverage: USize; seed: USize; hiz: USize; cull: USize; emit: USize; shadow: USize; opaque: USize; lighting: USize; transparent: USize; tone: USize; download: USize;
+        schedule: AkVkGraphPlan; post: AkVkPostPlan; akari: AkVkAkariPlan; upload: USize; feedback: USize; gather: USize; volume: USize; coverage: USize; seed: USize; hiz: USize; cull: USize; emit: USize; shadow: USize; opaque: USize; lighting: USize; transparent: USize; tone: USize; download: USize;
     }
     record AkVkSurfacePush repr(C) {
         projection: Array<F32,4>; base: Array<F32,4>; transform: Array<F32,4>; factors: Array<F32,4>; emission: Array<F32,4>; maps: Array<F32,4>; pages: Array<U32,4>;
@@ -106,7 +107,7 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,1),slice(&views,0,1),0,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,2444> = ak_vk_shadow_vertex_shader();
+        let vertex: Array<U32,2856> = ak_vk_shadow_vertex_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         if virtual_ {
             let fragment: Array<U32,1835> = ak_vk_vt_shadow_shader();
@@ -127,10 +128,10 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
         if virtual_ {
-            let fragment: Array<U32,11875> = ak_vk_vt_gbuffer_shader();
+            let fragment: Array<U32,17021> = ak_vk_vt_gbuffer_shader();
             return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
         }
-        let fragment: Array<U32,8201> = ak_vk_gbuffer_fragment_shader();
+        let fragment: Array<U32,11962> = ak_vk_gbuffer_fragment_shader();
         return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
     }
 
@@ -206,11 +207,11 @@ native {
         let vertex: Array<U32,1189> = ak_vk_forward_vertex_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,light_layout);
         if virtual_ {
-            let fragment: Array<U32,18496> = ak_vk_vt_transparent_shader();
+            let fragment: Array<U32,21523> = ak_vk_vt_transparent_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
                 AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
         }
-        let fragment: Array<U32,16919> = ak_vk_forward_fragment_shader();
+        let fragment: Array<U32,19957> = ak_vk_forward_fragment_shader();
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
     }
@@ -276,6 +277,7 @@ native {
         let mut emit: USize = skipped;
         let mut shadow: USize = skipped;
         let mut gather: USize = skipped;
+        let mut volume: USize = skipped;
         let mut opaque: USize = skipped;
         let mut lighting: USize = skipped;
         let mut transparent: USize = skipped;
@@ -315,7 +317,7 @@ native {
             let mut cached: AkVkAccess = undefined;
             if sun.initialized { cached = AkVkAccess(0x880,0x20,4,false,true); }
             let atlas: USize = ak_vk_graph_image_import(&mut graph,resource_get(&images.shadow).image,depth_aspect,1,cached);
-            if !sun.initialized || sun.stats.dirty != 0 {
+            if !sun.initialized || len(&sun.dirty) != 0 {
                 shadow = ak_vk_graph_pass(&mut graph);
                 if vt.active { ak_vk_graph_use(&mut graph,table,AkVkAccess(0x80,0x20,0,false,true)); }
                 ak_vk_graph_use(&mut graph,lights,AkVkAccess(8,0x20,0,false,true));
@@ -324,6 +326,7 @@ native {
                 for i in 0..len(&maps) { ak_vk_graph_use(&mut graph,maps[i],sampled); }
             }
             opaque = ak_vk_graph_pass(&mut graph);
+            ak_vk_graph_use(&mut graph,atlas,AkVkAccess(0x80,0x20,4,false,true));
             if vt.active { ak_vk_graph_use(&mut graph,table,AkVkAccess(0x80,0x60,0,true,true)); }
             ak_vk_graph_use(&mut graph,lights,AkVkAccess(0x8a,0x21,0,false,true));
             ak_vk_graph_use(&mut graph,base,color);
@@ -336,6 +339,11 @@ native {
             if sun.trace {
                 gather = ak_vk_graph_pass(&mut graph);
                 ak_vk_graph_use(&mut graph,depth,AkVkAccess(0x800,0x20,4,false,true));
+                ak_vk_graph_use(&mut graph,lights,AkVkAccess(0x800,0x60,0,true,true));
+            }
+            if sun.stats.lighting.slices != 0 {
+                volume = ak_vk_graph_pass(&mut graph);
+                ak_vk_graph_use(&mut graph,atlas,AkVkAccess(0x800,0x20,4,false,true));
                 ak_vk_graph_use(&mut graph,lights,AkVkAccess(0x800,0x60,0,true,true));
             }
             gi = ak_vk_akari_plan(&mut graph,akari,post.settings,base,normal,emission,depth,atlas,lights);
@@ -384,7 +392,7 @@ native {
             ak_vk_graph_pass(&mut graph);
             ak_vk_graph_use(&mut graph,readback,AkVkAccess(0x4000,0x2000,0,false,true));
         }
-        return AkVkDeferredGraph(ak_vk_graph_compile(&graph),fx,gi,upload,feedback,gather,coverage,seed,hiz,cull,emit,shadow,opaque,lighting,transparent,tone,download);
+        return AkVkDeferredGraph(ak_vk_graph_compile(&graph),fx,gi,upload,feedback,gather,volume,coverage,seed,hiz,cull,emit,shadow,opaque,lighting,transparent,tone,download);
     }
 
     unsafe fn ak_vk_begin_target(api: &AkVkApi, command: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
@@ -490,7 +498,13 @@ native {
         }
     }
 
-    fn ak_shadow_rect(slot: USize) -> VkRect2D {
+    fn ak_shadow_rect(c: &AkSunCache, page: USize) -> VkRect2D {
+        if page >= 832 {
+            let face: USize = page-832;
+            let y: USize = cast<USize>(c.face_rows)+(face/8)*256;
+            return VkRect2D(VkOffset2D(cast<I32>((face%8)*256),cast<I32>(y)),VkExtent2D(256,256));
+        }
+        let slot: USize = c.tiles[page].slot-1;
         return VkRect2D(VkOffset2D(cast<I32>((slot%16)*128),cast<I32>((slot/16)*128)),VkExtent2D(128,128));
     }
 
@@ -506,12 +520,11 @@ native {
         } else if len(&c.dirty) != 0 {
             let mut rects: Buffer<VkClearRect> = buffer<VkClearRect>(len(&c.dirty));
             for i in 0..len(&c.dirty) {
-                let slot: USize = c.tiles[cast<USize>(c.dirty[i])].slot-1;
-                rects[i] = VkClearRect(ak_shadow_rect(slot),0,1);
+                rects[i] = VkClearRect(ak_shadow_rect(c,cast<USize>(c.dirty[i])),0,1);
             }
             call_trusted(vkCmdClearAttachments,api.cmdClearAttachments,cmd,1,as_raw(borrowed_ptr(&clear)),cast<U32>(len(&rects)),data(&rects));
         }
-        if len(&c.dirty) == 0 {
+        if len(&c.batches) == 0 {
             call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
             return;
         }
@@ -524,16 +537,22 @@ native {
         for i in 0..len(&c.dirty) {
             let page: USize = cast<USize>(c.dirty[i]);
             let tile: AkSunTile = c.tiles[page];
-            let rect: VkRect2D = ak_shadow_rect(tile.slot-1);
-            let viewport: VkViewport = VkViewport(cast<F32>(rect.offset.x),cast<F32>(rect.offset.y),128.0,128.0,0.0,1.0);
+            if tile.begin == 0 { continue; }
+            let rect: VkRect2D = ak_shadow_rect(c,page);
+            let side: F32 = cast<F32>(rect.extent.width);
+            let viewport: VkViewport = VkViewport(cast<F32>(rect.offset.x),cast<F32>(rect.offset.y),side,side,0.0,1.0);
             call_trusted(vkCmdSetViewport,api.cmdSetViewport,cmd,0,1,as_raw(borrowed_ptr(&viewport)));
             call_trusted(vkCmdSetScissor,api.cmdSetScissor,cmd,0,1,as_raw(borrowed_ptr(&rect)));
-            let level: USize = page/256;
-            let grid: AkSunGrid = c.grid[level];
-            let x: F32 = cast<F32>(page%grid.side)+0.5;
-            let y: F32 = cast<F32>((page%256)/grid.side)+0.5;
-            constants.projection = array<Array<F32,4>>(from_bits<F32>(c.words[level*4])+x*grid.pitch,
-                from_bits<F32>(c.words[level*4+1])+y*grid.pitch,1.75/grid.pitch,0.0);
+            if page >= 832 {
+                constants.projection = array<Array<F32,4>>(0.0,0.0,0.0,cast<F32>(page-831));
+            } else {
+                let level: USize = page/256;
+                let grid: AkSunGrid = c.grid[level];
+                let x: F32 = cast<F32>(page%grid.side)+0.5;
+                let y: F32 = cast<F32>((page%256)/grid.side)+0.5;
+                constants.projection = array<Array<F32,4>>(from_bits<F32>(c.words[level*4])+x*grid.pitch,
+                    from_bits<F32>(c.words[level*4+1])+y*grid.pitch,1.75/grid.pitch,0.0);
+            }
             let mut cursor: USize = tile.begin;
             while cursor != 0 {
                 let batch: AkSunBatch = c.batches[cursor-1];
@@ -641,7 +660,7 @@ native {
 
     unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool, present_format: U32) ->
         Resource<AkVkDeferredFrame,ak_vk_deferred_finish> {
-        return resource(AkVkDeferredFrame(zero<AkSunCache>(),ak_vk_target_owner(api,device.logical),zero<AkVkTiles>(),zero<AkVkQuality>(),0,ak_vk_memory_owner(api,device),
+        return resource(AkVkDeferredFrame(ak_vk_target_owner(api,device.logical),zero<AkSunCache>(),ak_vk_target_owner(api,device.logical),zero<AkVkTiles>(),zero<AkVkQuality>(),0,ak_vk_memory_owner(api,device),
             buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>(0),zero<AkPerfDraw>(),buffer<AkVkUi>(0),
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
@@ -753,7 +772,7 @@ native {
         else if capture { status = ak_vk_image(api,device,resource_get_mut(&mut state.images.display),extent,43,1,0x11,1); }
         if status.result != 0 { return status; }
         if capture {
-            status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),cast<U64>(output.width)*cast<U64>(output.height)*4+64,2,true);
+            status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),cast<U64>(output.width)*cast<U64>(output.height)*4+72,2,true);
             if status.result != 0 { return status; }
         }
         let slots: USize = state.vt.slots;
@@ -793,11 +812,11 @@ native {
         if gi {
             status = ak_vk_akari_setup(api,device,&mut state.akari,bindings.layout,size);
             if status.result != 0 { return status; }
-            let deferred: Array<U32,20929> = ak_vk_akari_resolve_shader();
+            let deferred: Array<U32,24239> = ak_vk_akari_resolve_shader();
             status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                 slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         } else {
-            let deferred: Array<U32,16438> = ak_vk_deferred_fragment_shader();
+            let deferred: Array<U32,19756> = ak_vk_deferred_fragment_shader();
             status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                 slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         }
@@ -897,6 +916,7 @@ native {
         }
         state.resident = false;
         resize(&mut state.sun.saved,0);
+        resize(&mut state.sun.face_keys,0);
         state.light_range = 0;
         state.textures = buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0);
         let slots: USize = state.vt.slots;
@@ -923,7 +943,7 @@ native {
         if id == graph.cull || id == graph.emit { return 2; }
         if id == graph.shadow || id == graph.gather { return 3; }
         if id == graph.opaque { return 4; }
-        if id == graph.lighting { return 5; }
+        if id == graph.lighting || id == graph.volume { return 5; }
         if id == graph.transparent { return 6; }
         if id == graph.tone { if canvas { return 11; } return 10; }
         if id == graph.download { return 12; }
@@ -1001,6 +1021,31 @@ native {
         return AkVkStatus(status,"vkWaitForFences");
     }
 
+    // Grow only a retired frame slot, on first use of a local map. Do
+    // not charge the local atlas to views containing only a sun.
+    unsafe fn ak_vk_local_atlas(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        policy: AkGpuPolicy, faces: USize) -> AkVkStatus {
+        let mut size: VkExtent2D = ak_shadow_size(policy);
+        if faces != 0 { size.height = size.height+cast<U32>((ak_light_limit(policy)+7)/8)*256; }
+        if size.width == state.sun.extent.width && size.height <= state.sun.extent.height &&
+            (faces == 0 || state.sun.face_rows == 0 || state.sun.face_rows == ak_shadow_rows(policy)) { return ak_vk_ok(); }
+        let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+        let created: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut image),VkExtent3D(size.width,size.height,1),
+            device.adapter.depth_format,1,0x24,2);
+        if created.result != 0 { return created; }
+        let mut target: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device.logical);
+        let bindings: &AkVkLightDescriptors = resource_get(&state.descriptors);
+        let ready: AkVkStatus = ak_vk_shadow_target(api,resource_get(&state.commands),resource_get_mut(&mut target),
+            resource_get(&image).view,device.adapter.depth_format,bindings.layout,state.vt.active,size);
+        if ready.result != 0 { return ready; }
+        ak_vk_write_image_descriptor(api,device.logical,bindings.lighting,5,bindings.sampler,resource_get(&image).view,4);
+        state.shadow = move target;
+        state.images.shadow = move image;
+        state.sun.extent = size;
+        state.sun.initialized = false;
+        return ak_vk_ok();
+    }
+
     unsafe fn ak_vk_deferred_record(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary,
         output_image: OpaqueHandle, output_framebuffer: OpaqueHandle, capture: Bool) -> AkVkStatus {
@@ -1014,8 +1059,12 @@ native {
             ak_vt_schedule(&mut state.vt,capture && first,cast<F32>(state.quality.level)*0.5);
             work = ak_vt_plan(&mut state.vt,library,scene,first);
         } else { work = ak_vk_upload_plan(scene,library,true,len(&plan.offsets)!=0); }
+        let atlas: AkVkStatus = ak_vk_local_atlas(api,device,state,library.policy,len(&scene.lamps.faces));
+        if atlas.result != 0 { return atlas; }
         let prepared: AkVkStatus = ak_shadow_plan(&mut state.sun,scene,camera,library.policy,&state.vt,state.quality.level,&mut work);
         if prepared.result != 0 { return prepared; }
+        let local_: AkVkStatus = ak_local_plan(&mut state.sun,scene,camera,library.policy,&state.vt,state.quality.level,&mut work);
+        if local_.result != 0 { return local_; }
         if state.vt.active {
             let extra: U64 = cast<U64>(len(&state.sun.words))*4;
             state.vt.data_offset = state.vt.data_offset+extra;
@@ -1039,6 +1088,10 @@ native {
         let prepass: Bool = len(&scene.gpu.seeds) != 0;
         let mut limit: USize = cast<USize>(device.adapter.indirect_limit);
         if scene.gpu.single_draw || limit == 0 { limit = 1; }
+        if state.sun.stats.lighting.slices != 0 && resource_get(&state.volume).pipeline == ak_vk_null() {
+            let made: AkVkStatus = ak_vk_volume_create(api,resource_get_mut(&mut state.volume),bindings.layout);
+            if made.result != 0 { return made; }
+        }
         if state.sun.trace && resource_get(&state.gather).pipeline == ak_vk_null() {
             let made: AkVkStatus = ak_shadow_create(api,resource_get_mut(&mut state.gather),bindings.layout);
             if made.result != 0 { return made; }
@@ -1073,7 +1126,7 @@ native {
         if reserved.result != 0 { return reserved; }
         if plan.size != 0 {
             let written: AkVkStatus = ak_vk_stage_packet(api,resource_get(&state.staging),plan,scene,library,
-                slice(&state.sun.words,0,len(&state.sun.words)));
+                slice(&state.sun.words,0,len(&state.sun.words)),state.sun.stats.lighting.slices);
             if written.result != 0 { return written; }
             if state.vt.active {
                 let staged: AkVkStatus = ak_vt_stage(api,&state.vt,resource_get(&state.staging),library);
@@ -1117,14 +1170,16 @@ native {
                     if state.perf.serial != 0 { ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,0); }
                     continue;
                 }
-                let copy: VkBufferCopy = VkBufferCopy(plan.lights_offset,0,plan.lights_bytes-cast<U64>(scene.fx_particles)*48);
+                let copy: VkBufferCopy = VkBufferCopy(plan.lights_offset,0,plan.lights_bytes-cast<U64>(scene.fx_particles)*48-state.sun.stats.lighting.bytes);
                 call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,targets.staging,light_buffer,1,as_raw(borrowed_ptr(&copy)));
             } else if step.pass_ == graph.seed {
                 ak_vk_seed_draw(api,cmd,resource_get(&state.seed),size,targets.geometry,plan,scene,library,&state.sets,camera,bindings.lighting);
             } else if step.pass_ == graph.hiz {
                 ak_vk_compute_visibility(api,cmd,resource_get(&state.hiz),bindings.lighting,size,1,4);
             } else if step.pass_ == graph.coverage {
-                ak_vk_compute_visibility(api,cmd,resource_get(&state.compute),bindings.lighting,size,scene.gpu.groups,0);
+                if state.sun.stats.lighting.grid != 0 {
+                    ak_vk_compute_visibility(api,cmd,resource_get(&state.compute),bindings.lighting,size,scene.gpu.groups,0);
+                }
             } else if step.pass_ == graph.cull {
                 ak_vk_compute_visibility(api,cmd,resource_get(&state.compute),bindings.lighting,size,scene.gpu.groups,1);
             } else if step.pass_ == graph.emit {
@@ -1137,6 +1192,8 @@ native {
             } else if step.pass_ == graph.shadow {
                 ak_vk_shadow_draw(api,cmd,resource_get(&state.shadow),targets.geometry,plan,scene,
                     &state.sun,&state.sets,bindings.lighting);
+            } else if step.pass_ == graph.volume {
+                ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,1,5);
             } else if step.pass_ == graph.gather {
                 ak_shadow_trace(api,cmd,resource_get(&state.gather),bindings.lighting,size);
             } else if step.pass_ == graph.opaque {
@@ -1175,9 +1232,9 @@ native {
                 if !state.canvas {
                     let src: U64 = 16+cast<U64>(len(&scene.lights))*64;
                     let dst: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4;
-                    let stats: Array<VkBufferCopy,2> = array<Array<VkBufferCopy,2>>(
-                        VkBufferCopy(src+96,dst,32),VkBufferCopy(src+3104*4,dst+32,32));
-                    call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,light_buffer,targets.readback,2,as_raw(borrowed_ptr(&stats[0])));
+                    let stats: Array<VkBufferCopy,3> = array<Array<VkBufferCopy,3>>(
+                        VkBufferCopy(src+96,dst,32),VkBufferCopy(src+3104*4,dst+32,32),VkBufferCopy(src+6334*4,dst+64,8));
+                    call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,light_buffer,targets.readback,3,as_raw(borrowed_ptr(&stats[0])));
                 }
                 let copy: VkBufferImageCopy = VkBufferImageCopy(0,0,0,VkImageSubresourceLayers(1,0,0,1),VkOffset3D(0,0,0),extent);
                 call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,cmd,targets.color,6,targets.readback,
@@ -1272,6 +1329,12 @@ native {
         let read: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
         if readback {
             status = ak_vk_read_capture(api,resource_get(&state.readback),output,!state.canvas);
+            if !state.canvas && status.result == 0 && state.sun.stats.lighting.grid != 0 {
+                state.sun.stats.lighting.measured = true;
+                state.sun.stats.lighting.links = output.light_stats[0];
+                state.sun.stats.lighting.maximum = output.light_stats[1];
+                state.perf.memory.shadows.lighting = state.sun.stats.lighting;
+            }
             if !state.canvas && status.result == 0 && state.perf.serial != 0 {
                 state.perf.memory.visibility.measured = true;
                 state.perf.memory.visibility.counts = output.gpu_stats;

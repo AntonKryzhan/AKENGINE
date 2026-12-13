@@ -4,6 +4,7 @@
 #define AK_PBR_MAPS
 #include "ak_surface.glsl"
 #define AK_LIGHT_SET 1
+#define AK_OPAQUE_GEOMETRY
 #include "ak_pbr.glsl"
 #include "ak_shader_graph.glsl"
 #include "ak_decal.glsl"
@@ -33,5 +34,10 @@ void main() {
     akDecals(viewPosition,s,base);
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
-    emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), motionKey);
+    // Keep material outputs for Film, reflections and AKARI. In Forward+
+    // the HDR attachment carries the lit surface and the same motion key.
+    vec3 rgb=clamp(s.emission,0.0,65504.0);
+    if (akWord(6336u)!=0u)
+        rgb=akRadiance(viewPosition,s.n,base,s.roughness,s.metallic,s.ao,rgb);
+    emissiveCoverage = vec4(rgb,motionKey);
 }

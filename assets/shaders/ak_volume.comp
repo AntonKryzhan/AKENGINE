@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define AK_LIGHT_SET 0
+#define AK_FROXEL
+#include "ak_pbr.glsl"
+#include "ak_noise.glsl"
+#include "ak_atmosphere.glsl"
+
+layout(local_size_x=8,local_size_y=8) in;
+
+// Each invocation integrates one column front to back. Interpolation in
+// the resolve stops at each opaque, water or transparent surface's own Z.
+void main() {
+    uvec2 cell=gl_GlobalInvocationID.xy;
+    vec2 uv=(vec2(cell)+.5)/vec2(64,48)-1.0;
+    vec3 slope=vec3(uv*vec2(akFloat(4u),akFloat(5u)),1.0);
+    vec3 dir=normalize(slope);
+    AkAtmosphere f=akWeather();
+    vec3 ray=akWorldRay(f.rotation,dir);
+    uint layers=akWord(6332u);
+    float span=log2(1.0+2.0*akFogRange())/float(layers);
+    uint base=akFogStart()+2u*(cell.x+cell.y*128u);
+    float trans=1.0;
+    float start=0.0;
+    vec3 sum=vec3(0);
+    for (uint k=0u;k<layers;k++) {
+        float endZ=.5*(exp2(float(k+1u)*span)-1.0);
+        float next=min(trans,exp(-akOpticalDepth(f,ray,endZ/dir.z)));
+        if (trans-next>1.e-7 && trans>1.e-5) {
+            vec3 p=slope*((start+endZ)*.5);
+            AkLightCursor cur=akLightCursor(p);
+            vec3 incoming=vec3(0);
+            uint i;
+            while (akNextLight(cur,i)) {
+                AkLight light=akGetLight(i);
+                vec3 l;
+                float a=akIncident(light,p,l);
+                if (a<=0.0) continue;
+                float g=.63;
+                if (light.directionKind.w!=0.0) {
+                    g=.36;
+                    vec3 lightRay=akWorldRay(f.rotation,l);
+                    float distanceToLight=length(light.positionRange.xyz-p);
+                    AkAtmosphere segment=f;
+                    segment.eye.y+=ray.y*(start+endZ)*.5/dir.z;
+                    a*=exp(-akOpticalDepth(segment,lightRay,distanceToLight));
+                    if (light.cones.z>0.0) a*=akLocalVisibility(light,p,l,l);
+                } else if (lightHeader.w==i+1u) {
+                    a*=akSunVisibility(p,l,l);
+                }
+                float phase=akMie(clamp(dot(dir,l),-1.0,1.0),g);
+                incoming+=light.colorStrength.rgb*(light.colorStrength.w*phase*a);
+            }
+            sum+=incoming*((trans-next)*.62);
+        }
+        vec3 result=clamp(sum,vec3(0),vec3(65504));
+        sceneWords[lightHeader.y-4u+base]=packHalf2x16(result.rg);
+        sceneWords[lightHeader.y-3u+base]=packHalf2x16(vec2(result.b,1.0-next));
+        trans=next;
+        start=endZ;
+        base+=24576u;
+    }
+}

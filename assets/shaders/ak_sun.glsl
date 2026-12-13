@@ -107,8 +107,15 @@ float akSunVisibility(vec3 position, vec3 n, vec3 direction) {
             uint address = akWord(at);
             if (address==0xffffffffu) continue;
             float visibility = 1.0;
-            if (address!=0u)
+            if (address!=0u) {
+#ifdef AK_FROXEL
+                uint slot=address-1u;
+                ivec2 pixel=ivec2(slot&15u,slot>>4u)*128+ivec2(fract(tile)*112.0+8.0);
+                visibility=step(loc.z-.001*akFloat(20u),texelFetch(shadowAtlas,pixel,0).r);
+#else
                 visibility = akTileFilter(address-1u,fract(tile),loc.z,slope,grid.z,(flags&1u)!=0u,int(akWord(table+18u)));
+#endif
+            }
             float blend = smoothstep(.08,1.15,edge);
             lit += weight*blend*visibility;
             weight *= 1.0-blend;

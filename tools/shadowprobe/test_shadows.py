@@ -1,4 +1,4 @@
-"""S99-S102 virtual shadow residency, PCSS and contact regressions."""
+"""S99-S106 sun, point and spot maps, clustered lighting and scattering."""
 import argparse
 import json
 from pathlib import Path
@@ -85,6 +85,81 @@ def gpu(root, level, editor, player):
     print("Screen-space contacts, coarse fallback and empty light list OK")
 
 
+def local_lights(root, editor, player):
+    level = scene(root, sun=False)
+    base = level.read_text(encoding="utf-8")
+    point = 'entity 8 1 "Lamp" 2.5 3.5 2 0 0 0 1 1 1\nlight 8 1 point 140 1 0.96 0.88 15 20 35\n'
+    spot = 'entity 7 1 "Spot" -3 4 2 44 45 0 1 1 1\nlight 7 1 spot 220 0.5 0.6 1 16 24 40\n'
+    for light, faces in ((point, 6), (spot, 1), (spot.replace("24 40", "24 115"), 6)):
+        level.write_text(base+light, encoding="utf-8")
+        rows, shaded = capture(player, level, frames=2, renderer="vulkan-deferred")
+        on = rows[-1]
+        assert rows[0]["localShadowDraws"] > 0 and not on["localShadowDraws"]
+        assert on["localFaces"] == on["localFaceHits"] == faces
+        off, direct = capture(player, level, "--no-local-shadows", frames=1, renderer="vulkan-deferred")
+        assert off[0]["localFaces"] == 0 and off[0]["shadowBytes"] < on["shadowBytes"]
+        assert sum(a < b for a, b in zip(shaded, direct)) > 1000
+    print("Point, spot and wide cone shadows cast and reuse depth")
+
+    fog = "environment 0 20 0 1.2 0.1 0 0.14 0.06 0 -0.5 0.05 0.36\n"
+    weather = base.replace("AKSCENE 6", "AKSCENE 17").replace("entity 1 1", fog+"entity 1 1")
+    level.write_text(weather+point+spot, encoding="utf-8")
+    warm, pixels = capture(player, level, frames=3)
+    ref, exact = capture(player, level, "--no-clustered", "--no-shadow-cache", frames=3)
+    assert pixels == exact and ref[-1]["lightClusters"] == ref[-1]["localFaceHits"] == 0
+    assert warm[-1]["localFaceHits"] == 7 and warm[-1]["volumeSlices"] == 48
+    dry, flat = capture(player, level, "--no-volumetrics", frames=3)
+    assert not dry[-1]["volumeSlices"] and dry[-1]["lightingBufferBytes"] < warm[-1]["lightingBufferBytes"]
+    assert sum(a > b for a, b in zip(pixels, flat)) > 1000
+    plus, lit = capture(player, level, frames=3, renderer="vulkan-forward-plus")
+    _, brute = capture(player, level, "--no-clustered", "--no-shadow-cache", frames=3, renderer="vulkan-forward-plus")
+    assert plus[-1]["forwardPlus"] == 1 and not warm[-1]["forwardPlus"] and lit == brute
+    assert sum(abs(a-b) for a, b in zip(lit, pixels)) < len(lit)
+    limit, _ = capture(editor, level, "--local-shadow-faces", "6", "--volume-slices", "16", "--forward-plus",
+                       frames=2, editor=True)
+    assert limit[-1]["forwardPlus"] == 1
+    assert limit[-1]["localShadowLights"] == 1 and limit[-1]["localLights"] == 2 and limit[-1]["volumeSlices"] == 16
+    print("Fog, cluster reference, full redraw and editor limits OK")
+
+    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 257, 257, 32, 40)
+    (root / "glass.tga").write_bytes(header + bytes((200, 190, 130, 255))*257*257)
+    (root / "glass.mtl").write_text("newmtl Glass\nKd 1 1 1\nd 0.62\nmap_Kd glass.tga\n", encoding="ascii")
+    glass = weather.replace('mesh 4 1 "builtin:cube" "builtin:default"', 'mesh 4 1 "builtin:cube" "glass.mtl"')
+    level.write_text(glass+point+spot, encoding="utf-8")
+    rows, mapped = capture(player, level, "--vt", frames=4, renderer="vulkan-forward-plus")
+    _, full = capture(player, level, "--vt", "--no-clustered", frames=4, renderer="vulkan-forward-plus")
+    assert rows[-1]["virtualTextures"] and full == mapped and mapped != lit
+    print("Forward+ opaque and transparent materials with virtual textures OK")
+
+    post = ("post 1 1 0.12 1 0.5 1 1 0.12 1 1.2 1 1 32 0.9 8 4\n"
+            "film 0.75 0.9 -4 4 2.5 1 0.625 0.5 0 0.18 0.8 2 12 0 0.18 0.08\n"
+            "akari 3 0.9 1 1 0.35 3.8 0.4 0 0.056 0.65 0.11 0.39 1 0 0.5 0.95 1.73 1.46 2.1 0\n")
+    temporal = weather.replace("AKSCENE 17", "AKSCENE 20").replace("environment ", post+"environment ")
+    level.write_text(temporal+point+spot, encoding="utf-8")
+    history, stable = capture(player, level, renderer="vulkan-forward-plus")
+    _, uncached = capture(player, level, "--no-shadow-cache", "--no-clustered", renderer="vulkan-forward-plus")
+    assert history[-1]["localFaceHits"] == 7 and stable == uncached
+    print("Forward+ and AKARI with TAA reuse world-aligned local faces")
+
+    # Exercise multiple bitmask blocks, culling, the final partial word and
+    # a light beyond bit 1023. Keep the affected area small on software Vulkan.
+    lamps = []
+    for i in range(1025):
+        z = 10+i*.01
+        lamps.append(f'entity {i+15} 1 "Z{i}" 0 0 {z:.2f} 0 0 0 1 1 1\n'
+                     f'light {i+15} 1 point 0.01 1 1 1 0.35 18 42\n')
+    outside = 'entity 10 1 "Far" 120 0 0 0 0 0 1 1 1\nlight 10 1 point 5 1 1 1 2 15 20\n'
+    level.write_text(base+outside+"".join(lamps)+point+spot, encoding="utf-8")
+    grid, clustered = capture(player, level, "--no-local-shadows", frames=1)
+    brute, full = capture(player, level, "--no-local-shadows", "--no-clustered", frames=1)
+    row = grid[0]
+    assert clustered == full and row["localLights"] == 1027 and brute[0]["localLights"] == 1028
+    assert row["localCulled"] == 1 and row["clusterMeasured"] == 1 and row["lightClusters"] == 18432
+    assert 0 < row["clusterLinks"] < row["lightClusters"]*row["localLights"]//10
+    assert 0 < row["clusterPeak"] < row["localLights"]
+    print("1028 lights, depth slices and sparse masks match brute force", row["clusterLinks"], "links")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
@@ -97,12 +172,17 @@ def main():
         for host in (args.editor, args.player):
             for bad in (("--shadow-pages",), ("--shadow-pages", "63"), ("--shadow-pages", "257"),
                         ("--shadow-pages", "96.5"), ("--shadow-pages", "64", "--shadow-pages", "80"),
-                        ("--no-shadows", "--no-shadows"), ("--no-contact-shadows", "--no-contact-shadows")):
+                        ("--no-shadows", "--no-shadows"), ("--no-contact-shadows", "--no-contact-shadows"),
+                        ("--local-shadow-faces", "5"), ("--local-shadow-faces", "65"), ("--volume-slices", "15"),
+                        ("--volume-slices", "65"), ("--volume-slices", "16", "--volume-slices", "32"),
+                        ("--no-clustered", "--no-clustered"), ("--no-local-shadows", "--no-local-shadows"),
+                        ("--no-volumetrics", "--no-volumetrics"), ("--forward-plus", "--forward-plus")):
                 run(host, level, *bad, reject=True)
             run(host, level, "--shadow-pages", "256", "--no-pcss", "--no-contact-shadows", "--no-shadow-cache")
         print("Shadow arguments OK")
         if args.vulkan:
             gpu(root, level, args.editor, args.player)
+            local_lights(root, args.editor, args.player)
 
 
 if __name__ == "__main__":

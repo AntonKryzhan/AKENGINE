@@ -20,7 +20,13 @@ native {
         hits: USize; missed: USize; evictions: USize; queued: USize; streamed: USize;
         bias_half: USize; quality: USize; target_ns: U64; average: U64; pressure: Bool;
     }
+    record AkPerfLighting repr(C) {
+        forward_plus: Bool; visible: USize; culled: USize; grid: USize; slices: USize; bytes: U64;
+        shadowed: USize; faces: USize; reused: USize; draws: USize;
+        links: U32; maximum: U32; measured: Bool;
+    }
     record AkPerfShadows repr(C) {
+        lighting: AkPerfLighting;
         capacity: USize; pages: USize; selected: USize; hits: USize; dirty: USize; feedback: USize;
         batches: USize; instances: USize; flags: U32; bytes: U64;
     }

@@ -10,9 +10,9 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
+    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
-    record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; }
+    record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; origin: AkWorldPosition; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
     record AkRasterPolygon repr(C) { points: Array<AkRasterVertex,12>; count: USize; }
     record AkRasterScreenVertex repr(C) { x: F32; y: F32; reciprocal: F32; light: AkVec3; u: F64; v: F64; }
@@ -157,10 +157,11 @@ native {
         for row in 0..len(order) {
             let entity: &AkEntity = &world.entities[cast<USize>(order[row]) - 1];
             if ak_script_visible(entity.script) && (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
-                let p: AkVec3 = ak_world_relative(ak_ecs_position(entity), origin, 1024.0);
+                let source: AkWorldPosition = ak_ecs_position(entity);
+                let p: AkVec3 = ak_world_relative(source, origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
                 let forward: AkVec3 = ak_geo_rotate(q, AkVec3(0.0,0.0,1.0));
-                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16))); }
+                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16),source)); }
             }
         }
         return move lights;
@@ -1070,7 +1071,7 @@ native {
         let ambient: AkVec3 = ak_sky_ambient(sky);
         if len(&lights) > 0 { lights[0].ambient = ambient; }
         let mut sun: AkRasterLight = AkRasterLight(AkEntityLight(0,sky.strength,sky.tint,1.0,0.0,0.0),
-            zero<AkVec3>(),ak_geo_scale(sky.sun,-1.0),ambient);
+            zero<AkVec3>(),ak_geo_scale(sky.sun,-1.0),ambient,origin);
         if sky.sun.y < -0.045 {
             sun.data_.intensity = 0.21*ak_sky_fade(0.045,0.35,-sky.sun.y);
             sun.data_.color = AkVec3(0.47,0.68,1.0);

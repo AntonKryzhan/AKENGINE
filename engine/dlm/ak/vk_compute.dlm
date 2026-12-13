@@ -2,10 +2,16 @@ module ak.vk_compute
 import ak.vk_deferred_pipeline
 import ak.vk_compute_shaders
 import ak.vk_vfx_shaders
+import ak.vk_volume_shader
 
 native {
     unsafe fn ak_vk_compute_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,9199> = ak_vk_visibility_shader();
+        let code: Array<U32,10079> = ak_vk_visibility_shader();
+        return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
+    }
+
+    unsafe fn ak_vk_volume_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
+        let code: Array<U32,7303> = ak_vk_volume_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
@@ -54,16 +60,16 @@ native {
         call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
         let mut first: USize = 0;
-        while phase == 0 || phase == 4 || first < groups {
+        while phase == 0 || phase == 4 || phase == 5 || first < groups {
             let params: Array<U32,4> = array<Array<U32,4>>(phase,cast<U32>(first),size.width,size.height);
             call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,
                 handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
-            if phase == 4 {
+            if phase == 4 || phase == 5 {
                 call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,16,12,1);
                 break;
             }
             if phase == 0 {
-                call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,8,6,1);
+                call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,32,24,1);
                 break;
             }
             let mut count: USize = groups-first;

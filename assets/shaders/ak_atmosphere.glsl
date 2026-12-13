@@ -77,31 +77,55 @@ float akOpticalDepth(AkAtmosphere f,vec3 ray,float distance_) {
     return max(0.0,f.fog*(akFogPrimitive(h+distance_*ray.y,f.falloff)-akFogPrimitive(h,f.falloff))/ray.y);
 }
 
+// The volume follows the last cluster plane in GPU-only storage.
+// RGB stores accumulated direct scattering, A stores accumulated extinction.
+uint akFogStart() {
+    uint groups=akWord(6330u);
+    return akWord(6329u)+18432u*(groups+(groups+31u)/32u);
+}
+
+float akFogRange() { return min(600.0,akFloat(7u)); }
+
+#ifndef AK_FROXEL
+vec4 akFogSample(uint base,ivec2 cell) {
+    uvec2 at=uvec2(clamp(cell,ivec2(0),ivec2(127,95)));
+    uint address=base+2u*(at.x+at.y*128u);
+    return vec4(unpackHalf2x16(akWord(address)),unpackHalf2x16(akWord(address+1u)));
+}
+
+vec4 akFogPlane(uint layer,vec2 coord) {
+    if (layer==0u) return vec4(0);
+    uint base=akFogStart()+(layer-1u)*24576u;
+    ivec2 at=ivec2(floor(coord));
+    vec2 k=fract(coord);
+    return mix(mix(akFogSample(base,at),akFogSample(base,at+ivec2(1,0)),k.x),
+               mix(akFogSample(base,at+ivec2(0,1)),akFogSample(base,at+ivec2(1)),k.x),k.y);
+}
+
 vec3 akVolume(AkAtmosphere f,vec3 viewDir,vec3 ray,float distance_,vec3 rgb) {
     if (f.fog<=0.0) return rgb;
-    float depth=akOpticalDepth(f,ray,distance_);
-    float trans=exp(-depth);
+    float trans=exp(-akOpticalDepth(f,ray,distance_));
     float scatter=1.0-trans;
     float mu=clamp(dot(f.sun,ray),-1.0,1.0);
     vec3 ambient=vec3(0.46,0.63,0.86)*(0.027+0.83*f.day);
-    float lit=scatter;
-    if (lightHeader.w!=0u && depth>0.001 && f.intensity>0.0) {
-        vec3 sun=akWorldRay(vec4(-f.rotation.xyz,f.rotation.w),f.sun);
-        float extent=min(distance_,akFloat(22u)*1.5);
-        float previous=1.0;
-        lit=0.0;
-        for (int i=1;i<=8;i++) {
-            float t=float(i)*0.125;
-            float u=(float(i)-0.5)*0.125;
-            float next=exp(-akOpticalDepth(f,ray,extent*t*t));
-            float visible=akSunVisibility(viewDir*(extent*u*u),sun,sun);
-            lit+=(previous-next)*visible;
-            previous=next;
-        }
-        lit+=max(0.0,previous-trans);
+    vec3 sky=f.tint*(akMie(mu,0.63)*f.intensity*0.62);
+    vec3 direct=sky*scatter;
+    uint layers=akWord(6332u);
+    if (layers>0u && scatter>0.0) {
+        float limit=akFogRange();
+        float z=clamp(viewDir.z*distance_,0.0,limit);
+        float at=log2(1.0+z*2.0)/log2(1.0+limit*2.0)*float(layers);
+        uint layer=min(uint(at),layers-1u);
+        vec2 uv=viewDir.xy/(viewDir.z*vec2(akFloat(4u),akFloat(5u)));
+        vec2 cell=(uv+1.0)*vec2(64,48)-.5;
+        vec4 field=mix(akFogPlane(layer,cell),akFogPlane(layer+1u,cell),clamp(at-float(layer),0.0,1.0));
+        float covered=1.0-exp(-akOpticalDepth(f,ray,z/viewDir.z));
+        // Correct for interpolation across the exponential height gradient.
+        direct=field.rgb*clamp(covered/max(field.a,.00001),0.0,2.0)+sky*max(0.0,scatter-covered);
     }
-    return rgb*trans+ambient*scatter+f.tint*(akMie(mu,0.63)*f.intensity*0.62*lit);
+    return rgb*trans+ambient*scatter+direct;
 }
+#endif
 
 vec3 akWaves(AkAtmosphere f,vec2 p) {
     float time=f.seconds*(0.6+0.24*f.wind);

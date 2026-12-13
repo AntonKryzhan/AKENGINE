@@ -20,28 +20,71 @@ vec3 worldExtent(vec4 q, vec3 e) {
     return abs(rotate(q,vec3(e.x,0,0))) + abs(rotate(q,vec3(0,e.y,0))) + abs(rotate(q,vec3(0,0,e.z)));
 }
 
-void lightBins(uint index, vec2 lo, vec2 hi) {
-    vec2 l = lo - vec2(0.00002);
-    vec2 h = hi + vec2(0.00002);
-    vec2 normLo = sqrt(1.0+l*l);
-    vec2 normHi = sqrt(1.0+h*h);
-    uint count = min(data[0],1024u);
-    for (uint base = 0u; base < count; base += 32u) {
-        uint mask = 0u;
-        uint end = min(base+32u,count);
-        for (uint i = base; i < end; ++i) {
-            uint at = 4u+i*16u;
-            if (data[at+7u] != 0u) {
-                vec3 p = uintBitsToFloat(uvec3(data[at],data[at+1],data[at+2]));
-                float r = uintBitsToFloat(data[at+3]);
-                if (p.z+r < scalar(6) || p.z-r > scalar(7)) continue;
-                if (any(lessThan(p.xy-l*p.z,-r*normLo)) ||
-                    any(greaterThan(p.xy-h*p.z,r*normHi))) continue;
+// A 64-lane group owns one XY column. Build two 32-light masks at
+// once, then a summary mask so empty blocks cost no per-fragment scans.
+void lightBins(uint lane, uvec2 tile, vec2 tangent) {
+    uint groups = word(6330);
+    uint rows = (groups+31u)/32u;
+    vec2 delta = 2.0*tangent/vec2(32,24);
+    vec2 lo = vec2(tile)*delta-tangent-.00002;
+    vec2 hi = lo+delta+.00004;
+    float nearZ = scalar(6), farZ = scalar(7);
+    float mul = 24.0/max(log2(farZ/nearZ),.00001);
+    uint column = data[1]+word(6329)+tile.y*32u+tile.x;
+    uint address = column+lane*768u;
+    uint present = 0u, total = 0u;
+    for (uint j=0u;j<groups;j+=2u) {
+        masks[lane]=0u;
+        barrier();
+        uint i=j*32u+lane;
+        if (i<data[0]) {
+            uint at=4u+i*16u;
+            int first=0, last=23;
+            if (data[at+7u]!=0u) {
+                vec3 p=uintBitsToFloat(uvec3(data[at],data[at+1],data[at+2]));
+                float r=uintBitsToFloat(data[at+3]);
+                float c=uintBitsToFloat(data[at+13]);
+                float pad=.0001+r*.0001;
+                if (data[at+7]==floatBitsToUint(2.0) && c>0.0) {
+                    vec3 d=uintBitsToFloat(uvec3(data[at+4],data[at+5],data[at+6]));
+                    float h=c>.70710678 ? .5*r/c : r*c;
+                    p+=h*d;
+                    r=c>.70710678 ? h : r*sqrt(max(0.0,1.0-c*c));
+                }
+                r+=pad;
+                if (p.z+r<nearZ || p.z-r>farZ ||
+                    any(lessThan(p.xy-lo*p.z,-r*sqrt(1.0+lo*lo))) ||
+                    any(greaterThan(p.xy-hi*p.z,r*sqrt(1.0+hi*hi)))) last=-1;
+                else {
+                    first=int(clamp(log2(max(nearZ,p.z-r)/nearZ)*mul-.001,0.0,23.0));
+                    last=int(clamp(log2(max(nearZ,p.z+r)/nearZ)*mul+.001,0.0,23.0));
+                }
             }
-            mask |= 1u << (i-base);
+            for (int k=first;k<=last;k++)
+                atomicOr(masks[uint(k)+24u*(lane>>5u)],1u<<(lane&31u));
         }
-        uint start = base == 0u ? 32u : word(23)+(base/32u-1u)*3072u;
-        data[data[1]+start+index] = mask;
+        barrier();
+        if (lane<24u) {
+            uint x=masks[lane], y=masks[lane+24u];
+            data[address+18432u*(rows+j)]=x;
+            if (j+1u<groups) data[address+18432u*(rows+j+1u)]=y;
+            total+=bitCount(x)+bitCount(y);
+            uint flags=(x!=0u?1u:0u)|(y!=0u?2u:0u);
+            present|=flags<<(j&31u);
+            if ((j&31u)==30u || j+2u>=groups) {
+                data[address+18432u*(j>>5u)]=present;
+                present=0u;
+            }
+        }
+        barrier();
+    }
+    prefix[lane]=total;
+    barrier();
+    if (lane==0u) {
+        uint links=0u, peak=0u;
+        for (uint k=0u;k<24u;k++) { links+=prefix[k]; peak=max(peak,prefix[k]); }
+        atomicAdd(data[data[1]+6334u],links);
+        atomicMax(data[data[1]+6335u],peak);
     }
 }
 
@@ -196,10 +239,7 @@ void main() {
     uint lane = gl_LocalInvocationID.x;
     vec2 tangent = vec2(scalar(4),scalar(5));
     if (work.phase==0u) {
-        uvec2 tile = gl_WorkGroupID.xy*8u+uvec2(lane%8u,lane/8u);
-        vec2 stepSize = 2.0*tangent/vec2(64,48);
-        vec2 lo = vec2(tile)*stepSize-tangent;
-        lightBins(tile.y*64u+tile.x,lo,lo+stepSize);
+        lightBins(lane,gl_WorkGroupID.xy,tangent);
     } else if (work.phase==1u) selectLod(lane,work.first+gl_WorkGroupID.x,tangent);
     else emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);
 }

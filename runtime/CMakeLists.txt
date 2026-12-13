@@ -34,7 +34,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
         "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_clusters.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
         "${dlm_modules}/ak/vk_vfx_shaders.dlm"
-        "${dlm_modules}/ak/vk_shadow_shaders.dlm" "${dlm_modules}/ak/vk_sun.dlm"
+        "${dlm_modules}/ak/vk_shadow_shaders.dlm" "${dlm_modules}/ak/vk_sun.dlm" "${dlm_modules}/ak/vk_lights.dlm" "${dlm_modules}/ak/vk_volume_shader.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
         "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"
         "${dlm_modules}/ak/vk_deferred.dlm" "${dlm_modules}/ak/vk_deferred_pipeline.dlm" "${dlm_modules}/ak/vk_deferred_shaders.dlm"

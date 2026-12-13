@@ -5,7 +5,11 @@ struct AkLight {
     vec4 cones;
 };
 
-layout(std430, set = AK_LIGHT_SET, binding = 4) readonly buffer SceneLights {
+layout(std430, set = AK_LIGHT_SET, binding = 4)
+#ifndef AK_FROXEL
+readonly
+#endif
+buffer SceneLights {
     uvec4 lightHeader;
     uint sceneWords[];
 };
@@ -18,6 +22,7 @@ vec4 akRead4(uint p) {
 }
 
 #include "ak_sun.glsl"
+#include "ak_local.glsl"
 
 vec3 akUnit(vec3 value, vec3 fallback) {
     float magnitude = dot(value, value);
@@ -51,52 +56,34 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
     vec3 result = emission + (1.0 - f0) * (1.0 - metallic) * albedo * (ambient * ao);
     float r = clamp(roughness, 0.045, 1.0);
     float alpha = r * r;
-    vec2 tangent = vec2(akFloat(4u),akFloat(5u));
-    vec2 ndc = position.xy/(tangent*max(position.z,1e-8));
-    uvec2 tile = uvec2(clamp((ndc+1.0)*vec2(32,24),vec2(0),vec2(63,47)));
-    uint tileIndex = tile.y*64u+tile.x;
     float sun = 1.0;
+#ifndef AK_OPAQUE_GEOMETRY
     if (lightHeader.w!=0u) {
         uint at = (lightHeader.w-1u)*16u;
         sun = akSunVisibility(position,n,-akRead4(at+4u).xyz);
     }
-    uint base = 0u;
-    uint pending = 0u;
-    while (base < lightHeader.x || pending != 0u) {
-        if (pending == 0u) {
-            if (base < 1024u) {
-                uint start = base == 0u ? 32u : akWord(23u)+(base/32u-1u)*3072u;
-                pending = akWord(start+tileIndex);
-            } else {
-                pending = 0xffffffffu;
-            }
-            base += 32u;
-            if (pending == 0u) continue;
-        }
-        uint i = base-32u+uint(findLSB(pending));
-        pending &= pending-1u;
-        if (i >= lightHeader.x) break;
-        uint at = i*16u;
-        AkLight light = AkLight(akRead4(at),akRead4(at+4u),akRead4(at+8u),akRead4(at+12u));
-        vec3 direction = -light.directionKind.xyz;
-        float attenuation = 1.0;
-        if (light.directionKind.w != 0.0) {
-            vec3 delta = light.positionRange.xyz - position;
-            float distance2 = dot(delta, delta);
-            float range = light.positionRange.w;
-            if (distance2 <= 1.0e-10 || distance2 >= range * range) continue;
-            float distance = sqrt(distance2);
-            direction = delta / distance;
-            float fade = 1.0 - distance / range;
-            attenuation = fade * fade / (1.0 + distance2);
-            if (light.directionKind.w == 2.0) {
-                float angle = dot(light.directionKind.xyz, -direction);
-                if (angle <= light.cones.y) continue;
-                if (light.cones.x > light.cones.y) {
-                    attenuation *= smoothstep(light.cones.y, light.cones.x, angle);
-                }
-            }
-        }
+#endif
+#ifdef AK_CONTACT
+    // A shadowed sun is evaluated after depth is complete for contact
+    // tracing. All other contributions are already in the HDR attachment.
+    if (akWord(6336u)!=0u) {
+        if (lightHeader.w==0u) return emission;
+        AkLight key=akGetLight(lightHeader.w-1u);
+        vec3 received=key.colorStrength.rgb*(key.colorStrength.w*sun);
+        return clamp(emission+received*akLightBRDF(n,v,-key.directionKind.xyz,albedo,f0,metallic,alpha*alpha),0.0,65504.0);
+    }
+#endif
+    AkLightCursor cursor = akLightCursor(position);
+    uint i;
+    while (akNextLight(cursor,i)) {
+#ifdef AK_OPAQUE_GEOMETRY
+        if (lightHeader.w==i+1u) continue;
+#endif
+        AkLight light=akGetLight(i);
+        vec3 direction;
+        float attenuation=akIncident(light,position,direction);
+        if (attenuation<=0.0 || dot(n,direction)<=0.0) continue;
+        if (light.cones.z>0.0) attenuation*=akLocalVisibility(light,position,n,direction);
         if (lightHeader.w == i+1u) attenuation *= sun;
         vec3 incoming = light.colorStrength.rgb * (light.colorStrength.w * attenuation);
         result += incoming * akLightBRDF(n, v, direction, albedo, f0, metallic, alpha * alpha);

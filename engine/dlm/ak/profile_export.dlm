@@ -60,6 +60,22 @@ native {
         ak_prof_field(out,"shadowInstances",cast<U64>(sun.instances));
         ak_prof_field(out,"shadowFlags",cast<U64>(sun.flags));
         ak_prof_field(out,"shadowBytes",sun.bytes);
+        let lamps: AkPerfLighting = sun.lighting;
+        if lamps.forward_plus { ak_prof_field(out,"forwardPlus",1); }
+        else { ak_prof_field(out,"forwardPlus",0); }
+        ak_prof_field(out,"localLights",cast<U64>(lamps.visible));
+        ak_prof_field(out,"localCulled",cast<U64>(lamps.culled));
+        ak_prof_field(out,"localShadowLights",cast<U64>(lamps.shadowed));
+        ak_prof_field(out,"localFaces",cast<U64>(lamps.faces));
+        ak_prof_field(out,"localFaceHits",cast<U64>(lamps.reused));
+        ak_prof_field(out,"localShadowDraws",cast<U64>(lamps.draws));
+        ak_prof_field(out,"lightClusters",cast<U64>(lamps.grid));
+        ak_prof_field(out,"volumeSlices",cast<U64>(lamps.slices));
+        ak_prof_field(out,"lightingBufferBytes",cast<U64>(lamps.bytes));
+        ak_prof_field(out,"clusterLinks",cast<U64>(lamps.links));
+        ak_prof_field(out,"clusterPeak",cast<U64>(lamps.maximum));
+        if lamps.measured { ak_prof_field(out,"clusterMeasured",1); }
+        else { ak_prof_field(out,"clusterMeasured",0); }
         let t: AkPerfTextures = m.textures;
         ak_prof_field(out,"vramHeapBytes",t.heap);
         ak_prof_field(out,"textureBudget",t.limit);

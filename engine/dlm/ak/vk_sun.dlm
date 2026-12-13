@@ -17,6 +17,7 @@ native {
         grid: Array<AkSunGrid,4>; previous: Array<AkSunGrid,4>;
         saved: Buffer<AkSunSaved>; feedback: Array<U32,24>; source: U64; destination: U64;
         tiles: Buffer<AkSunTile>; dirty: Buffer<U32>; batches: Buffer<AkSunBatch>; words: Buffer<U32>;
+        face_keys: Buffer<U64>; face_cell: AkWorldCell; face_rows: U32;
         stats: AkPerfShadows; extent: VkExtent2D;
     }
 
@@ -26,6 +27,12 @@ native {
         if ak_text_equal(name,utf8_bytes("--no-contact-shadows")) { return 3; }
         if ak_text_equal(name,utf8_bytes("--no-shadow-cache")) { return 4; }
         if ak_text_equal(name,utf8_bytes("--shadow-pages")) { return 5; }
+        if ak_text_equal(name,utf8_bytes("--local-shadow-faces")) { return 6; }
+        if ak_text_equal(name,utf8_bytes("--volume-slices")) { return 7; }
+        if ak_text_equal(name,utf8_bytes("--no-local-shadows")) { return 8; }
+        if ak_text_equal(name,utf8_bytes("--no-clustered")) { return 9; }
+        if ak_text_equal(name,utf8_bytes("--no-volumetrics")) { return 10; }
+        if ak_text_equal(name,utf8_bytes("--forward-plus")) { return 11; }
         return 0;
     }
 
@@ -34,11 +41,26 @@ native {
         if option == 2 && !p.no_pcss { p.no_pcss = true; return true; }
         if option == 3 && !p.no_contact { p.no_contact = true; return true; }
         if option == 4 && !p.no_shadow_cache { p.no_shadow_cache = true; return true; }
-        if option != 5 || p.shadow_pages != 0 || *cursor >= os_arg_count() { return false; }
+        if option == 8 && !p.no_local { p.no_local = true; return true; }
+        if option == 9 && !p.no_grid { p.no_grid = true; return true; }
+        if option == 10 && !p.no_volume { p.no_volume = true; return true; }
+        if option == 11 && !p.forward_plus { p.forward_plus = true; return true; }
+        if option < 5 || option > 7 || *cursor >= os_arg_count() { return false; }
         let raw: Buffer<U8> = os_arg(*cursor);
         *cursor = *cursor+1;
         let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
-        if !n.valid || n.value < 64 || n.value > 256 { return false; }
+        if !n.valid { return false; }
+        if option == 6 {
+            if p.local_faces != 0 || n.value < 6 || n.value > 64 { return false; }
+            p.local_faces = cast<USize>(n.value);
+            return true;
+        }
+        if option == 7 {
+            if p.volume_slices != 0 || n.value < 16 || n.value > 64 { return false; }
+            p.volume_slices = cast<USize>(n.value);
+            return true;
+        }
+        if p.shadow_pages != 0 || n.value < 64 || n.value > 256 { return false; }
         p.shadow_pages = cast<USize>(n.value);
         return true;
     }
@@ -51,7 +73,7 @@ native {
 
     fn ak_shadow_size(p: AkGpuPolicy) -> VkExtent2D {
         if p.no_shadows { return VkExtent2D(1,1); }
-        return VkExtent2D(2048,cast<U32>((ak_shadow_capacity(p)+15)/16)*128);
+        return VkExtent2D(2048,ak_shadow_rows(p));
     }
 
     fn ak_shadow_grid(s: &AkSunFrame, level: USize) -> AkSunGrid {
@@ -81,28 +103,34 @@ native {
         return ak_sun_mix(key,cast<U64>(draw.count));
     }
 
+    record AkShadowMaterial repr(C) { key: U64; changed: Bool; }
+
+    fn ak_shadow_stamp(scene: &AkVkScene, item: AkSunCaster, vt: &AkVkTiles) -> AkShadowMaterial {
+        let mut stamp: AkShadowMaterial = zero<AkShadowMaterial>();
+        for j in item.first..item.first+item.count {
+            let draw: AkVkDraw = scene.draws[j];
+            stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
+            let index: USize = draw.material.texture.index;
+            if vt.active && index != 0 {
+                stamp.key = ak_sun_mix(stamp.key,cast<U64>(vt.words[2]));
+                if vt.maps[index].meta != 0 && vt.stats.uploaded != 0 { stamp.changed = true; }
+            }
+        }
+        return stamp;
+    }
+
     // Bin light-space bounds, including casters behind the eye. Visibility
     // controls residency priority only. A removed caster changes the old bin.
     fn ak_shadow_bins(c: &mut AkSunCache, scene: &AkVkScene, vt: &AkVkTiles) -> Unit {
         let mut last: USize = len(&scene.draws);
-        let mut material: U64 = 0;
-        let mut changed: Bool = false;
+        let mut material: AkShadowMaterial = zero<AkShadowMaterial>();
         for i in 0..len(&scene.sun.casters) {
             let item: AkSunCaster = scene.sun.casters[i];
             if item.first != last {
                 last = item.first;
-                material = 0; changed = false;
-                for j in last..last+item.count {
-                    let draw: AkVkDraw = scene.draws[j];
-                    material = ak_sun_mix(material,ak_shadow_material(draw));
-                    let index: USize = draw.material.texture.index;
-                    if vt.active && index != 0 {
-                        material = ak_sun_mix(material,cast<U64>(vt.words[2]));
-                        if vt.maps[index].meta != 0 && vt.stats.uploaded != 0 { changed = true; }
-                    }
-                }
+                material = ak_shadow_stamp(scene,item,vt);
             }
-            let key: U64 = ak_sun_mix(item.stamp,material);
+            let key: U64 = ak_sun_mix(item.stamp,material.key);
             for level in 0..4 {
                 let g: AkSunGrid = c.grid[level];
                 let box: AkSunBox = ak_shadow_box(g,&scene.sun,item);
@@ -113,7 +141,7 @@ native {
                         t.key = ak_sun_mix(t.key,key);
                         t.objects = t.objects+1;
                         t.receiver = t.receiver || item.visible;
-                        t.dynamic = t.dynamic || item.animated || changed;
+                        t.dynamic = t.dynamic || item.animated || material.changed;
                     }
                 }
             }
@@ -288,6 +316,144 @@ native {
         let bytes: U64 = cast<U64>(len(&c.words))*4;
         upload.lights_bytes = upload.lights_bytes+bytes;
         upload.size = upload.size+bytes;
+        return ak_vk_ok();
+    }
+
+    fn ak_face_contains(f: AkLightFace, center: AkVec3, radius: F32) -> Bool {
+        let z: F32 = ak_geo_dot(f.z,center);
+        if z+radius < f.near || z-radius > f.far { return false; }
+        let limit: F32 = z+radius*sqrt(1.0+f.focus*f.focus);
+        return abs(ak_geo_dot(f.x,center))*f.focus <= limit && abs(ak_geo_dot(f.y,center))*f.focus <= limit;
+    }
+
+    // One bit per physical face. Do not rely on camera visibility for a
+    // caster, since an object outside the frustum can still block a light.
+    fn ak_local_bins(c: &mut AkSunCache, scene: &AkVkScene, vt: &AkVkTiles, masks: &mut Buffer<U64>) -> Unit {
+        let mut last: USize = len(&scene.draws);
+        let mut material: AkShadowMaterial = zero<AkShadowMaterial>();
+        for i in 0..len(&scene.sun.casters) {
+            let item: AkSunCaster = scene.sun.casters[i];
+            if item.first != last {
+                last = item.first;
+                material = ak_shadow_stamp(scene,item,vt);
+            }
+            let stamp: U64 = ak_sun_mix(item.stamp,material.key);
+            let mut j: USize = 0;
+            let mut mask: U64 = 0;
+            while j < len(&scene.lamps.faces) {
+                let f: AkLightFace = scene.lamps.faces[j];
+                let p: AkVec3 = ak_geo_subtract(item.center,f.eye);
+                let mut end: USize = j+1;
+                if f.cube { end = j+6; }
+                let reach: F32 = f.far+item.radius;
+                if ak_geo_length_squared(p) <= reach*reach {
+                    for k in j..end {
+                        if !ak_face_contains(scene.lamps.faces[k],p,item.radius) { continue; }
+                        mask = mask | (U64(1) << cast<U64>(k));
+                        let t: &mut AkSunTile = &mut c.tiles[832+k];
+                        t.key = ak_sun_mix(t.key,stamp);
+                        t.objects = t.objects+1;
+                        t.dynamic = t.dynamic || item.animated || material.changed;
+                    }
+                }
+                j = end;
+            }
+            masks[i] = mask;
+        }
+    }
+
+    fn ak_local_plan(c: &mut AkSunCache, scene: &AkVkScene, camera: AkRasterCamera, policy: AkGpuPolicy,
+        vt: &AkVkTiles, quality: USize, plan: &mut AkVkUpload) -> AkVkStatus {
+        let mut stats: AkPerfLighting = zero<AkPerfLighting>();
+        stats.forward_plus = policy.forward_plus;
+        stats.visible = scene.lamps.visible;
+        stats.culled = scene.lamps.culled;
+        stats.shadowed = scene.lamps.shadowed;
+        stats.faces = len(&scene.lamps.faces);
+        let groups: USize = cast<USize>(scene.gpu.words[6330]);
+        if groups != 0 { stats.grid = 18432; }
+        if !policy.no_volume && scene.gpu.words[6290] != 0 && from_bits<F32>(scene.gpu.words[6311]) > 0.0 {
+            stats.slices = 48;
+            if policy.volume_slices >= 16 && policy.volume_slices <= 64 { stats.slices = policy.volume_slices; }
+            if quality >= 2 && stats.slices > 32 { stats.slices = 32; }
+            if quality >= 4 && stats.slices > 24 { stats.slices = 24; }
+        }
+        // Generated on the device, between the upload and particle storage.
+        stats.bytes = cast<U64>(18432*(groups+(groups+31)/32)+24576*stats.slices)*4;
+        plan.lights_bytes = plan.lights_bytes+stats.bytes;
+        c.stats.lighting = stats;
+        if stats.faces == 0 { resize(&mut c.face_keys,0); return ak_vk_ok(); }
+        let prior: USize = len(&c.face_keys);
+        let reuse: Bool = c.initialized && !policy.no_shadow_cache && ak_world_cells_equal(c.face_cell,camera.position.cell);
+        c.face_cell = camera.position.cell;
+        c.face_rows = ak_shadow_rows(policy);
+        resize(&mut c.face_keys,stats.faces);
+        resize(&mut c.tiles,832+stats.faces);
+        for j in 0..stats.faces {
+            c.tiles[832+j] = zero<AkSunTile>();
+            c.tiles[832+j].key = scene.lamps.faces[j].key;
+        }
+        let mut masks: Buffer<U64> = buffer<U64>(len(&scene.sun.casters));
+        ak_local_bins(c,scene,vt,&mut masks);
+        let before: USize = len(&c.words);
+        let mut need: USize = 0;
+        let mut dirty: U64 = 0;
+        for j in 0..stats.faces {
+            let t: &mut AkSunTile = &mut c.tiles[832+j];
+            if reuse && j < prior && !t.dynamic && c.face_keys[j] == t.key {
+                stats.reused = stats.reused+1;
+            } else {
+                push(&mut c.dirty,cast<U32>(832+j));
+                dirty = dirty | (U64(1) << cast<U64>(j));
+                t.cursor = before+need;
+                need = need+t.objects;
+            }
+            c.face_keys[j] = t.key;
+        }
+        let base: USize = len(&scene.gpu.words);
+        if need > 16777216 || base+before+need > 268435455 { return AkVkStatus(-1003,"Vulkan local shadow lists"); }
+        if need != 0 {
+            let mut transforms: USize = 0;
+            for i in 0..len(masks) {
+                if (masks[i] & dirty) != 0 { transforms = transforms+16; }
+            }
+            if base+before+need+transforms > 268435455 { return AkVkStatus(-1003,"Vulkan local caster storage"); }
+            let mut at: USize = before+need;
+            need = need+transforms;
+            resize(&mut c.words,before+need);
+            for i in 0..len(masks) {
+                let mask: U64 = masks[i] & dirty;
+                if mask == 0 { continue; }
+                let item: AkSunCaster = scene.sun.casters[i];
+                // Copy a pose only once per dirty caster. All faces reuse
+                // the same scale, skin palette and morph descriptor.
+                let q: AkQuat = item.pose.orientation;
+                let origin: AkVec3 = item.pose.origin;
+                c.words[at] = bits(q.x); c.words[at+1] = bits(q.y);
+                c.words[at+2] = bits(q.z); c.words[at+3] = bits(q.w);
+                c.words[at+4] = bits(origin.x); c.words[at+5] = bits(origin.y); c.words[at+6] = bits(origin.z);
+                for k in 7..16 { c.words[at+k] = scene.gpu.words[item.object+k]; }
+                for j in 0..stats.faces {
+                    if (mask & (U64(1) << cast<U64>(j))) == 0 { continue; }
+                    let t: &mut AkSunTile = &mut c.tiles[832+j];
+                    if t.end == 0 || c.batches[t.end-1].first != item.first {
+                        let end: USize = len(&c.batches)+1;
+                        if t.end == 0 { t.begin = end; }
+                        else { c.batches[t.end-1].next = end; }
+                        t.end = end;
+                        push(&mut c.batches,AkSunBatch(item.first,item.count,base+t.cursor,0,0));
+                        stats.draws = stats.draws+item.count;
+                    }
+                    c.batches[t.end-1].instances = c.batches[t.end-1].instances+1;
+                    c.words[t.cursor] = cast<U32>(base+at);
+                    t.cursor = t.cursor+1;
+                }
+                at = at+16;
+            }
+        }
+        plan.size = plan.size+cast<U64>(need)*4;
+        plan.lights_bytes = plan.lights_bytes+cast<U64>(need)*4;
+        c.stats.lighting = stats;
         return ak_vk_ok();
     }
 
