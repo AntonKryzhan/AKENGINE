@@ -43,6 +43,16 @@ native {
         }
     }
 
+    fn Hud_event(c: &mut AkScriptContext) -> Unit {
+        if c.event.kind != 5 || c.event.code != 47 { return; }
+        let label: AkScriptRef = c.target;
+        let button: AkScriptRef = c.event.source;
+        ak_ui_set_text(c,label,utf8_bytes("Игра запущена"));
+        ak_ui_set_enabled(c,button,false);
+        ak_ui_set_value(c,button,0.75);
+        ak_trace(c,47,1.0);
+    }
+
     fn Watch_after(c: &mut AkScriptContext) -> Unit {
         let sample: F64 = c.state[0]; ak_trace(c,2,sample);
     }

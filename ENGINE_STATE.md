@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S55–S58 DLM game UI
+
+- Game UI opens the screen-space designer. Create widgets in the toolbar, drag the eight handles, use Snap or switch aspect ratios. The inspector edits anchors, pivots, row/column/grid layout, ARGB colors, UTF-8 captions (Shift+Enter for a line break) and event bindings. Drag textures from Assets. F5 runs the HUD.
+- AKSCENE 23 stores widgets and receiver handles. Earlier scenes retain their formats until UI is added. In DLM, event kind 5 activates a control, 6 reports optional hover/press/focus transitions, 7 reports text changes. Use `event.source`, `code` and `value`. Receiver 0 routes by channel. The v1 ABI shares eight output slots between messages and `ak_ui_set_*` calls, with nine UTF-8 bytes per text slot.
+- Run `ak_uiprobe`, `ak_workspaceprobe` and `ak_scriptprobe`. Add `--vulkan` to `tools/uiprobe/test_ui.py <editor> <player>` to verify GPU pixels. Use `ak_player <scene> --ui-click <name> --ticks 1 --headless` for deterministic input.
+
 ## S51–S54 DLM workspace
 
 - Drag a scene row onto a parent, Root or Assets. AKSCENE 22 stores parent handles and linked prefab paths. World transforms remain authoritative. Hierarchies reject cycles and depths above 256.

@@ -1,0 +1,82 @@
+module ak.painter
+import std.native_font
+import ak.raster
+import std.native_binary
+
+native {
+    record AkGlyphSlot repr(C) { key: U32; glyph: FontGlyph; }
+    record AkCanvas repr(C) {
+        frame: AkFrameBuffer;
+        face: FontFace;
+        glyphs: Buffer<AkGlyphSlot>;
+    }
+    record AkRect repr(C) { x: I32; y: I32; w: I32; h: I32; }
+
+    fn ak_ui_font() -> FontFace {
+        let names: Array<Utf8,5> = array<Array<Utf8,5>>("C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf");
+        for i in 0..len(&names) {
+            let file: OsRead = os_file_read(utf8_bytes(names[i]),33554432);
+            if file.status != 0 { continue; }
+            let face: FontFace = font_face(slice(&file.bytes,0,len(&file.bytes)));
+            if font_loaded(&face) { return move face; }
+        }
+        return font_face(utf8_bytes(""));
+    }
+
+    fn ak_canvas_new() -> AkCanvas {
+        return AkCanvas(zero<AkFrameBuffer>(),ak_ui_font(),buffer<AkGlyphSlot>(2048));
+    }
+
+    fn ak_rect_hit(r: AkRect, x: I32, y: I32) -> Bool {
+        return x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h;
+    }
+
+    fn ak_pixel(frame: &mut AkFrameBuffer, x: I32, y: I32, color: U32) -> Unit {
+        if x < 0 || y < 0 || cast<USize>(x) >= frame.width || cast<USize>(y) >= frame.height { return; }
+        frame.pixels[cast<USize>(y)*frame.width+cast<USize>(x)] = color;
+    }
+
+    fn ak_rect(frame: &mut AkFrameBuffer, r: AkRect, color: U32) -> Unit {
+        let mut x0: I32 = r.x;
+        let mut y0: I32 = r.y;
+        let mut x1: I32 = r.x+r.w;
+        let mut y1: I32 = r.y+r.h;
+        if x0 < 0 { x0 = 0; }
+        if y0 < 0 { y0 = 0; }
+        if x1 > cast<I32>(frame.width) { x1 = cast<I32>(frame.width); }
+        if y1 > cast<I32>(frame.height) { y1 = cast<I32>(frame.height); }
+        if x1 <= x0 || y1 <= y0 { return; }
+        for y in cast<USize>(y0)..cast<USize>(y1) {
+            let at: USize = y*frame.width;
+            for x in cast<USize>(x0)..cast<USize>(x1) { frame.pixels[at+x] = color; }
+        }
+    }
+
+    fn ak_line(frame: &mut AkFrameBuffer, x: F32, y: F32, a: F32, b: F32, color: U32) -> Unit {
+        let length: F32 = ceil(ak_geo_max_scalar(abs(a-x),abs(b-y)));
+        if !is_finite(length) || length > 65536.0 { return; }
+        for i in 0..cast<USize>(length)+1 {
+            let t: F32 = cast<F32>(i)/ak_geo_max_scalar(length,1.0);
+            ak_pixel(frame,cast<I32>(floor(x+(a-x)*t+0.5)),cast<I32>(floor(y+(b-y)*t+0.5)),color);
+        }
+    }
+
+    fn ak_ui_blend(dst: U32, src: U32, alpha: U32) -> U32 {
+        let inverse: U32 = 255-alpha;
+        let rb: U32 = ((dst & 0x00ff00ff)*inverse+(src & 0x00ff00ff)*alpha+0x00800080);
+        let g: U32 = (dst & 0x0000ff00)*inverse+(src & 0x0000ff00)*alpha+0x00008000;
+        return U32(0xff000000) | (((rb+((rb >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff) |
+            (((g+((g >> 8) & 0x0000ff00)) >> 8) & 0x0000ff00);
+    }
+
+    fn ak_ui_glyph(canvas: &mut AkCanvas, cp: U32, size: U32) -> USize {
+        let key: U32 = cp | (size << 21);
+        let index: USize = cast<USize>(wrapping_mul(key,U32(2654435761)) >> 21);
+        if canvas.glyphs[index].key != key {
+            canvas.glyphs[index] = AkGlyphSlot(key,font_glyph(&canvas.face,cp,size));
+        }
+        return index;
+    }
+}

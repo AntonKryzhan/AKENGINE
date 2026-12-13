@@ -61,6 +61,54 @@ native {
     fn ak_broadcast(c: &mut AkScriptContext, channel: U32, code: U32, value: F64) -> Unit {
         ak_send(c,zero<AkScriptRef>(),channel,code,value);
     }
+    // Keep the v1 module ABI. Slots above the gameplay channel range carry widget writes.
+    fn ak_ui_write(c: &mut AkScriptContext, target: AkScriptRef, op: U32, data_: U32, value: F64) -> Unit {
+        if c.output.count >= 8 || target.index == 0 || target.generation == 0 || !is_finite(value) {
+            c.output.fault = -11; return;
+        }
+        c.output.signals[cast<USize>(c.output.count)] = AkScriptSignal(data_,op,value,target);
+        c.output.count = c.output.count+1;
+    }
+
+    fn ak_ui_set_value(c: &mut AkScriptContext, target: AkScriptRef, value: F64) -> Unit {
+        ak_ui_write(c,target,256,0,value);
+    }
+
+    fn ak_ui_set_visible(c: &mut AkScriptContext, target: AkScriptRef, show: Bool) -> Unit {
+        let mut bit: U32 = 0;
+        if show { bit = 1; }
+        ak_ui_write(c,target,257,bit,0.0);
+    }
+
+    fn ak_ui_set_enabled(c: &mut AkScriptContext, target: AkScriptRef, enabled: Bool) -> Unit {
+        let mut bit: U32 = 0;
+        if enabled { bit = 1; }
+        ak_ui_write(c,target,258,bit,0.0);
+    }
+
+    fn ak_ui_set_number(c: &mut AkScriptContext, target: AkScriptRef, value: F64) -> Unit {
+        ak_ui_write(c,target,259,0,value);
+    }
+
+    fn ak_ui_set_text(c: &mut AkScriptContext, target: AkScriptRef, text: Slice<U8>) -> Unit {
+        if len(text) > 72 || cast<USize>(c.output.count)+(len(text)+8)/9 > 8 { c.output.fault = -11; return; }
+        let mut at: USize = 0;
+        while true {
+            let mut n: USize = len(text)-at;
+            if n > 9 { n = 9; }
+            let mut head: U32 = 0; let mut tail: U64 = 0;
+            for j in 0..n {
+                if j < 4 { head = head | (cast<U32>(text[at+j]) << cast<U32>(j*8)); }
+                else { tail = tail | (cast<U64>(text[at+j]) << cast<U64>((j-4)*8)); }
+            }
+            let mut op: U32 = 260+cast<U32>(n);
+            if at != 0 { op = op+10; }
+            ak_ui_write(c,target,op,head,cast<F64>(tail));
+            at = at+n;
+            if at == len(text) { break; }
+        }
+    }
+
     fn ak_timer(c: &mut AkScriptContext, slot: USize, ticks: U64, period: U64, code: U32, value: F64) -> Unit {
         if slot >= 4 || !is_finite(value) { c.output.fault = -12; return; }
         c.output.timers[slot] = AkScriptTimer(ticks,period,code,value);

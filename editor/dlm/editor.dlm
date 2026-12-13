@@ -68,7 +68,7 @@ native {
     }
 
     fn ak_editor_press(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, x: I32, y: I32, button: U32) -> Unit {
-        if app.drag.button != 0 || app.drop.kind != 0 || app.field_ >= 270 { return; }
+        if app.drag.button != 0 || app.drop.kind != 0 || app.ui.drag.id.index != 0 || (app.field_ >= 270 && app.field_ <= 281) { return; }
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
         if app.field_ == 67 || app.field_ == 68 { app.field_ = 0; return; }
         if app.field_ != 0 {
@@ -76,6 +76,14 @@ native {
             if ak_rect_hit(layout.viewport,x,y) { return; }
         }
         if ak_studio_press(app,layout,x,y,button) { return; }
+        if !app.play.active && button == 1 && ak_rect_hit(layout.designer,x,y) {
+            app.ui.open = !app.ui.open; app.inspector = 0;
+            return;
+        }
+        if !app.play.active && app.ui.open && ak_rect_hit(layout.viewport,x,y) {
+            if button == 1 { ak_designer_press(app,layout.viewport,x,y); }
+            return;
+        }
         if ak_component_click(app,layout.viewport,x,y,button) { return; }
         if button == 1 {
             if ak_rect_hit(layout.colliders,x,y) { app.colliders = !app.colliders; return; }
@@ -121,18 +129,37 @@ native {
             let row: USize = cast<USize>((y-layout.properties.y)/29);
             if row >= ak_panel_capacity(layout.properties) || row+app.inspector >= len(&rows.fields) { return; }
             let field_: USize = rows.fields[row+app.inspector];
-            ak_editor_begin_text(app,field_);
+            if field_ == 327 || field_ == 329 || field_ == 330 || (field_ >= 340 && field_ <= 346) {
+                ak_editor_reset_message(app);
+                ak_widget_set(&mut app.doc,field_,utf8_bytes(""));
+            } else { ak_editor_begin_text(app,field_); }
         }
     }
 
     fn ak_editor_pointer(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, event: &Array<U64,4>) -> Bool {
         let vp: AkRect = layout.viewport;
         if vp.h < 125 || vp.w < 150 || event[1] > 2147483647 || event[2] > 2147483647 {
-            if event[0] == 3 { ak_editor_cancel_drag(app); return true; }
+            if event[0] == 3 {
+                app.ui.hud.capture = 0; app.ui.hud.hover = 0; app.ui.hud.dirty = true;
+                ak_editor_cancel_drag(app); return true;
+            }
             return false;
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.ui.drag.id.index != 0 {
+            if event[0] == 4 || (event[0] == 3 && event[3] == 1) { ak_designer_drag(app,x,y,event[0] == 3); }
+            return true;
+        }
+        if app.play.active && len(&app.doc.live.scene.world.widgets) != 0 {
+            let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
+                (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)));
+            if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
+            let mut px: I32 = x-vp.x;
+            if debug { px = -1; }
+            if ak_ui_pointer(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,event[0],px,y-vp.y,event[3]) { return true; }
+            if event[0] == 4 && app.ui.hud.dirty { return true; }
+        }
         let dx: F32 = cast<F32>(x-vp.x);
         let dy: F32 = cast<F32>(y-vp.y);
         if event[0] == 2 {
@@ -161,7 +188,7 @@ native {
         } else if ak_rect_hit(layout.properties,x,y) {
             if up { app.inspector = saturating_sub(app.inspector,USize(3)); }
             else { app.inspector = app.inspector+3; }
-        } else if ak_rect_hit(vp,x,y) {
+        } else if ak_rect_hit(vp,x,y) && !app.ui.open {
             ak_view_zoom(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up);
         }
         return true;
@@ -194,6 +221,7 @@ native {
                     ak_editor_command(app,0,utf8_bytes(""),true);
                     redraw = true;
                 } else if kind == 6 {
+                    app.ui.hud.capture = 0; app.ui.hud.held = 0; app.ui.hud.dirty = true;
                     ak_editor_cancel_drag(app);
                     visible = event[1] > 0 && event[2] > 0;
                     app.play.previous = os_monotonic_ns();

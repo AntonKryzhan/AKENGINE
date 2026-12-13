@@ -33,6 +33,23 @@ native {
         return world.order[row];
     }
 
+    fn ak_widget_index(world: &mut AkWorld) -> Bool {
+        resize(&mut world.widgets,0);
+        for i in 0..len(&world.order) {
+            let key: U32 = ak_tree_key(&*world,i);
+            let e: &AkEntity = &world.entities[cast<USize>(key)-1];
+            if e.widget.kind == 0 { continue; }
+            if !ak_widget_valid(e.widget) || !ak_widget_utf8(slice(&e.caption,0,len(&e.caption))) ||
+                (e.receiver.index != 0 && ak_ecs_row(&*world,e.receiver) == 0) || (e.components & U32(1)) == 0 { return false; }
+            if e.widget.kind == 9 && len(&e.caption) != 0 && !ak_asset_logical_path(slice(&e.caption,0,len(&e.caption))) { return false; }
+            if e.family.parent.index != 0 && e.widget.kind == 1 &&
+                world.entities[cast<USize>(e.family.parent.index)-1].widget.kind != 0 { return false; }
+            push(&mut world.widgets,key);
+        }
+        world.ui_revision = wrapping_add(world.ui_revision,U64(1));
+        return true;
+    }
+
     // Preserve ECS order for simulation. A separate preorder keeps siblings stable.
     fn ak_tree_build(world: &mut AkWorld) -> Bool {
         let n: USize = len(&world.order);
@@ -44,7 +61,7 @@ native {
             world.entities[at].family.children = 0;
             if world.entities[at].family.parent.index != 0 { linked = true; }
         }
-        if !linked { return true; }
+        if !linked { return ak_widget_index(world); }
         let mut first: Buffer<U32> = buffer<U32>(len(&world.entities)+1);
         let mut next: Buffer<U32> = buffer<U32>(len(&world.entities)+1);
         for i in 0..n {
@@ -77,7 +94,7 @@ native {
             }
             node = next[cast<USize>(node)];
         }
-        return len(&world.tree) == n;
+        return len(&world.tree) == n && ak_widget_index(world);
     }
 
     fn ak_tree_bind(child: &mut AkEntity, base: AkWorldPosition, t: AkEulerTransform, revision: U64) -> Bool {

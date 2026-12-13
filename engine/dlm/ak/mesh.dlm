@@ -26,6 +26,7 @@ native {
     }
     record AkMeshSelection repr(C) { enabled: Bool; meshes: Buffer<U32>; lights: Buffer<U32>; }
     record AkMeshLibrary repr(C) {
+        ui_images: Buffer<USize>;
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
         workers: AkFrameWorkers;

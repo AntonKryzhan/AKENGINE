@@ -171,6 +171,9 @@ native {
             let shot: AkEntityId = ak_prefab_target(&ids,item.shot.target,mode == 2);
             if item.shot.target.index != 0 && shot.index == 0 { return none; }
             item.shot.target = shot;
+            let receiver: AkEntityId = ak_prefab_target(&ids,item.receiver,mode == 2);
+            if item.receiver.index != 0 && receiver.index == 0 { return none; }
+            item.receiver = receiver;
             for k in 0..len(&item.behaviours) {
                 let old: AkEntityId = item.behaviours[k].target;
                 let target: AkEntityId = ak_prefab_target(&ids,old,mode == 2);

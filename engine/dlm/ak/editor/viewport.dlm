@@ -211,11 +211,11 @@ native {
         for row in 0..len(&world.order) {
             let index: U32 = world.order[row];
             let e: &AkEntity = &world.entities[cast<USize>(index)-1];
-            if (e.components & 16) != 0 { continue; }
+            if e.widget.kind != 0 || (e.components & 16) != 0 { continue; }
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
             if p.visible { ak_view_marker(target,e,index,p,selected == index); }
         }
-        if !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 {
+        if !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].widget.kind == 0 {
             if app.skeleton { ak_view_skeleton(&mut target.frame,&app.doc,camera,app.view.ortho); }
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));

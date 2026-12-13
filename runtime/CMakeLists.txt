@@ -8,7 +8,8 @@ add_custom_command(
     COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
         --target executable "${dlm_player}" -o "${player_binary}"
     DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_library.dlm"
-        "${dlm_player}"
+        "${dlm_player}" "${dlm_modules}/ak/vk_ui.dlm" "${dlm_modules}/ak/vk_ui_shaders.dlm"
+        "${dlm_modules}/ak/asset_render.dlm"
         "${dlm_modules}/ak/clock.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"
         "${dlm_modules}/ak/afe.dlm" "${dlm_modules}/ak/canvas.dlm" "${dlm_modules}/ak/mesh.dlm" "${dlm_modules}/ak/mesh_opt.dlm" "${dlm_modules}/ak/numerics.dlm" "${dlm_modules}/ak/raster.dlm"
         "${dlm_modules}/ak/scene.dlm" "${dlm_modules}/ak/text.dlm" "${dlm_modules}/ak/transform.dlm"
@@ -88,4 +89,17 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_workspaceprobe PROPERTIES FOLDER "Tools")
+
+    set(ui_probe "${dlm_binary_directory}/ak_uiprobe${dlm_suffix}")
+    add_custom_target(ak_uiprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/uiprobe/dlm/uiprobe.dlm" -o "${ui_probe}"
+        COMMAND "${ui_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/uiprobe/test_ui.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+        BYPRODUCTS "${ui_probe}" "${ui_probe}.c" "${ui_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_uiprobe PROPERTIES FOLDER "Tools")
 endif()

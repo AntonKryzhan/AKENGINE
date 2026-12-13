@@ -98,6 +98,18 @@ def verify(args, work):
                     "--save", player, "--stream-stats")
         require("components=2" in stats and "delivered=33" in stats and "traces=120" in stats and
                 player.read_bytes() == editor.read_bytes(), "Player, editor and export diverged")
+    hud = work / "hud.akscene"
+    build_hud = work / "hud.akpak"
+    edit(base, "ui.canvas Game", "ui.text State", "ui.button Start", "ui.set code 47", "ui.set receiver Box",
+         "select Box", "script.add Hud", "script.target 5", save=hud, export=build_hud)
+    edit(hud, "ui.click Start", "script.step", "script.apply", save=editor)
+    require('"Игра запущена"' in editor.read_text(encoding="utf-8"), "Missing multi-slot UTF-8 reply")
+    for path, manifest in ((hud, module), (build_hud, f"{build_hud}.akdlm")):
+        stats = run(args.player, path, "--scripts", manifest, "--headless", "--ui-click", "Start",
+                    "--ticks", "1", "--save", player, "--stream-stats")
+        require("delivered=1" in stats and "traces=1" in stats and editor.read_bytes() == player.read_bytes(),
+                "Editor and player dispatched different UI events")
+        run(args.player, player, "--headless", "--scripts", manifest, "--ui-click", "Start", error="UI click")
     managed = work / "Managed"
     run(args.editor, "--new-project", managed, "--headless")
     linked = managed / "Scenes/Group.akscene"

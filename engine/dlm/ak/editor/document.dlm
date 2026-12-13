@@ -80,7 +80,8 @@ native {
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
         let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
         for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab));
+        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab),
+            e.widget,ak_edit_copy(&e.caption),e.receiver);
     }
 
     record AkBodyChange repr(C) {
@@ -176,6 +177,9 @@ native {
         {
             let dst: &mut AkWorld = &mut next.scene.world;
             dst.free_head = world.free_head;
+            dst.ui_revision = world.ui_revision;
+            resize(&mut dst.widgets,len(&world.widgets));
+            for i in 0..len(&world.widgets) { dst.widgets[i] = world.widgets[i]; }
             dst.weather = world.weather;
             dst.post = world.post;
             dst.lut.edge = world.lut.edge; dst.lut.low = world.lut.low; dst.lut.high = world.lut.high;
@@ -453,6 +457,7 @@ native {
         item.shot = zero<AkShot>();
         let copy: AkEntityId = ak_ecs_create(&mut next.scene.world,buffer<U8>(0));
         if copy.index == 0 { return false; }
+        if item.receiver.index == id.index { item.receiver = copy; }
         for i in 0..len(&item.behaviours) {
             if item.behaviours[i].target.index == id.index { item.behaviours[i].target = copy; }
         }

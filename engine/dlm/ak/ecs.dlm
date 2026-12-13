@@ -1,5 +1,6 @@
 module ak.ecs
 import ak.transform
+import ak.widget
 import ak.world
 import ak.text
 import game.bindings
@@ -103,12 +104,13 @@ native {
         shot: AkShot;
         behaviours: Buffer<AkBehaviour>;
         family: AkFamily; prefab: Buffer<U8>;
+        widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
-        tree: Buffer<U32>;
+        tree: Buffer<U32>; widgets: Buffer<U32>; ui_revision: U64;
         free_head: U32;
         weather: AkWeather;
         post: AkPost;
@@ -170,6 +172,15 @@ native {
         }
         resize(&mut world.order, end);
         resize(&mut world.tree,0);
+        let widgets: USize = len(&world.widgets);
+        for i in 0..widgets {
+            if world.widgets[i] == id.index {
+                for j in i+1..widgets { world.widgets[j-1] = world.widgets[j]; }
+                resize(&mut world.widgets,widgets-1);
+                world.ui_revision = wrapping_add(world.ui_revision,U64(1));
+                break;
+            }
+        }
         for i in 0..end {
             let slot: USize = cast<USize>(world.order[i])-1;
             for j in 0..len(&world.entities[slot].behaviours) {
@@ -177,6 +188,7 @@ native {
                     world.entities[slot].behaviours[j].target = zero<AkEntityId>();
                 }
             }
+            if world.entities[slot].receiver.index == id.index { world.entities[slot].receiver = zero<AkEntityId>(); }
             if world.entities[slot].family.parent.index == id.index { world.entities[slot].family = zero<AkFamily>(); }
             if world.entities[slot].shot.target.index == id.index { world.entities[slot].shot.target = zero<AkEntityId>(); }
         }

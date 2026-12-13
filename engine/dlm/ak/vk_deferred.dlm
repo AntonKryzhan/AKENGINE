@@ -1,5 +1,6 @@
 module ak.vk_deferred
 import ak.vk_deferred_pipeline
+import ak.vk_ui
 import ak.vk_deferred_shaders
 import ak.vk_render
 import ak.vk_transparency
@@ -22,6 +23,7 @@ native {
         display: Resource<AkVkMemory,ak_vk_memory_destroy>;
     }
     record AkVkDeferredFrame repr(C) {
+        ui: Buffer<AkVkUi>;
         images: AkVkDeferredImages;
         staging: Resource<AkVkMemory,ak_vk_memory_destroy>;
         geometry: Resource<AkVkMemory,ak_vk_memory_destroy>;
@@ -424,7 +426,6 @@ native {
                 call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,command,draw.count,1,draw.first,draw.base,0);
             }
         }
-        call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,command);
     }
 
     unsafe fn ak_vk_screen_draw(api: &AkVkApi, command: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
@@ -446,7 +447,7 @@ native {
 
     unsafe fn ak_vk_deferred_owner(api: &AkVkApi, device: &AkVkDevice, size: VkExtent2D, reversed: Bool, present_format: U32) ->
         Resource<AkVkDeferredFrame,ak_vk_deferred_finish> {
-        return resource(AkVkDeferredFrame(
+        return resource(AkVkDeferredFrame(buffer<AkVkUi>(0),
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
             ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
@@ -525,7 +526,6 @@ native {
         call_trusted(vkCmdPushConstants,api.cmdPushConstants,command,target.layout,16,0,cast<U32>(size_of<AkVkPostPush>()),
             handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
         call_trusted(vkCmdDraw,api.cmdDraw,command,3,1,0,0);
-        call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,command);
     }
 
     unsafe fn ak_vk_deferred_setup(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
@@ -791,6 +791,8 @@ native {
                     ak_vk_post_draw(api,cmd,resource_get(&state.tone),output,output_framebuffer,bindings.tone,extra,
                         ak_vk_post_push(&state.post,camera,output,8));
                 }
+                ak_vk_ui_draw(api,cmd,&state.ui);
+                call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
             } else if step.pass_ == graph.download {
                 if !state.canvas {
                     let stats: VkBufferCopy = VkBufferCopy(16+cast<U64>(len(&scene.lights))*64+96,
@@ -815,6 +817,7 @@ native {
                     if pass_.kind >= 4 { extra = bindings.lighting; }
                     ak_vk_post_draw(api,cmd,target,pass_.size,target.framebuffer,pass_.set,extra,
                         ak_vk_post_push(&state.post,camera,pass_.size,pass_.kind));
+                    call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
                 }
             }
         }
@@ -864,6 +867,12 @@ native {
 
     fn ak_vk_render_deferred(output: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
         hybrid: Bool) -> AkVkStatus {
+        let empty: AkUiLayer = zero<AkUiLayer>();
+        return ak_vk_render_deferred_ui(output,world,source,library,hybrid,&empty);
+    }
+
+    fn ak_vk_render_deferred_ui(output: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
+        hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
         let loader: AkVkLoader = ak_vk_loader();
         if loader.status.result != 0 { return loader.status; }
         let api: &AkVkApi = &loader.api;
@@ -896,6 +905,8 @@ native {
             state.post.clock = move clock;
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,state,library);
             if setup.result != 0 { return setup; }
+            let ui: AkVkStatus = ak_vk_ui_prepare(api,device,&mut state.ui,layer,state.post.output,0,resource_get(&state.tone).pass_);
+            if ui.result != 0 { return ui; }
             return ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
         }
     }

@@ -1,4 +1,5 @@
 module ak.editor.commands
+import ak.editor.widgets
 import ak.editor.browser
 import ak.editor.projects
 import ak.editor.scripts
@@ -12,6 +13,7 @@ native {
     record AkPalette repr(C) { ids: Array<U32,41>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
+        ui: AkUiDesign;
         project: AkProject; project_panel: Bool; project_row: USize;
         browser: AkBrowser; drop: AkDrop; folded: Buffer<AkEntityId>;
         doc: AkDocument; play: AkPlaySession; colliders: Bool; recovery: AkRecovery; view: AkView; drag: AkDrag;
@@ -81,6 +83,7 @@ native {
             let at: USize = ak_browser_find(&app.manifest,slice(&previous,0,len(&previous)));
             ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,at);
         }
+        app.ui.hud.invalid = true;
         app.scanned = true;
         app.hierarchy = 0;
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&app.manifest.records)));
@@ -191,7 +194,12 @@ native {
 
     fn ak_editor_begin_text(app: &mut AkEditor, field_: USize) -> Bool {
         if app.play.active { return false; }
-        if field_ >= 270 && field_ <= 281 {
+        if field_ >= 300 && field_ <= 345 {
+            if !ak_command_enabled(&app.doc,17) { return false; }
+            let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
+            if e.widget.kind == 0 { return false; }
+            app.text = ak_widget_edit_text(e,field_,false);
+        } else if field_ >= 270 && field_ <= 281 {
             resize(&mut app.text,0);
             if field_ == 270 { app.text = ak_edit_copy(&app.project.root); }
             if field_ == 272 || field_ == 273 || field_ == 274 { app.text = ak_text_copy(utf8_bytes("Scenes/Scene.akscene")); }
@@ -229,7 +237,9 @@ native {
         if app.field_ == 0 { return true; }
         if app.field_ == 36 { app.field_ = 0; return true; }
         ak_editor_reset_message(app);
-        if app.field_ >= 270 && app.field_ <= 281 {
+        if app.field_ >= 300 {
+            if !ak_widget_set(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
+        } else if app.field_ >= 270 && app.field_ <= 281 {
             let value: Buffer<U8> = ak_edit_copy(&app.text);
             let field_: USize = app.field_;
             if !ak_editor_input_action(app,field_,slice(&value,0,len(&value))) { return false; }
@@ -314,6 +324,7 @@ native {
         let interval: U64 = app.recovery.interval;
         let aspect: F32 = app.view.aspect;
         app.doc = move doc;
+        app.ui = zero<AkUiDesign>();
         resize(&mut app.folded,0); app.drop = zero<AkDrop>();
         app.view = ak_view_default();
         app.view.aspect = aspect;
@@ -458,6 +469,7 @@ native {
         }
         if id == 7 {
             if !ak_edit_reload(&mut app.doc) { return false; }
+            app.ui.hud.invalid = true;
             ak_editor_frame_scene(app);
             app.notice = ak_text_copy(utf8_bytes("Scene reloaded"));
             let interval: U64 = app.recovery.interval;
@@ -554,6 +566,7 @@ native {
         if button == 2 || button == 3 {
             if !app.play.active || (button == 3 && app.play.ticks == 0) { return false; }
             ak_input_finish(&mut app.input);
+            app.ui.hud = zero<AkHud>();
             return ak_play_stop(&mut app.play,&mut app.doc,button == 3);
         }
         return false;
@@ -589,6 +602,11 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         let arg: Slice<U8> = slice(line,cursor.next,len(line)-cursor.next);
         ak_editor_reset_message(app);
+        if ak_scene_equals(input,command,utf8_bytes("ui.click")) {
+            if !ak_play_start(&mut app.play,&mut app.doc) { return false; }
+            if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
+            return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
+        }
         if ak_scene_equals(input,command,utf8_bytes("view.scripts")) {
             if len(arg) != 0 { return false; }
             app.play.panel = !app.play.panel;
@@ -614,6 +632,16 @@ native {
             return ak_component_line(&mut app.doc,&mut app.play,name,arg);
         }
         if app.play.active { return ak_edit_fail(&mut app.doc,"Stop or apply Play before editing",arg,0); }
+        if ak_scene_equals(input,command,utf8_bytes("view.ui")) { app.ui.open = !app.ui.open; return len(arg) == 0; }
+        if ak_scene_equals(input,command,utf8_bytes("ui.preview")) {
+            let ratio: AkTextNumber = ak_text_number(arg,10);
+            if !ratio.valid || ratio.value > 3 { return false; }
+            app.ui.preview = cast<USize>(ratio.value); app.ui.open = true; return true;
+        }
+        if command.count > 3 && ak_text_equal(slice(&input,command.start,3),utf8_bytes("ui.")) {
+            if !ak_widget_command(&mut app.doc,slice(&input,command.start+3,command.count-3),arg) { return false; }
+            app.ui.open = true; app.reveal = true; return true;
+        }
         if ak_scene_equals(input,command,utf8_bytes("view.assets")) { return ak_editor_browser(app,utf8_bytes("show"),arg); }
         if ak_scene_equals(input,command,utf8_bytes("view.hierarchy")) { app.files = false; app.hierarchy = 0; resize(&mut app.filter,0); return true; }
         if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("assets.")) &&
@@ -839,12 +867,21 @@ native {
 
     fn ak_editor_cancel_drag(app: &mut AkEditor) -> Unit {
         app.drop = zero<AkDrop>();
+        if app.ui.drag.id.index != 0 { app.ui.drag = zero<AkUiDrag>(); app.ui.hud.invalid = true; }
         if app.drag.button == 0 { return; }
         if app.drag.axis < 5 { app.view = app.drag.view; }
         ak_drag_finish(&mut app.doc,&mut app.drag,false);
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
+        if app.play.active && len(&app.doc.live.scene.world.widgets) != 0 {
+            let used: Bool = ak_ui_key(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,event,ak_input_modifiers(&app.input));
+            if used && event[0] != 11 { return true; }
+        }
+        if app.ui.drag.id.index != 0 && (event[0] == 10 || event[0] == 12 || event[0] == 13) {
+            if event[0] != 10 || event[1] == 0x1ff1b { ak_editor_cancel_drag(app); }
+            if event[0] == 10 { return true; }
+        }
         ak_input_event(&mut app.input,event);
         if event[0] == 12 { app.play.previous = os_monotonic_ns(); }
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) { app.drop = zero<AkDrop>(); }
@@ -898,6 +935,12 @@ native {
         if app.field_ != 0 {
             if app.field_ == 36 && event[0] == 10 && (event[1] == 0x1ff52 || event[1] == 0x1ff54) {
                 ak_palette_step(&mut app.palette,event[1] == 0x1ff54);
+                return true;
+            }
+            if app.field_ == 300 && actions.shift && event[0] == 10 && event[1] == 0x1ff0d &&
+                ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0 &&
+                app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].widget.kind != 9 {
+                ak_text_splice(&mut app.text,&mut app.caret,10);
                 return true;
             }
             if ak_input_triggered(actions.pressed,1) {

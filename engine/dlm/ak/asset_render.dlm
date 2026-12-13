@@ -203,9 +203,24 @@ native {
         return index;
     }
 
-    fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
+    fn ak_render_ui(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = zero<AkRenderStore>();
         store_.library = ak_mesh_library();
+        for i in 0..len(&world.widgets) {
+            let at: USize = cast<USize>(world.widgets[i])-1;
+            let e: &AkEntity = &world.entities[at];
+            if e.widget.kind != 9 || len(&e.caption) == 0 { continue; }
+            if len(&store_.library.ui_images) == 0 { resize(&mut store_.library.ui_images,len(&world.entities)); }
+            let index: USize = ak_render_texture(&mut store_,source,utf8_bytes(""),slice(&e.caption,0,len(&e.caption)));
+            if index == 0 { return move store_; }
+            store_.library.ui_images[at] = index;
+        }
+        return move store_;
+    }
+
+    fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
+        let mut store_: AkRenderStore = ak_render_ui(world,source);
+        if store_.issue.status != 0 { return move store_; }
         if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));
         for row in 0..len(&world.order) {

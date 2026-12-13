@@ -17,6 +17,10 @@ native {
         if key >= len(&app.manifest.records)+7 { return false; }
         let name: Buffer<U8> = ak_browser_path(&app.manifest,key);
         let path: Slice<U8> = slice(&name,0,len(&name));
+        if field_ == 300 && ak_browser_texture(path) && ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0 &&
+            app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].widget.kind == 9 {
+            return ak_widget_set(&mut app.doc,300,path);
+        }
         if field_ == 0 && ak_asset_has_extension(path,utf8_bytes(".akscene")) {
             let file: Buffer<U8> = ak_asset_join(slice(&app.doc.root,0,len(&app.doc.root)),path);
             if ak_edit_dirty(&app.doc) { return ak_edit_fail(&mut app.doc,"Save changes before opening a scene",path,0); }
@@ -102,6 +106,30 @@ native {
         }
         let vp: AkRect = layout.viewport;
         if !ak_rect_hit(vp,x,y) { return false; }
+        if app.ui.open {
+            let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
+            let path: Slice<U8> = slice(&name,0,len(&name));
+            if ak_asset_has_extension(path,utf8_bytes(".akprefab")) {
+                let point: AkWorldPosition = app.view.focus;
+                return ak_studio_use(app,drag.key,point,0);
+            }
+            if !ak_browser_texture(path) { return false; }
+            let screen: AkRect = ak_designer_screen(vp,app.ui.preview);
+            if !ak_rect_hit(screen,x,y) { return false; }
+            let hit: USize = ak_designer_pick(app,screen,x,y);
+            let old: AkEntityId = app.doc.live.selected;
+            let mut ok: Bool = false;
+            if hit != 0 { app.doc.live.selected = AkEntityId(cast<U32>(hit),app.doc.live.scene.world.slots[hit-1].generation); }
+            if hit != 0 && app.doc.live.scene.world.entities[hit-1].widget.kind == 9 { ok = ak_widget_set(&mut app.doc,300,path); }
+            else {
+                let p: AkEntityId = ak_widget_parent(&app.doc.live.scene.world,app.doc.live.selected);
+                let mut box_: AkUiBox = app.ui.hud.boxes[cast<USize>(p.index)];
+                if p.index == 0 { box_.scale = ak_ui_scale(ak_widget_default(1),box_.rect); }
+                ok = ak_widget_place(&mut app.doc,9,utf8_bytes(""),path,box_,x-screen.x,y-screen.y);
+            }
+            if !ok { app.doc.live.selected = old; } else { app.inspector = 0; app.reveal = true; }
+            return ok;
+        }
         let units: F32 = ak_view_units(app.view,cast<F32>(vp.h));
         let offset: AkVec3 = ak_geo_rotate(ak_view_rotation(app.view),
             AkVec3((cast<F32>(x-vp.x)-cast<F32>(vp.w)*0.5)*units,(cast<F32>(vp.h)*0.5-cast<F32>(y-vp.y))*units,0.0));

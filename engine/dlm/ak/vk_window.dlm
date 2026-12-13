@@ -119,10 +119,12 @@ native {
     }
 
     unsafe fn ak_vk_swap_frame(api: &AkVkApi, device: &AkVkDevice, wsi: AkVkWsiApi, swap: &mut AkVkWindowSwap,
-        world: &AkWorld, view: AkRasterCamera, library: &AkMeshLibrary, hybrid: Bool) -> AkVkStatus {
+        world: &AkWorld, view: AkRasterCamera, library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frame);
         let waited: AkVkStatus = ak_vk_deferred_wait(api,state,0);
         if waited.result != 0 { return waited; }
+        let ui: AkVkStatus = ak_vk_ui_prepare(api,device,&mut state.ui,layer,state.post.output,state.present_format,resource_get(&state.tone).pass_);
+        if ui.result != 0 { return ui; }
         let scale: F32 = state.post.settings.film[6];
         state.post.settings = world.post;
         state.post.settings.film[6] = scale;
@@ -166,13 +168,19 @@ native {
 
     unsafe fn ak_vk_window_draw(state: &mut AkVkWindow, size: VkExtent2D, world: &AkWorld, camera: AkRasterCamera,
         library: &AkMeshLibrary, hybrid: Bool) -> AkVkStatus {
+        let empty: AkUiLayer = zero<AkUiLayer>();
+        return ak_vk_window_draw_ui(state,size,world,camera,library,hybrid,&empty);
+    }
+
+    unsafe fn ak_vk_window_draw_ui(state: &mut AkVkWindow, size: VkExtent2D, world: &AkWorld, camera: AkRasterCamera,
+        library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer) -> AkVkStatus {
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;
         let mut post: AkPost = world.post;
         if !camera.canvas { post.film[6] = ak_film_scale(&mut state.budget,post); }
         let recreated: AkVkStatus = ak_vk_window_chain(api,device,state.wsi,state.query,&mut state.swap,size,camera.reversed_z,camera.canvas,post,library);
         if recreated.result != 0 { return recreated; }
-        let outcome: AkVkStatus = ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid);
+        let outcome: AkVkStatus = ak_vk_swap_frame(api,device,state.wsi,&mut state.swap[0],world,camera,library,hybrid,layer);
         if outcome.result == 0 && !camera.canvas && ak_film_active(post) && post.film[8] > 0.0 {
             let now: U64 = os_monotonic_ns();
             if state.last_frame != 0 && now-state.last_frame < 250000000 { ak_film_cost(&mut state.budget,now-state.last_frame); }

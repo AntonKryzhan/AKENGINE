@@ -36,6 +36,57 @@ native {
         return true;
     }
 
+    fn ak_script_ui_text(o: &AkScriptOutput, first: USize, text: &mut Buffer<U8>) -> USize {
+        let target: AkScriptRef = o.signals[first].target;
+        let mut i: USize = first;
+        while i < cast<USize>(o.count) {
+            let s: AkScriptSignal = o.signals[i];
+            if i != first && s.channel < 270 { break; }
+            if s.channel > 279 || (i == first && s.channel >= 270) || s.target.index != target.index ||
+                s.target.generation != target.generation || !is_finite(s.value) || s.value < 0.0 || s.value >= 1099511627776.0 { return 0; }
+            let count: USize = cast<USize>(s.channel%10);
+            for j in 0..count {
+                if j < 4 { push(text,cast<U8>((s.code >> cast<U32>(j*8)) & 255)); }
+                else { push(text,cast<U8>((cast<U64>(s.value) >> cast<U64>((j-4)*8)) & 255)); }
+            }
+            i = i+1;
+        }
+        if !ak_widget_utf8(slice(&*text,0,len(&*text))) { return 0; }
+        return i;
+    }
+
+    fn ak_script_ui_apply(world: &mut AkWorld, o: &AkScriptOutput) -> Bool {
+        let mut i: USize = 0;
+        while i < cast<USize>(o.count) {
+            let s: AkScriptSignal = o.signals[i];
+            i = i+1;
+            if s.channel <= 255 { continue; }
+            let e: &mut AkEntity = &mut world.entities[cast<USize>(s.target.index)-1];
+            if s.channel == 256 {
+                let v: F32 = cast<F32>(s.value);
+                let value: F32 = ak_geo_max_scalar(e.widget.low,ak_geo_min_scalar(v,e.widget.high));
+                if value == e.widget.value { continue; }
+                e.widget.value = value;
+            } else if s.channel == 257 || s.channel == 258 {
+                let mask: U32 = s.channel-256;
+                if (e.widget.flags & mask) == mask*s.code { continue; }
+                e.widget.flags = (e.widget.flags & ~mask) | (mask*s.code);
+            } else {
+                let mut text: Buffer<U8> = buffer<U8>(0);
+                if s.channel == 259 {
+                    if !os_append_decimal(&mut text,s.value) { return false; }
+                } else {
+                    i = ak_script_ui_text(o,i-1,&mut text);
+                    if i == 0 { return false; }
+                }
+                if ak_text_equal(slice(&text,0,len(&text)),slice(&e.caption,0,len(&e.caption))) { continue; }
+                e.caption = move text;
+            }
+            world.ui_revision = wrapping_add(world.ui_revision,U64(1));
+        }
+        return true;
+    }
+
     fn ak_script_output_valid(scene: &AkScene, o: &AkScriptOutput) -> Bool {
         if o.count > 8 || o.timer_mask > 15 || o.flags > 127 || !is_finite(o.sample) ||
             !ak_geo_vec_finite(o.delta) || !ak_geo_vec_finite(o.velocity) || !ak_geo_vec_finite(o.spin) ||
@@ -44,11 +95,25 @@ native {
             ak_geo_length_squared(o.spin) > 1.0e18 || ak_geo_length_squared(o.force) > 1.0e30 { return false; }
         if (o.flags & U32(8)) != 0 && (abs(o.scale.x) < 0.000001 || abs(o.scale.y) < 0.000001 ||
             abs(o.scale.z) < 0.000001 || ak_geo_length_squared(o.scale) > 1.0e18) { return false; }
+        let mut next: USize = 0;
         for i in 0..cast<USize>(o.count) {
+            if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
-            if signal.channel > 255 || !is_finite(signal.value) ||
+            if !is_finite(signal.value) ||
                 (signal.target.index == 0) != (signal.target.generation == 0) ||
                 (signal.target.index != 0 && ak_ecs_row(&scene.world,ak_script_entity(signal.target)) == 0) { return false; }
+            if signal.channel > 255 {
+                if signal.target.index == 0 { return false; }
+                let kind: U32 = scene.world.entities[cast<USize>(signal.target.index)-1].widget.kind;
+                if kind == 0 || (kind == 9 && signal.channel >= 259) ||
+                    (signal.channel == 256 && abs(signal.value) > 1.0e30) ||
+                    ((signal.channel == 257 || signal.channel == 258) && signal.code > 1) { return false; }
+                if signal.channel >= 260 {
+                    let mut text: Buffer<U8> = buffer<U8>(0);
+                    next = ak_script_ui_text(o,i,&mut text);
+                    if next == 0 { return false; }
+                }
+            }
         }
         for i in 0..4 { if !is_finite(o.timers[i].value) { return false; } }
         return true;
@@ -91,11 +156,20 @@ native {
         h.calls = wrapping_add(h.calls,U64(1));
         if status != 0 { return ak_script_fault(h,i,phase,status); }
         if !ak_script_finite(c.state) || !ak_script_output_valid(&*scene,&c.output) { return ak_script_fault(h,i,phase,-27); }
-        if len(&h.pending)+cast<USize>(c.output.count) > 4096 { return ak_script_fault(h,i,phase,-28); }
+        if len(&h.pending)+cast<USize>(c.output.count) > 4096 {
+            let mut messages: USize = len(&h.pending);
+            for j in 0..cast<USize>(c.output.count) { if c.output.signals[j].channel <= 255 { messages = messages+1; } }
+            if messages > 4096 { return ak_script_fault(h,i,phase,-28); }
+        }
         if phase != 6 && (c.output.flags & U32(31)) != 0 {
             if !ak_script_apply(scene,id,&c.output,dt) { return ak_script_fault(h,i,phase,-29); }
             h.instances[i].moved = true;
             game.changed = true;
+        }
+        if phase != 6 && c.output.count != 0 {
+            let before: U64 = scene.world.ui_revision;
+            if !ak_script_ui_apply(&mut scene.world,&c.output) { return ak_script_fault(h,i,phase,-27); }
+            if before != scene.world.ui_revision { game.changed = true; }
         }
         h.instances[i].state = c.state;
         let match_event: Bool = phase == 4 && h.break_event && event.code == h.break_code;
@@ -118,6 +192,7 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel > 255 { continue; }
             let mut msg: AkMessage = zero<AkMessage>();
             msg.kind = 1; msg.code = s.code; msg.source = ak_script_ref(id); msg.value = s.value; msg.channel = s.channel;
             if !ak_script_send(h,s.target,msg) { return ak_script_fault(h,i,phase,-28); }

@@ -1,10 +1,10 @@
 module ak.editor.workspace
-import ak.editor.script_canvas
+import ak.editor.designer
 
 native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,39>;
-        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; designer: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         project: AkRect; tools: AkRect; footer: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
@@ -30,13 +30,14 @@ native {
         if x+125 > width-10 { y = y+33; x = 12; }
         layout.palette = AkRect(x+5,y,120,28);
         x = x+138;
-        if x+524 > width { y = y+33; x = 12; }
+        if x+615 > width { y = y+33; x = 12; }
         for i in 0..4 {
             layout.play[i] = AkRect(x,y,94,28);
             x = x+98;
         }
         layout.colliders = AkRect(x,y,122,28);
-        layout.stats = AkRect(x+132,y,width-x-144,28);
+        layout.designer = AkRect(x+126,y,88,28);
+        layout.stats = AkRect(x+222,y,width-x-234,28);
         let top: I32 = y+36;
         let bottom: I32 = height-34;
         let mut left: I32 = 240;
@@ -214,6 +215,10 @@ native {
         }
         if ak_ecs_row(world,app.doc.live.selected) != 0 {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+            if app.ui.open && !app.play.active && world.entities[slot].widget.kind != 0 {
+                ak_widget_fields(&mut rows.fields,world.entities[slot].widget.kind);
+                return move rows;
+            }
             for f in 1..34 {
                 if f == 11 {
                     let mesh: USize = ak_edit_mesh(&app.doc,slot);
@@ -359,6 +364,7 @@ native {
                     ak_label(canvas,AkRect(r.x+7+indent,y,14,28),arrow,0xff85e5ce);
                 } else if indent > 0 { ak_rect(&mut canvas.frame,AkRect(r.x+11+indent,y+13,6,1),0xff59728b); }
                 if len(&e.prefab) != 0 { ak_label(canvas,icon,"P",0xffc6a9ff); }
+                else if e.widget.kind != 0 { ak_label(canvas,icon,"U",0xff85e5ce); }
                 else if (e.components & U32(64)) != 0 { ak_label(canvas,icon,"S",0xffffbc76); }
                 else if (e.components & 16) != 0 { ak_label(canvas,icon,"M",0xff7ee8d0); }
                 else if (e.components & 4) != 0 { ak_label(canvas,icon,"C",0xff94c6ff); }
@@ -384,12 +390,15 @@ native {
             let y: I32 = r.y+cast<I32>(i)*29;
             let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
             let label: AkRect = AkRect(r.x+4,y,85,26);
-            if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
+            if field_ == 300 && entity.widget.kind == 9 { ak_label(canvas,label,"Source",0xff90ddc9); }
+            else if field_ >= 300 { ak_label(canvas,label,ak_widget_label(field_),0xff90ddc9); }
+            else if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { ak_label(canvas,label,ak_body_label(field_),0xff90ddc9); }
             else { ak_label(canvas,label,ak_property_label(field_),0xffaebed0); }
             if app.field_ == field_ { ak_ui_field(canvas,box_,app); }
             else {
                 let mut value: Buffer<U8> = buffer<U8>(0);
-                if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { value = ak_body_text(&app.doc,field_,true); }
+                if field_ >= 300 { value = ak_widget_edit_text(entity,field_,true); }
+                else if (field_ >= 37 && field_ <= 48) || (field_ >= 132 && field_ <= 146) { value = ak_body_text(&app.doc,field_,true); }
                 else { value = ak_property_text(entity,field_,true); }
                 if field_ == 78 {
                     let mesh: USize = ak_edit_mesh(&app.doc,cast<USize>(app.doc.live.selected.index)-1);
@@ -405,6 +414,10 @@ native {
                     }
                 }
                 ak_rect(&mut canvas.frame,box_,0xff111a25);
+                if field_ >= 334 && field_ <= 339 {
+                    let colors: Array<U32,13> = ak_widget_options(entity.widget);
+                    ak_rect(&mut canvas.frame,AkRect(box_.x+box_.w-23,y+4,18,18),colors[field_-327] | 0xff000000);
+                }
                 ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffecf2fa);
             }
         }
@@ -526,11 +539,21 @@ native {
             return true;
         }
         app.view.aspect = cast<F32>(vp.w)/cast<F32>(vp.h);
-        if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
-        for y in 0..target.frame.height {
-            let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
-            let src: USize = y*target.frame.width;
-            for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
+        let design: Bool = app.ui.open && !app.play.active;
+        if design {
+            if !ak_designer_draw(canvas,app,vp) { return false; }
+        } else {
+            if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
+            if app.play.active && len(&app.doc.live.scene.world.widgets) != 0 {
+                if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
+                ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library);
+                ak_ui_compose(&mut target.frame,&app.ui.hud.layer,0,0);
+            }
+            for y in 0..target.frame.height {
+                let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
+                let src: USize = y*target.frame.width;
+                for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
+            }
         }
         ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,vp.y),0xff0e1620);
         for id in 1..39 {
@@ -538,30 +561,32 @@ native {
             let enabled: Bool = !app.play.active && (id == 29 || ak_command_enabled(&app.doc,cast<U32>(id)));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
-        ak_workspace_preview(canvas,app,vp);
-        ak_land_draw(canvas,&*app,vp);
-        ak_sky_draw(canvas,&*app,vp);
-        if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
-            ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
-        }
-        let panel: AkRect = ak_mat_layout(vp);
-        if panel.w != 0 && ak_mat_visible(&*app) {
-            ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);
-            if vp.w >= 490 {
-                ak_ui_button(canvas,ak_graph_button(vp),"Graph",app.graph.open,true);
-                if app.graph.open {
-                    ak_graph_draw(canvas,&*app,vp);
-                    if app.field_ >= 154 && app.field_ <= 156 { ak_ui_field(canvas,ak_graph_value(ak_graph_box(vp),app.field_-154),&*app); }
+        if !design {
+            ak_workspace_preview(canvas,app,vp);
+            ak_land_draw(canvas,&*app,vp);
+            ak_sky_draw(canvas,&*app,vp);
+            if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
+                ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
+            }
+            let panel: AkRect = ak_mat_layout(vp);
+            if panel.w != 0 && ak_mat_visible(&*app) {
+                ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);
+                if vp.w >= 490 {
+                    ak_ui_button(canvas,ak_graph_button(vp),"Graph",app.graph.open,true);
+                    if app.graph.open {
+                        ak_graph_draw(canvas,&*app,vp);
+                        if app.field_ >= 154 && app.field_ <= 156 { ak_ui_field(canvas,ak_graph_value(ak_graph_box(vp),app.field_-154),&*app); }
+                    }
+                }
+                if app.material_panel {
+                    ak_mat_panel(canvas,app,panel);
+                    if app.field_ == 149+app.material_map { ak_ui_field(canvas,ak_mat_input(panel),app); }
                 }
             }
-            if app.material_panel {
-                ak_mat_panel(canvas,app,panel);
-                if app.field_ == 149+app.material_map { ak_ui_field(canvas,ak_mat_input(panel),app); }
+            ak_component_draw(canvas,&*app,vp);
+            if app.field_ >= 231 && app.field_ < 264 && vp.w >= 388 && vp.h >= 490 {
+                ak_ui_field(canvas,ak_component_field(ak_component_box(vp),app.field_),&*app);
             }
-        }
-        ak_component_draw(canvas,&*app,vp);
-        if app.field_ >= 231 && app.field_ < 264 && vp.w >= 388 && vp.h >= 490 {
-            ak_ui_field(canvas,ak_component_field(ak_component_box(vp),app.field_),&*app);
         }
         ak_ui_button(canvas,layout.palette,"Find   Ctrl+K",app.field_ == 36,!app.play.active);
         if app.play.active && !app.play.paused { ak_ui_button(canvas,layout.play[0],"F5  Pause",true,true); }
@@ -569,6 +594,7 @@ native {
         ak_ui_button(canvas,layout.play[1],"F6  Step",false,true);
         ak_ui_button(canvas,layout.play[2],"F7  Stop",false,app.play.active);
         ak_ui_button(canvas,layout.play[3],"F8  Apply",false,app.play.active && app.play.ticks != 0);
+        ak_ui_button(canvas,layout.designer,"Game UI",app.ui.open,!app.play.active);
         ak_ui_button(canvas,layout.colliders,"F4  Colliders",app.colliders,true);
         let mut stats: Buffer<U8> = ak_text_copy(utf8_bytes("Bodies  "));
         ak_text_unsigned(&mut stats,cast<U64>(len(&app.doc.live.scene.physics.bodies)));

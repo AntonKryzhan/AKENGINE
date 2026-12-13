@@ -126,11 +126,14 @@ native {
             let depth: U32 = world.entities[cast<USize>(doc.live.selected.index)-1].family.depth;
             while end < len(&world.tree) && world.entities[cast<USize>(world.tree[end])-1].family.depth > depth { end = end+1; }
         }
+        while first < end && world.entities[cast<USize>(ak_tree_key(world,first))-1].widget.kind != 0 { first = first+1; }
+        if first == end { return false; }
         let origin: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(ak_tree_key(world,first))-1]);
         let mut bounds: AkAabb = ak_geo_empty_aabb();
         for row in first..end {
             let slot: USize = cast<USize>(ak_tree_key(world,row))-1;
             let entity: &AkEntity = &world.entities[slot];
+            if entity.widget.kind != 0 { continue; }
             let mut t: AkEulerTransform = entity.transform.value;
             t.position = ak_world_relative(ak_ecs_position(entity),origin,1024.0);
             let box_: AkAabb = ak_transform_aabb(ak_transform_from_euler(t),ak_view_bounds(doc,slot));
