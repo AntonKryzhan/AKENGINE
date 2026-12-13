@@ -1,21 +1,172 @@
 module ak.editor.viewport
+import ak.editor.gpu_view
 import ak.editor.canvas
 import ak.editor.commands
 import ak.editor.colliders
 
 native {
-    record AkViewport repr(C) { frame: AkFrameBuffer; pass_: AkRasterPass; }
+    record AkViewStamp repr(C) {
+        valid: Bool; mode: U32; revision: U64; generation: U64; time: F64;
+        view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
+    }
+    record AkViewport repr(C) {
+        frame: AkFrameBuffer; pass_: AkRasterPass;
+        mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
+        preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
+        detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+    }
+
+    fn ak_view_stamp(app: &AkEditor, mode: U32) -> AkViewStamp {
+        let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && app.drag.button == 0;
+        return AkViewStamp(eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
+            app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
+    }
+
+    fn ak_view_same(a: AkViewStamp, b: AkViewStamp) -> Bool {
+        if !a.valid || !b.valid || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
+            a.time != b.time || a.selected.index != b.selected.index || a.selected.generation != b.selected.generation ||
+            a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.game != b.game { return false; }
+        let p: AkView = a.view;
+        let q: AkView = b.view;
+        return p.yaw == q.yaw && p.pitch == q.pitch && p.distance == q.distance && p.aspect == q.aspect &&
+            p.ortho == q.ortho && p.local == q.local && p.snap == q.snap && p.tool == q.tool &&
+            ak_world_cells_equal(p.focus.cell,q.focus.cell) && p.focus.x == q.focus.x && p.focus.y == q.focus.y && p.focus.z == q.focus.z;
+    }
+
+    fn ak_view_mix(a: U32, b: U32, t: U32) -> U32 {
+        let inv: U32 = 256-t;
+        let rb: U32 = ((a & 0x00ff00ff)*inv+(b & 0x00ff00ff)*t+0x00800080) >> 8;
+        let g: U32 = ((a & 0x0000ff00)*inv+(b & 0x0000ff00)*t+0x00008000) >> 8;
+        return U32(0xff000000) | (rb & 0x00ff00ff) | (g & 0x0000ff00);
+    }
+
+    // Center-aligned color reconstruction. Never interpolate entity indices.
+    fn ak_view_expand(dst: &mut AkFrameBuffer, ids: &mut Buffer<U32>, src: &AkFrameBuffer, reduced: &AkRasterPass) -> Unit {
+        let w: USize = dst.width;
+        let h: USize = dst.height;
+        let sw: USize = src.width;
+        let sh: USize = src.height;
+        resize(ids,w*h);
+        for y in 0..h {
+            let v: USize = (2*y+1)*128*sh/h;
+            let py: USize = saturating_sub(v,USize(128));
+            let fy: U32 = cast<U32>(py%256);
+            let top: USize = (py/256)*sw;
+            let mut bottom: USize = top+sw;
+            if bottom >= sw*sh { bottom = top; }
+            for x in 0..w {
+                let u: USize = (2*x+1)*128*sw/w;
+                let px: USize = saturating_sub(u,USize(128));
+                let fx: U32 = cast<U32>(px%256);
+                let a: USize = px/256;
+                let mut b: USize = a+1;
+                if b >= sw { b = a; }
+                let near_: U32 = ak_view_mix(src.pixels[top+a],src.pixels[top+b],fx);
+                let far_: U32 = ak_view_mix(src.pixels[bottom+a],src.pixels[bottom+b],fx);
+                dst.pixels[y*w+x] = ak_view_mix(near_,far_,fy);
+                (*ids)[y*w+x] = reduced.ids[(v/256)*sw+u/256];
+            }
+        }
+    }
+
+    fn ak_view_cpu(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Bool {
+        let w: USize = target.frame.width;
+        let h: USize = target.frame.height;
+        let mut budget: USize = w*h;
+        if target.mode == 1 && !camera.canvas {
+            let sky: Bool = world.weather.enabled && !target.pass_.orthographic;
+            if sky || world.post.enabled {
+                budget = 65536;
+                if world.post.enabled || (sky && world.weather.water) { budget = 32768; }
+                if world.post.enabled && sky { budget = 20480; }
+            } else {
+                for i in 0..len(&world.order) {
+                    if world.entities[cast<USize>(world.order[i])-1].terrain.cells != 0 { budget = 262144; break; }
+                }
+            }
+        }
+        if target.detail { budget = budget*4; }
+        if budget >= w*h {
+            ak_raster_scene_pass(&mut target.frame,world,camera,library,&mut target.pass_);
+            return true;
+        }
+        let factor: F32 = sqrt(cast<F32>(budget)/cast<F32>(w*h));
+        let sw: USize = cast<USize>(floor(ak_geo_max_scalar(1.0,cast<F32>(w)*factor)));
+        let sh: USize = cast<USize>(floor(ak_geo_max_scalar(1.0,cast<F32>(h)*factor)));
+        if !ak_frame_resize(&mut target.preview,sw,sh) { return false; }
+        target.reduced.orthographic = target.pass_.orthographic;
+        target.reduced.picking = true;
+        target.preview.perf = target.frame.perf;
+        ak_raster_scene_pass(&mut target.preview,world,camera,library,&mut target.reduced);
+        target.frame.perf = target.preview.perf;
+        ak_view_expand(&mut target.frame,&mut target.pass_.ids,&target.preview,&target.reduced);
+        target.scaled = true;
+        if !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
+            target.detail_at = saturating_add(os_monotonic_ns(),U64(220000000));
+        }
+        return true;
+    }
+
+    fn ak_view_scene(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, pick: Bool) -> Bool {
+        target.active = false;
+        target.scaled = false;
+        target.gpu.refine = false;
+        target.pass_.picking = true;
+        if !target.pass_.orthographic && (target.mode == 1 || target.mode == 2) && !target.gpu.disabled {
+            unsafe {
+                let result: AkVkStatus = ak_view_gpu_render(&mut target.gpu,&mut target.frame,&mut target.pass_.ids,
+                    world,camera,library,pick,target.mode == 2);
+                if result.result == 0 { target.active = true; return true; }
+                target.gpu.failure = result;
+                target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
+                target.gpu.disabled = true;
+                os_console(utf8_bytes("Vulkan viewport unavailable: "),true);
+                os_console(utf8_bytes(result.operation),true);
+                os_console(utf8_bytes("\n"),true);
+                if target.mode == 2 { return false; }
+            }
+        }
+        return ak_view_cpu(target,world,camera,library);
+    }
 
     fn ak_grid_edge(value: F32, spacing: F32) -> F32 {
         return abs(value-floor(value/spacing+0.5)*spacing);
     }
 
+    record AkGridRow repr(C) { x: F32; z: F32; dx: F32; dz: F32; wx: F32; wz: F32; opacity: F32; }
+
+    fn ak_grid_pixel(i: USize, rows: &Buffer<AkGridRow>, colors: &Buffer<U32>, ids: &Buffer<U32>, w: USize,
+        spacing: F32) -> U32 guarantees(ThreadSafe) {
+        let pixel: U32 = colors[i];
+        if ids[i] != 0 { return pixel; }
+        let row: AkGridRow = rows[i/w];
+        if row.opacity == 0.0 { return pixel; }
+        let t: F32 = cast<F32>(i%w)+0.5-cast<F32>(w)*0.5;
+        let x: F32 = row.x+t*row.dx;
+        let z: F32 = row.z+t*row.dz;
+        let major: F32 = spacing*4.0;
+        let mut color: U32 = 0xff30445a;
+        let dist_x: F32 = ak_grid_edge(x,spacing);
+        let dist_z: F32 = ak_grid_edge(z,spacing);
+        if dist_x > row.wx*2.0 && dist_z > row.wz*2.0 { return pixel; }
+        if abs(x) <= row.wx*2.0 { color = 0xff386fa9; }
+        else if abs(z) <= row.wz*2.0 { color = 0xff995363; }
+        else if ak_grid_edge(x,major) <= row.wx*2.0 || ak_grid_edge(z,major) <= row.wz*2.0 { color = 0xff38495a; }
+        let intensity: F32 = ak_math_saturate(1.0-0.5*ak_geo_min_scalar(dist_x/row.wx,dist_z/row.wz));
+        let alpha: U32 = cast<U32>(floor(row.opacity*intensity*255.0+0.5));
+        return ak_ui_blend(pixel,color,alpha);
+    }
+
     fn ak_view_grid(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, view: AkView, camera: AkRasterCamera) -> Unit {
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_view_grid_jobs(frame,pass_,view,camera,&serial);
+    }
+
+    fn ak_view_grid_jobs(frame: &mut AkFrameBuffer, pass_: &AkRasterPass, view: AkView, camera: AkRasterCamera, workers: &AkFrameWorkers) -> Unit {
         let q: AkQuat = ak_view_rotation(view);
         let right: AkVec3 = ak_geo_rotate(q,AkVec3(1.0,0.0,0.0));
         let up: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,1.0,0.0));
         let front: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,0.0,1.0));
-        let width: F32 = cast<F32>(frame.width);
         let height: F32 = cast<F32>(frame.height);
         let mut spacing: F32 = 0.015625;
         let units: F32 = ak_view_units(view,height);
@@ -23,7 +174,8 @@ native {
         let mut origin: AkVec3 = ak_world_relative(camera.position,view.focus,1024.0);
         origin.x = origin.x+cast<F32>(view.focus.x);
         origin.z = origin.z+cast<F32>(view.focus.z);
-        let major_color: U32 = 0xff38495a;
+        let mut rows: Buffer<AkGridRow> = buffer<AkGridRow>(frame.height);
+        resize(&mut rows,frame.height);
         for row in 0..frame.height {
             let fy: F32 = (1.0-(cast<F32>(row)+0.5)*2.0/height)*camera.tangent_y;
             let mut center: AkVec3 = ak_geo_add(origin,ak_geo_scale(up,fy));
@@ -44,23 +196,18 @@ native {
             let dz: F32 = right.z*step;
             let wx: F32 = 0.55*(abs(dx)+abs(right.z)*vertical);
             let wz: F32 = 0.55*(abs(dz)+abs(right.x)*vertical);
-            let base: USize = row*frame.width;
-            for col in 0..frame.width {
-                if pass_.ids[base+col] != 0 { continue; }
-                let t: F32 = cast<F32>(col)+0.5-width*0.5;
-                let x: F32 = center.x+t*dx;
-                let z: F32 = center.z+t*dz;
-                let major: F32 = spacing*4.0;
-                let mut color: U32 = 0xff30445a;
-                let dist_x: F32 = ak_grid_edge(x,spacing);
-                let dist_z: F32 = ak_grid_edge(z,spacing);
-                if dist_x > wx*2.0 && dist_z > wz*2.0 { continue; }
-                if abs(x) <= wx*2.0 { color = 0xff386fa9; }
-                else if abs(z) <= wz*2.0 { color = 0xff995363; }
-                else if ak_grid_edge(x,major) <= wx*2.0 || ak_grid_edge(z,major) <= wz*2.0 { color = major_color; }
-                let intensity: F32 = ak_math_saturate(1.0-0.5*ak_geo_min_scalar(dist_x/wx,dist_z/wz));
-                let alpha: U32 = cast<U32>(floor(opacity*intensity*255.0+0.5));
-                frame.pixels[base+col] = ak_ui_blend(frame.pixels[base+col],color,alpha);
+            rows[row] = AkGridRow(center.x,center.z,dx,dz,wx,wz,opacity);
+        }
+        let count: USize = len(&frame.pixels);
+        if count >= 131072 && len(&workers.pool) != 0 {
+            let grain: USize = ak_jobs_grain(workers,count,1024);
+            let result: Buffer<U32> = parallel_map(&workers.pool[0],0,count,grain,ak_grid_pixel,
+                &rows,&frame.pixels,&pass_.ids,frame.width,spacing);
+            frame.pixels = move result;
+        } else {
+            for i in 0..count {
+                let pixel: U32 = ak_grid_pixel(i,&rows,&frame.pixels,&pass_.ids,frame.width,spacing);
+                frame.pixels[i] = pixel;
             }
         }
     }
@@ -208,21 +355,32 @@ native {
     }
 
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
+        let stamp: AkViewStamp = ak_view_stamp(app,target.mode);
+        let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp);
+        let settle: Bool = same && target.detail_at != 0 && os_monotonic_ns() >= target.detail_at;
+        if same && !target.gpu.refine && !settle { return true; }
+        if !same { target.passes = 0; }
+        else { target.passes = target.passes+1; }
+        target.detail = settle;
+        target.detail_at = 0;
+        target.stamp.valid = false;
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
-        if (app.play.active && !app.colliders) || (!app.play.active && app.desk.game && app.media.panel == 0) {
-            let game: AkRasterCamera = ak_shot_camera(world,width,height,!app.play.active || app.play.camera.reversed_z,app.doc.library.canvas_time);
-            target.pass_.orthographic = game.canvas;
-            target.pass_.picking = true;
-            ak_raster_scene_pass(&mut target.frame,world,game,&app.doc.library,&mut target.pass_);
-            return true;
-        }
-        let camera: AkRasterCamera = ak_view_camera(app.view);
+        target.renders = target.renders+1;
+        let game: Bool = (app.play.active && !app.colliders) || (!app.play.active && app.desk.game && app.media.panel == 0);
+        let mut camera: AkRasterCamera = ak_view_camera(app.view);
         target.pass_.orthographic = app.view.ortho;
-        target.pass_.picking = true;
-        ak_raster_scene_pass(&mut target.frame,world,camera,&app.doc.library,&mut target.pass_);
+        if game {
+            camera = ak_shot_camera(world,width,height,!app.play.active || app.play.camera.reversed_z,app.doc.library.canvas_time);
+            target.pass_.orthographic = camera.canvas;
+        }
+        if !ak_view_scene(target,world,camera,&app.doc.library,!game) { return false; }
+        target.stamp = stamp;
+        if !stamp.valid { target.detail_at = 0; }
+        if target.passes >= 4 { target.gpu.refine = false; }
+        if game { return true; }
         if app.media.panel == 5 && app.fx.tab == 0 { return true; }
-        if !app.desk.no_grid { ak_view_grid(&mut target.frame,&target.pass_,app.view,camera); }
+        if !app.desk.no_grid { ak_view_grid_jobs(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers); }
         let selected: U32 = app.doc.live.selected.index;
         ak_view_outline(&mut target.frame,&target.pass_,selected);
         if app.desk.no_gizmos { return true; }
@@ -280,7 +438,9 @@ native {
         if button == 1 && app.desk.hand { app.drag.axis = 10; return; }
         if button != 1 || (!app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
         app.drag = zero<AkDrag>();
-        let index: U32 = target.pass_.ids[cast<USize>(y)*target.frame.width+cast<USize>(x)];
+        let pixel: USize = cast<USize>(y)*target.frame.width+cast<USize>(x);
+        if pixel >= len(&target.pass_.ids) { return; }
+        let index: U32 = target.pass_.ids[pixel];
         let mut id: AkEntityId = zero<AkEntityId>();
         if index != 0 && cast<USize>(index) <= len(&app.doc.live.scene.world.slots) {
             id = AkEntityId(index,app.doc.live.scene.world.slots[cast<USize>(index)-1].generation);

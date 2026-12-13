@@ -4,7 +4,7 @@ import std.native_os
 
 native {
     record AkEditorArgs repr(C) {
-        trace: Buffer<U8>; profiler: Bool; workers: USize; gpu: AkGpuPolicy;
+        trace: Buffer<U8>; profiler: Bool; viewport: U32; workers: USize; gpu: AkGpuPolicy;
         project: Buffer<U8>; new_project: Bool;
         publish: Buffer<U8>; options: AkPublishOptions;
         scene: Buffer<U8>; assets: Buffer<U8>; scripts: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
@@ -83,6 +83,12 @@ native {
             }
             else if ak_edit_equal(&item,utf8_bytes("--windows-scripts")) && len(&args.options.windows_scripts) == 0 { args.options.windows_scripts = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--viewport")) && args.viewport == 0 {
+                if ak_edit_equal(&value,utf8_bytes("auto")) { args.viewport = 1; }
+                else if ak_edit_equal(&value,utf8_bytes("vulkan")) { args.viewport = 2; }
+                else if ak_edit_equal(&value,utf8_bytes("cpu")) { args.viewport = 3; }
+                else { return move args; }
+            }
             else if ak_edit_equal(&item,utf8_bytes("--render")) && len(&args.image) == 0 { args.image = move value; }
             else { return move args; }
             i = i+1;
@@ -121,13 +127,16 @@ native {
         while !app.quit {
             let now: U64 = os_monotonic_ns();
             if ak_editor_autosave(app,now) { redraw = true; }
+            if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
+            if target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
             if visible && ak_editor_play_frame(app,now) { redraw = true; }
             if redraw && visible {
                 layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
                 if !ak_studio_draw(canvas,target,app,layout) { return 1; }
                 window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
-                redraw = app.desk.pending_thumb;
+                redraw = app.desk.pending_thumb || (target.gpu.refine && app.media.panel == 0 && !app.ui.open &&
+                    app.desk.split == 0 && target.resize_at == 0);
             }
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
@@ -147,12 +156,14 @@ native {
                     visible = event[1] > 0 && event[2] > 0;
                     app.play.previous = os_monotonic_ns();
                     if visible {
+                        if target.active { target.resize_at = saturating_add(os_monotonic_ns(),U64(120000000)); }
                         if !ak_frame_resize(&mut canvas.frame,cast<USize>(event[1]),cast<USize>(event[2])) { return 1; }
                         layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
                     }
                     redraw = true;
                 } else if kind == 7 { redraw = true; }
                 else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
+                    if kind == 2 && target.resize_at != 0 { target.resize_at = 0; redraw = true; }
                     if visible && kind == 2 && redraw {
                         layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
                         if !ak_studio_draw(canvas,target,app,layout) { return 1; }
@@ -186,7 +197,7 @@ native {
         }
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--viewport auto|vulkan|cpu] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -242,6 +253,8 @@ native {
         }
         let mut canvas: AkCanvas = ak_canvas_new();
         let mut target: AkViewport = zero<AkViewport>();
+        target.mode = args.viewport;
+        if target.mode == 0 && !args.headless { target.mode = 1; }
         if !ak_frame_resize(&mut canvas.frame,1280,800) { return 1; }
         if len(&args.image) != 0 {
             let preview: AkWorkspace = ak_workspace_for(1280,800,app.desk.dock);

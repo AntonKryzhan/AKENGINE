@@ -95,7 +95,9 @@ native {
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return zero<AkGpuReady>(); }
         let mut key: U32 = 0;
-        if slot < 2047 { key = cast<U32>(slot+2); }
+        // The low byte stores visibility. Film still accepts only the first
+        // 2048 exact FP16 keys, but the editor can identify the full 24-bit range.
+        if slot < 16777214 { key = cast<U32>(slot+2); }
         return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,ak_sun_stamp(origin,t,camera.position.cell,binding)),1);
     }
 

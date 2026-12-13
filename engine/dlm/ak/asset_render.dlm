@@ -220,6 +220,7 @@ native {
 
     fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = ak_render_ui(world,source);
+        store_.library.generation = os_monotonic_ns();
         if store_.issue.status != 0 { return move store_; }
         if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));

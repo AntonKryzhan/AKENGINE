@@ -35,7 +35,7 @@ native {
         no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
     }
     record AkMeshLibrary repr(C) {
-        policy: AkGpuPolicy;
+        policy: AkGpuPolicy; generation: U64;
         ui_images: Buffer<USize>;
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;

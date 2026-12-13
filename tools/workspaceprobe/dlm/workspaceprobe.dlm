@@ -283,7 +283,81 @@ native {
         return 0;
     }
 
+    fn probe_view(view: &mut AkViewport, app: &AkEditor, width: USize) -> Bool {
+        if !ak_view_render(view,app,width,144) { return false; }
+        if view.mode == 2 && !view.active { return false; }
+        if len(&view.pass_.ids) != width*144 { return false; }
+        let mut hits: USize = 0;
+        for i in 0..len(&view.pass_.ids) {
+            let id: U32 = view.pass_.ids[i];
+            if id == app.doc.live.selected.index { hits = hits+1; }
+            if id != 0 && cast<USize>(id) > len(&app.doc.live.scene.world.slots) { return false; }
+        }
+        return hits > 64;
+    }
+
+    fn probe_viewport(mode: U32) -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default();
+        app.view.aspect = 256.0/144.0;
+        app.desk.no_gizmos = true;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 90; }
+        ak_editor_frame_scene(&mut app);
+        let id: AkEntityId = app.doc.live.selected;
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = mode;
+        if !probe_view(&mut target,&app,256) || target.pass_.ids[72*256+128] != id.index { return 91; }
+        if !probe_view(&mut target,&app,256) || target.renders != 1 { return 92; }
+        app.doc.live.selected = zero<AkEntityId>();
+        ak_view_press(&mut app,&target,128,72,1);
+        if app.doc.live.selected.index != id.index { return 93; }
+        app.view.yaw = app.view.yaw+15.0;
+        if !probe_view(&mut target,&app,256) || target.renders != 2 { return 94; }
+        if !ak_weather_edit(&mut app.doc,12,1.0) || !probe_view(&mut target,&app,256) || target.renders != 3 { return 95; }
+        if mode == 2 && target.gpu.builds != 1 { return 96; }
+        if !ak_post_edit(&mut app.doc,16,1.0) || !probe_view(&mut target,&app,256) || target.renders != 4 { return 97; }
+        if !ak_post_edit(&mut app.doc,44,0.75) || !probe_view(&mut target,&app,256) { return 98; }
+        if !ak_edit_history(&mut app.doc,false) || !probe_view(&mut target,&app,256) || target.renders != 6 { return 99; }
+        if !ak_land_create(&mut app.doc,origin,64.0,64,10.0,17) { return 100; }
+        ak_editor_frame_scene(&mut app);
+        if !probe_view(&mut target,&app,256) { return 101; }
+        app.view.aspect = 2.0;
+        if !probe_view(&mut target,&app,288) || target.renders != 8 { return 102; }
+        app.desk.game = true;
+        if !ak_view_render(&mut target,&app,288,144) || !ak_view_render(&mut target,&app,288,144) || target.renders != 9 { return 103; }
+        app.desk.game = false;
+        if !probe_view(&mut target,&app,288) || target.renders != 10 { return 104; }
+        if mode == 3 {
+            let mut parallel: AkViewport = zero<AkViewport>();
+            parallel.mode = 3;
+            ak_jobs_prepare(&mut app.doc.library.workers,5,144);
+            if !probe_view(&mut parallel,&app,288) { return 106; }
+            for i in 0..288*144 {
+                if target.pass_.ids[i] != parallel.pass_.ids[i] || target.frame.pixels[i] != parallel.frame.pixels[i] { return 107; }
+            }
+            parallel.mode = 1;
+            parallel.gpu.disabled = true;
+            if !probe_view(&mut parallel,&app,288) || !parallel.scaled || parallel.detail_at == 0 { return 108; }
+            parallel.detail_at = 1;
+            if !probe_view(&mut parallel,&app,288) || parallel.scaled || parallel.detail_at != 0 { return 109; }
+            if !probe_view(&mut parallel,&app,288) || parallel.renders != 3 { return 110; }
+        }
+        app.view.ortho = true;
+        if !ak_view_render(&mut target,&app,288,144) || target.active || len(&target.pass_.ids) != 288*144 { return 105; }
+        os_console(utf8_bytes("DLM viewport reuse, object IDs, sky, water, post, terrain, history, resize, Game and ortho passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
+        if os_arg_count() != 0 {
+            let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }
+            if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
+            return 2;
+        }
+        let viewport: I32 = probe_viewport(3);
+        if viewport != 0 { return viewport; }
         let desk: I32 = probe_desk();
         if desk != 0 { return desk; }
         os_console(utf8_bytes("DLM workspace, menus, tools, scrubbing, asset dock, selection and history passed\n"),false);

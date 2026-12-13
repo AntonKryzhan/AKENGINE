@@ -476,7 +476,12 @@ native {
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
         ak_shelf_update(app);
         if layout.shelf.h > 0 && app.desk.dock.tab == 0 { ak_shelf_index(app); }
-        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
+        app.doc.library.policy = app.gpu;
+        let mut work: USize = len(&app.doc.live.scene.world.order);
+        if work < 128 && target.mode != 0 && app.media.panel == 0 && (!app.ui.open || app.play.active) &&
+            ((!app.desk.no_grid && layout.viewport.w*layout.viewport.h >= 131072) ||
+            app.doc.live.scene.world.weather.enabled || app.doc.live.scene.world.post.enabled) { work = 128; }
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,work);
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
             target.frame.perf = zero<AkPerfDraw>();
@@ -505,6 +510,33 @@ native {
         }
         ak_shelf_draw(canvas,app,layout);
         ak_shell_draw(canvas,layout,&*app);
+        if target.gpu.disabled && target.reported != 2 {
+            let mut reason: Buffer<U8> = ak_text_copy(utf8_bytes("CPU fallback. Vulkan viewport unavailable at "));
+            ak_text_append(&mut reason,utf8_bytes(target.gpu.failure.operation));
+            ak_text_append(&mut reason,utf8_bytes(" ("));
+            ak_text_signed(&mut reason,cast<I64>(target.gpu.failure.result));
+            push(&mut reason,U8(41));
+            ak_desk_note(&mut app.desk,slice(&reason,0,len(&reason)),true);
+            target.reported = 2;
+        } else if target.active && target.reported == 0 {
+            let mut name: Buffer<U8> = ak_text_copy(utf8_bytes("Vulkan viewport on "));
+            for i in 0..256 {
+                if target.gpu.adapter[i] == 0 { break; }
+                push(&mut name,target.gpu.adapter[i]);
+            }
+            ak_desk_note(&mut app.desk,slice(&name,0,len(&name)),false);
+            target.reported = 1;
+        }
+        if target.mode != 0 && layout.width >= 1060 && app.desk.menu == 0 && app.media.panel == 0 && (!app.ui.open || app.play.active) {
+            let mut backend: Utf8 = "CPU";
+            let mut tint: U32 = 0xffb5c3d6;
+            if target.active {
+                backend = "Vulkan GPU"; tint = 0xff7adbc5;
+                if target.gpu.software { backend = "Vulkan CPU"; tint = 0xffffc578; }
+            } else if target.scaled { backend = "CPU preview"; tint = 0xffffc578; }
+            else if target.gpu.disabled { backend = "CPU fallback"; tint = 0xffffc578; }
+            ak_ink(canvas,AkRect(330,32,110,27),backend,tint);
+        }
         if app.drop.active { ak_studio_hint(canvas,&*app,layout); }
         if app.project_panel { ak_studio_project_draw(canvas,&*app,layout); }
         if app.field_ >= 270 && app.field_ <= 281 {

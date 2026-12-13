@@ -18,6 +18,7 @@ native {
         casters: Buffer<AkSunCaster>;
     }
     record AkVkScene repr(C) {
+        direct_ids: Buffer<U32>;
         ray_objects: AkGpuCollector; gi_lighting: U64;
         sun: AkSunFrame; lamps: AkLightFrame;
         jobs: AkJobStats;
@@ -594,10 +595,14 @@ native {
             if !instance.visible { continue; }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
             let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);
+            let first_draw: USize = len(&scene.draws);
             if subset.filtered {
                 if len(&subset.data_.indices) == 0 { continue; }
                 if !ak_vk_append_geometry(&mut scene,&subset.data_,instance,camera,library,&lights,deferred) { return move scene; }
             } else if !ak_vk_append_geometry(&mut scene,mesh,instance,camera,library,&lights,deferred) { return move scene; }
+            if deferred {
+                for j in first_draw..len(&scene.draws) { push(&mut scene.direct_ids,id); }
+            }
         }
         scene.status = ak_vk_ok();
         if deferred && library.particles {

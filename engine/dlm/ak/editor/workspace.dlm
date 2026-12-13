@@ -798,20 +798,29 @@ native {
             if !ak_media_draw(canvas,app,vp) { return false; }
         } else if design {
             if !ak_designer_draw(canvas,app,vp) { return false; }
+        } else if (app.desk.split != 0 || target.resize_at != 0) && target.active && target.frame.width != 0 && target.frame.height != 0 {
+            // Defer image and pipeline recreation until the layout settles.
+            let w: USize = cast<USize>(vp.w);
+            let h: USize = cast<USize>(vp.h);
+            for y in 0..h {
+                let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
+                let src: USize = (y*target.frame.height/h)*target.frame.width;
+                for x in 0..w { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x*target.frame.width/w]; }
+            }
         } else {
             if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
+            for y in 0..target.frame.height {
+                let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
+                let src: USize = y*target.frame.width;
+                for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
+            }
             if (app.play.active || app.desk.game) && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
                 if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
                 if app.play.flow.mode >= 2 { app.ui.hud.dirty = true; }
                 if app.play.flow.activated == 0 { ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library); }
                 else { ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.play.images.library); }
                 if app.play.flow.mode >= 2 { ak_flow_paint(&mut app.ui.hud,&app.play.flow); }
-                ak_ui_compose(&mut target.frame,&app.ui.hud.layer,0,0);
-            }
-            for y in 0..target.frame.height {
-                let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
-                let src: USize = y*target.frame.width;
-                for x in 0..target.frame.width { canvas.frame.pixels[dst+x] = target.frame.pixels[src+x]; }
+                ak_ui_compose(&mut canvas.frame,&app.ui.hud.layer,vp.x,vp.y);
             }
         }
         if !design && app.media.panel == 0 && (!app.desk.game || app.play.active) {

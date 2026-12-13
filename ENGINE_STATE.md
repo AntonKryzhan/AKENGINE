@@ -1,5 +1,11 @@
 # AK Engine State
 
+## DLM editor viewport
+
+- Interactive 3D Scene and Game default to hardware Vulkan. Check the toolbar for the backend and Console for the adapter or fallback reason. The editor reuses the device, frame resources and unchanged views. Picking uses a separate integer attachment.
+- `--viewport auto` uses reduced CPU previews when hardware Vulkan is unavailable. `--viewport cpu` forces full resolution. `--viewport vulkan` also accepts software drivers for validation. Orthographic and 2D views use the CPU. Headless output defaults to full CPU rendering.
+- Run `ak_workspaceprobe`, `ak_workspaceprobe --auto` and `ak_workspaceprobe --vulkan`. Rebuild the editor picking shaders with `python scripts/compile_editor.py`.
+
 ## DLM editor workspace
 
 - Drag the three splitters to resize Hierarchy, Inspector and the Project / Console / History dock. Layout > Save layout writes a 32-byte AKD1 record with a checksum to the project or scene directory under `.akcache/editor.layout`. Interactive startup restores valid settings. A missing or invalid record leaves the defaults in place.

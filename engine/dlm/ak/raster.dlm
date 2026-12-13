@@ -1188,87 +1188,128 @@ native {
         return AkVec3(linear[cast<USize>((p >> 16) & 255)],linear[cast<USize>((p >> 8) & 255)],linear[cast<USize>(p & 255)]);
     }
 
+    record AkSkyView repr(C) {
+        width: USize; height: USize; aspect_x: F32; aspect_y: F32; inv: AkQuat; ratio: F32;
+    }
+    record AkSkyPixel repr(C) { color: U32; depth: F32; light: AkVec3; }
+
+    fn ak_sky_pixel(i: USize, view: AkSkyView, camera: AkRasterCamera, sky: AkSkyFrame, linear: &Array<F32,256>,
+        pixels: &Buffer<U32>, depths: &Buffer<F32>, hdr: &Buffer<AkVec3>) -> AkSkyPixel guarantees(ThreadSafe) {
+        let x: USize = i%view.width;
+        let y: USize = i/view.width;
+        let ratio: F32 = view.ratio;
+        let vy: F32 = camera.tangent_y-(cast<F32>(y)+0.5)*view.aspect_y;
+        let mut result: AkSkyPixel = AkSkyPixel(pixels[i],depths[i],zero<AkVec3>());
+        if len(hdr) != 0 { result.light = hdr[i]; }
+        let vx: F32 = (cast<F32>(x)+0.5)*view.aspect_x-camera.tangent_x;
+        let d: AkVec3 = ak_geo_rotate(view.inv,AkVec3(vx,vy,1.0));
+        let size: F32 = sqrt(1.0+vx*vx+vy*vy);
+        let ray: AkVec3 = ak_geo_scale(d,1.0/size);
+        let raw: F32 = depths[i];
+        let visible: Bool = raw >= 0.0 && raw <= 1.0;
+        let mut dist: F32 = camera.far*size;
+        if visible {
+            let mut z: F32 = raw;
+            if !camera.reversed_z { z = 1.0-raw; }
+            dist = camera.near*size/(z*(1.0-ratio)+ratio);
+        }
+        let water: F32 = ak_water_distance(sky,ray,dist);
+        let mut rgb: AkVec3 = zero<AkVec3>();
+        if water < dist {
+            let wave: AkVec3 = ak_water_wave(sky,ak_geo_add(sky.eye,ak_geo_scale(ray,water)));
+            let offset: F32 = ak_geo_min_scalar(1.0,(dist-water)*0.45)*16.0;
+            let a: USize = cast<USize>(floor(ak_math_clamp(cast<F32>(x)+0.5+wave.x*offset,0.0,cast<F32>(view.width-1))));
+            let b: USize = cast<USize>(floor(ak_math_clamp(cast<F32>(y)+0.5+wave.z*offset,0.0,cast<F32>(view.height-1))));
+            let j: USize = b*view.width+a;
+            let mut source: USize = j;
+            if depths[j] >= 0.0 && depths[j] <= 1.0 {
+                let mut tap: F32 = depths[j];
+                if !camera.reversed_z { tap = 1.0-tap; }
+                if camera.near*size/(tap*(1.0-ratio)+ratio) < water { source = i; }
+            }
+            let mut bottom: AkVec3 = zero<AkVec3>();
+            if depths[source] >= 0.0 && depths[source] <= 1.0 {
+                bottom = ak_raster_decode_pixel(pixels[source],linear);
+                let luma: F32 = ak_geo_dot(bottom,AkVec3(0.2126,0.7152,0.0722));
+                bottom = ak_geo_scale(bottom,1.0/ak_geo_max_scalar(1.0-luma,0.04));
+                if len(hdr) != 0 { bottom = hdr[source]; }
+            }
+            rgb = ak_water_color(sky,ray,wave,dist-water,bottom);
+            let mut depth: F32 = (camera.near*size/water-ratio)/(1.0-ratio);
+            if !camera.reversed_z { depth = 1.0-depth; }
+            result.depth = ak_math_saturate(depth);
+            dist = water;
+        } else if !visible {
+            if pixels[i] != 4279639072 { return result; }
+            rgb = ak_sky_color(sky,ray,true);
+            dist = ak_geo_min_scalar(dist,600.0);
+        } else {
+            rgb = ak_raster_decode_pixel(pixels[i],linear);
+            let luma: F32 = ak_geo_dot(rgb,AkVec3(0.2126,0.7152,0.0722));
+            rgb = ak_geo_scale(rgb,1.0/ak_geo_max_scalar(1.0-luma,0.04));
+            if len(hdr) != 0 { rgb = hdr[i]; }
+        }
+        rgb = ak_sky_fog(sky,ray,dist,rgb);
+        result.light = rgb;
+        rgb = ak_raster_tone(rgb);
+        result.color = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
+        return result;
+    }
+
     fn ak_raster_atmosphere(frame: &mut AkFrameBuffer, camera: AkRasterCamera, sky: AkSkyFrame,
         linear: &Array<F32,256>) -> Unit {
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_raster_atmosphere_jobs(frame,camera,sky,linear,&serial);
+    }
+
+    fn ak_raster_atmosphere_jobs(frame: &mut AkFrameBuffer, camera: AkRasterCamera, sky: AkSkyFrame,
+        linear: &Array<F32,256>, workers: &AkFrameWorkers) -> Unit {
         let q: AkQuat = camera.view;
-        let inv: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
-        let aspect_x: F32 = 2.0*camera.tangent_x/cast<F32>(frame.width);
-        let aspect_y: F32 = 2.0*camera.tangent_y/cast<F32>(frame.height);
-        let ratio: F32 = camera.near/camera.far;
-        let mut original: Buffer<U32> = buffer<U32>(0);
-        let mut hdr_copy: Buffer<AkVec3> = buffer<AkVec3>(0);
-        if sky.settings.water && len(&frame.hdr) != 0 {
-            resize(&mut hdr_copy,len(&frame.hdr));
-            for i in 0..len(&hdr_copy) { hdr_copy[i] = frame.hdr[i]; }
+        let view: AkSkyView = AkSkyView(frame.width,frame.height,2.0*camera.tangent_x/cast<F32>(frame.width),
+            2.0*camera.tangent_y/cast<F32>(frame.height),AkQuat(-q.x,-q.y,-q.z,q.w),camera.near/camera.far);
+        let count: USize = len(&frame.pixels);
+        // Keep refraction taps on the original color and depth until the entire pass has finished.
+        let mut out: Buffer<AkSkyPixel> = buffer<AkSkyPixel>(0);
+        if count >= 8192 && len(&workers.pool) != 0 {
+            let grain: USize = ak_jobs_grain(workers,count,128);
+            out = parallel_map(&workers.pool[0],0,count,grain,ak_sky_pixel,view,camera,sky,linear,&frame.pixels,&frame.depth,&frame.hdr);
+            ak_jobs_record(&mut frame.perf.memory.jobs,workers,count,grain);
+        } else if sky.settings.water {
+            resize(&mut out,count);
+            for i in 0..count { out[i] = ak_sky_pixel(i,view,camera,sky,linear,&frame.pixels,&frame.depth,&frame.hdr); }
         }
-        let mut depth_copy: Buffer<F32> = buffer<F32>(0);
-        if sky.settings.water {
-            resize(&mut depth_copy,len(&frame.depth));
-            for i in 0..len(&depth_copy) { depth_copy[i] = frame.depth[i]; }
-            resize(&mut original,len(&frame.pixels));
-            for i in 0..len(&original) { original[i] = frame.pixels[i]; }
-        }
-        for y in 0..frame.height {
-            let vy: F32 = camera.tangent_y-(cast<F32>(y)+0.5)*aspect_y;
-            for x in 0..frame.width {
-                let i: USize = y*frame.width+x;
-                let vx: F32 = (cast<F32>(x)+0.5)*aspect_x-camera.tangent_x;
-                let d: AkVec3 = ak_geo_rotate(inv,AkVec3(vx,vy,1.0));
-                let size: F32 = sqrt(1.0+vx*vx+vy*vy);
-                let ray: AkVec3 = ak_geo_scale(d,1.0/size);
-                let raw: F32 = frame.depth[i];
-                let visible: Bool = raw >= 0.0 && raw <= 1.0;
-                let mut dist: F32 = camera.far*size;
-                if visible {
-                    let mut z: F32 = raw;
-                    if !camera.reversed_z { z = 1.0-raw; }
-                    dist = camera.near*size/(z*(1.0-ratio)+ratio);
-                }
-                let water: F32 = ak_water_distance(sky,ray,dist);
-                let mut rgb: AkVec3 = zero<AkVec3>();
-                if water < dist {
-                    let wave: AkVec3 = ak_water_wave(sky,ak_geo_add(sky.eye,ak_geo_scale(ray,water)));
-                    let offset: F32 = ak_geo_min_scalar(1.0,(dist-water)*0.45)*16.0;
-                    let a: USize = cast<USize>(floor(ak_math_clamp(cast<F32>(x)+0.5+wave.x*offset,0.0,cast<F32>(frame.width-1))));
-                    let b: USize = cast<USize>(floor(ak_math_clamp(cast<F32>(y)+0.5+wave.z*offset,0.0,cast<F32>(frame.height-1))));
-                    let j: USize = b*frame.width+a;
-                    let mut source: USize = j;
-                    if depth_copy[j] >= 0.0 && depth_copy[j] <= 1.0 {
-                        let mut tap: F32 = depth_copy[j];
-                        if !camera.reversed_z { tap = 1.0-tap; }
-                        if camera.near*size/(tap*(1.0-ratio)+ratio) < water { source = i; }
-                    }
-                    let mut bottom: AkVec3 = zero<AkVec3>();
-                    if depth_copy[source] >= 0.0 && depth_copy[source] <= 1.0 {
-                        bottom = ak_raster_decode_pixel(original[source],linear);
-                        let luma: F32 = ak_geo_dot(bottom,AkVec3(0.2126,0.7152,0.0722));
-                        bottom = ak_geo_scale(bottom,1.0/ak_geo_max_scalar(1.0-luma,0.04));
-                        if len(&hdr_copy) != 0 { bottom = hdr_copy[source]; }
-                    }
-                    rgb = ak_water_color(sky,ray,wave,dist-water,bottom);
-                    let mut depth: F32 = (camera.near*size/water-ratio)/(1.0-ratio);
-                    if !camera.reversed_z { depth = 1.0-depth; }
-                    frame.depth[i] = ak_math_saturate(depth);
-                    dist = water;
-                } else if !visible {
-                    if frame.pixels[i] != 4279639072 { continue; }
-                    rgb = ak_sky_color(sky,ray,true);
-                    dist = ak_geo_min_scalar(dist,600.0);
-                } else {
-                    rgb = ak_raster_decode_pixel(frame.pixels[i],linear);
-                    let luma: F32 = ak_geo_dot(rgb,AkVec3(0.2126,0.7152,0.0722));
-                    rgb = ak_geo_scale(rgb,1.0/ak_geo_max_scalar(1.0-luma,0.04));
-                    if len(&frame.hdr) != 0 { rgb = frame.hdr[i]; }
-                }
-                rgb = ak_sky_fog(sky,ray,dist,rgb);
-                if len(&frame.hdr) != 0 { frame.hdr[i] = rgb; }
-                rgb = ak_raster_tone(rgb);
-                frame.pixels[i] = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
-            }
+        for i in 0..count {
+            let mut value: AkSkyPixel = zero<AkSkyPixel>();
+            if len(&out) != 0 { value = out[i]; }
+            else { value = ak_sky_pixel(i,view,camera,sky,linear,&frame.pixels,&frame.depth,&frame.hdr); }
+            frame.depth[i] = value.depth;
+            frame.pixels[i] = value.color;
+            if len(&frame.hdr) != 0 { frame.hdr[i] = value.light; }
         }
     }
 
+    fn ak_grade_pixel(at: USize, width: USize, height: USize, post: AkPost, gain: F32, hdr: &Buffer<AkVec3>,
+        glow: &Buffer<AkGlowLevel>, lut: &AkColorLut) -> U32 guarantees(ThreadSafe) {
+        let weights: Array<F32,4> = array<Array<F32,4>>(0.4,0.3,0.2,0.1);
+        let x: USize = at%width;
+        let y: USize = at/width;
+        let v: F32 = (cast<F32>(y)+0.5)/cast<F32>(height);
+        let u: F32 = (cast<F32>(x)+0.5)/cast<F32>(width);
+        let mut color: AkVec3 = ak_film_sharp(hdr,width,height,at,post.film[13]);
+        for j in 0..len(glow) {
+            color = ak_geo_add(color,ak_geo_scale(ak_glow_sample(&glow[j],u,v),post.values[2]*weights[j]));
+        }
+        let radius: F32 = 2.0*((u-0.5)*(u-0.5)+(v-0.5)*(v-0.5));
+        let rgb: AkVec3 = ak_lut_color(lut,ak_post_grade(color,post,gain*(1.0-post.values[7]*radius*radius)),post.film[5]);
+        return U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
+    }
+
     fn ak_raster_grade(frame: &mut AkFrameBuffer, post: AkPost, lut: &AkColorLut) -> Unit {
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_raster_grade_jobs(frame,post,lut,&serial);
+    }
+
+    fn ak_raster_grade_jobs(frame: &mut AkFrameBuffer, post: AkPost, lut: &AkColorLut, workers: &AkFrameWorkers) -> Unit {
         let mut glow: Buffer<AkGlowLevel> = buffer<AkGlowLevel>(0);
         if post.values[2] > 0.0 {
             push(&mut glow,ak_glow_down(&frame.hdr,frame.width,frame.height,post,true));
@@ -1278,20 +1319,14 @@ native {
             }
         }
         let gain: F32 = ak_post_gain(post);
-        let weights: Array<F32,4> = array<Array<F32,4>>(0.4,0.3,0.2,0.1);
-        for y in 0..frame.height {
-            let v: F32 = (cast<F32>(y)+0.5)/cast<F32>(frame.height);
-            for x in 0..frame.width {
-                let at: USize = y*frame.width+x;
-                let u: F32 = (cast<F32>(x)+0.5)/cast<F32>(frame.width);
-                let mut color: AkVec3 = ak_film_sharp(&frame.hdr,frame.width,frame.height,at,post.film[13]);
-                for j in 0..len(&glow) {
-                    color = ak_geo_add(color,ak_geo_scale(ak_glow_sample(&glow[j],u,v),post.values[2]*weights[j]));
-                }
-                let radius: F32 = 2.0*((u-0.5)*(u-0.5)+(v-0.5)*(v-0.5));
-                let rgb: AkVec3 = ak_lut_color(lut,ak_post_grade(color,post,gain*(1.0-post.values[7]*radius*radius)),post.film[5]);
-                frame.pixels[at] = U32(0xff000000) | (ak_texture_srgb(rgb.x)<<16) | (ak_texture_srgb(rgb.y)<<8) | ak_texture_srgb(rgb.z);
-            }
+        let count: USize = len(&frame.pixels);
+        if count >= 8192 && len(&workers.pool) != 0 {
+            let grain: USize = ak_jobs_grain(workers,count,128);
+            frame.pixels = parallel_map(&workers.pool[0],0,count,grain,ak_grade_pixel,frame.width,frame.height,
+                post,gain,&frame.hdr,&glow,lut);
+            ak_jobs_record(&mut frame.perf.memory.jobs,workers,count,grain);
+        } else {
+            for i in 0..count { frame.pixels[i] = ak_grade_pixel(i,frame.width,frame.height,post,gain,&frame.hdr,&glow,lut); }
         }
     }
 
@@ -1379,7 +1414,7 @@ native {
                 stamp = ak_prof_draw_end(&mut frame.perf,13,stamp);
             }
             if world.weather.enabled && !pass_.orthographic && !debug {
-                ak_raster_atmosphere(frame,camera,ak_sky_frame(world.weather,camera.position,library.canvas_time),&library.linear);
+                ak_raster_atmosphere_jobs(frame,camera,ak_sky_frame(world.weather,camera.position,library.canvas_time),&library.linear,&library.workers);
             }
             if (indirect || film) && pass_.has_blend && !debug {
                 pass_.forward = true;
@@ -1403,7 +1438,7 @@ native {
                 if frame.width != width || frame.height != height { ak_raster_restore(frame,pass_,width,height); }
             } else { grade.film[5] = 0.0; grade.film[13] = 0.0; }
             if debug { grade.values[2] = 0.0; }
-            ak_raster_grade(frame,grade,&world.lut);
+            ak_raster_grade_jobs(frame,grade,&world.lut,&library.workers);
             stamp = ak_prof_draw_end(&mut frame.perf,14,stamp);
             if start != 0 { ak_film_cost(&mut frame.film.budget,os_monotonic_ns()-start); }
         }
