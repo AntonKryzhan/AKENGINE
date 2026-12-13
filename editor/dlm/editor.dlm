@@ -187,6 +187,7 @@ native {
             if event[0] == 4 || (event[0] == 3 && event[3] == 1) { ak_designer_drag(app,x,y,event[0] == 3); }
             return true;
         }
+        if app.play.active && event[0] == 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
         if app.play.active && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
             let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
                 (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)));
@@ -195,6 +196,12 @@ native {
             if debug { px = -1; }
             if ak_ui_pointer(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,event[0],px,y-vp.y,event[3]) { return true; }
             if event[0] == 4 && app.ui.hud.dirty { return true; }
+        }
+        if app.play.active && !app.play.paused && app.media.panel == 0 && ak_rect_hit(vp,x,y) &&
+            !(vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
+            (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)))) {
+            if event[0] != 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
+            return true;
         }
         let dx: F32 = cast<F32>(x-vp.x);
         let dy: F32 = cast<F32>(y-vp.y);

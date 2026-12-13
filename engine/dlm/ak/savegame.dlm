@@ -1,0 +1,368 @@
+module ak.savegame
+import ak.simulation
+import ak.timeline
+import ak.controls
+
+native {
+    record AkSaveView repr(C) { time: F64; free: Bool; position: AkWorldPosition; view: AkQuat; tangent: F32; }
+    record AkSaveInfo repr(C) { exists: Bool; valid: Bool; backup: Bool; ticks: U64; score: U64; seconds: F64; }
+
+    // One little-endian schema for both directions. Never serialize native pointers or struct padding.
+    fn ak_sync_u(a: &mut AkArchive, v: &mut U32) -> Unit {
+        if a.reading { *v = ak_take32(a); } else { ak_put32(a,*v); }
+    }
+    fn ak_sync_n(a: &mut AkArchive, v: &mut U64) -> Unit {
+        if a.reading { *v = ak_take64(a); } else { ak_put64(a,*v); }
+    }
+    fn ak_sync_f(a: &mut AkArchive, v: &mut F32) -> Unit {
+        if a.reading { *v = ak_take_float(a); } else { ak_put_float(a,*v); }
+    }
+    fn ak_sync_d(a: &mut AkArchive, v: &mut F64) -> Unit {
+        if a.reading { *v = ak_take_real(a); } else { ak_put_real(a,*v); }
+    }
+    fn ak_sync_b(a: &mut AkArchive, v: &mut Bool) -> Unit {
+        if a.reading { *v = ak_take_flag(a); } else { ak_put_flag(a,*v); }
+    }
+    fn ak_sync_i(a: &mut AkArchive, v: &mut I64) -> Unit {
+        if a.reading {
+            if a.bad || a.at+8 > len(&a.bytes) { a.bad = true; return; }
+            *v = read_le<I64>(&a.bytes,a.at); a.at = a.at+8;
+        } else if ak_archive_room(a,8) { write_le<I64>(&mut a.bytes,a.at,*v); a.at = a.at+8; }
+    }
+    fn ak_sync_size(a: &mut AkArchive, v: &mut USize) -> Unit {
+        if a.reading { *v = cast<USize>(ak_take32(a)); }
+        else if *v > 4294967295 { a.bad = true; } else { ak_put32(a,cast<U32>(*v)); }
+    }
+    fn ak_sync_count(a: &mut AkArchive, count: USize) -> Bool {
+        let mut n: USize = count; ak_sync_size(a,&mut n);
+        return !a.bad && n == count;
+    }
+    fn ak_sync_vec(a: &mut AkArchive, v: &mut AkVec3) -> Unit {
+        ak_sync_f(a,&mut v.x); ak_sync_f(a,&mut v.y); ak_sync_f(a,&mut v.z);
+    }
+    fn ak_sync_rot(a: &mut AkArchive, v: &mut AkQuat) -> Unit {
+        ak_sync_f(a,&mut v.x); ak_sync_f(a,&mut v.y); ak_sync_f(a,&mut v.z); ak_sync_f(a,&mut v.w);
+    }
+    fn ak_sync_pos(a: &mut AkArchive, p: &mut AkWorldPosition) -> Unit {
+        ak_sync_i(a,&mut p.cell.x); ak_sync_i(a,&mut p.cell.y); ak_sync_i(a,&mut p.cell.z);
+        ak_sync_d(a,&mut p.x); ak_sync_d(a,&mut p.y); ak_sync_d(a,&mut p.z);
+    }
+    fn ak_sync_id(a: &mut AkArchive, id: &mut AkEntityId) -> Unit {
+        ak_sync_u(a,&mut id.index); ak_sync_u(a,&mut id.generation);
+    }
+    fn ak_sync_ref(a: &mut AkArchive, id: &mut AkScriptRef) -> Unit {
+        ak_sync_u(a,&mut id.index); ak_sync_u(a,&mut id.generation);
+    }
+    fn ak_sync_stereo(a: &mut AkArchive, v: &mut AkStereo) -> Unit {
+        ak_sync_f(a,&mut v.left); ak_sync_f(a,&mut v.right);
+    }
+    fn ak_sync_text(a: &mut AkArchive, text: &mut Buffer<U8>) -> Bool {
+        let mut n: USize = len(&*text);
+        ak_sync_size(a,&mut n);
+        if a.bad || n > 16384 { return false; }
+        if a.reading {
+            if n > len(&a.bytes)-a.at { return false; }
+            let bytes: Slice<U8> = slice(&a.bytes,a.at,n);
+            if !ak_widget_utf8(bytes) { return false; }
+            *text = ak_text_copy(bytes);
+        } else {
+            if !ak_archive_room(a,n) { return false; }
+            for i in 0..n { a.bytes[a.at+i] = text[i]; }
+        }
+        a.at = a.at+n;
+        return true;
+    }
+
+    fn ak_sync_world(a: &mut AkArchive, w: &mut AkWorld) -> Bool {
+        if !ak_sync_count(a,len(&w.order)) { return false; }
+        for row in 0..len(&w.order) {
+            let at: USize = cast<USize>(w.order[row])-1;
+            let e: &mut AkEntity = &mut w.entities[at];
+            let mut mask: U32 = e.components & 3;
+            ak_sync_u(a,&mut mask);
+            if mask > 3 { return false; }
+            if a.reading { e.components = (e.components & ~U32(3)) | mask; e.bounds.dirty = 15; e.transform.dirty = 31; }
+            if (mask & 1) != 0 {
+                ak_sync_vec(a,&mut e.transform.value.position); ak_sync_vec(a,&mut e.transform.value.rotation);
+                ak_sync_vec(a,&mut e.transform.value.scale);
+            }
+            if (mask & 2) != 0 {
+                ak_sync_pos(a,&mut e.position.value); ak_sync_b(a,&mut e.position.authoritative);
+            }
+            if e.family.parent.index != 0 {
+                ak_sync_vec(a,&mut e.family.local); ak_sync_vec(a,&mut e.family.scale);
+                ak_sync_rot(a,&mut e.family.rotation); ak_sync_b(a,&mut e.family.bound);
+                ak_sync_b(a,&mut e.family.moved);
+            }
+            if e.script.kind != 0 {
+                ak_sync_d(a,&mut e.script.progress); ak_sync_u(a,&mut e.script.flags);
+                if !ak_script_valid(e.script) { return false; }
+            }
+            if e.widget.kind != 0 {
+                ak_sync_u(a,&mut e.widget.flags); ak_sync_f(a,&mut e.widget.value);
+                if !ak_widget_valid(e.widget) || !ak_sync_text(a,&mut e.caption) { return false; }
+            }
+            if e.playback.motion.driver != 0 {
+                let m: &mut AkMotion = &mut e.playback.motion;
+                ak_sync_u(a,&mut m.state); ak_sync_f(a,&mut m.mix); ak_sync_d(a,&mut m.clock);
+                ak_sync_d(a,&mut m.start); ak_sync_b(a,&mut m.active);
+                for j in 0..5 { ak_sync_f(a,&mut m.source[j]); ak_sync_d(a,&mut m.entry[j]); }
+                if !ak_motion_valid(*m) { return false; }
+            }
+            if e.emitter.mode != 0 || e.trail.kind != 0 {
+                let fx: &mut AkVfxState = &mut e.fx_state;
+                ak_sync_d(a,&mut fx.start); ak_sync_b(a,&mut fx.stopped); ak_sync_size(a,&mut fx.first);
+                ak_sync_size(a,&mut fx.count);
+                if a.bad || fx.count > 256 || fx.first >= 256 { return false; }
+                if a.reading { resize(&mut fx.points,256); }
+                for j in 0..fx.count {
+                    let k: USize = (fx.first+j)%256;
+                    ak_sync_pos(a,&mut fx.points[k].position); ak_sync_d(a,&mut fx.points[k].stamp);
+                }
+            }
+            if a.bad { return false; }
+        }
+        return true;
+    }
+
+    fn ak_sync_physics(a: &mut AkArchive, p: &mut AkPhysicsWorld, system: &mut AkCharacterSystem) -> Bool {
+        if !ak_sync_count(a,len(&p.bodies)) { return false; }
+        for i in 0..len(&p.bodies) {
+            let b: &mut AkPhysicsBody = &mut p.bodies[i];
+            ak_sync_pos(a,&mut b.position); ak_sync_rot(a,&mut b.rotation); ak_sync_vec(a,&mut b.velocity);
+            ak_sync_vec(a,&mut b.force); ak_sync_f(a,&mut b.sleep_time); ak_sync_u(a,&mut b.flags);
+            ak_sync_b(a,&mut b.sleeping); ak_sync_b(a,&mut b.driven);
+        }
+        let mut count: USize = len(&p.cache);
+        ak_sync_size(a,&mut count);
+        if a.bad || count > 2000000 || (a.reading && count > (len(&a.bytes)-a.at)/100) { return false; }
+        if a.reading { resize(&mut p.cache,count); }
+        for i in 0..count {
+            let c: &mut AkPhysicsCached = &mut p.cache[i];
+            ak_sync_n(a,&mut c.key); ak_sync_pos(a,&mut c.point); ak_sync_vec(a,&mut c.normal);
+            ak_sync_f(a,&mut c.separation); ak_sync_u(a,&mut c.age); ak_sync_b(a,&mut c.trigger);
+            ak_sync_b(a,&mut c.touching); ak_sync_f(a,&mut c.normal_impulse); ak_sync_vec(a,&mut c.tangent_impulse);
+            if ak_physics_pair_a(c.key) >= len(&p.colliders) || ak_physics_pair_b(c.key) >= len(&p.colliders) { return false; }
+        }
+        if !ak_sync_count(a,len(&system.controllers)) { return false; }
+        for i in 0..len(&system.controllers) {
+            let t: &mut AkCharacterController = &mut system.controllers[i];
+            ak_sync_vec(a,&mut t.desired); ak_sync_u(a,&mut t.ground_state); ak_sync_u(a,&mut t.collisions);
+            ak_sync_f(a,&mut t.grace); ak_sync_f(a,&mut t.queued); ak_sync_pos(a,&mut t.support_origin);
+            ak_sync_id(a,&mut t.ground.entity); ak_sync_size(a,&mut t.ground.collider); ak_sync_f(a,&mut t.ground.time);
+            ak_sync_pos(a,&mut t.ground.point); ak_sync_vec(a,&mut t.ground.normal); ak_sync_b(a,&mut t.ground.hit);
+            if t.ground.collider > len(&p.colliders) { return false; }
+        }
+        return !a.bad;
+    }
+
+    fn ak_sync_scripts(a: &mut AkArchive, h: &mut AkScriptHost) -> Bool {
+        if !ak_sync_count(a,len(&h.instances)) { return false; }
+        for i in 0..len(&h.instances) {
+            let x: &mut AkScriptInstance = &mut h.instances[i];
+            let mut kind: U64 = x.type_id; ak_sync_n(a,&mut kind);
+            if kind != x.type_id { return false; }
+            ak_sync_b(a,&mut x.started); ak_sync_b(a,&mut x.moved); ak_sync_u(a,&mut x.last_phase);
+            for j in 0..16 { ak_sync_d(a,&mut x.state[j]); }
+            for j in 0..4 {
+                ak_sync_n(a,&mut x.timers[j].delay); ak_sync_n(a,&mut x.timers[j].period);
+                ak_sync_u(a,&mut x.timers[j].code); ak_sync_d(a,&mut x.timers[j].value);
+            }
+        }
+        let mut n: USize = len(&h.pending); ak_sync_size(a,&mut n);
+        if a.bad || n > 4096 { return false; }
+        if a.reading { resize(&mut h.pending,n); }
+        for i in 0..n {
+            let packet: &mut AkScriptPacket = &mut h.pending[i];
+            ak_sync_ref(a,&mut packet.target);
+            ak_sync_u(a,&mut packet.event.kind); ak_sync_u(a,&mut packet.event.code);
+            ak_sync_u(a,&mut packet.event.channel); ak_sync_ref(a,&mut packet.event.source);
+            ak_sync_ref(a,&mut packet.event.peer); ak_sync_d(a,&mut packet.event.value);
+            ak_sync_vec(a,&mut packet.event.point); ak_sync_vec(a,&mut packet.event.normal);
+            ak_sync_u(a,&mut packet.event.age);
+            if packet.event.channel > 255 || (packet.target.index == 0) != (packet.target.generation == 0) { return false; }
+        }
+        return !a.bad;
+    }
+
+    fn ak_sync_ai(a: &mut AkArchive, ai: &mut AkAiWorld, w: &AkWorld) -> Bool {
+        if !ak_sync_count(a,len(&ai.minds)) { return false; }
+        for i in 0..len(&ai.minds) {
+            let m: &mut AkMind = &mut ai.minds[i];
+            ak_sync_id(a,&mut m.target); ak_sync_b(a,&mut m.enabled); ak_sync_pos(a,&mut m.home);
+            ak_sync_u(a,&mut m.status); ak_sync_size(a,&mut m.active); ak_sync_size(a,&mut m.moving);
+            ak_sync_n(a,&mut m.serial); ak_sync_u(a,&mut m.random); ak_sync_n(a,&mut m.emitted);
+            ak_sync_n(a,&mut m.visits);
+            ak_sync_d(a,&mut m.time); ak_sync_d(a,&mut m.retry); ak_sync_f(a,&mut m.stalled); ak_sync_f(a,&mut m.speed);
+            ak_sync_f(a,&mut m.stride); ak_sync_vec(a,&mut m.destination); ak_sync_vec(a,&mut m.position);
+            ak_sync_vec(a,&mut m.direction); ak_sync_vec(a,&mut m.facing); ak_sync_vec(a,&mut m.velocity);
+            ak_sync_b(a,&mut m.moved);
+            ak_sync_f(a,&mut m.agent.speed);
+            if m.target.index != 0 && ak_ecs_row(w,m.target) == 0 { return false; }
+            for j in 0..16 { ak_sync_d(a,&mut m.board[j]); }
+            let count: USize = len(&m.states);
+            if !ak_sync_count(a,count) || m.active > count || m.moving > count { return false; }
+            for j in 0..count {
+                let t: &mut AkTaskState = &mut m.states[j];
+                ak_sync_size(a,&mut t.resume); ak_sync_u(a,&mut t.count); ak_sync_u(a,&mut t.status);
+                ak_sync_n(a,&mut t.stamp); ak_sync_d(a,&mut t.until); ak_sync_d(a,&mut t.cooldown);
+                ak_sync_vec(a,&mut t.destination);
+                if t.resume > count { return false; }
+            }
+            let mut n: USize = len(&m.route.points);
+            ak_sync_size(a,&mut n);
+            ak_sync_size(a,&mut m.route.cursor); ak_sync_u(a,&mut m.route.status);
+            ak_sync_size(a,&mut m.route.expanded); ak_sync_f(a,&mut m.route.cost); ak_sync_f(a,&mut m.route.length);
+            if a.bad || n > 1048576 || (a.reading && n > (len(&a.bytes)-a.at)/12) { return false; }
+            if a.reading { resize(&mut m.route.points,n); }
+            for j in 0..n { ak_sync_vec(a,&mut m.route.points[j]); }
+        }
+        return !a.bad;
+    }
+
+    fn ak_sync_audio(a: &mut AkArchive, media: &mut AkMediaState, w: &mut AkWorld) -> Bool {
+        ak_sync_n(a,&mut media.cursor); ak_sync_n(a,&mut media.frames); ak_sync_d(a,&mut media.fraction);
+        ak_sync_b(a,&mut media.running); ak_sync_n(a,&mut media.markers);
+        if abs(media.fraction) > 0.50001 || media.cursor > w.sequence.duration ||
+            (media.running && media.cursor == w.sequence.duration) { return false; }
+        let m: &mut AkMixer = &mut media.mixer;
+        ak_sync_n(a,&mut m.started); ak_sync_n(a,&mut m.stolen); ak_sync_n(a,&mut m.rejected);
+        ak_sync_n(a,&mut m.limited); ak_sync_size(a,&mut m.active); ak_sync_size(a,&mut m.head);
+        ak_sync_f(a,&mut m.limit);
+        if !ak_sync_count(a,len(&m.emitters)) || (m.head != 0 && m.head >= len(&m.delay)) { return false; }
+        for i in 0..len(&m.emitters) {
+            let item: &mut AkEmitterState = &mut m.emitters[i];
+            ak_sync_f(a,&mut item.distance); ak_sync_f(a,&mut item.attenuation); ak_sync_f(a,&mut item.pan);
+            ak_sync_f(a,&mut item.doppler); ak_sync_f(a,&mut item.sound.gain); ak_sync_f(a,&mut item.sound.pitch);
+            ak_sync_b(a,&mut item.tracked);
+            if !ak_sound_valid(item.sound) { return false; }
+        }
+        let mut count: USize = len(&m.voices); ak_sync_size(a,&mut count);
+        if a.bad || count > 128 { return false; }
+        if a.reading { resize(&mut m.voices,count); }
+        for i in 0..count {
+            let v: &mut AkVoice = &mut m.voices[i];
+            ak_sync_b(a,&mut v.active); ak_sync_b(a,&mut v.paused); ak_sync_b(a,&mut v.looped);
+            ak_sync_size(a,&mut v.emitter); ak_sync_d(a,&mut v.cursor); ak_sync_n(a,&mut v.serial);
+            ak_sync_stereo(a,&mut v.filter); ak_sync_stereo(a,&mut v.gain); ak_sync_size(a,&mut v.ramp);
+            ak_sync_size(a,&mut v.fade);
+            if v.emitter >= len(&m.emitters) || v.cursor < 0.0 || v.cursor > 1.0e12 || v.ramp > 96 || v.fade > 96 { return false; }
+        }
+        for i in 0..6 {
+            let c: &mut AkChannelState = &mut m.strip[i];
+            ak_sync_stereo(a,&mut c.filter); ak_sync_stereo(a,&mut c.peak); ak_sync_stereo(a,&mut c.rms);
+            ak_sync_stereo(a,&mut c.energy); ak_sync_f(a,&mut c.envelope); ak_sync_f(a,&mut c.level);
+            ak_sync_f(a,&mut c.target); ak_sync_f(a,&mut c.reduced); ak_sync_b(a,&mut c.ready);
+            let mut bus: AkBus = ak_bus_resolve(w.buses[i]);
+            ak_sync_f(a,&mut bus.gain);
+            if !ak_bus_valid(bus) { return false; }
+            if a.reading && bus.gain != ak_bus_resolve(w.buses[i]).gain { w.buses[i] = bus; }
+        }
+        if !ak_sync_count(a,len(&m.delay)) { return false; }
+        for i in 0..len(&m.delay) { ak_sync_stereo(a,&mut m.delay[i]); }
+        return !a.bad;
+    }
+    fn ak_sync_requests(a: &mut AkArchive, w: &mut AkWorld) -> Bool {
+        let mut n: USize = len(&w.ai_requests); ak_sync_size(a,&mut n);
+        if n > 4096 || a.bad { return false; }
+        if a.reading { resize(&mut w.ai_requests,n); }
+        for i in 0..n {
+            let r: &mut AkAiRequest = &mut w.ai_requests[i];
+            ak_sync_u(a,&mut r.agent); ak_sync_u(a,&mut r.generation); ak_sync_u(a,&mut r.op); ak_sync_u(a,&mut r.key);
+            ak_sync_d(a,&mut r.value);
+            if r.op < 300 || r.op > 302 || (r.op == 300 && r.key >= 16) ||
+                (r.op == 302 && (r.value < 0.0 || r.value > 4294967295.0)) { return false; }
+        }
+        n = len(&w.requests); ak_sync_size(a,&mut n);
+        if n > 4096 || a.bad { return false; }
+        if a.reading { resize(&mut w.requests,n); }
+        for i in 0..n {
+            let q: &mut AkMediaRequest = &mut w.requests[i];
+            ak_sync_u(a,&mut q.index); ak_sync_u(a,&mut q.generation); ak_sync_u(a,&mut q.action);
+            ak_sync_d(a,&mut q.value);
+            if q.action < 280 || q.action > 296 || q.value < 0.0 ||
+                (q.action == 289 && q.value*48000.0 > cast<F64>(w.sequence.duration)+0.49) ||
+                (q.action != 289 && q.value > 8.0) || (q.action == 286 && (q.value < 0.125 || q.value > 4.0)) { return false; }
+        }
+        return !a.bad;
+    }
+
+    fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
+        ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
+        ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
+        ak_sync_rot(a,&mut view.view); ak_sync_f(a,&mut view.tangent);
+        ak_sync_d(a,&mut g.elapsed); ak_sync_n(a,&mut g.pickups); ak_sync_n(a,&mut g.respawns);
+        ak_sync_n(a,&mut g.goals);
+        if view.time < 0.0 || view.time > 1.0e12 || g.elapsed < 0.0 || g.elapsed > 1.0e12 || !ak_sync_count(a,len(&g.channels)) { return false; }
+        for i in 0..len(&g.channels) {
+            let c: &mut AkGameChannel = &mut g.channels[i];
+            ak_sync_id(a,&mut c.checkpoint); ak_sync_pos(a,&mut c.spawn); ak_sync_pos(a,&mut c.position);
+            ak_sync_n(a,&mut c.score); ak_sync_b(a,&mut c.complete);
+            if c.checkpoint.index != 0 && ak_ecs_row(&s.world,c.checkpoint) == 0 { return false; }
+        }
+        return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
+            ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
+            ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world);
+    }
+
+    fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {
+        let mut a: AkArchive = ak_archive_new("AKSAVE01",key);
+        let mut snapshot: AkSaveView = view;
+        if !ak_sync_progress(&mut a,s,g,media,&mut snapshot) { return -85; }
+        return ak_archive_write(path,&mut a,"AKSAVE01",key);
+    }
+    fn ak_save_scan(path: Slice<U8>, key: U64) -> AkSaveInfo {
+        let file: OsRead = os_file_read(path,268435456);
+        let mut info: AkSaveInfo = zero<AkSaveInfo>();
+        if file.status != 0 { info.exists = os_file_size(path).status == 0; return info; }
+        info.exists = true;
+        if len(&file.bytes) >= 56 && ak_archive_check(&file.bytes,"AKSAVE01",key) {
+            info.ticks = read_le<U64>(&file.bytes,32); info.score = read_le<U64>(&file.bytes,40);
+            info.seconds = from_bits<F64>(read_le<U64>(&file.bytes,48));
+            info.valid = is_finite(info.seconds) && info.seconds >= 0.0 && info.seconds <= 1.0e12;
+        }
+        return info;
+    }
+    fn ak_save_info(path: Slice<U8>, key: U64) -> AkSaveInfo {
+        let info: AkSaveInfo = ak_save_scan(path,key);
+        if info.valid { return info; }
+        let safe: Buffer<U8> = ak_archive_backup(path);
+        let mut old: AkSaveInfo = ak_save_scan(slice(&safe,0,len(&safe)),key);
+        if old.valid { old.backup = true; return old; }
+        return info;
+    }
+
+    // Only the original scene supplies assets, component layouts, scripts and entity IDs.
+    fn ak_save_read(path: Slice<U8>, key: U64, original: Slice<U8>, source: &mut AkAssetSource,
+        s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> I32 {
+        let file: OsRead = os_file_read(path,268435456);
+        if file.status != 0 { return file.status; }
+        if !ak_archive_check(&file.bytes,"AKSAVE01",key) { return -83; }
+        let mut a: AkArchive = AkArchive(move file.bytes,32,false,true);
+        let parsed: AkSceneLoad = ak_scene_parse(original);
+        if parsed.status != 0 { return -84; }
+        let mut next: AkScene = move parsed.scene;
+        let mut game: AkGameState = ak_scripts_start(&mut next);
+        let mut mix: AkMediaState = zero<AkMediaState>();
+        let mut snapshot: AkSaveView = zero<AkSaveView>();
+        if !ak_scripts_open(&mut game,&next,slice(&g.host.path,0,len(&g.host.path))) ||
+            !ak_media_open(&mut mix,&mut next.world,&mut game.host,source) { return -84; }
+        if !ak_sync_progress(&mut a,&mut next,&mut game,&mut mix,&mut snapshot) || a.bad || a.at != len(&a.bytes) { return -85; }
+        if next.world.sequence.duration != 0 { ak_timeline_pose(&mix,&mut next.world); }
+        if len(&game.ai.minds) != 0 && !ak_ai_refresh(&mut game.ai,&next,game.elapsed) { return -84; }
+        mix.mixer.live = media.mixer.live; mix.mixer.record_ = media.mixer.record_;
+        mix.mixer.custom_gain = media.mixer.custom_gain; mix.mixer.user_gain = media.mixer.user_gain;
+        ak_scripts_close(g,s);
+        *s = move next; *g = move game; *media = move mix; *view = snapshot;
+        return 0;
+    }
+    fn ak_save_load(path: Slice<U8>, key: U64, original: Slice<U8>, source: &mut AkAssetSource,
+        s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> I32 {
+        let status: I32 = ak_save_read(path,key,original,source,s,g,media,view);
+        if status == 0 { return 0; }
+        let safe: Buffer<U8> = ak_archive_backup(path);
+        if ak_save_read(slice(&safe,0,len(&safe)),key,original,source,s,g,media,view) == 0 { return 1; }
+        if status == 1 { return -83; }
+        return status;
+    }
+}

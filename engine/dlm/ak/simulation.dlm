@@ -2,6 +2,7 @@ module ak.simulation
 import ak.scene
 import ak.raster
 import ak.input
+import ak.controls
 import ak.clock
 import game.scripts
 import ak.agents
@@ -19,7 +20,11 @@ native {
     }
 
     fn ak_simulation_sprites(scene: &mut AkScene, players: &Buffer<AkEntityId>, actions: AkInputActions, seconds: F64) -> Bool {
-        let axis: AkVec3 = ak_character_limit(AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17)),1.0);
+        return ak_simulation_sprite_axes(scene,players,ak_input_axis(actions,19,20),ak_input_axis(actions,18,17),seconds);
+    }
+
+    fn ak_simulation_sprite_axes(scene: &mut AkScene, players: &Buffer<AkEntityId>, x: F32, z: F32, seconds: F64) -> Bool {
+        let axis: AkVec3 = ak_character_limit(AkVec3(x,0.0,z),1.0);
         let mut changed: Bool = false;
         for i in 0..len(players) {
             let id: AkEntityId = players[i];
@@ -50,12 +55,19 @@ native {
     }
 
     fn ak_simulation_input(camera: AkRasterCamera, actions: AkInputActions) -> AkCharacterInput {
+        let mut controls: AkControls = zero<AkControls>();
+        controls.buttons = actions;
+        controls.x = ak_input_axis(actions,19,20); controls.z = ak_input_axis(actions,18,17);
+        return ak_simulation_controls(camera,controls);
+    }
+
+    fn ak_simulation_controls(camera: AkRasterCamera, controls: AkControls) -> AkCharacterInput {
         let view: AkQuat = camera.view;
         let basis: AkQuat = AkQuat(-view.x,-view.y,-view.z,view.w);
-        let local: AkVec3 = AkVec3(ak_input_axis(actions,19,20),0.0,ak_input_axis(actions,18,17));
+        let local: AkVec3 = AkVec3(controls.x,0.0,controls.z);
         let mut direction: AkVec3 = ak_character_limit(local,1.0);
         if !camera.canvas { direction = ak_geo_rotate(basis,direction); }
-        return AkCharacterInput(direction,ak_input_triggered(actions.pressed,30),true);
+        return AkCharacterInput(direction,ak_input_triggered(controls.buttons.pressed,30),true);
     }
 
     fn ak_simulation_family(scene: &mut AkScene, game: &mut AkGameState) -> Bool {

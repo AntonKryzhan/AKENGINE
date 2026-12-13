@@ -24,6 +24,7 @@ add_custom_command(
         "${dlm_modules}/ak/gltf.dlm" "${dlm_modules}/ak/gltf_data.dlm" "${dlm_modules}/ak/gltf_access.dlm"
         "${dlm_modules}/ak/gltf_rig.dlm" "${dlm_modules}/ak/gltf_morph.dlm" "${dlm_modules}/ak/gltf_material.dlm"
         "${dlm_modules}/ak/character.dlm" "${dlm_modules}/ak/simulation.dlm" ${dlm_game_modules}
+        "${dlm_modules}/ak/savegame.dlm" "${dlm_modules}/ak/pause.dlm"
         "${dlm_modules}/ak/asset_source.dlm" "${dlm_modules}/ak/asset_render.dlm"
         "${dlm_modules}/ak/import_text.dlm" "${dlm_modules}/ak/obj.dlm" "${dlm_modules}/ak/material.dlm"
         "${dlm_modules}/ak/image.dlm" "${dlm_modules}/ak/image_deflate.dlm" "${dlm_modules}/ak/image_png.dlm"
@@ -142,4 +143,18 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_vfxprobe PROPERTIES FOLDER "Tools")
+
+    set(play_probe "${dlm_binary_directory}/ak_playprobe${dlm_suffix}")
+    add_custom_target(ak_playprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/playprobe/dlm/playprobe.dlm" -o "${play_probe}"
+        COMMAND "${play_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/playprobe/test_play.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+            --dlm "${AK_DLM_EXECUTABLE}" --lib "${AK_DLM_LIBRARY}" --probe "${play_probe}"
+        BYPRODUCTS "${play_probe}" "${play_probe}.c" "${play_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_playprobe PROPERTIES FOLDER "Tools")
 endif()

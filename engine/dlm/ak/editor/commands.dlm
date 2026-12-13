@@ -575,6 +575,7 @@ native {
     fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
         if app.drag.button != 0 || !ak_editor_commit_text(app) { return false; }
         ak_editor_reset_message(app);
+        ak_control_reset(&mut app.play.controls,&mut app.input);
         if button == 0 {
             if !app.play.active { return ak_play_start(&mut app.play,&mut app.doc); }
             if app.play.invalid { return ak_edit_fail(&mut app.doc,"Stop the failed simulation first",utf8_bytes(""),0); }
@@ -600,18 +601,22 @@ native {
         if !app.play.active || app.input.unfocused { return false; }
         app.play.media.mixer.live = true;
         if app.play.paused { return ak_component_refresh(&mut app.doc,&mut app.play,false); }
+        let port: U32 = app.play.preferences.value[17];
+        let sample: AkPadSample = ak_pad_poll(&mut app.play.pad,port,now);
+        ak_control_pad(&mut app.play.controls,sample,app.play.preferences.value[13],true);
         let seconds: F64 = cast<F64>(saturating_sub(now,app.play.previous))/1000000000.0;
         app.play.previous = now;
         app.play.timing = ak_clock_begin(app.play.timing,app.play.config,seconds);
-        let mut redraw: Bool = false;
+        let mut redraw: Bool = ak_control_widgets(&mut app.play.controls,&app.play.preferences,&mut app.ui.hud,
+            &mut app.play.game.host,&mut app.doc.live.scene.world);
         while app.play.timing.pending != 0 {
-            let actions: AkInputActions = ak_input_evaluate(&app.input,&app.bindings,4);
-            let input: AkCharacterInput = ak_simulation_input(app.play.camera,actions);
+            let c: AkControls = ak_control_evaluate(&app.play.controls,&app.input,&app.play.preferences);
+            let input: AkCharacterInput = ak_simulation_controls(app.play.camera,c);
             if app.play.camera.canvas {
-                ak_simulation_sprites(&mut app.doc.live.scene,&app.play.players,actions,app.play.config.fixed_delta);
+                ak_simulation_sprite_axes(&mut app.doc.live.scene,&app.play.players,c.x,c.z,app.play.config.fixed_delta);
             }
-            app.play.game.host.pressed = actions.pressed; app.play.game.host.held = actions.active;
-            ak_input_finish(&mut app.input);
+            app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
+            ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
             if !ak_play_advance(&mut app.play,&mut app.doc,input) { return true; }
             if app.play.paused { return true; }
             app.play.timing = ak_clock_consume(app.play.timing,app.play.config);
@@ -962,7 +967,10 @@ native {
             if event[0] == 10 { return true; }
         }
         ak_input_event(&mut app.input,event);
-        if event[0] == 12 { app.play.previous = os_monotonic_ns(); }
+        if event[0] == 12 {
+            app.play.previous = os_monotonic_ns();
+            app.play.controls = zero<AkControlState>();
+        }
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) { app.drop = zero<AkDrop>(); }
         if app.files && app.browser.browse && app.field_ == 0 && event[0] == 10 && event[1] == 0x1ff1b {
             app.browser.browse = false; app.hierarchy = 0;

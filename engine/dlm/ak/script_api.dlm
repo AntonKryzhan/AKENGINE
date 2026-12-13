@@ -33,6 +33,23 @@ native {
         params: Array<F64,8>; state: Array<F64,16>; event: AkMessage; output: AkScriptOutput;
     }
 
+    fn ak_control_name(i: USize) -> Utf8 {
+        let names: Array<Utf8,22> = array<Array<Utf8,22>>("Forward","Back","Left","Right","Descend","Ascend",
+            "Look left","Look right","Look up","Look down","Jump","Interact","Sprint","Crouch","Primary","Secondary",
+            "Inventory","Map","Action 1","Action 2","Quick save","Quick load");
+        return names[i];
+    }
+    fn ak_control_id(i: USize) -> U32 {
+        if i < 10 { return 17+cast<U32>(i); }
+        return 30+cast<U32>(i-10);
+    }
+    fn ak_action_pressed(c: &AkScriptContext, id: U32) -> Bool {
+        return id < 64 && (c.pressed & (U64(1) << cast<U64>(id))) != 0;
+    }
+    fn ak_action_held(c: &AkScriptContext, id: U32) -> Bool {
+        return id < 64 && (c.held & (U64(1) << cast<U64>(id))) != 0;
+    }
+
     fn ak_move(c: &mut AkScriptContext, offset: AkVec3) -> Unit {
         c.output.delta = ak_geo_add(c.output.delta,offset);
         c.output.flags = c.output.flags | U32(1);
@@ -69,6 +86,9 @@ native {
         c.output.signals[cast<USize>(c.output.count)] = AkScriptSignal(data_,op,value,target);
         c.output.count = c.output.count+1;
     }
+
+    fn ak_save_slot(c: &mut AkScriptContext, slot: U32) -> Unit { let id: AkScriptRef = c.entity; ak_ui_write(c,id,320,slot,0.0); }
+    fn ak_load_slot(c: &mut AkScriptContext, slot: U32) -> Unit { let id: AkScriptRef = c.entity; ak_ui_write(c,id,321,slot,0.0); }
 
     fn ak_vfx_play(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,310,0,0.0); }
     fn ak_vfx_stop(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,311,0,0.0); }

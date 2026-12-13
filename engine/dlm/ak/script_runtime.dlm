@@ -68,6 +68,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel == 320 || s.channel == 321 { continue; }
             if s.channel >= 310 {
                 if s.channel > 312 || ak_ecs_row(&*world,ak_script_entity(s.target)) == 0 { return false; }
                 let state: &mut AkVfxState = &mut world.entities[cast<USize>(s.target.index)-1].fx_state;
@@ -130,6 +131,10 @@ native {
             if signal.channel > 255 {
                 if signal.target.index == 0 { return false; }
                 let op: U32 = signal.channel;
+                if op == 320 || op == 321 {
+                    if signal.code > 6 || signal.value != 0.0 { return false; }
+                    continue;
+                }
                 if op >= 310 {
                     let fx: &AkEntity = &scene.world.entities[cast<USize>(signal.target.index)-1];
                     if op > 312 || signal.code != 0 || signal.value != 0.0 ||
@@ -246,6 +251,7 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel == 320 || s.channel == 321 { h.slot_request = 1+s.code+(s.channel-320)*7; }
             if s.channel > 255 { continue; }
             let mut msg: AkMessage = zero<AkMessage>();
             msg.kind = 1; msg.code = s.code; msg.source = ak_script_ref(id); msg.value = s.value; msg.channel = s.channel;

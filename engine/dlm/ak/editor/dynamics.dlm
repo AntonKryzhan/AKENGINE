@@ -6,6 +6,7 @@ import ak.settings
 
 native {
     record AkPlaySession repr(C) {
+        preferences: AkPreferences; controls: AkControlState; pad: AkPadDevice;
         scripts: Buffer<U8>; panel: Bool; focus: USize; inspect: USize;
         break_tick: U64; break_code: U32; break_event: Bool; invalid: Bool;
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
@@ -301,6 +302,12 @@ native {
             ak_play_stop(session,doc,false);
             return ak_edit_fail(doc,"Cannot start scene audio or Timeline",slice(&file,0,len(&file)),code);
         }
+        let directory: Buffer<U8> = ak_preferences_directory(slice(&settings,0,len(&settings)));
+        let profile: Buffer<U8> = ak_asset_join(slice(&directory,0,len(&directory)),utf8_bytes("player.akuser"));
+        session.preferences = ak_preferences_default();
+        ak_preferences_load(&mut session.preferences,slice(&profile,0,len(&profile)));
+        ak_preferences_mixer(&session.preferences,&mut session.media.mixer);
+        session.controls = zero<AkControlState>();
         session.game.host.break_tick = session.break_tick;
         session.game.host.break_event = session.break_event;
         session.game.host.break_code = session.break_code;

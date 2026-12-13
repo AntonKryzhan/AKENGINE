@@ -21,6 +21,7 @@ native {
         bank: AkWaveBank; emitters: Buffer<AkEmitterState>; voices: Buffer<AkVoice>;
         strip: Array<AkChannelState,6>; block: Buffer<AkStereo>; delay: Buffer<AkStereo>; head: USize;
         pcm: Buffer<U8>; output: AkOutput; live: Bool; record_: Bool; limit: F32;
+        custom_gain: Bool; user_gain: Array<F32,6>;
         started: U64; stolen: U64; rejected: U64; limited: U64; active: USize;
     }
 
@@ -161,6 +162,7 @@ native {
             let b: AkBus = ak_bus_resolve(world.buses[i]);
             let c: &mut AkChannelState = &mut m.strip[i];
             c.bus = b; c.target = b.gain; c.energy = zero<AkStereo>();
+            if m.custom_gain { c.target = c.target*m.user_gain[i]; }
             if (b.flags & 1) != 0 || (i != 0 && solo && (b.flags & 2) == 0) { c.target = 0.0; }
             if !c.ready { c.level = c.target; c.ready = true; }
             c.alpha = 1.0-exp(-6.2831853*b.cutoff/48000.0);

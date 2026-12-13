@@ -1,5 +1,12 @@
 # AK Engine State
 
+## S71–S74 DLM input, gamepads, saves and settings
+
+- Esc or Start opens the player menu. Tab or LB/RB changes pages. Enter or A captures a binding, Delete or X clears it, F10 or Y applies changes. Window size and renderer take effect on restart. Editor Play reads the same profile and keeps its F5–F8 shortcuts.
+- Each of 22 actions has two keyboard/mouse bindings and a gamepad binding. Windows uses system XInput, Linux optionally loads SDL2. DLM v1 exposes `ak_control_name`, `ak_control_id`, `ak_action_pressed`, `ak_action_held`, `ak_save_slot` and `ak_load_slot`. Slot 0 holds the checkpoint, 1–5 are manual and 6 is quick save/load (F5/F9).
+- `--user-dir` overrides UserData beside project settings or the package. AKUSER01 and AKSAVE01 use schema 1, little-endian lengths, checksum and atomic replacement with a last-good backup. Saves require the original scene bytes and fixed timestep. Unknown versions are rejected. `--save` still exports AKSCENE. Use `--save-game` / `--load-game` for files or `--save-slot` / `--load-slot` for numbered slots.
+- Run `ak_playprobe` for input, menu, script and restore tests. The probe binary also accepts `--virtual-pad` on Linux with SDL2 virtual joystick support and no attached controllers.
+
 ## S67–S70 DLM particles, GPU VFX, decals and trails
 
 - VFX edits 2D and 3D emitters, shape, forces, blend and four points per lifetime curve. Drag in the preview to orbit, use the wheel to zoom and scrub below the graph. Use F5 to follow moving trail sources. Decals project along local −Y. Scale XZ controls the footprint and Y controls depth. Image accepts a project texture on a dedicated projector.
