@@ -2,6 +2,7 @@ module ak.editor.export_game
 import ak.editor.document
 import ak.asset_package
 import ak.settings
+import ak.wave
 
 native {
     fn ak_export_entry(manifest: &mut AkAssetManifest, source: Slice<U8>, bytes: U64, hash: U64) -> Unit {
@@ -47,6 +48,17 @@ native {
             return false;
         }
         let mut block: Buffer<U8> = buffer<U8>(65536);
+        let mut audio: AkWaveBank = zero<AkWaveBank>();
+        for row in 0..len(&world.order) {
+            let id: AkEntityId = ak_ecs_id_at(world,row);
+            let e: &AkEntity = &world.entities[cast<USize>(id.index)-1];
+            if len(&e.clip) == 0 { continue; }
+            let n: USize = ak_wave_load(&mut audio,&mut source,slice(&e.clip,0,len(&e.clip)));
+            if n == 0 || cast<F64>(e.sound.start)*cast<F64>(audio.clips[n-1].rate) >= cast<F64>(audio.clips[n-1].frames) {
+                manifest.status = -62; manifest.error = ak_edit_copy(&e.clip); return false;
+            }
+            if !ak_export_dependency(manifest,root,&e.clip,&mut block) { return false; }
+        }
         for i in 0..len(&loaded.meshes) {
             if !ak_export_dependency(manifest,root,&loaded.meshes[i].path,&mut block) { return false; }
         }

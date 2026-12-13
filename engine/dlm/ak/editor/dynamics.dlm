@@ -1,6 +1,7 @@
 module ak.editor.dynamics
 import ak.editor.view
 import ak.simulation
+import ak.timeline
 import ak.settings
 
 native {
@@ -9,7 +10,7 @@ native {
         break_tick: U64; break_code: U32; break_event: Bool; invalid: Bool;
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
         config: AkClockConfig; timing: AkFrameTiming; previous: U64;
-        players: Buffer<AkEntityId>; camera: AkRasterCamera; game: AkGameState;
+        players: Buffer<AkEntityId>; camera: AkRasterCamera; game: AkGameState; media: AkMediaState;
     }
 
     fn ak_body_controller(scene: &AkScene, body: USize) -> USize {
@@ -293,6 +294,13 @@ native {
             session.panel = true;
             return ak_edit_fail(doc,ak_script_reason(code),utf8_bytes(""),code);
         }
+        let mut source: AkAssetSource = ak_asset_source_open(slice(&doc.root,0,len(&doc.root)),utf8_bytes(""));
+        if !ak_media_open(&mut session.media,&mut doc.live.scene.world,&mut session.game.host,&mut source) {
+            let code: I32 = session.media.mixer.bank.status;
+            let file: Buffer<U8> = ak_edit_copy(&session.media.mixer.bank.error);
+            ak_play_stop(session,doc,false);
+            return ak_edit_fail(doc,"Cannot start scene audio or Timeline",slice(&file,0,len(&file)),code);
+        }
         session.game.host.break_tick = session.break_tick;
         session.game.host.break_event = session.break_event;
         session.game.host.break_code = session.break_code;
@@ -313,6 +321,7 @@ native {
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
         let mut result: AkEditState = move session.original;
         ak_edit_exchange(&mut doc.live,&mut result);
+        session.media = zero<AkMediaState>();
         session.active = false;
         doc.library.canvas_time = 0.0;
         session.paused = false;
@@ -343,6 +352,10 @@ native {
         }
         doc.library.canvas_time = cast<F64>(session.ticks)*session.config.fixed_delta;
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.camera.reversed_z,doc.library.canvas_time);
+        if !ak_media_advance(&mut session.media,&mut doc.live.scene.world,&mut session.game.host,session.camera,session.config.fixed_delta) {
+            session.invalid = true; session.paused = true;
+            return ak_edit_fail(doc,"Timeline event queue overflow",utf8_bytes(""),-28);
+        }
         return true;
     }
 }

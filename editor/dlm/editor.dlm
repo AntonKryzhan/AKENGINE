@@ -76,7 +76,19 @@ native {
             if ak_rect_hit(layout.viewport,x,y) { return; }
         }
         if ak_studio_press(app,layout,x,y,button) { return; }
+        if button == 1 && (ak_rect_hit(layout.mixer,x,y) || ak_rect_hit(layout.timeline,x,y)) {
+            let mut panel: U32 = 1;
+            if ak_rect_hit(layout.timeline,x,y) { panel = 2; }
+            if panel == app.media.panel { panel = 0; }
+            ak_editor_media_panel(app,panel);
+            return;
+        }
+        if app.media.panel != 0 && ak_rect_hit(layout.viewport,x,y) {
+            if button == 1 { ak_media_press(app,layout.viewport,x,y); }
+            return;
+        }
         if !app.play.active && button == 1 && ak_rect_hit(layout.designer,x,y) {
+            app.media.panel = 0;
             app.ui.open = !app.ui.open; app.inspector = 0;
             return;
         }
@@ -129,7 +141,10 @@ native {
             let row: USize = cast<USize>((y-layout.properties.y)/29);
             if row >= ak_panel_capacity(layout.properties) || row+app.inspector >= len(&rows.fields) { return; }
             let field_: USize = rows.fields[row+app.inspector];
-            if field_ == 327 || field_ == 329 || field_ == 330 || (field_ >= 340 && field_ <= 346) {
+            if (field_ >= 403 && field_ <= 405) || field_ == 427 || field_ == 428 || field_ == 431 || field_ == 432 {
+                ak_media_set(&mut app.doc,&mut app.media,field_,utf8_bytes(""));
+            } else if field_ == 435 { ak_track_press(app,2); }
+            else if field_ == 327 || field_ == 329 || field_ == 330 || (field_ >= 340 && field_ <= 346) {
                 ak_editor_reset_message(app);
                 ak_widget_set(&mut app.doc,field_,utf8_bytes(""));
             } else { ak_editor_begin_text(app,field_); }
@@ -147,11 +162,15 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.media.drag != 0 {
+            if event[0] == 4 || event[0] == 3 { ak_media_drag(app,vp,x,y,event[0] == 3); }
+            return true;
+        }
         if app.ui.drag.id.index != 0 {
             if event[0] == 4 || (event[0] == 3 && event[3] == 1) { ak_designer_drag(app,x,y,event[0] == 3); }
             return true;
         }
-        if app.play.active && len(&app.doc.live.scene.world.widgets) != 0 {
+        if app.play.active && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
             let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
                 (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)));
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
@@ -188,7 +207,7 @@ native {
         } else if ak_rect_hit(layout.properties,x,y) {
             if up { app.inspector = saturating_sub(app.inspector,USize(3)); }
             else { app.inspector = app.inspector+3; }
-        } else if ak_rect_hit(vp,x,y) && !app.ui.open {
+        } else if ak_rect_hit(vp,x,y) && app.media.panel == 0 && !app.ui.open {
             ak_view_zoom(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up);
         }
         return true;

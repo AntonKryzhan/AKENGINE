@@ -149,6 +149,12 @@ native {
         if version >= 6 && ak_scene_equals(input, command, utf8_bytes("bounds")) { return 7; }
         if version >= 20 && ak_scene_equals(input,command,utf8_bytes("film")) { return 28; }
         if version >= 20 && ak_scene_equals(input,command,utf8_bytes("lut3d")) { return 29; }
+        if version >= 24 {
+            if ak_scene_equals(input,command,utf8_bytes("sound")) { return 35; }
+            if ak_scene_equals(input,command,utf8_bytes("bus")) { return 36; }
+            if ak_scene_equals(input,command,utf8_bytes("timeline")) { return 37; }
+            if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
+        }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
         if version >= 22 && ak_scene_equals(input,command,utf8_bytes("parent")) { return 32; }
         if version >= 22 && ak_scene_equals(input,command,utf8_bytes("prefab")) { return 33; }
@@ -210,7 +216,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 23 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 24 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -221,7 +227,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 23 { return result; }
+        if start > count || version < 1 || version > 24 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -675,6 +681,50 @@ native {
         return cursor.valid && ak_physics_add_distance(physics,joint);
     }
 
+    fn ak_scene_media(world: &mut AkWorld, input: Slice<U8>, cursor: &mut AkSceneCursor, map: &AkSceneMap, kind: U32) -> Bool {
+        if kind == 37 {
+            if world.sequence.duration != 0 { return false; }
+            let duration: I64 = ak_scene_i64(input,cursor);
+            if duration < 48 || duration > 4147200000 { return false; }
+            world.sequence = AkSequence(cast<U64>(duration),ak_scene_u32(input,cursor));
+            return cursor.valid && ak_sequence_valid(world.sequence);
+        }
+        if kind == 36 {
+            let at: USize = cast<USize>(ak_scene_u32(input,cursor));
+            if at >= 6 || world.buses[at].active { return false; }
+            let mut bus: AkBus = zero<AkBus>();
+            bus.active = true; bus.flags = ak_scene_u32(input,cursor);
+            for j in 0..7 { ak_bus_property(&mut bus,j,ak_scene_f32(input,cursor)); }
+            if !cursor.valid || !ak_bus_valid(bus) { return false; }
+            world.buses[at] = bus;
+            return true;
+        }
+        let id: AkEntityId = ak_scene_read_id(input,cursor,map);
+        if !cursor.valid || id.index == 0 { return false; }
+        let e: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+        if kind == 35 {
+            if len(&e.clip) != 0 { return false; }
+            let mut sound: AkSound = zero<AkSound>();
+            sound.bus = ak_scene_u32(input,cursor);
+            sound.flags = ak_scene_u32(input,cursor);
+            sound.priority = ak_scene_u32(input,cursor);
+            for j in 0..11 { ak_sound_property(&mut sound,j,ak_scene_f32(input,cursor)); }
+            let span: AkSceneSpan = ak_scene_text(input,cursor,true);
+            if !cursor.valid || !span.quoted || span.decoded == 0 || span.decoded > 4096 || !ak_sound_valid(sound) { return false; }
+            e.sound = sound; e.clip = ak_scene_decode_text(input,span);
+            return true;
+        }
+        let mut key: AkSequenceKey = zero<AkSequenceKey>();
+        key.lane = ak_scene_u32(input,cursor);
+        let tick: I64 = ak_scene_i64(input,cursor);
+        if tick < 0 || tick > 4147200000 { return false; }
+        key.tick = cast<U64>(tick); key.curve = ak_scene_u32(input,cursor);
+        key.value = ak_scene_f64(input,cursor);
+        if !cursor.valid || len(&e.keys) >= 65536 { return false; }
+        push(&mut e.keys,key);
+        return true;
+    }
+
     fn ak_scene_parse(input: Slice<U8>) -> AkSceneLoad {
         return ak_scene_parse_mode(input,false);
     }
@@ -700,7 +750,9 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 34 {
+                if kind >= 35 && kind <= 38 {
+                    if !ak_scene_media(&mut scene.world,input,&mut cursor,&map,kind) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 34 {
                     let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let key: U32 = ak_scene_u32(input,&mut cursor);
                     let channel_target: AkEntityId = AkEntityId(key,ak_scene_u32(input,&mut cursor));
@@ -1194,11 +1246,14 @@ native {
         if scene.world.lut.edge != 0 || (scene.world.post.enabled && ak_film_custom(scene.world.post)) { version = 20; }
         for i in 0..len(&scene.world.order) {
             let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
-            if item.widget.kind != 0 { version = 23; break; }
-            if item.family.parent.index != 0 || len(&item.prefab) != 0 { version = 22; }
+            if len(&item.clip) != 0 || len(&item.keys) != 0 { version = 24; break; }
+            if item.widget.kind != 0 { version = 23; }
+            if version < 22 && (item.family.parent.index != 0 || len(&item.prefab) != 0) { version = 22; }
             if len(&item.behaviours) != 0 && version < 21 { version = 21; }
             if item.shot.enabled && version < 20 { version = 20; }
         }
+        if scene.world.sequence.duration != 0 { version = 24; }
+        for i in 0..6 { if scene.world.buses[i].active { version = 24; } }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1206,6 +1261,23 @@ native {
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
+        if world.sequence.duration != 0 {
+            if !ak_sequence_valid(world.sequence) { return -5; }
+            ak_text_append(output,utf8_bytes("timeline"));
+            ak_scene_emit_signed(output,cast<I64>(world.sequence.duration));
+            ak_scene_emit_signed(output,cast<I64>(world.sequence.flags));
+            push(output,U8(10));
+        }
+        for i in 0..6 {
+            let b: AkBus = world.buses[i];
+            if !b.active { continue; }
+            if !ak_bus_valid(b) { return -5; }
+            ak_text_append(output,utf8_bytes("bus"));
+            ak_scene_emit_signed(output,cast<I64>(i)); ak_scene_emit_signed(output,cast<I64>(b.flags));
+            let values: Array<F32,7> = ak_bus_values(b);
+            for j in 0..7 { if !ak_scene_emit_real(output,cast<F64>(values[j])) { return -5; } }
+            push(output,U8(10));
+        }
         if world.post.enabled {
             if !ak_post_valid(world.post) { return -5; }
             ak_text_append(output,utf8_bytes("post"));
@@ -1287,6 +1359,24 @@ native {
                     for i in 0..len(&options) { ak_scene_emit_signed(output,cast<I64>(options[i])); }
                     for i in 0..len(&numbers) { if !ak_scene_emit_real(output,cast<F64>(numbers[i])) { return -5; } }
                     push(output,U8(32)); ak_text_quoted(output,slice(&e.caption,0,len(&e.caption))); push(output,U8(10));
+                }
+                if !ak_media_valid(e,world.sequence) { return -5; }
+                if len(&e.clip) != 0 {
+                    ak_text_append(output,utf8_bytes("sound")); ak_scene_emit_id(output,id);
+                    ak_scene_emit_signed(output,cast<I64>(e.sound.bus));
+                    ak_scene_emit_signed(output,cast<I64>(e.sound.flags));
+                    ak_scene_emit_signed(output,cast<I64>(e.sound.priority));
+                    let values: Array<F32,11> = ak_sound_values(e.sound);
+                    for i in 0..11 { if !ak_scene_emit_real(output,cast<F64>(values[i])) { return -5; } }
+                    push(output,U8(32)); ak_text_quoted(output,slice(&e.clip,0,len(&e.clip))); push(output,U8(10));
+                }
+                for i in 0..len(&e.keys) {
+                    let k: AkSequenceKey = e.keys[i];
+                    ak_text_append(output,utf8_bytes("key")); ak_scene_emit_id(output,id);
+                    ak_scene_emit_signed(output,cast<I64>(k.lane)); ak_scene_emit_signed(output,cast<I64>(k.tick));
+                    ak_scene_emit_signed(output,cast<I64>(k.curve));
+                    if !ak_scene_emit_real(output,k.value) { return -5; }
+                    push(output,U8(10));
                 }
                 if len(&e.behaviours) > 32 { return -5; }
                 for j in 0..len(&e.behaviours) {

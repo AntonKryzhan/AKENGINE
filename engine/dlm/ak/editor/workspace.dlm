@@ -1,10 +1,10 @@
 module ak.editor.workspace
-import ak.editor.designer
+import ak.editor.media_canvas
 
 native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,39>;
-        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; designer: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; designer: AkRect; mixer: AkRect; timeline: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         project: AkRect; tools: AkRect; footer: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
@@ -30,14 +30,17 @@ native {
         if x+125 > width-10 { y = y+33; x = 12; }
         layout.palette = AkRect(x+5,y,120,28);
         x = x+138;
-        if x+615 > width { y = y+33; x = 12; }
+        if x+800 > width { y = y+33; x = 12; }
         for i in 0..4 {
             layout.play[i] = AkRect(x,y,94,28);
             x = x+98;
         }
         layout.colliders = AkRect(x,y,122,28);
         layout.designer = AkRect(x+126,y,88,28);
-        layout.stats = AkRect(x+222,y,width-x-234,28);
+        if x+392 > width { y = y+33; x = -206; }
+        layout.mixer = AkRect(x+218,y,72,28);
+        layout.timeline = AkRect(x+294,y,90,28);
+        layout.stats = AkRect(x+394,y,width-x-406,28);
         let top: I32 = y+36;
         let bottom: I32 = height-34;
         let mut left: I32 = 240;
@@ -213,6 +216,18 @@ native {
                 if ak_panel_match(slice(name,0,len(name)),app) { push(&mut rows.entries,cast<USize>(world.slots[at].row)-1); }
             }
         }
+        if app.media.panel != 0 {
+            if app.media.panel == 1 {
+                for f in 420..429 { if f != 428 || app.media.bus != 0 { push(&mut rows.fields,f); } }
+                push(&mut rows.fields,USize(400));
+                if ak_ecs_row(world,app.doc.live.selected) != 0 && len(&world.entities[cast<USize>(app.doc.live.selected.index)-1].clip) != 0 {
+                    for f in 401..417 { push(&mut rows.fields,f); }
+                }
+            } else {
+                for f in 430..436 { push(&mut rows.fields,f); }
+            }
+            return move rows;
+        }
         if ak_ecs_row(world,app.doc.live.selected) != 0 {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             if app.ui.open && !app.play.active && world.entities[slot].widget.kind != 0 {
@@ -383,6 +398,31 @@ native {
             ak_label(canvas,AkRect(r.x+4,r.y,r.w-8,28),"No selection",0xff93a2b8);
             return;
         }
+        if app.media.panel != 0 {
+            for i in 0..ak_panel_capacity(r) {
+                if i+app.inspector >= len(&rows.fields) { break; }
+                let f: USize = rows.fields[i+app.inspector];
+                let y: I32 = r.y+cast<I32>(i)*29;
+                let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
+                let mut color: U32 = 0xff90ddc9;
+                if f < 420 { color = 0xffffc38e; }
+                ak_label(canvas,AkRect(r.x+4,y,85,26),ak_media_label(f),color);
+                if app.field_ == f { ak_ui_field(canvas,box_,app); }
+                else {
+                    let mut value: Buffer<U8> = buffer<U8>(0);
+                    if app.play.active && f == 433 {
+                        value = ak_property_decimal(cast<F64>(app.play.media.cursor)/48000.0,true);
+                    } else if app.play.active && f == 434 && ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0 {
+                        let at: USize = cast<USize>(app.doc.live.selected.index)-1;
+                        value = ak_property_decimal(ak_media_default_key(&app.doc.live.scene.world.entities[at],app.media.lane,app.play.media.cursor),true);
+                    } else { value = ak_media_text(&app.doc,&app.media,f,true); }
+                    ak_rect(&mut canvas.frame,box_,0xff111a25);
+                    ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffedf5f9);
+                }
+            }
+            ak_panel_bar(&mut canvas.frame,r,app.inspector,len(&rows.fields));
+            return;
+        }
         let entity: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
         for i in 0..ak_panel_capacity(r) {
             if i+app.inspector >= len(&rows.fields) { break; }
@@ -540,7 +580,9 @@ native {
         }
         app.view.aspect = cast<F32>(vp.w)/cast<F32>(vp.h);
         let design: Bool = app.ui.open && !app.play.active;
-        if design {
+        if app.media.panel != 0 {
+            if !ak_media_draw(canvas,app,vp) { return false; }
+        } else if design {
             if !ak_designer_draw(canvas,app,vp) { return false; }
         } else {
             if !ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h)) { return false; }
@@ -561,7 +603,7 @@ native {
             let enabled: Bool = !app.play.active && (id == 29 || ak_command_enabled(&app.doc,cast<U32>(id)));
             ak_ui_button(canvas,layout.buttons[id],ak_tool_label(id),ak_tool_active(app,id),enabled);
         }
-        if !design {
+        if !design && app.media.panel == 0 {
             ak_workspace_preview(canvas,app,vp);
             ak_land_draw(canvas,&*app,vp);
             ak_sky_draw(canvas,&*app,vp);
@@ -594,6 +636,8 @@ native {
         ak_ui_button(canvas,layout.play[1],"F6  Step",false,true);
         ak_ui_button(canvas,layout.play[2],"F7  Stop",false,app.play.active);
         ak_ui_button(canvas,layout.play[3],"F8  Apply",false,app.play.active && app.play.ticks != 0);
+        ak_ui_button(canvas,layout.mixer,"Mixer",app.media.panel == 1,true);
+        ak_ui_button(canvas,layout.timeline,"Timeline",app.media.panel == 2,true);
         ak_ui_button(canvas,layout.designer,"Game UI",app.ui.open,!app.play.active);
         ak_ui_button(canvas,layout.colliders,"F4  Colliders",app.colliders,true);
         let mut stats: Buffer<U8> = ak_text_copy(utf8_bytes("Bodies  "));

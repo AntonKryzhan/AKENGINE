@@ -33,11 +33,31 @@ native {
         return world.order[row];
     }
 
+    fn ak_media_valid(e: &AkEntity, t: AkSequence) -> Bool {
+        let audio: Bool = len(&e.clip) != 0;
+        if audio && (!ak_sound_valid(e.sound) || len(&e.clip) > 4096 ||
+            !ak_asset_logical_path(slice(&e.clip,0,len(&e.clip)))) { return false; }
+        for i in 0..len(&e.clip) {
+            if e.clip[i] < 32 || e.clip[i] == 58 || e.clip[i] == 92 { return false; }
+        }
+        if len(&e.keys) > 65536 { return false; }
+        for i in 0..len(&e.keys) {
+            let k: AkSequenceKey = e.keys[i];
+            if !ak_key_valid(k,t,e.widget,audio) { return false; }
+            if i != 0 {
+                let prior: AkSequenceKey = e.keys[i-1];
+                if prior.lane > k.lane || (prior.lane == k.lane && prior.tick >= k.tick) { return false; }
+            }
+        }
+        return true;
+    }
+
     fn ak_widget_index(world: &mut AkWorld) -> Bool {
         resize(&mut world.widgets,0);
         for i in 0..len(&world.order) {
             let key: U32 = ak_tree_key(&*world,i);
             let e: &AkEntity = &world.entities[cast<USize>(key)-1];
+            if !ak_media_valid(e,world.sequence) { return false; }
             if e.widget.kind == 0 { continue; }
             if !ak_widget_valid(e.widget) || !ak_widget_utf8(slice(&e.caption,0,len(&e.caption))) ||
                 (e.receiver.index != 0 && ak_ecs_row(&*world,e.receiver) == 0) || (e.components & U32(1)) == 0 { return false; }

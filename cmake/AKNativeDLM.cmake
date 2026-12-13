@@ -26,6 +26,8 @@ endif()
 set(dlm_modules "${PROJECT_SOURCE_DIR}/engine/dlm")
 set(AK_GAME_DLM "" CACHE PATH "Project DLM root containing game/scripts.dlm")
 set(dlm_game_modules
+    "${dlm_modules}/ak/media.dlm" "${dlm_modules}/ak/wave.dlm" "${dlm_modules}/ak/sound_device.dlm"
+    "${dlm_modules}/ak/mixer.dlm" "${dlm_modules}/ak/timeline.dlm"
     "${dlm_modules}/ak/widget.dlm" "${dlm_modules}/ak/typing.dlm" "${dlm_modules}/ak/painter.dlm"
     "${dlm_modules}/ak/ui_layout.dlm" "${dlm_modules}/ak/ui_paint.dlm" "${dlm_modules}/ak/ui_events.dlm"
     "${AK_DLM_LIBRARY}/std/native_font.dlm" "${AK_DLM_LIBRARY}/std/native_binary.dlm"

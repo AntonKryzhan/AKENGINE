@@ -1,5 +1,6 @@
 module ak.player
 import ak.clock
+import ak.timeline
 import ak.ui_events
 import ak.asset_render
 import ak.simulation
@@ -23,6 +24,7 @@ native {
         save_settings: Buffer<U8>;
         save: Buffer<U8>;
         image: Buffer<U8>;
+        audio_out: Buffer<U8>;
         clicks: Buffer<USize>;
         ticks: USize;
         has_ticks: Bool;
@@ -90,6 +92,11 @@ native {
                 args.save_settings = os_arg(i);
                 if len(&args.save_settings) == 0 { return move args; }
                 i = i + 1;
+            } else if ak_text_equal(text,utf8_bytes("--audio-out")) {
+                if i == count || len(&args.audio_out) != 0 { return move args; }
+                args.audio_out = os_arg(i);
+                if len(&args.audio_out) == 0 { return move args; }
+                args.headless = true; i = i+1;
             } else if ak_text_equal(text, utf8_bytes("--save")) {
                 if i == count || len(&args.save) != 0 { return move args; }
                 args.save = os_arg(i);
@@ -140,6 +147,7 @@ native {
         }
         if len(&args.assets) == 0 && len(&args.package_) == 0 { args.assets = ak_text_copy(utf8_bytes("assets")); }
         if args.renderer == 2 && len(&args.image) == 0 { return move args; }
+        if len(&args.audio_out) != 0 && args.ticks == 0 { return move args; }
         args.valid = true;
         return move args;
     }
@@ -439,9 +447,24 @@ native {
         os_console(slice(&line,0,len(&line)),false);
     }
 
-    fn ak_player_run(scene: &mut AkScene, game: &mut AkGameState, source: &mut AkAssetSource, state: &mut AkResidency,
+    fn ak_player_media_info(media: &AkMediaState) -> Unit {
+        let mut msg: Buffer<U8> = ak_text_copy(utf8_bytes("audio frames="));
+        ak_text_unsigned(&mut msg,media.frames);
+        ak_text_append(&mut msg,utf8_bytes(" clips=")); ak_text_unsigned(&mut msg,cast<U64>(len(&media.mixer.bank.clips)));
+        ak_text_append(&mut msg,utf8_bytes(" voices=")); ak_text_unsigned(&mut msg,cast<U64>(media.mixer.active));
+        ak_text_append(&mut msg,utf8_bytes(" starts=")); ak_text_unsigned(&mut msg,media.mixer.started);
+        ak_text_append(&mut msg,utf8_bytes(" stolen=")); ak_text_unsigned(&mut msg,media.mixer.stolen);
+        ak_text_append(&mut msg,utf8_bytes(" rejected=")); ak_text_unsigned(&mut msg,media.mixer.rejected);
+        ak_text_append(&mut msg,utf8_bytes(" limited=")); ak_text_unsigned(&mut msg,media.mixer.limited);
+        ak_text_append(&mut msg,utf8_bytes(" timeline=")); ak_text_unsigned(&mut msg,media.cursor);
+        ak_text_append(&mut msg,utf8_bytes(" markers=")); ak_text_unsigned(&mut msg,media.markers);
+        push(&mut msg,10); os_console(slice(&msg,0,len(&msg)),false);
+    }
+
+    fn ak_player_run(scene: &mut AkScene, game: &mut AkGameState, media: &mut AkMediaState, source: &mut AkAssetSource, state: &mut AkResidency,
         settings: &AkProjectSettings, renderer: U8, report: Bool) -> I32 {
         let mut hud: AkHud = zero<AkHud>();
+        media.mixer.live = true;
         let mut images: AkRenderStore = zero<AkRenderStore>();
         if len(&scene.world.widgets) != 0 { images = ak_render_ui(&scene.world,source); }
         if images.issue.status != 0 { ak_player_error(utf8_bytes("UI image"),slice(&images.issue.path,0,len(&images.issue.path)),images.issue.status,0); return 1; }
@@ -602,6 +625,9 @@ native {
                         redraw = true;
                     }
                 }
+                let revision: U64 = scene.world.ui_revision;
+                if !ak_media_advance(media,&mut scene.world,&mut game.host,camera,clock.fixed_delta) { return 1; }
+                if revision != scene.world.ui_revision { redraw = true; }
                 if state.library.animated || (ak_film_active(scene.world.post) &&
                     (scene.world.post.values[13] > 0.0 || scene.world.post.film[1] > 0.0 || scene.world.post.film[8] > 0.0)) { redraw = true; }
             }
@@ -628,7 +654,7 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--ui-click name] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -664,6 +690,20 @@ native {
         if !ak_scripts_open(&mut game,&scene,slice(&args.scripts,0,len(&args.scripts))) {
             ak_player_script_error(&game); return 1;
         }
+        let mut media: AkMediaState = zero<AkMediaState>();
+        if !ak_media_open(&mut media,&mut scene.world,&mut game.host,&mut source) {
+            ak_player_error(utf8_bytes("Scene audio"),slice(&media.mixer.bank.error,0,len(&media.mixer.bank.error)),media.mixer.bank.status,0);
+            ak_scripts_close(&mut game,&mut scene); return 1;
+        }
+        let mut writers: Buffer<OsWriter> = buffer<OsWriter>(0);
+        let expected: F64 = floor(cast<F64>(args.ticks)*config.value.clock.fixed_delta*48000.0+0.5);
+        if len(&args.audio_out) != 0 {
+            if expected < 1.0 || expected > 1073741814.0 { return 1; }
+            media.mixer.record_ = true;
+            push(&mut writers,os_open_writer(slice(&args.audio_out,0,len(&args.audio_out))));
+            let header: Buffer<U8> = ak_wave_header(cast<U64>(expected));
+            if os_write_chunk(&mut writers[0],slice(&header,0,len(&header))) != 0 { return 1; }
+        }
         if len(&args.clicks) != 0 {
             let mut input_ui: AkHud = zero<AkHud>();
             if !ak_ui_layout(&mut input_ui,&scene.world,1280,720,0,true) { return 1; }
@@ -674,9 +714,17 @@ native {
                 }
             }
         }
-        if args.ticks != 0 && (len(&scene.physics.bodies) != 0 || ak_game_active(&game)) {
+        if args.ticks != 0 && (len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0) {
             for tick in 0..args.ticks {
                 if !ak_player_physics_step(&mut scene,&mut game,zero<AkCharacterInput>(),config.value.clock.fixed_delta) { ak_scripts_close(&mut game,&mut scene); return 1; }
+                if media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0 || len(&scene.world.requests) != 0 {
+                    if !ak_game_active(&game) { ak_physics_write_transforms(&scene.physics,&mut scene.world); }
+                    let eye: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,cast<F64>(tick+1)*config.value.clock.fixed_delta);
+                    if !ak_media_advance(&mut media,&mut scene.world,&mut game.host,eye,config.value.clock.fixed_delta) {
+                        ak_scripts_close(&mut game,&mut scene); return 1;
+                    }
+                    if media.mixer.record_ && os_write_chunk(&mut writers[0],slice(&media.mixer.pcm,0,len(&media.mixer.pcm))) != 0 { return 1; }
+                }
                 if args.stream_stats {
                     if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
                         ak_player_track_game(&mut state,&scene,&game);
@@ -692,7 +740,11 @@ native {
         if args.headless || len(&args.image) != 0 || len(&args.save) != 0 || len(&args.save_settings) != 0 {
             if !ak_scripts_close(&mut game,&mut scene) { ak_player_script_error(&game); return 1; }
         }
-        if args.stream_stats { ak_player_game_info(&game); }
+        if media.mixer.record_ && (media.frames != cast<U64>(expected) || os_commit_writer(&mut writers[0]) != 0) { return 1; }
+        if args.stream_stats {
+            ak_player_game_info(&game);
+            if media.frames != 0 { ak_player_media_info(&media); }
+        }
         if len(&args.save_settings) != 0 {
             let path: Slice<U8> = slice(&args.save_settings,0,len(&args.save_settings));
             let status: I32 = ak_settings_save(&config.value,path);
@@ -764,7 +816,7 @@ native {
             if status != 0 { ak_player_error(utf8_bytes("Frame save"),path,status,0); return 1; }
             return 0;
         }
-        let result: I32 = ak_player_run(&mut scene,&mut game,&mut source,&mut state,&config.value,args.renderer,args.stream_stats);
+        let result: I32 = ak_player_run(&mut scene,&mut game,&mut media,&mut source,&mut state,&config.value,args.renderer,args.stream_stats);
         if !ak_scripts_close(&mut game,&mut scene) && result == 0 { ak_player_script_error(&game); return 1; }
         return result;
     }

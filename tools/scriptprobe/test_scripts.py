@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import wave
 
 HERE = Path(__file__).resolve().parent
 BUILDER = HERE.parents[1] / "scripts/build_scripts.py"
@@ -110,6 +111,22 @@ def verify(args, work):
         require("delivered=1" in stats and "traces=1" in stats and editor.read_bytes() == player.read_bytes(),
                 "Editor and player dispatched different UI events")
         run(args.player, player, "--headless", "--scripts", manifest, "--ui-click", "Start", error="UI click")
+    cue, packed, mix = work / "cue.akscene", work / "cue.akpak", work / "mix.wav"
+    with wave.open(str(work / "ping.wav"), "wb") as w:
+        w.setparams((1, 2, 48000, 0, "NONE", "NONE"))
+        w.writeframes(bytes([0, 64]) * 1600)
+    run(args.editor, hud, "--scripts", module, "--assets", work, "--headless", "--edit", "select Start",
+        "--edit", "audio.add ping.wav", "--edit", "audio.set auto off", "--edit", "timeline.key Event 0 81",
+        "--save", cue, "--export", packed)
+    for path, manifest in ((cue, module), (packed, f"{packed}.akdlm")):
+        extra = ["--assets", work] if path == cue else []
+        stats = run(args.player, path, *extra, "--scripts", manifest, "--ticks", "1",
+                    "--save", player, "--stream-stats", "--audio-out", mix)
+        require("delivered=1" in stats and "starts=1" in stats and '"Cue"' in player.read_text(encoding="utf-8"),
+                "Timeline event or mixed UI/audio script output was lost")
+        with wave.open(str(mix), "rb") as w:
+            w.setpos(400)
+            require(w.readframes(1) == bytes([0, 16, 0, 16]), "Script gain, bus gain or PCM routing mismatch")
     managed = work / "Managed"
     run(args.editor, "--new-project", managed, "--headless")
     linked = managed / "Scenes/Group.akscene"

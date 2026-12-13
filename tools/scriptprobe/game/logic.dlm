@@ -44,6 +44,15 @@ native {
     }
 
     fn Hud_event(c: &mut AkScriptContext) -> Unit {
+        if c.event.kind == 8 && c.event.code == 81 {
+            let sound: AkScriptRef = c.event.source;
+            let text: AkScriptRef = c.target;
+            ak_ui_set_text(c,text,utf8_bytes("Cue"));
+            ak_audio_gain(c,sound,0.5);
+            ak_audio_play(c,sound);
+            ak_mixer_gain(c,2,0.5);
+            return;
+        }
         if c.event.kind != 5 || c.event.code != 47 { return; }
         let label: AkScriptRef = c.target;
         let button: AkScriptRef = c.event.source;

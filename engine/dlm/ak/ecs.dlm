@@ -1,6 +1,6 @@
 module ak.ecs
 import ak.transform
-import ak.widget
+import ak.media
 import ak.world
 import ak.text
 import game.bindings
@@ -105,12 +105,14 @@ native {
         behaviours: Buffer<AkBehaviour>;
         family: AkFamily; prefab: Buffer<U8>;
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
+        sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
         tree: Buffer<U32>; widgets: Buffer<U32>; ui_revision: U64;
+        sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
         free_head: U32;
         weather: AkWeather;
         post: AkPost;

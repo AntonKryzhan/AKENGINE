@@ -61,13 +61,56 @@ native {
     fn ak_broadcast(c: &mut AkScriptContext, channel: U32, code: U32, value: F64) -> Unit {
         ak_send(c,zero<AkScriptRef>(),channel,code,value);
     }
-    // Keep the v1 module ABI. Slots above the gameplay channel range carry widget writes.
+    // Keep the v1 module ABI. Slots above the gameplay channel range carry widget and playback commands.
     fn ak_ui_write(c: &mut AkScriptContext, target: AkScriptRef, op: U32, data_: U32, value: F64) -> Unit {
         if c.output.count >= 8 || target.index == 0 || target.generation == 0 || !is_finite(value) {
             c.output.fault = -11; return;
         }
         c.output.signals[cast<USize>(c.output.count)] = AkScriptSignal(data_,op,value,target);
         c.output.count = c.output.count+1;
+    }
+
+    fn ak_audio_play(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_ui_write(c,target,280,0,0.0);
+    }
+    fn ak_audio_stop(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_ui_write(c,target,281,0,0.0);
+    }
+    fn ak_audio_pause(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_ui_write(c,target,282,0,0.0);
+    }
+    fn ak_audio_resume(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_ui_write(c,target,283,0,0.0);
+    }
+    fn ak_audio_once(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_ui_write(c,target,284,0,0.0);
+    }
+    fn ak_audio_gain(c: &mut AkScriptContext, target: AkScriptRef, value: F64) -> Unit {
+        ak_ui_write(c,target,285,0,value);
+    }
+    fn ak_audio_pitch(c: &mut AkScriptContext, target: AkScriptRef, value: F64) -> Unit {
+        ak_ui_write(c,target,286,0,value);
+    }
+    fn ak_timeline_play(c: &mut AkScriptContext) -> Unit {
+        let target: AkScriptRef = c.entity;
+        ak_ui_write(c,target,287,0,0.0);
+    }
+    fn ak_timeline_pause(c: &mut AkScriptContext) -> Unit {
+        let target: AkScriptRef = c.entity;
+        ak_ui_write(c,target,288,0,0.0);
+    }
+    fn ak_timeline_seek(c: &mut AkScriptContext, value: F64) -> Unit {
+        let target: AkScriptRef = c.entity;
+        ak_ui_write(c,target,289,0,value);
+    }
+    fn ak_timeline_stop(c: &mut AkScriptContext) -> Unit {
+        let target: AkScriptRef = c.entity;
+        ak_ui_write(c,target,290,0,0.0);
+    }
+    fn ak_mixer_gain(c: &mut AkScriptContext, bus: U32, value: F64) -> Unit {
+        let target: AkScriptRef = c.entity;
+        if bus >= 6 { c.output.fault = -11; return; }
+        ak_ui_write(c,target,291+bus,0,value);
     }
 
     fn ak_ui_set_value(c: &mut AkScriptContext, target: AkScriptRef, value: F64) -> Unit {

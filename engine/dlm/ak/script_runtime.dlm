@@ -41,7 +41,7 @@ native {
         let mut i: USize = first;
         while i < cast<USize>(o.count) {
             let s: AkScriptSignal = o.signals[i];
-            if i != first && s.channel < 270 { break; }
+            if i != first && (s.channel < 270 || s.channel > 279) { break; }
             if s.channel > 279 || (i == first && s.channel >= 270) || s.target.index != target.index ||
                 s.target.generation != target.generation || !is_finite(s.value) || s.value < 0.0 || s.value >= 1099511627776.0 { return 0; }
             let count: USize = cast<USize>(s.channel%10);
@@ -61,6 +61,10 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 280 {
+                push(&mut world.requests,AkMediaRequest(s.target.index,s.target.generation,s.channel,s.value));
+                continue;
+            }
             let e: &mut AkEntity = &mut world.entities[cast<USize>(s.target.index)-1];
             if s.channel == 256 {
                 let v: F32 = cast<F32>(s.value);
@@ -96,6 +100,7 @@ native {
         if (o.flags & U32(8)) != 0 && (abs(o.scale.x) < 0.000001 || abs(o.scale.y) < 0.000001 ||
             abs(o.scale.z) < 0.000001 || ak_geo_length_squared(o.scale) > 1.0e18) { return false; }
         let mut next: USize = 0;
+        let mut queued: USize = len(&scene.world.requests);
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
@@ -104,6 +109,17 @@ native {
                 (signal.target.index != 0 && ak_ecs_row(&scene.world,ak_script_entity(signal.target)) == 0) { return false; }
             if signal.channel > 255 {
                 if signal.target.index == 0 { return false; }
+                let op: U32 = signal.channel;
+                if op >= 280 {
+                    queued = queued+1;
+                    if op > 296 || queued > 4096 || signal.code != 0 { return false; }
+                    if op <= 286 && len(&scene.world.entities[cast<USize>(signal.target.index)-1].clip) == 0 { return false; }
+                    if (op == 285 || op >= 291) && (signal.value < 0.0 || signal.value > 8.0) { return false; }
+                    if op == 286 && (signal.value < 0.125 || signal.value > 4.0) { return false; }
+                    if op >= 287 && op <= 290 && (scene.world.sequence.duration == 0 || signal.value < 0.0 ||
+                        signal.value*48000.0 >= cast<F64>(scene.world.sequence.duration)+0.5) { return false; }
+                    continue;
+                }
                 let kind: U32 = scene.world.entities[cast<USize>(signal.target.index)-1].widget.kind;
                 if kind == 0 || (kind == 9 && signal.channel >= 259) ||
                     (signal.channel == 256 && abs(signal.value) > 1.0e30) ||

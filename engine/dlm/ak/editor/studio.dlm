@@ -17,6 +17,11 @@ native {
         if key >= len(&app.manifest.records)+7 { return false; }
         let name: Buffer<U8> = ak_browser_path(&app.manifest,key);
         let path: Slice<U8> = slice(&name,0,len(&name));
+        if (field_ == 0 || field_ == 400) && ak_asset_has_extension(path,utf8_bytes(".wav")) {
+            if app.play.active || !ak_media_attach(&mut app.doc,path) { return false; }
+            ak_editor_media_panel(app,1); app.reveal = true;
+            return true;
+        }
         if field_ == 300 && ak_browser_texture(path) && ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0 &&
             app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].widget.kind == 9 {
             return ak_widget_set(&mut app.doc,300,path);
@@ -106,6 +111,12 @@ native {
         }
         let vp: AkRect = layout.viewport;
         if !ak_rect_hit(vp,x,y) { return false; }
+        let asset: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
+        if ak_asset_has_extension(slice(&asset,0,len(&asset)),utf8_bytes(".wav")) {
+            let point: AkWorldPosition = app.view.focus;
+            return ak_studio_use(app,drag.key,point,0);
+        }
+        if app.media.panel != 0 { return false; }
         if app.ui.open {
             let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
             let path: Slice<U8> = slice(&name,0,len(&name));

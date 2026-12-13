@@ -160,6 +160,12 @@ native {
         for i in 0..len(&group) {
             let key: USize = cast<USize>(group[i].index);
             let mut item: AkEntity = ak_edit_entity_copy(&src.world.entities[key-1]);
+            if len(&item.keys) != 0 {
+                if dst.world.sequence.duration == 0 { dst.world.sequence = src.world.sequence; }
+                for j in 0..len(&item.keys) {
+                    if dst.world.sequence.duration < item.keys[j].tick { dst.world.sequence.duration = item.keys[j].tick; }
+                }
+            }
             let p: AkEntityId = item.family.parent;
             item.family = zero<AkFamily>();
             if i != 0 { item.family.parent = ids[cast<USize>(p.index)]; }

@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S59–S62 DLM audio, UI animation and Timeline
+
+- Drop a project WAV onto the viewport or use `audio.add path.wav`. Mixer edits the selected source and six buses. F5 auditions live faders, Mute and Solo. F7 discards changes. The active camera listens in world meters. PCM 8/16/24/32 and float32 mono/stereo WAV at 8–192 kHz decode once per path, up to 256 MiB total. Output is stereo PCM16 at 48 kHz via WinMM or ALSA.
+- Timeline uses seconds in the inspector. Click the track name to cycle, scrub to preview, edit Value or use + Key, drag a key to retime it. Curves describe the segment after a key. `timeline.key <track> <seconds> <value> [curve]` omits the value for Play and Stop. Event sends kind 8 with source, code and local seconds to the widget receiver or channel on the next script dispatch.
+- AKSCENE 24 adds optional sound, bus, timeline and sorted per-entity key records in 1/48000 s units. Earlier scenes retain their formats. Scripts share the v1 output slots for `ak_audio_*`, `ak_mixer_gain` and `ak_timeline_*`. Run `ak_mediaprobe` and `ak_scriptprobe`. Use `ak_player game.akpak --ticks 60 --audio-out mix.wav --stream-stats` for offline verification.
+
 ## S55–S58 DLM game UI
 
 - Game UI opens the screen-space designer. Create widgets in the toolbar, drag the eight handles, use Snap or switch aspect ratios. The inspector edits anchors, pivots, row/column/grid layout, ARGB colors, UTF-8 captions (Shift+Enter for a line break) and event bindings. Drag textures from Assets. F5 runs the HUD.
