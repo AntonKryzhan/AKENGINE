@@ -6,7 +6,7 @@ import ak.world
 import ak.text
 import game.bindings
 import ak.animation
-import ak.effects
+import ak.vfx
 import ak.terrain
 import ak.atmosphere
 import ak.post
@@ -108,12 +108,13 @@ native {
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
+        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
-        tree: Buffer<U32>; widgets: Buffer<U32>; ui_revision: U64;
+        tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
         navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
         free_head: U32;
@@ -122,6 +123,24 @@ native {
         lut: AkColorLut;
     }
 
+    fn ak_vfx_entity_valid(e: &AkEntity) -> Bool {
+        if e.vfx.shape != 0 && (e.emitter.mode == 0 || !ak_vfx_valid(e.vfx)) { return false; }
+        if e.decal.kind != 0 && (!ak_decal_valid(e.decal) || (e.components & U32(1)) == 0 ||
+            (e.decal.kind == 4 && ((e.components & U32(81)) != 17 || e.emitter.mode != 0 || !e.surface.enabled || len(&e.maps) == 0 || len(&e.maps[0].path) == 0))) { return false; }
+        return e.trail.kind == 0 || (ak_trail_valid(e.trail) && (e.components & 1) != 0);
+    }
+    fn ak_vfx_span(e: &AkEntity, seconds: F64) -> AkParticleSpan {
+        if e.fx_state.stopped { return zero<AkParticleSpan>(); }
+        return ak_emission(e.emitter,seconds-e.fx_state.start);
+    }
+    fn ak_vfx_forget(list: &mut Buffer<USize>, slot: USize) -> Unit {
+        let count: USize = len(&*list);
+        for i in 0..count {
+            if list[i] != slot { continue; }
+            for j in i+1..count { (*list)[j-1] = list[j]; }
+            resize(list,count-1); break;
+        }
+    }
     fn ak_ecs_row(world: &AkWorld, id: AkEntityId) -> U32 {
         if id.index == 0 || id.generation == 0 || cast<USize>(id.index) > len(&world.slots) { return 0; }
         let slot: AkEntitySlot = world.slots[cast<USize>(id.index) - 1];
@@ -176,6 +195,8 @@ native {
             world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
         }
         resize(&mut world.order, end);
+        ak_vfx_forget(&mut world.trails,cast<USize>(id.index)-1);
+        ak_vfx_forget(&mut world.decals,cast<USize>(id.index)-1);
         resize(&mut world.tree,0);
         let widgets: USize = len(&world.widgets);
         for i in 0..widgets {

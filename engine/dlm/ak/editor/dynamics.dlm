@@ -329,7 +329,13 @@ native {
             return ak_edit_fail(doc,ak_script_reason(session.game.host.fault),utf8_bytes(""),session.game.host.fault);
         }
         if apply && !valid { return ak_edit_fail(doc,"Discarded invalid simulation",utf8_bytes(""),session.game.host.fault); }
-        if apply && session.ticks != 0 { return ak_edit_commit(doc,move result,false); }
+        if apply && session.ticks != 0 {
+            for i in 0..len(&result.scene.world.order) {
+                let at: USize = cast<USize>(result.scene.world.order[i])-1;
+                result.scene.world.entities[at].fx_state = zero<AkVfxState>();
+            }
+            return ak_edit_commit(doc,move result,false);
+        }
         return true;
     }
 

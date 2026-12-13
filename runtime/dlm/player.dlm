@@ -806,7 +806,7 @@ native {
             assert(ak_frame_resize(&mut frame,1280,720));
             let camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);
             let frame_start: U64 = os_monotonic_ns();
-            if args.renderer >= 3 || (args.renderer == 2 && (camera.canvas || state.library.particles || ak_akari_enabled(scene.world.post))) {
+            if args.renderer >= 3 || (args.renderer == 2 && (camera.canvas || state.library.particles || len(&scene.world.decals) != 0 || len(&scene.world.trails) != 0 || ak_akari_enabled(scene.world.post))) {
                 let rendered: AkVkStatus = ak_vk_render_deferred_ui(&mut frame,&scene.world,camera,&state.library,args.renderer == 4,&hud.layer);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
             } else if args.renderer == 2 {
@@ -824,6 +824,8 @@ native {
                     let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("GPU"));
                     let keys: Array<Utf8,8> = array<Array<Utf8,8>>(" lod0="," lod1="," lod2="," frustum="," occluded="," batches="," commands="," vertices=");
                     for i in 0..8 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
+                    ak_player_metric(&mut line,utf8_bytes(" fxJobs="),cast<U64>(frame.fx_jobs));
+                    ak_player_metric(&mut line,utf8_bytes(" fxGPU="),cast<U64>(frame.fx_particles));
                     push(&mut line,U8(10));
                     os_console(slice(&line,0,len(&line)),false);
                 }

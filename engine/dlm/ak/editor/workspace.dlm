@@ -1,10 +1,10 @@
 module ak.editor.workspace
-import ak.editor.ai_canvas
+import ak.editor.vfx_canvas
 
 native {
     record AkWorkspace repr(C) {
         width: I32; height: I32; buttons: Array<AkRect,39>;
-        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; designer: AkRect; mixer: AkRect; timeline: AkRect; nav: AkRect; behavior: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
+        palette: AkRect; play: Array<AkRect,4>; colliders: AkRect; designer: AkRect; mixer: AkRect; timeline: AkRect; nav: AkRect; behavior: AkRect; vfx: AkRect; stats: AkRect; scene: AkRect; files: AkRect; search: AkRect; list: AkRect; properties: AkRect;
         project: AkRect; tools: AkRect; footer: AkRect;
         viewport: AkRect; status: AkRect; path: AkRect;
     }
@@ -30,19 +30,20 @@ native {
         if x+125 > width-10 { y = y+33; x = 12; }
         layout.palette = AkRect(x+5,y,120,28);
         x = x+138;
-        if x+978 > width { y = y+33; x = 12; }
+        if x+1044 > width { y = y+33; x = 12; }
         for i in 0..4 {
             layout.play[i] = AkRect(x,y,94,28);
             x = x+98;
         }
         layout.colliders = AkRect(x,y,122,28);
         layout.designer = AkRect(x+126,y,88,28);
-        if x+588 > width { y = y+33; x = -206; }
+        if x+654 > width { y = y+33; x = -206; }
         layout.mixer = AkRect(x+218,y,72,28);
         layout.timeline = AkRect(x+294,y,90,28);
         layout.nav = AkRect(x+388,y,88,28);
         layout.behavior = AkRect(x+480,y,96,28);
-        layout.stats = AkRect(x+586,y,width-x-598,28);
+        layout.vfx = AkRect(x+580,y,62,28);
+        layout.stats = AkRect(x+652,y,width-x-664,28);
         let top: I32 = y+36;
         let bottom: I32 = height-34;
         let mut left: I32 = 240;
@@ -219,7 +220,11 @@ native {
             }
         }
         if app.media.panel != 0 {
-            if app.media.panel == 3 {
+            if app.media.panel == 5 {
+                if ak_ecs_row(world,app.doc.live.selected) != 0 {
+                    ak_fx_fields(&mut rows.fields,&world.entities[cast<USize>(app.doc.live.selected.index)-1],app.fx.tab);
+                }
+            } else if app.media.panel == 3 {
                 for f in 500..506 { push(&mut rows.fields,f); }
                 if ak_ecs_row(world,app.doc.live.selected) != 0 {
                     push(&mut rows.fields,USize(506));
@@ -425,12 +430,14 @@ native {
                 let box_: AkRect = AkRect(r.x+90,y,r.w-95,26);
                 let mut color: U32 = 0xff90ddc9;
                 if f < 420 { color = 0xffffc38e; }
-                if f >= 500 { ak_label(canvas,AkRect(r.x+4,y,85,26),ak_ai_label(f),color); }
+                if app.media.panel == 5 { ak_label(canvas,AkRect(r.x+4,y,85,26),ak_fx_label(f),color); }
+                else if f >= 500 { ak_label(canvas,AkRect(r.x+4,y,85,26),ak_ai_label(f),color); }
                 else { ak_label(canvas,AkRect(r.x+4,y,85,26),ak_media_label(f),color); }
                 if app.field_ == f { ak_ui_field(canvas,box_,app); }
                 else {
                     let mut value: Buffer<U8> = buffer<U8>(0);
-                    if f >= 500 { value = ak_ai_field(&app.doc,&app.ai,f,true); }
+                    if app.media.panel == 5 { value = ak_fx_field(&app.doc,f,true); }
+                    else if f >= 500 { value = ak_ai_field(&app.doc,&app.ai,f,true); }
                     else if app.play.active && f == 433 {
                         value = ak_property_decimal(cast<F64>(app.play.media.cursor)/48000.0,true);
                     } else if app.play.active && f == 434 && ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0 {
@@ -556,6 +563,7 @@ native {
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
         else if app.media.panel == 3 { ak_label(canvas,status,"Path   Preview route to agent target     /     Orange   High traversal cost",0xffaebed0); }
+        else if app.media.panel == 5 { ak_label(canvas,status,"Drag to orbit   /   Wheel to zoom   /   F5 Play   /   F7 Stop",0xffaebed0); }
         else if app.media.panel == 4 { ak_label(canvas,status,"Choose a type, then + Child     /     Up and Down change execution order",0xffaebed0); }
         else if app.view.ortho { ak_label(canvas,status,"Drag sprite   Move      MMB   Pan      Wheel   Zoom      G   Snap      F5   Play",0xffaebed0); }
         else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
@@ -603,7 +611,9 @@ native {
         }
         app.view.aspect = cast<F32>(vp.w)/cast<F32>(vp.h);
         let design: Bool = app.ui.open && !app.play.active;
-        if app.media.panel >= 3 { ak_ai_draw(canvas,app,vp); }
+        if app.media.panel == 5 {
+            if !ak_fx_draw(canvas,app,vp,target) { return false; }
+        } else if app.media.panel >= 3 { ak_ai_draw(canvas,app,vp); }
         else if app.media.panel != 0 {
             if !ak_media_draw(canvas,app,vp) { return false; }
         } else if design {
@@ -661,6 +671,7 @@ native {
         ak_ui_button(canvas,layout.play[2],"F7  Stop",false,app.play.active);
         ak_ui_button(canvas,layout.play[3],"F8  Apply",false,app.play.active && app.play.ticks != 0);
         ak_ui_button(canvas,layout.nav,"NavMesh",app.media.panel == 3,true);
+        ak_ui_button(canvas,layout.vfx,"VFX",app.media.panel == 5,true);
         ak_ui_button(canvas,layout.behavior,"Behavior",app.media.panel == 4,true);
         ak_ui_button(canvas,layout.mixer,"Mixer",app.media.panel == 1,true);
         ak_ui_button(canvas,layout.timeline,"Timeline",app.media.panel == 2,true);

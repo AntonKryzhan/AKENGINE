@@ -14,7 +14,7 @@ native {
     record AkGameState repr(C) {
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
-        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; ai: AkAiWorld;
+        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; ai: AkAiWorld; trails: Bool;
     }
 
     fn ak_game_position(scene: &AkScene, id: AkEntityId) -> AkWorldPosition {

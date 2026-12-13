@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S67–S70 DLM particles, GPU VFX, decals and trails
+
+- VFX edits 2D and 3D emitters, shape, forces, blend and four points per lifetime curve. Drag in the preview to orbit, use the wheel to zoom and scrub below the graph. Use F5 to follow moving trail sources. Decals project along local −Y. Scale XZ controls the footprint and Y controls depth. Image accepts a project texture on a dedicated projector.
+- Vulkan Deferred and Hybrid run enhanced 3D emitters in compute with up to 4096 particles per emitter and 65536 per GPU batch. Alpha sorts within each emitter. Legacy and 2D emitters use CPU simulation. Use Backend CPU for comparison. Projectors use 16×9 tile lists and a texture level up to 256 px. Each trail retains up to 256 points.
+- AKSCENE 26 adds optional `vfx`, `decal` and `trail` records. DLM v1 adds `ak_vfx_play`, `ak_vfx_stop` and `ak_vfx_clear_trail`. Run `ak_vfxprobe` and `python tools/vfxprobe/test_vfx.py <editor> <player> --vulkan`. Rebuild embedded SPIR-V with `python scripts/compile_vfx.py`.
+
 ## S63–S66 DLM NavMesh, agents and Behavior Tree
 
 - NavMesh bakes Terrain, static box tops and authored surfaces in meters. Static colliders cut clearance. Use Surface, Block, Area or Ignore on individual objects. The scene shares one cell size, radius, height, step, slope and snap profile. Path previews the route to Target.

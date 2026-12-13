@@ -15,9 +15,11 @@ void main() {
     } else {
         color = texelFetch(atlas, pixel, 0) * modulation;
     }
+    color.a = abs(color.a);
     if (target.unorm != 0 && color.a > 0.0) {
         vec3 rgb = clamp(color.rgb / color.a, 0.0, 1.0);
         vec3 high = 1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055;
         color.rgb = mix(high, rgb * 12.92, lessThanEqual(rgb, vec3(0.0031308))) * color.a;
     }
+    if (modulation.a < 0.0) color.a = 0.0;
 }

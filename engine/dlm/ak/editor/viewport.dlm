@@ -190,6 +190,23 @@ native {
         }
     }
 
+    fn ak_view_projector(frame: &mut AkFrameBuffer, camera: AkRasterCamera, ortho: Bool, e: &AkEntity) -> Unit {
+        let c: AkVec3 = ak_world_relative(ak_ecs_position(e),camera.position,1024.0);
+        let q: AkQuat = ak_transform_quat_from_euler(e.transform.value.rotation);
+        let x: AkVec3 = ak_geo_rotate(q,AkVec3(1.0,0.0,0.0));
+        let y: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,1.0,0.0));
+        let z: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,0.0,1.0));
+        let half: AkVec3 = ak_geo_scale(e.transform.value.scale,0.5);
+        let mut wire: AkWireView = AkWireView(camera,ortho,0xff42aebc);
+        ak_wire_box(frame,wire,AkPhysicsBox(c,x,y,z,half));
+        wire.color = 0xfffcbe64;
+        ak_wire_segment(frame,wire,ak_geo_add(c,ak_geo_scale(y,half.y)),ak_geo_subtract(c,ak_geo_scale(y,half.y)));
+        if e.decal.kind == 2 || e.decal.kind == 3 {
+            ak_wire_arc(frame,wire,c,ak_geo_scale(x,half.x),ak_geo_scale(z,half.z),32);
+            if e.decal.kind == 3 { ak_wire_arc(frame,wire,c,ak_geo_scale(x,half.x*0.6),ak_geo_scale(z,half.z*0.6),32); }
+        }
+    }
+
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
@@ -204,6 +221,7 @@ native {
         target.pass_.orthographic = app.view.ortho;
         target.pass_.picking = true;
         ak_raster_scene_pass(&mut target.frame,world,camera,&app.doc.library,&mut target.pass_);
+        if app.media.panel == 5 && app.fx.tab == 0 { return true; }
         ak_view_grid(&mut target.frame,&target.pass_,app.view,camera);
         let selected: U32 = app.doc.live.selected.index;
         ak_view_outline(&mut target.frame,&target.pass_,selected);
@@ -219,7 +237,9 @@ native {
             if app.skeleton { ak_view_skeleton(&mut target.frame,&app.doc,camera,app.view.ortho); }
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
-            if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
+            if app.media.panel == 5 && app.fx.tab == 1 && e.decal.kind != 0 {
+                ak_view_projector(&mut target.frame,camera,app.view.ortho,e);
+            } else if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
         }
         return true;
     }

@@ -70,6 +70,10 @@ native {
         c.output.count = c.output.count+1;
     }
 
+    fn ak_vfx_play(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,310,0,0.0); }
+    fn ak_vfx_stop(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,311,0,0.0); }
+    fn ak_vfx_clear_trail(c: &mut AkScriptContext, target: AkScriptRef) -> Unit { ak_ui_write(c,target,312,0,0.0); }
+
     fn ak_ai_set(c: &mut AkScriptContext, target: AkScriptRef, slot: U32, value: F64) -> Unit {
         ak_ui_write(c,target,300,slot,value);
     }

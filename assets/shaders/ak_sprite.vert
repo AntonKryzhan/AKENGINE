@@ -8,6 +8,6 @@ layout(location = 1) out vec2 atlasPixel;
 
 void main() {
     gl_Position = vec4(positionOpacity.xy, 0.0, 1.0);
-    modulation = vec4(tint * positionOpacity.z, positionOpacity.z);
+    modulation = vec4(tint * abs(positionOpacity.z), positionOpacity.z);
     atlasPixel = pixel;
 }

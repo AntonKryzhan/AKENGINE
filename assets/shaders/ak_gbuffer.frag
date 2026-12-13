@@ -6,6 +6,7 @@
 #define AK_LIGHT_SET 1
 #include "ak_pbr.glsl"
 #include "ak_shader_graph.glsl"
+#include "ak_decal.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -29,6 +30,7 @@ void main() {
     vec3 base = akBaseColor(texel);
     float alpha = texel.a;
     akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
+    akDecals(viewPosition,s,base);
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
     emissiveCoverage = vec4(clamp(s.emission, 0.0, 65504.0), motionKey);

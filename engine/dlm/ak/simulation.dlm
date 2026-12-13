@@ -67,6 +67,16 @@ native {
         return changes >= 0;
     }
 
+    fn ak_simulation_trails(world: &mut AkWorld, now: F64) -> Unit {
+        for i in 0..len(&world.trails) {
+            let at: USize = world.trails[i];
+            let e: &mut AkEntity = &mut world.entities[at];
+            let position: AkWorldPosition = ak_ecs_position(&*e);
+            let config: AkTrail = e.trail;
+            ak_trail_sample(&mut e.fx_state,config,position,now);
+        }
+    }
+
     fn ak_simulation_frame(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
         let linked: Bool = len(&scene.world.tree) != 0;
         if !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
@@ -77,6 +87,7 @@ native {
         if !is_finite(seconds) || seconds <= 0.0 || seconds >= 1.0e30 { return false; }
         let dt: F32 = cast<F32>(seconds);
         if dt <= 0.0 { return false; }
+        if game.trails && game.ticks == 0 { ak_simulation_trails(&mut scene.world,game.elapsed); }
         ak_game_begin(game,&*scene);
         let custom: Bool = len(&game.host.instances) != 0;
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
@@ -94,6 +105,7 @@ native {
         if linked && !ak_simulation_family(scene,game) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;
+        if game.trails { ak_simulation_trails(&mut scene.world,game.elapsed); }
         return true;
     }
 

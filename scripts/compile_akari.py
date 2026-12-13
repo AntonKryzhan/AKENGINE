@@ -17,6 +17,7 @@ def emit(source, name, caller, module=None, define=None):
         flags = ["-D" + define, "-g0"] if define else ["-Os"]
         subprocess.run(["glslangValidator", "-V", *flags, source, "-o", str(binary)],
                        cwd=root / "assets/shaders", check=True)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.0", str(binary)], check=True)
         data = binary.read_bytes()
     size = len(data) // 4
     words = struct.unpack(f"<{size}I", data)
@@ -40,13 +41,14 @@ def emit(source, name, caller, module=None, define=None):
     print(name, size)
 
 
-for stage in ("prepare", "atlas", "trace", "denoise", "temporal"):
-    emit("ak_akari.comp", "akari_" + stage, "vk_akari", define="AKARI_" + stage.upper())
-emit("ak_deferred.frag", "akari_resolve", "vk_deferred", define="AK_AKARI")
-emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
-emit("ak_surface.vert", "surface_vertex", "vk_deferred", "vk_deferred_shaders")
-emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
-modules[dlm / "vk_akari_shaders.dlm"] = "module ak.vk_akari_shaders\n\nnative {\n" + "\n\n".join(akari) + "\n}\n"
-for path, text in modules.items():
-    if not path.exists() or path.read_text() != text:
-        path.write_text(text, encoding="utf-8", newline="\n")
+if __name__ == "__main__":
+    for stage in ("prepare", "atlas", "trace", "denoise", "temporal"):
+        emit("ak_akari.comp", "akari_" + stage, "vk_akari", define="AKARI_" + stage.upper())
+    emit("ak_deferred.frag", "akari_resolve", "vk_deferred", define="AK_AKARI")
+    emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
+    emit("ak_surface.vert", "surface_vertex", "vk_deferred", "vk_deferred_shaders")
+    emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
+    modules[dlm / "vk_akari_shaders.dlm"] = "module ak.vk_akari_shaders\n\nnative {\n" + "\n\n".join(akari) + "\n}\n"
+    for path, text in modules.items():
+        if not path.exists() or path.read_text() != text:
+            path.write_text(text, encoding="utf-8", newline="\n")

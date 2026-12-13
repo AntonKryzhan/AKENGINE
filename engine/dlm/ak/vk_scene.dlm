@@ -9,7 +9,7 @@ native {
     }
     record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; gpu: AkGpuCall; slot: USize; }
     record AkVkScene repr(C) {
-        gpu: AkGpuPacket;
+        gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
     }
     record AkVkUpload repr(C) {
@@ -70,8 +70,10 @@ native {
     fn ak_vk_canvas_vertex(quad: AkSpriteQuad, camera: AkRasterCamera, u: F32, v: F32) -> AkVkVertex {
         let x: F32 = (quad.x+quad.ux*u+quad.vx*v)/camera.tangent_x;
         let y: F32 = -(quad.y+quad.uy*u+quad.vy*v)/camera.tangent_y;
-        if quad.radial { return AkVkVertex(AkVec3(x,y,quad.opacity),quad.tint,u-2.0,v); }
-        return AkVkVertex(AkVec3(x,y,quad.opacity),quad.tint,cast<F32>(quad.u0)+u*cast<F32>(quad.width),
+        let mut opacity: F32 = quad.opacity;
+        if quad.additive { opacity = -opacity; }
+        if quad.radial { return AkVkVertex(AkVec3(x,y,opacity),quad.tint,u-2.0,v); }
+        return AkVkVertex(AkVec3(x,y,opacity),quad.tint,cast<F32>(quad.u0)+u*cast<F32>(quad.width),
             cast<F32>(quad.v0)+v*cast<F32>(quad.height));
     }
 
@@ -293,8 +295,6 @@ native {
         for i in 0..len(&library.programs) { push(&mut scene.gpu.words,library.programs[i]); }
         scene.gpu.words[1] = cast<U32>(occluders.count);
         scene.gpu.words[29] = cast<U32>(group);
-        scene.gpu.words[30] = cast<U32>(len(&scene.draws));
-        scene.gpu.words[31] = cast<U32>(len(&scene.vertices));
         return ak_vk_ok();
     }
 
@@ -315,9 +315,11 @@ native {
         let mut first: USize = 0;
         for i in 0..n {
             let b: AkBillboard = items[i];
-            if i == 0 || items[first].material != b.material || i-first >= 256 {
+            if i == 0 || items[first].material != b.material || items[first].additive != b.additive || i-first >= 256 {
                 first = i;
                 let mut m: AkMeshMaterial = library.materials[b.material];
+                m.effect = 0;
+                if b.additive { m.effect = 1; }
                 m.surface.particle = true;
                 m.surface.blend = true;
                 m.surface.opacity = 1.0;
@@ -343,6 +345,127 @@ native {
             scene.indices[offset+5] = index+3;
         }
         return true;
+    }
+
+    fn ak_vk_decals(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        let batch: AkDecalSet = ak_decal_batch(world,lib,camera,false,true);
+        if len(&batch.items) == 0 { return; }
+        let start: USize = len(&scene.gpu.words);
+        let items: USize = start+2+len(&batch.bins);
+        resize(&mut scene.gpu.words,items+28*len(&batch.items));
+        scene.gpu.words[6325] = cast<U32>(start);
+        scene.gpu.words[start] = cast<U32>(batch.stride);
+        scene.gpu.words[start+1] = cast<U32>(items);
+        for i in 0..len(&batch.bins) { scene.gpu.words[start+2+i] = batch.bins[i]; }
+        for i in 0..len(&batch.items) {
+            let item: AkProjector = batch.items[i];
+            let d: AkDecal = item.paint;
+            let at: USize = items+28*i;
+            ak_vk_shadow_row(&mut scene.gpu,at,item.center,item.half);
+            ak_vk_shadow_row(&mut scene.gpu,at+4,item.x,cast<F32>(d.kind));
+            ak_vk_shadow_row(&mut scene.gpu,at+8,item.y,d.cutoff);
+            ak_vk_shadow_row(&mut scene.gpu,at+12,item.z,d.feather);
+            ak_vk_shadow_row(&mut scene.gpu,at+16,d.color,d.opacity);
+            ak_vk_shadow_row(&mut scene.gpu,at+20,AkVec3(d.glow,d.rough,d.metal),0.0);
+            if item.texture == 0 { continue; }
+            let mip: AkTextureLevel = lib.textures[item.texture].levels[item.level];
+            scene.gpu.words[at+24] = cast<U32>(mip.width);
+            scene.gpu.words[at+25] = cast<U32>(mip.height);
+            for j in 0..i {
+                if batch.items[j].texture == item.texture {
+                    scene.gpu.words[at+23] = scene.gpu.words[items+28*j+23]; break;
+                }
+            }
+            if scene.gpu.words[at+23] != 0 { continue; }
+            let base: USize = len(&scene.gpu.words);
+            scene.gpu.words[at+23] = cast<U32>(base);
+            resize(&mut scene.gpu.words,base+mip.width*mip.height);
+            for j in 0..mip.width*mip.height { scene.gpu.words[base+j] = lib.textures[item.texture].pixels[mip.offset+j]; }
+        }
+    }
+
+    fn ak_vk_ribbons(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        let mut strip: AkRibbon = zero<AkRibbon>();
+        for i in 0..len(&world.trails) {
+            let e: &AkEntity = &world.entities[world.trails[i]];
+            ak_ribbon(&mut strip,e,camera,lib.canvas_time,false);
+            let n: USize = len(&strip.vertices);
+            if n < 4 { continue; }
+            let base: USize = len(&scene.vertices); let start: USize = len(&scene.indices);
+            let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
+            m.surface.particle = true; m.surface.blend = true; m.effect = 1+e.trail.kind;
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>((n-2)*3),cast<I32>(base),m,zero<AkGpuCall>(),0));
+            for j in 0..n {
+                let v: AkRibbonVertex = strip.vertices[j];
+                push(&mut scene.vertices,AkVkVertex(v.p,v.color,v.side,v.opacity));
+                if j < 2 { continue; }
+                let index: U32 = cast<U32>(j);
+                push(&mut scene.indices,index-2+index%2);
+                push(&mut scene.indices,index-1-index%2);
+                push(&mut scene.indices,index);
+            }
+        }
+    }
+
+    // One static quad and one 68-word job per emitter. Compute owns the tail of the device buffer.
+    fn ak_vk_vfx_pack(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        scene.fx_offset = len(&scene.gpu.words);
+        let count: USize = ak_raster_instance_count(world,&lib.selection);
+        for row in 0..count {
+            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
+            let entity: &AkEntity = &world.entities[slot];
+            if entity.vfx.shape == 0 || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
+                (entity.components & U32(81)) != 17 || !ak_script_visible(entity.script) ||
+                slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
+            let span: AkParticleSpan = ak_vfx_span(entity,lib.canvas_time);
+            if span.count == 0 { continue; }
+            let mut n: USize = span.count;
+            if n > 65536-scene.fx_particles { n = 65536-scene.fx_particles; }
+            let e: AkEmitter = entity.emitter; let f: AkVfx = entity.vfx;
+            let t: AkEulerTransform = entity.transform.value;
+            let p: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
+            let q: AkQuat = ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation));
+            let scale: F32 = ak_geo_max_scalar(abs(t.scale.x),ak_geo_max_scalar(abs(t.scale.y),abs(t.scale.z)));
+            if !ak_geo_vec_finite(p) || scale <= 0.000001 { continue; }
+            let material: USize = lib.bindings[slot].material;
+            let mut m: AkMeshMaterial = lib.materials[material];
+            if material == 0 { m = ak_mesh_material(AkVec3(1.0,1.0,1.0)); }
+            let at: USize = len(&scene.gpu.words);
+            resize(&mut scene.gpu.words,at+68);
+            scene.gpu.words[at] = cast<U32>(scene.fx_particles);
+            scene.gpu.words[at+1] = cast<U32>(n);
+            scene.gpu.words[at+2] = cast<U32>(span.first & U64(4294967295));
+            scene.gpu.words[at+3] = cast<U32>(span.first >> 32);
+            scene.gpu.words[at+4] = e.seed; scene.gpu.words[at+5] = e.mode;
+            scene.gpu.words[at+6] = f.shape; scene.gpu.words[at+7] = f.blend;
+            let mut age: F64 = span.time;
+            if e.mode == 1 { age = age-cast<F64>(span.first)/cast<F64>(e.rate); }
+            ak_vk_shadow_row(&mut scene.gpu,at+8,AkVec3(cast<F32>(age),e.rate,e.lifetime),e.speed);
+            ak_vk_shadow_row(&mut scene.gpu,at+12,AkVec3(e.spread,e.drag,e.spin),e.opacity);
+            ak_vk_shadow_row(&mut scene.gpu,at+16,e.acceleration,e.size);
+            ak_vk_shadow_row(&mut scene.gpu,at+20,e.color,e.end_size);
+            ak_vk_shadow_row(&mut scene.gpu,at+24,e.end_color,f.noise);
+            ak_vk_shadow_row(&mut scene.gpu,at+28,f.extent,f.frequency);
+            ak_vk_shadow_row(&mut scene.gpu,at+32,f.wind,0.0);
+            ak_vk_shadow_row(&mut scene.gpu,at+36,p,scale);
+            ak_vk_shadow_row(&mut scene.gpu,at+40,t.scale,0.0);
+            ak_vk_shadow_row(&mut scene.gpu,at+44,AkVec3(q.x,q.y,q.z),q.w);
+            ak_vk_shadow_row(&mut scene.gpu,at+48,m.diffuse,m.surface.opacity);
+            ak_vk_shadow_row(&mut scene.gpu,at+52,m.surface.emission,0.0);
+            for i in 0..12 { scene.gpu.words[at+56+i] = bits(f.curves[i]); }
+            let base: USize = len(&scene.vertices); let start: USize = len(&scene.indices);
+            m.surface.particle = true; m.surface.blend = true; m.surface.opacity = 1.0; m.effect = f.blend;
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,n,0),material));
+            push(&mut scene.vertices,AkVkVertex(p,m.diffuse,0.0,0.0));
+            push(&mut scene.vertices,AkVkVertex(p,m.diffuse,1.0,0.0));
+            push(&mut scene.vertices,AkVkVertex(p,m.diffuse,1.0,1.0));
+            push(&mut scene.vertices,AkVkVertex(p,m.diffuse,0.0,1.0));
+            push(&mut scene.indices,0); push(&mut scene.indices,1); push(&mut scene.indices,2);
+            push(&mut scene.indices,0); push(&mut scene.indices,2); push(&mut scene.indices,3);
+            scene.fx_particles = scene.fx_particles+n; scene.fx_jobs = scene.fx_jobs+1;
+            if scene.fx_particles == 65536 { break; }
+        }
+        scene.gpu.words[6326] = cast<U32>(scene.fx_particles);
     }
 
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
@@ -389,7 +512,7 @@ native {
         }
         scene.status = ak_vk_ok();
         if deferred && library.particles {
-            let particles: Buffer<AkBillboard> = ak_billboards(world,library,camera,false);
+            let particles: Buffer<AkBillboard> = ak_billboard_batch(world,library,camera,false,true);
             if !ak_vk_particles(&mut scene,&particles,library) {
                 scene.status = AkVkStatus(-1003,"Vulkan particle range");
                 return move scene;
@@ -397,7 +520,13 @@ native {
         }
         if deferred {
             scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library);
-            if scene.status.result == 0 && (world.weather.enabled || len(&library.programs) != 0) {
+            if scene.status.result != 0 { return move scene; }
+            if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
+            ak_vk_ribbons(&mut scene,world,camera,library);
+            ak_vk_decals(&mut scene,world,camera,library);
+            scene.gpu.words[30] = cast<U32>(len(&scene.draws));
+            scene.gpu.words[31] = cast<U32>(len(&scene.vertices));
+            if world.weather.enabled || len(&library.programs) != 0 {
                 let q: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
                 let eye: AkVec3 = ak_world_relative(camera.position,zero<AkWorldPosition>(),1024.0);
                 scene.gpu.words[6320] = bits(eye.x);
@@ -475,6 +604,7 @@ native {
             plan.lights_bytes = 16+cast<U64>(len(&scene.lights))*cast<U64>(size_of<AkVkLight>())+
                 cast<U64>(len(&scene.gpu.words))*4;
             plan.size = plan.size+plan.lights_bytes;
+            plan.lights_bytes = plan.lights_bytes+cast<U64>(scene.fx_particles)*48;
         }
         return move plan;
     }

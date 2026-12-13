@@ -7,7 +7,7 @@ native {
         id: U32; row: USize; layer: I32; texture: USize;
         x: F32; y: F32; ux: F32; uy: F32; vx: F32; vy: F32;
         u0: USize; v0: USize; width: USize; height: USize;
-        tint: AkVec3; opacity: F32; radial: Bool;
+        tint: AkVec3; opacity: F32; radial: Bool; additive: Bool;
     }
 
     fn ak_canvas_frame(sprite: AkSprite, seconds: F64) -> U32 {
@@ -65,12 +65,12 @@ native {
     fn ak_canvas_particles(items: &mut Buffer<AkSpriteQuad>, entity: &AkEntity, base: AkSpriteQuad, position: AkVec3,
         half_x: F32, half_y: F32, library: &AkMeshLibrary, budget: USize) -> USize {
         let e: AkEmitter = entity.emitter;
-        let span: AkParticleSpan = ak_emission(e,library.canvas_time);
+        let span: AkParticleSpan = ak_vfx_span(entity,library.canvas_time);
         let sprite: AkSprite = entity.sprite;
         let mut used: USize = 0;
         for i in 0..span.count {
             if used >= budget { break; }
-            let p: AkParticle = ak_particle_sample(e,span,i,true);
+            let p: AkParticle = ak_vfx_sample(e,entity.vfx,span,i,true);
             if p.size <= 0.000001 || p.alpha <= 0.0 { continue; }
             let mut item: AkSpriteQuad = base;
             let x: F32 = position.x+base.ux*p.offset.x-base.vx*p.offset.y;
@@ -86,6 +86,7 @@ native {
             item.x = x-0.5*(item.ux+item.vx);
             item.y = y-0.5*(item.uy+item.vy);
             item.opacity = sprite.opacity*p.alpha;
+            item.additive = entity.vfx.blend != 0;
             item.tint = AkVec3(sprite.tint.x*p.color.x,sprite.tint.y*p.color.y,sprite.tint.z*p.color.z);
             item.radial = item.texture == 0;
             let texture: USize = item.texture;
@@ -168,10 +169,11 @@ native {
 
     fn ak_canvas_blend(dst: U32, texel: U32, item: AkSpriteQuad, linear: &Array<F32,256>) -> U32 {
         let alpha: F32 = cast<F32>(texel >> 24)*item.opacity/255.0;
-        if alpha >= 1.0 && item.tint.x == 1.0 && item.tint.y == 1.0 && item.tint.z == 1.0 {
+        if !item.additive && alpha >= 1.0 && item.tint.x == 1.0 && item.tint.y == 1.0 && item.tint.z == 1.0 {
             return U32(0xff000000) | ((texel & 255) << 16) | (texel & U32(0xff00)) | ((texel >> 16) & 255);
         }
-        let inv: F32 = 1.0-alpha;
+        let mut inv: F32 = 1.0-alpha;
+        if item.additive { inv = 1.0; }
         let r: F32 = linear[cast<USize>(texel & 255)]*item.tint.x*alpha+linear[cast<USize>((dst >> 16) & 255)]*inv;
         let g: F32 = linear[cast<USize>((texel >> 8) & 255)]*item.tint.y*alpha+linear[cast<USize>((dst >> 8) & 255)]*inv;
         let b: F32 = linear[cast<USize>((texel >> 16) & 255)]*item.tint.z*alpha+linear[cast<USize>(dst & 255)]*inv;

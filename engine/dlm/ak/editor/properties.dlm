@@ -449,7 +449,7 @@ native {
                 for i in 0..4 {
                     if ak_text_equal(text,utf8_bytes(ak_edit_emitter_name(cast<U32>(i)))) { e.mode = cast<U32>(i); break; }
                 }
-                if e.mode == 0 { entity.emitter = zero<AkEmitter>(); return true; }
+                if e.mode == 0 { entity.vfx = zero<AkVfx>(); entity.emitter = zero<AkEmitter>(); return true; }
             } else if field_ == 82 {
                 let seed: AkTextNumber = ak_text_number(text,10);
                 if !seed.valid || seed.value > 4294967295 { return false; }

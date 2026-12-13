@@ -61,9 +61,19 @@ native {
 
     fn ak_widget_index(world: &mut AkWorld) -> Bool {
         resize(&mut world.widgets,0);
+        resize(&mut world.decals,0); resize(&mut world.trails,0);
         for i in 0..len(&world.order) {
             let key: U32 = ak_tree_key(&*world,i);
             let e: &AkEntity = &world.entities[cast<USize>(key)-1];
+            if !ak_vfx_entity_valid(e) { return false; }
+            if e.decal.kind != 0 {
+                if len(&world.decals) >= 128 { return false; }
+                push(&mut world.decals,cast<USize>(key)-1);
+            }
+            if e.trail.kind != 0 {
+                if len(&world.trails) >= 1024 { return false; }
+                push(&mut world.trails,cast<USize>(key)-1);
+            }
             if !ak_ai_valid(&*world,e) || !ak_media_valid(e,world.sequence) { return false; }
             if e.widget.kind == 0 { continue; }
             if !ak_widget_valid(e.widget) || !ak_widget_utf8(slice(&e.caption,0,len(&e.caption))) ||

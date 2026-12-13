@@ -86,7 +86,7 @@ native {
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
         return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab),
             e.widget,ak_edit_copy(&e.caption),e.receiver,e.sound,ak_edit_copy(&e.clip),move keys,
-            e.surface_nav,e.agent,e.goal,move tasks);
+            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>());
     }
 
     record AkBodyChange repr(C) {
@@ -183,6 +183,8 @@ native {
             let dst: &mut AkWorld = &mut next.scene.world;
             dst.free_head = world.free_head;
             dst.navigation = world.navigation;
+            for i in 0..len(&world.decals) { push(&mut dst.decals,world.decals[i]); }
+            for i in 0..len(&world.trails) { push(&mut dst.trails,world.trails[i]); }
             dst.sequence = world.sequence; dst.buses = world.buses;
             dst.ui_revision = world.ui_revision;
             resize(&mut dst.widgets,len(&world.widgets));

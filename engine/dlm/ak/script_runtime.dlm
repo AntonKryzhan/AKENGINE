@@ -3,10 +3,11 @@ import ak.gameplay
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
-        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0;
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
+        game.trails = len(&scene.world.trails) != 0;
         game.host.fault = ak_ai_open(&mut game.ai,scene);
         if game.host.fault != 0 { return false; }
         game.host.path = ak_text_copy(path);
@@ -58,11 +59,23 @@ native {
     }
 
     fn ak_script_ui_apply(world: &mut AkWorld, o: &AkScriptOutput) -> Bool {
+        return ak_script_apply_at(world,o,0.0);
+    }
+
+    fn ak_script_apply_at(world: &mut AkWorld, o: &AkScriptOutput, now: F64) -> Bool {
         let mut i: USize = 0;
         while i < cast<USize>(o.count) {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 310 {
+                if s.channel > 312 || ak_ecs_row(&*world,ak_script_entity(s.target)) == 0 { return false; }
+                let state: &mut AkVfxState = &mut world.entities[cast<USize>(s.target.index)-1].fx_state;
+                if s.channel == 310 { state.start = now; state.stopped = false; }
+                if s.channel == 311 { state.stopped = true; }
+                if s.channel != 311 { ak_trail_clear(state); }
+                continue;
+            }
             if s.channel >= 300 {
                 push(&mut world.ai_requests,AkAiRequest(s.target.index,s.target.generation,s.channel,s.code,s.value));
                 continue;
@@ -117,6 +130,12 @@ native {
             if signal.channel > 255 {
                 if signal.target.index == 0 { return false; }
                 let op: U32 = signal.channel;
+                if op >= 310 {
+                    let fx: &AkEntity = &scene.world.entities[cast<USize>(signal.target.index)-1];
+                    if op > 312 || signal.code != 0 || signal.value != 0.0 ||
+                        (fx.emitter.mode == 0 && fx.trail.kind == 0 && fx.decal.kind == 0) || (op == 312 && fx.trail.kind == 0) { return false; }
+                    continue;
+                }
                 if op >= 300 {
                     orders = orders+1;
                     if orders > 4096 || op > 302 || scene.world.entities[cast<USize>(signal.target.index)-1].agent.mode == 0 { return false; }
@@ -203,7 +222,7 @@ native {
         }
         if phase != 6 && c.output.count != 0 {
             let before: U64 = scene.world.ui_revision;
-            if !ak_script_ui_apply(&mut scene.world,&c.output) { return ak_script_fault(h,i,phase,-27); }
+            if !ak_script_apply_at(&mut scene.world,&c.output,game.elapsed) { return ak_script_fault(h,i,phase,-27); }
             if before != scene.world.ui_revision { game.changed = true; }
         }
         h.instances[i].state = c.state;

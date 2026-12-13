@@ -44,16 +44,17 @@ native {
         let e: &AkEntity = &doc.live.scene.world.entities[slot];
         let mut bounds: AkAabb = ak_geo_empty_aabb();
         if (e.components & 32) != 0 { bounds = e.bounds.local; }
+        if e.decal.kind != 0 { bounds = ak_geo_union(bounds,ak_geo_make_aabb_extents(zero<AkVec3>(),AkVec3(0.5,0.5,0.5))); }
         if (e.components & 16) != 0 && slot < len(&doc.library.bindings) {
             let mesh: USize = doc.library.bindings[slot].mesh;
             if mesh != 0 {
                 let model: &AkMesh = &doc.library.meshes[mesh];
                 if e.emitter.mode != 0 {
                     let flat: Bool = (e.components & U32(64)) != 0;
-                    let span: AkParticleSpan = ak_emission(e.emitter,doc.library.canvas_time);
+                    let span: AkParticleSpan = ak_vfx_span(e,doc.library.canvas_time);
                     bounds = ak_geo_expand(bounds,zero<AkVec3>());
                     for i in 0..span.count {
-                        let p: AkParticle = ak_particle_sample(e.emitter,span,i,flat);
+                        let p: AkParticle = ak_vfx_sample(e.emitter,e.vfx,span,i,flat);
                         let mut center: AkVec3 = p.offset;
                         if flat { center = AkVec3(p.offset.x,0.0,p.offset.y); }
                         let r: F32 = p.size*0.707107;

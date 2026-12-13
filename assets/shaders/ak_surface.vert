@@ -14,6 +14,9 @@ layout(location = 2) out vec3 viewPosition;
 #ifndef AK_FORWARD
 #include "ak_instance.glsl"
 layout(location = 3) flat out float motionKey;
+#else
+layout(std430,set=1,binding=4) readonly buffer ParticleTable { uint data[]; };
+vec3 particleVector(uint at) { return uintBitsToFloat(uvec3(data[at],data[at+1],data[at+2])); }
 #endif
 
 void main() {
@@ -30,10 +33,25 @@ void main() {
         // reject history when no rigid transform can describe their motion.
         if (key>0u && key<=2048u && data[at+15]==0u && surface.emission.w==0.0) motionKey=float(key);
     }
+#else
+    texcoord = uv;
+    uint list=floatBitsToUint(surface.baseColor.w);
+    if (surface.factors.w>=2.0 && list!=0u) {
+        uint base=uint(data.length())-12u*(data[data[1]+6326u]-data[data[1]+list]);
+        uint at=base+12u*data[base+12u*gl_InstanceIndex+10u];
+        vec2 cs=uintBitsToFloat(uvec2(data[at+8u],data[at+9u]));
+        vec2 d=(uv*vec2(2.0,-2.0)+vec2(-1,1))*uintBitsToFloat(data[at+3u]);
+        p=particleVector(at);
+        p.xy+=mat2(cs,vec2(-cs.y,cs.x))*d;
+        n=particleVector(at+4u);
+        texcoord.y+=2.0*floor(255.0*uintBitsToFloat(data[at+7u])+0.5);
+    }
 #endif
     gl_Position = vec4(p.x * surface.projection.x, -p.y * surface.projection.y,
         p.z * surface.projection.z + surface.projection.w, p.z);
     viewNormal = n;
+#ifndef AK_FORWARD
     texcoord = uv;
+#endif
     viewPosition = p;
 }

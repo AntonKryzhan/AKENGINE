@@ -32,6 +32,7 @@ add_custom_command(
         "${dlm_modules}/ak/vk_pipeline.dlm" "${dlm_modules}/ak/vk_shaders.dlm" "${dlm_modules}/ak/vk_scene.dlm"
         "${dlm_modules}/ak/vk_render.dlm" "${dlm_modules}/ak/vk_graph.dlm"
         "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
+        "${dlm_modules}/ak/vk_vfx_shaders.dlm"
         "${dlm_modules}/ak/vk_shadow_shaders.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
         "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"
@@ -128,4 +129,17 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_aiprobe PROPERTIES FOLDER "Tools")
+
+    set(vfx_probe "${dlm_binary_directory}/ak_vfxprobe${dlm_suffix}")
+    add_custom_target(ak_vfxprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/vfxprobe/dlm/vfxprobe.dlm" -o "${vfx_probe}"
+        COMMAND "${vfx_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/vfxprobe/test_vfx.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+        BYPRODUCTS "${vfx_probe}" "${vfx_probe}.c" "${vfx_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_vfxprobe PROPERTIES FOLDER "Tools")
 endif()
