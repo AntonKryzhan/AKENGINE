@@ -63,7 +63,8 @@ vec3 akariAmbient() {
 }
 
 #ifndef AKARI_COMPUTE
-vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 source) {
+vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 source,out vec4 screenGI) {
+    screenGI=vec4(0);
     int mode=int(option(7));
     if(mode==1) return source;
     if(dot(n,p)>0.0) n=-n;
@@ -111,6 +112,9 @@ vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 sour
     incoming+=sky*(1.0-0.57*clamp(dot(incoming,Y),0.0,1.0));
     vec3 indirect=incoming*(param(6)*gate*edge)*rho*materialAO;
     indirect/=1.0+dot(indirect,Y)/option(5);
+    // Keep the screen solution where its donor coverage is reliable.
+    // The probe resolve replaces the rest, including the cached sky term.
+    screenGI=vec4(indirect,clamp(coverage*edge*param(6),0.0,1.0));
     if(mode==2) return vec3(contact);
     if(mode==3) return vec3(vis.y);
     if(mode==4) return vec3(aperture);

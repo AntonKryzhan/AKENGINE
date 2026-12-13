@@ -6,6 +6,7 @@ layout(set = 0, binding = 3) uniform sampler2D depthMap;
 #include "ak_pbr.glsl"
 #include "ak_noise.glsl"
 #include "ak_atmosphere.glsl"
+#include "ak_probes.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D baseMetalMap;
 layout(set = 0, binding = 1) uniform sampler2D normalMap;
@@ -30,10 +31,12 @@ vec3 akOpaque(ivec2 pixel,vec3 position) {
     vec3 glow=texelFetch(emissiveMap,pixel,0).rgb;
     vec3 n=decodeNormal(material.xy);
     vec3 light=akRadiance(position,n,albedo.rgb,material.z,albedo.a,material.w,glow);
+    vec4 screenGI=vec4(0);
 #ifdef AK_AKARI
-    light=akariResolve(pixel,position,n,albedo,material.w,light);
+    light=akariResolve(pixel,position,n,albedo,material.w,light,screenGI);
+    if (option(7)>0.0) return light;
 #endif
-    return light;
+    return akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);
 }
 
 float akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave,out ivec2 coord,out vec3 position) {

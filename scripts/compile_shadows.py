@@ -4,6 +4,9 @@ from compile_akari import dlm, emit, modules
 emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
 emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
 emit("ak_gbuffer.frag", "vt_gbuffer", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
+probes = []
+emit("ak_probes.comp", "probes", "vk_probes", define="AK_DDGI", collection=probes)
+modules[dlm / "vk_probe_shader.dlm"] = ("module ak.vk_probe_shader\n\nnative {\n" + probes[0] + "\n}\n")
 volume = []
 emit("ak_volume.comp", "volume", "vk_compute", define="AK_VOLUME", collection=volume)
 modules[dlm / "vk_volume_shader.dlm"] = ("module ak.vk_volume_shader\n\nnative {\n" + volume[0] + "\n}\n")

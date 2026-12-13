@@ -42,6 +42,15 @@ vec3 reprojection(ivec2 p,float z) {
     return vec3(uv/post.size.xy-0.5,old.z);
 }
 #ifdef AK_SSR
+#define AK_LIGHT_SET 1
+uint akWord(uint i) { return data[data[1]+i]; }
+float akFloat(uint i) { return uintBitsToFloat(akWord(i)); }
+vec4 akRead4(uint i) { return uintBitsToFloat(uvec4(data[i+4],data[i+5],data[i+6],data[i+7])); }
+#define lightHeader uvec4(data[0],data[1],data[2],data[3])
+vec3 akUnit(vec3 v,vec3 fallback) { return dot(v,v)>1.e-12 ? normalize(v) : fallback; }
+#include "ak_noise.glsl"
+#include "ak_atmosphere.glsl"
+#include "ak_probes.glsl"
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
     vec3 base=source(pixel);
@@ -94,6 +103,16 @@ void main() {
         vec4 mat=texelFetch(baseMap,pixel,0);
         vec3 f0=mix(vec3(0.04),mat.rgb,mat.a);
         vec3 spec=mix(f0,vec3(1),pow(1.0-nv,5.0));
+        // Trade the probe specular term for a trusted screen hit.
+        if ((akWord(6338u)&2u)!=0u && weight>0.0) {
+            float ao=texelFetch(normalMap,pixel,0).w;
+            vec3 env=akApplyProbes(vec3(0),point,normal,mat.rgb,surface.z,mat.a,ao,vec4(0,0,0,1));
+            if (akWord(6290u)!=0u) {
+                AkAtmosphere f=akWeather();
+                env*=exp(-akOpticalDepth(f,akWorldRay(f.rotation,eye),length(point)));
+            }
+            base=max(vec3(0),base-env*min(1.0,weight));
+        }
         result=vec4(min(base+weight*spec*source(hit),vec3(65504)),1.0);
         return;
     }

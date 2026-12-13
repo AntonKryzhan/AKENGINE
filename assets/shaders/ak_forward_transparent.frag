@@ -7,6 +7,7 @@
 #include "ak_surface.glsl"
 #include "ak_shader_graph.glsl"
 #include "ak_atmosphere.glsl"
+#include "ak_probes.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -49,6 +50,7 @@ void main() {
     akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     if (alpha <= 0.0) discard;
     vec3 radiance = akRadiance(viewPosition, s.n, base, s.roughness, s.metallic, s.ao, s.emission);
+    radiance=akApplyProbes(radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,vec4(0));
     if (akWord(6290u)!=0u) {
         AkAtmosphere f=akWeather();
         vec3 dir=normalize(viewPosition);

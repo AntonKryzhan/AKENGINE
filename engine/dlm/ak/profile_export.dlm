@@ -76,6 +76,20 @@ native {
         ak_prof_field(out,"clusterPeak",cast<U64>(lamps.maximum));
         if lamps.measured { ak_prof_field(out,"clusterMeasured",1); }
         else { ak_prof_field(out,"clusterMeasured",0); }
+        let gi: AkPerfProbes = lamps.probes;
+        ak_prof_field(out,"probeMode",cast<U64>(gi.mode));
+        ak_prof_field(out,"probeCount",cast<U64>(gi.count));
+        ak_prof_field(out,"probeUpdates",cast<U64>(gi.updates));
+        ak_prof_field(out,"probeRays",cast<U64>(gi.updates)*256);
+        ak_prof_field(out,"probeHistory",cast<U64>(gi.history));
+        ak_prof_field(out,"probeVoxels",cast<U64>(gi.voxels));
+        ak_prof_field(out,"probeLights",cast<U64>(gi.lights));
+        ak_prof_field(out,"probeBytes",gi.bytes);
+        ak_prof_field(out,"probeUploadBytes",gi.uploaded);
+        if gi.relight { ak_prof_field(out,"probeRelight",1); }
+        else { ak_prof_field(out,"probeRelight",0); }
+        if gi.filtered { ak_prof_field(out,"probeDenoise",1); }
+        else { ak_prof_field(out,"probeDenoise",0); }
         let t: AkPerfTextures = m.textures;
         ak_prof_field(out,"vramHeapBytes",t.heap);
         ak_prof_field(out,"textureBudget",t.limit);

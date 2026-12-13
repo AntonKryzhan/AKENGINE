@@ -33,6 +33,12 @@ native {
         if ak_text_equal(name,utf8_bytes("--no-clustered")) { return 9; }
         if ak_text_equal(name,utf8_bytes("--no-volumetrics")) { return 10; }
         if ak_text_equal(name,utf8_bytes("--forward-plus")) { return 11; }
+        if ak_text_equal(name,utf8_bytes("--irradiance-probes")) { return 12; }
+        if ak_text_equal(name,utf8_bytes("--reflection-probes")) { return 13; }
+        if ak_text_equal(name,utf8_bytes("--ddgi")) { return 14; }
+        if ak_text_equal(name,utf8_bytes("--no-probe-denoise")) { return 15; }
+        if ak_text_equal(name,utf8_bytes("--probe-spacing")) { return 16; }
+        if ak_text_equal(name,utf8_bytes("--probe-budget")) { return 17; }
         return 0;
     }
 
@@ -45,11 +51,28 @@ native {
         if option == 9 && !p.no_grid { p.no_grid = true; return true; }
         if option == 10 && !p.no_volume { p.no_volume = true; return true; }
         if option == 11 && !p.forward_plus { p.forward_plus = true; return true; }
-        if option < 5 || option > 7 || *cursor >= os_arg_count() { return false; }
+        if option >= 12 && option <= 14 {
+            let mask: U32 = option-11;
+            if (p.probes & mask) != 0 { return false; }
+            p.probes = p.probes | mask;
+            return true;
+        }
+        if option == 15 && !p.raw_probes { p.raw_probes = true; return true; }
+        if ((option < 5 || option > 7) && option != 16 && option != 17) || *cursor >= os_arg_count() { return false; }
         let raw: Buffer<U8> = os_arg(*cursor);
         *cursor = *cursor+1;
         let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
         if !n.valid { return false; }
+        if option == 16 {
+            if p.probe_spacing != 0 || (n.value != 1 && n.value != 2 && n.value != 4 && n.value != 8) { return false; }
+            p.probe_spacing = cast<USize>(n.value);
+            return true;
+        }
+        if option == 17 {
+            if p.probe_budget != 0 || n.value < 1 || n.value > 256 { return false; }
+            p.probe_budget = cast<USize>(n.value);
+            return true;
+        }
         if option == 6 {
             if p.local_faces != 0 || n.value < 6 || n.value > 64 { return false; }
             p.local_faces = cast<USize>(n.value);

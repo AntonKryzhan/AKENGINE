@@ -74,7 +74,7 @@ native {
         if requested.width == 0 || requested.height == 0 { return AkVkStatus(1,"Vulkan window extent"); }
         // Temporal history belongs to consecutive frames and cannot be striped across slots.
         let mut slots: USize = 1;
-        if limit >= 2 && (canvas || (!ak_akari_enabled(post) && !ak_film_active(post))) { slots = 2; }
+        if limit >= 2 && (canvas || (library.policy.probes == 0 && !ak_akari_enabled(post) && !ak_film_active(post))) { slots = 2; }
         if len(live) != 0 {
             let current: &AkVkWindowSwap = &live[0];
             let active_frame: &AkVkDeferredFrame = resource_get(&current.frames[0]);
@@ -195,6 +195,7 @@ native {
             state.akari.history.frame = 0;
             state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
+            state.probes.cache = zero<AkProbeCache>();
             let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
             if refreshed.result != 0 { return refreshed; }
         }
@@ -214,6 +215,7 @@ native {
         let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
         if scene.status.result != 0 { return scene.status; }
         if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
+        ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);
         ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
         if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); }
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);

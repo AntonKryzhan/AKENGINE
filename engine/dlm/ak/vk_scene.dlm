@@ -604,7 +604,7 @@ native {
             ak_vk_decals(&mut scene,world,camera,library);
             scene.gpu.words[30] = cast<U32>(len(&scene.draws));
             scene.gpu.words[31] = cast<U32>(len(&scene.vertices));
-            if world.weather.enabled || len(&library.programs) != 0 {
+            if world.weather.enabled || library.policy.probes != 0 || len(&library.programs) != 0 {
                 let q: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
                 let eye: AkVec3 = ak_world_relative(camera.position,zero<AkWorldPosition>(),1024.0);
                 scene.gpu.words[6320] = bits(eye.x);

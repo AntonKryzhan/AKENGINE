@@ -141,6 +141,56 @@ native {
         return true;
     }
 
+    fn probe_model() -> I32 {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.policy.probes = 3;
+        let mut world: AkWorld = shadow_scene(&mut lib,8.0);
+        shadow_lamps(&mut world);
+        let mut camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        camera.position = ak_world_make(0.0,2.0,-2.0,1024.0);
+        let mut cache: AkProbeCache = zero<AkProbeCache>();
+        let mut seen: Array<Bool,256> = zero<Array<Bool,256>>();
+        for i in 0..15 {
+            if i == 2 { camera.view = ak_transform_quat_from_euler(AkVec3(10.0,15.0,0.0)); }
+            if i == 4 { camera.position.x = 0.75; }
+            if i == 5 { camera.position.x = 1.25; }
+            if i == 6 { world.entities[4].light.intensity = 45.0; }
+            if i == 7 { shadow_move(&mut world,0.7); }
+            if i == 8 { lib.materials[0].surface.emission.x = 2.0; }
+            if i == 9 { lib.policy.raw_probes = true; }
+            if i == 11 { camera.position = ak_world_make(1023999999999.95,0.0,0.0,1024.0); }
+            if i == 12 { camera.position = ak_world_add_offset(camera.position,AkVec3(0.1,0.0,0.0),1024.0); }
+            if i == 13 { lib.policy.probes = 0; }
+            if i == 14 { lib.policy.probes = 3; camera.canvas = true; }
+            let mut quality: USize = 0;
+            if i == 10 { quality = 4; }
+            let mut words: Buffer<U32> = buffer<U32>(6352);
+            ak_probe_pack(&mut words,&mut cache,&world,camera,&lib,quality);
+            let info: AkPerfProbes = cache.stats;
+            if i >= 13 {
+                if info.count != 0 || cache.frame != 0 || len(&words) != 6352 { return 61; }
+                continue;
+            }
+            if info.count != 256 || cast<USize>(words[6349])+info.updates != len(&words) { return 62; }
+            if i == 0 && (info.voxels == 0 || info.lights != 3 || info.updates != 256 || info.history != 0) { return 63; }
+            if i >= 1 && i <= 4 {
+                if info.uploaded != 256 || cache.rebuild || info.history != 64 || info.updates != 64 { return 64; }
+                for j in cast<USize>(words[6349])..len(&words) {
+                    let k: USize = cast<USize>(words[j] & U32(255));
+                    if seen[k] { return 65; }
+                    seen[k] = true;
+                }
+            }
+            if i == 5 && (!cache.rebuild || info.updates-info.history != 32 || info.updates > 96) { return 66; }
+            if i == 6 && (cache.rebuild || !info.relight || info.updates != 256 || info.uploaded >= 2048) { return 67; }
+            if (i == 7 || i == 8) && (!cache.rebuild || info.history != 0) { return 68; }
+            if i == 10 && (info.updates != 16 || info.filtered || info.history != 0) { return 69; }
+            if i == 11 && (info.updates != 256 || info.voxels != 0) { return 70; }
+            if i == 12 && (cache.rebuild || info.updates != 64) { return 71; }
+        }
+        return 0;
+    }
+
     fn shadow_checksum(output: &AkFrameBuffer) -> U64 {
         let mut hash: U64 = 1;
         for i in 0..len(&output.pixels) { hash = ak_sun_mix(hash,cast<U64>(output.pixels[i])); }
@@ -201,6 +251,38 @@ native {
             if (k%2 == 1) != (previous == hash) { return 20+cast<I32>(k); }
             previous = hash;
         }
+        lib.policy.probes = 3;
+        lib.policy.forward_plus = true;
+        lib.policy.probe_budget = 13;
+        lib.policy.no_grid = false;
+        lib.policy.no_shadow_cache = false;
+        let mut view: AkRasterCamera = camera;
+        let mut first: U64 = 0;
+        for i in 0..8 {
+            if i == 2 { world.entities[4].light.intensity = 0.0; }
+            if i == 4 {
+                world.entities[4].light.intensity = 90.0;
+                state.probes.cache = zero<AkProbeCache>();
+            }
+            if i == 5 { view.position.x = 2.25; }
+            if i == 6 { shadow_move(&mut world,1.3); }
+            if i == 7 { lib.policy.probes = 0; }
+            let mut scene: AkVkScene = ak_vk_scene(&world,view,&lib,true);
+            if scene.status.result != 0 { return 72; }
+            ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,&world,view,&lib,0);
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+            let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,view,&lib).result != 0 { return 73; }
+            let info: AkPerfProbes = state.sun.stats.lighting.probes;
+            let hash: U64 = shadow_checksum(&output);
+            if i == 0 { first = hash; }
+            if (i == 1 || i == 3) && (info.history != 13 || info.relight) { return 74; }
+            if i == 2 && (info.history != 0 || !info.relight || hash == first || state.probes.cache.rebuild) { return 75; }
+            if i == 4 && (hash != first || info.history != 0) { return 76; }
+            if i == 5 && info.updates-info.history != 32 { return 77; }
+            if i == 6 && (info.updates != 256 || info.history != 0 || !state.probes.cache.rebuild) { return 78; }
+            if i == 7 && (info.count != 0 || info.bytes != 0) { return 79; }
+        }
         return 0;
     }
 
@@ -219,7 +301,10 @@ native {
         let mut size: VkExtent2D = VkExtent2D(384,256);
         let camera: AkRasterCamera = ak_raster_camera(&world,384,256,true);
         let mut reused: USize = 0;
-        for frame in 0..32 {
+        for frame in 0..44 {
+            if frame == 32 { lib.policy.probes = 3; lib.policy.probe_budget = 11; }
+            if frame == 35 { live.swap[0].reload_textures = true; }
+            if frame == 38 { size = VkExtent2D(373,245); }
             if frame == 4 { shadow_lamps(&mut world); }
             if frame == 6 { shadow_move(&mut world,1.5); }
             if frame == 9 { world.weather = ak_weather_default(); }
@@ -238,7 +323,14 @@ native {
             if !stats.lighting.forward_plus || (frame >= 4 && stats.lighting.faces != 7) { return 46; }
             if (frame == 11 || frame == 16) && stats.lighting.reused != 0 { return 47; }
             if (frame >= 9 && frame < 18) != (stats.lighting.slices == 48) { return 48; }
-            if frame >= 22 && stats.feedback > 0 && stats.dirty == 0 && stats.lighting.reused == 7 {
+            if frame >= 32 {
+                let info: AkPerfProbes = stats.lighting.probes;
+                if info.count != 256 || profile.current.memory.slots != 1 { return 80; }
+                if frame == 32 || frame == 35 || frame == 38 {
+                    if info.history != 0 || info.updates != 256 { return 81; }
+                } else if info.history != 11 { return 82; }
+            }
+            if frame >= 22 && frame < 32 && stats.feedback > 0 && stats.dirty == 0 && stats.lighting.reused == 7 {
                 reused = reused+1;
             }
             ak_prof_commit(&mut profile,1);
@@ -251,6 +343,9 @@ native {
     fn main() -> I32 {
         if !shadow_model() { return 3; }
         if !local_model() { return 4; }
+        let probes: I32 = probe_model();
+        if probes != 0 { return probes; }
+        os_console(utf8_bytes("DDGI schedule, 32 exposed probes, large world, relighting, material and quality changes OK\n"),false);
         os_console(utf8_bytes("Cube seams, spot cones, dynamic light cache, budgets and volume quality OK\n"),false);
         os_console(utf8_bytes("Shadow page remap, budgets, camera, light and caster invalidation OK\n"),false);
         if os_arg_count() == 0 { return 0; }
@@ -261,7 +356,7 @@ native {
                 let result: I32 = shadow_window();
                 if result != 0 { return result; }
             }
-            os_console(utf8_bytes("Sun and local cache, 32 WSI frames, fog toggle, hot reload and resize OK\n"),false);
+            os_console(utf8_bytes("Sun, local shadows and DDGI, 44 WSI frames, fog toggle, hot reload and resize OK\n"),false);
         } else if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--vulkan")) {
             unsafe {
                 let reversed: I32 = shadow_capture(true);
@@ -269,7 +364,7 @@ native {
                 let forward: I32 = shadow_capture(false);
                 if forward != 0 { return forward; }
             }
-            os_console(utf8_bytes("Clustered point, spot, sun, fog and moving casters match full redraws for both depth conventions\n"),false);
+            os_console(utf8_bytes("Clustered lights, DDGI history, dynamic edits and resets passed both depth conventions\n"),false);
         } else { return 2; }
         return 0;
     }

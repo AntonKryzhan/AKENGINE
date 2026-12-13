@@ -73,16 +73,17 @@ native {
     }
 
     unsafe fn ak_vk_light_layout(api: &AkVkApi, descriptors: &mut AkVkLightDescriptors, akari: Bool) -> AkVkStatus {
-        let bindings: Array<VkDescriptorSetLayoutBinding,7> = array<Array<VkDescriptorSetLayoutBinding,7>>(
+        let bindings: Array<VkDescriptorSetLayoutBinding,8> = array<Array<VkDescriptorSetLayoutBinding,8>>(
             VkDescriptorSetLayoutBinding(0,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(1,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(2,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(3,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(4,7,1,49,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(5,1,1,48,null<OpaqueHandle>()),
+            VkDescriptorSetLayoutBinding(7,7,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(6,7,1,48,null<OpaqueHandle>()));
-        let mut count: USize = 6;
-        if akari { count = 7; }
+        let mut count: USize = 7;
+        if akari { count = 8; }
         let layout: AkVkStatus = ak_vk_set_layout(api,descriptors.logical,slice(&bindings,0,count),&mut descriptors.layout);
         if layout.result != 0 { return layout; }
         let sampler: I32 = ak_vk_sampler(api,descriptors.logical,true,0,&mut descriptors.sampler);

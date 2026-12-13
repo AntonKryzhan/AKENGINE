@@ -1,4 +1,4 @@
-"""S99-S106 sun, point and spot maps, clustered lighting and scattering."""
+"""S99-S110 shadows, clustered lights, scattering and world-space probes."""
 import argparse
 import json
 from pathlib import Path
@@ -141,6 +141,13 @@ def local_lights(root, editor, player):
     assert history[-1]["localFaceHits"] == 7 and stable == uncached
     print("Forward+ and AKARI with TAA reuse world-aligned local faces")
 
+    rows, combined = capture(player, level, "--ddgi", "--probe-budget", "9", renderer="vulkan-forward-plus")
+    assert rows[-1]["probeHistory"] == 9 and combined != stable
+    level.write_text(glass+point+spot, encoding="utf-8")
+    rows, layered = capture(player, level, "--ddgi", "--vt", renderer="vulkan-forward-plus")
+    assert rows[-1]["virtualTextures"] and layered != mapped
+    print("Probe lighting with AKARI, Film, VT and transparent Forward+ OK")
+
     # Exercise multiple bitmask blocks, culling, the final partial word and
     # a light beyond bit 1023. Keep the affected area small on software Vulkan.
     lamps = []
@@ -160,6 +167,58 @@ def local_lights(root, editor, player):
     print("1028 lights, depth slices and sparse masks match brute force", row["clusterLinks"], "links")
 
 
+def probes(root, editor, player):
+    level = scene(root, sun=False)
+    stage = level.read_text(encoding="utf-8").split("entity 5 ")[0]
+    stage = stage.replace("0 1 4 0 15 0 1.5 2 1.5", "0 1.4 3 0 0 0 3 2.8 1.5")
+    # Both emitter and blocker are behind the camera and outside the G-buffer.
+    stage += 'entity 9 1 "Emitter" 0 2 -4 0 0 0 8 5 0.15\nmesh 9 1 "builtin:cube" "red.mtl"\n'
+    wall = 'entity 10 1 "Wall" 0 2 -3 0 0 0 15 9 0.2\nmesh 10 1 "builtin:cube" "black.mtl"\n'
+    chrome = stage.replace('mesh 4 1 "builtin:cube" "builtin:default"', 'mesh 4 1 "builtin:cube" "metal.mtl"')
+    for name, props in (("red", "Kd 0 0 0\nKe 8 0 0"), ("black", "Kd 0 0 0"),
+                        ("metal", "Kd 0.9 0.9 0.9\nPm 1\nPr 0.1")):
+        (root / (name+".mtl")).write_text("newmtl "+name+"\n"+props+"\n", encoding="ascii")
+
+    def render(text, *flags, frames=4):
+        level.write_text(text, encoding="utf-8")
+        return capture(player, level, *flags, frames=frames)
+
+    disabled, direct = render(stage, frames=1)
+    assert not disabled[0]["probeBytes"] and not disabled[0]["probeRays"]
+    assert direct == render(stage.replace("red.mtl", "black.mtl"), frames=1)[1]
+    for mode, flag, text in ((1, "--irradiance-probes", stage), (2, "--reflection-probes", chrome)):
+        rows, lit = render(text, flag)
+        _, dark = render(text.replace("red.mtl", "black.mtl"), flag)
+        assert rows[0]["probeMode"] == mode and rows[0]["probeCount"] == rows[0]["probeUpdates"] == 256
+        assert rows[0]["probeRays"] == 65536 and rows[0]["probeRelight"] and rows[0]["probeVoxels"] > 0
+        assert rows[-1]["probeUpdates"] == rows[-1]["probeHistory"] == 64
+        assert rows[-1]["probeUploadBytes"] == 256 and not rows[-1]["probeRelight"]
+        assert sum(a > b+20 for a, b in zip(lit[2::4], dark[2::4])) > 30000
+    _, sealed = render(stage+wall, "--irradiance-probes")
+    _, dark = render(stage.replace("red.mtl", "black.mtl")+wall, "--irradiance-probes")
+    assert sum(abs(a-b) for a,b in zip(sealed, dark)) < len(dark)//100
+    print("Off-screen emissive bounce, wall occlusion and metal reflections OK")
+
+    def delta(*flags):
+        a, b = [render(chrome, "--ddgi", "--probe-budget", "256", *flags, frames=n) for n in (5, 6)]
+        assert b[0][-1]["probeDenoise"] == int(not flags)
+        assert b[0][-1]["probeHistory"] == (0 if flags else 256)
+        return sum(abs(x-y) for x, y in zip(a[1], b[1]))
+
+    filtered, noisy = delta(), delta("--no-probe-denoise")
+    assert 0 < filtered < noisy
+    print("Probe frame delta before and after denoising", noisy, filtered)
+    lamp = 'entity 12 1 "Point" 0 3 1 0 0 0 1 1 1\nlight 12 1 point 55 0.5 0.6 1 9 15 20\n'
+    unused = ''.join(f'entity {20+i} 1 "Rear{i}" 6 8 -8 0 0 0 1 1 1\n'
+                     f'light {20+i} 1 point 3 1 0 0 0.3 18 42\n' for i in range(63))
+    _, direct = render(stage+lamp, "--ddgi")
+    rows, binned = render(stage+lamp+unused, "--ddgi")
+    assert rows[0]["probeLights"] == 64 and rows[0]["localLights"] == 1 and binned == direct
+    edit, _ = capture(editor, level, "--ddgi", "--probe-spacing", "4", "--probe-budget", "17", editor=True)
+    assert edit[-1]["probeMode"] == 3 and edit[-1]["probeHistory"] == 17
+    print("Light bins match full traversal and Editor honors the probe budget")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
@@ -176,6 +235,10 @@ def main():
                         ("--local-shadow-faces", "5"), ("--local-shadow-faces", "65"), ("--volume-slices", "15"),
                         ("--volume-slices", "65"), ("--volume-slices", "16", "--volume-slices", "32"),
                         ("--no-clustered", "--no-clustered"), ("--no-local-shadows", "--no-local-shadows"),
+                        ("--probe-budget", "0"), ("--probe-budget", "257"), ("--probe-spacing", "3"),
+                        ("--probe-budget", "1.5"), ("--probe-spacing",), ("--ddgi", "--reflection-probes"),
+                        ("--probe-budget", "30", "--probe-budget", "90"), ("--irradiance-probes", "--ddgi"),
+                        ("--no-probe-denoise", "--no-probe-denoise"), ("--ddgi", "--ddgi"),
                         ("--no-volumetrics", "--no-volumetrics"), ("--forward-plus", "--forward-plus")):
                 run(host, level, *bad, reject=True)
             run(host, level, "--shadow-pages", "256", "--no-pcss", "--no-contact-shadows", "--no-shadow-cache")
@@ -183,6 +246,7 @@ def main():
         if args.vulkan:
             gpu(root, level, args.editor, args.player)
             local_lights(root, args.editor, args.player)
+            probes(root, args.editor, args.player)
 
 
 if __name__ == "__main__":

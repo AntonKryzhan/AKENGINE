@@ -1,5 +1,12 @@
 # AK Engine State
 
+## S107–S110 Dynamic diffuse GI and reflection probes
+
+- Enable `--ddgi` in Editor or Player for Vulkan Deferred, Hybrid and Forward+. `--irradiance-probes` and `--reflection-probes` select the individual terms. Existing scenes, packages and defaults are unchanged.
+- `vk_probes.dlm` and `ak_probes.comp` track 8×4×8 world probes over an 80³ voxel grid. Each update traces 256 directions. `--probe-spacing 1|2|4|8` sets metres (default 2). `--probe-budget 1..256` sets the warm refresh count (default 64 before adaptive limits). New layers and scene edits can require more work. `--no-probe-denoise` disables the spatial and temporal filters.
+- F10 and `akProfile` report refreshes, rays, history and memory. Rebuild shaders with `scripts/compile_shadows.py` and `scripts/compile_film.py`. The shadow probes below cover emitters behind the eye, light bins, wall occlusion, denoising, both depth conventions and surface resets.
+- Checked with DLM 0.152.1 and Vulkan lavapipe. Win64 cross-build only. Linux has no Windows desktop and CMake could not create the Visual Studio 17 2022 generator. Next check GPU time and history stability on Windows hardware.
+
 ## S103–S106 Clustered local lighting
 
 - Vulkan Deferred, Hybrid and AKARI share a 32×24×24 logarithmic light grid. Player `--renderer vulkan-forward-plus` or Editor `--forward-plus` shades opaque local lights during geometry rendering. Transparent surfaces and height fog use the same grid. Lights beyond the first 4096 are evaluated directly.

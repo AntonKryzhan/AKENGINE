@@ -1,0 +1,276 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define AK_LIGHT_SET 0
+#define AK_PROBE_COMPUTE
+#include "ak_pbr.glsl"
+#include "ak_noise.glsl"
+#include "ak_atmosphere.glsl"
+#include "ak_probes.glsl"
+
+layout(local_size_x=64) in;
+layout(push_constant) uniform Work { uint phase; uint first; uint width; uint height; } work;
+
+vec3 probeNormal(uint i) { return akOctDirection(unpackSnorm2x16(surfels[4u*i].w)); }
+uint voxelAt(ivec3 cell) { return occupied[cell.x+80*(cell.y+80*cell.z)]; }
+bool inGrid(ivec3 cell) { return all(greaterThanEqual(cell,ivec3(0))) && all(lessThan(cell,ivec3(80))); }
+ivec3 probeCoord(uint i) { return ivec3(i&7u,(i>>3u)&3u,i>>5u); }
+uvec2 encodeSample(vec4 s) {
+    s=clamp(s,vec4(0),vec4(65504));
+    return uvec2(packHalf2x16(s.rg),packHalf2x16(s.ba));
+}
+
+// Return the one-based surface id. The stored plane refines distance
+// within the occupied voxel, especially for grazing rays along a wall.
+uint traceVolume(vec3 start,vec3 ray,float limit,uint skip,out float distance_) {
+    ivec3 cell=ivec3(floor(start));
+    ivec3 step_=ivec3(sign(ray));
+    vec3 stride=1.0/max(abs(ray),vec3(1.e-8));
+    vec3 next=mix(fract(start),1.0-fract(start),greaterThanEqual(ray,vec3(0)))*stride;
+    float t=0.0;
+    for (int n=0;n<240 && t<limit && inGrid(cell);n++) {
+        uint hit=voxelAt(cell);
+        float end=min(next.x,min(next.y,next.z));
+        if (hit!=0u && hit!=skip) {
+            vec3 normal=probeNormal(hit-1u);
+            vec3 point=uintBitsToFloat(surfels[(hit-1u)*4u].xyz);
+            float denom=dot(normal,ray);
+            float plane=dot(normal,point-start);
+            if (abs(denom)>1.e-6) {
+                float s=plane/denom;
+                if (s>=t-.35 && s<=end+.35 && s<limit) {
+                    distance_=clamp(s,t,end);
+                    return hit;
+                }
+            } else if (abs(plane)<.12) {
+                distance_=t;
+                return hit;
+            }
+        }
+        int k=next.x<=next.y && next.x<=next.z ? 0 : (next.y<=next.z ? 1 : 2);
+        t=next[k];
+        cell[k]+=step_[k];
+        next[k]+=stride[k];
+    }
+    distance_=limit;
+    return 0u;
+}
+
+void importGrid(uint i) {
+    uint start=akWord(6345u);
+    occupied[i]=akWord(start+i);
+    if (i>=akWord(6346u)) return;
+    uint at=lightHeader.y-4u+start+512000u+i*12u;
+    for (uint k=0u;k<3u;k++) {
+        uint a=at+4u*k;
+        surfels[i*4u+k]=uvec4(sceneWords[a],sceneWords[a+1u],sceneWords[a+2u],sceneWords[a+3u]);
+    }
+}
+
+void lightSurfel(uint i) {
+    if (i>=akWord(6346u)) return;
+    vec3 voxel=uintBitsToFloat(surfels[4u*i].xyz);
+    vec3 n=probeNormal(i);
+    vec3 rho=uintBitsToFloat(surfels[4u*i+1u].xyz);
+    vec3 emission=uintBitsToFloat(surfels[4u*i+2u].xyz);
+    float scale=akFloat(6339u)*.125;
+    vec3 p=(voxel-40.0)*scale;
+    vec3 direct=vec3(0);
+    uint base=lightHeader.y-4u+akWord(6347u);
+    uint table=akWord(6351u);
+    uint first=0u,count=akWord(6348u);
+    if (table!=0u) {
+        uvec3 brick=min(uvec3(voxel)/8u,uvec3(9));
+        uint index=table+brick.x+10u*brick.y+100u*brick.z;
+        first=akWord(index);
+        count=akWord(index+1u)-first;
+    }
+    for (uint j=0u;j<count;j++) {
+        uint at=base+16u*(table==0u ? j : akWord(first+j));
+        AkLight src=AkLight(akRead4(at),akRead4(at+4u),akRead4(at+8u),akRead4(at+12u));
+        vec3 l;
+        float power=akIncident(src,p,l)*max(dot(n,l),0.0);
+        if (power<=0.0) continue;
+        float reach=src.directionKind.w==0.0 ? 160.0 : length(src.positionRange.xyz-p)/scale;
+        float dist;
+        if (traceVolume(voxel+n*.14,l,reach,i+1u,dist)==0u)
+            direct+=src.colorStrength.rgb*(src.colorStrength.w*power*.318309886);
+    }
+    surfels[4u*i+3u]=floatBitsToUint(vec4(clamp(emission+direct*rho,0.0,65504.0),0));
+}
+
+vec3 previousBounce(vec3 p,vec3 n) {
+    if (akWord(6350u)==0u) return vec3(0);
+    ivec3 q=clamp(ivec3(floor(p+probeHalf+.5+n*.25)),ivec3(0),probeExtent-1);
+    uint id=akProbeIndex(q);
+    vec4 meta=probes[id].offset;
+    if (meta.w==0.0) return vec3(0);
+    vec3 delta=p+.08*n-(vec3(q)-probeHalf+meta.xyz);
+    float distance_=max(length(delta),.0001);
+    vec3 d=delta/distance_;
+    int k=akOctTap(ivec2(akOctUV(d)*8.0),8);
+    uvec4 m=probes[id].diffuse[k];
+    float weight=akProbeWeight(distance_,vec2(unpackHalf2x16(m.y).y,unpackHalf2x16(m.w).y));
+    int j=akOctTap(ivec2(akOctUV(n)*8.0),8);
+    return akUnpackProbe(probes[id].diffuse[j].xy).rgb*(meta.w*weight*.82);
+}
+
+shared vec4 origin;
+shared vec4 incoming[256];
+shared vec4 axes[256];
+shared float reject[64];
+
+// Probe positions are snapped to the world lattice. Move a probe away
+// from walls and reject a trapped probe rather than injecting through it.
+vec4 placeProbe(vec3 cell) {
+    vec3 p=cell;
+    for (int i=0;i<4;i++) {
+        uint hit=voxelAt(ivec3(floor(p)));
+        if (hit==0u) return vec4((p-cell)*.125,1.0);
+        vec3 n=probeNormal(hit-1u);
+        vec3 point=uintBitsToFloat(surfels[4u*(hit-1u)].xyz);
+        p+=n*max(.5,1.05-dot(p-point,n));
+        if (length(p-cell)>3.55) break;
+    }
+    return vec4(0);
+}
+
+float sequence(uint seed) {
+    seed^=seed>>16;
+    seed*=0x7feb352du;
+    seed^=seed>>15;
+    seed*=0x846ca68bu;
+    seed^=seed>>16;
+    return float(seed&0xffffffu)/16777216.0;
+}
+
+vec3 sampleDir(uint texel,uint id) {
+    vec2 uv=vec2(texel%16u,texel/16u);
+    uint seed=texel+id*257u;
+    vec2 jitter=fract(vec2(sequence(seed),sequence(seed+7639u))+float(akWord(6344u))*vec2(.75487767,.56984029));
+    return akOctDirection((uv+.5+.85*(jitter-.5))*.125-1.0);
+}
+
+void traceProbe(uint lane,uint id,ivec3 q) {
+    vec3 center=40.0+8.0*(vec3(q)-probeHalf);
+    if (lane==0u) origin=placeProbe(center);
+    barrier();
+    vec3 p=center+origin.xyz*8.0;
+    float back=0.0;
+    for (uint j=lane;j<256u;j+=64u) {
+        vec3 ray=sampleDir(j,id);
+        float d;
+        uint surface=traceVolume(p,ray,160.0,0u,d);
+        vec3 light=vec3(0);
+        if (surface==0u) {
+            light=akWord(6290u)==0u ? vec3(.16) : akSky(akWeather(),ray,false);
+        } else {
+            uint at=(surface-1u)*4u;
+            vec3 n=probeNormal(surface-1u);
+            if (dot(n,ray)<0.0) {
+                vec3 rho=uintBitsToFloat(surfels[at+1u].xyz);
+                light=uintBitsToFloat(surfels[at+3u].xyz)+rho*previousBounce((p+ray*d-40.0)*.125,n);
+            } else if (d<8.0) back+=1.0;
+        }
+        captured[id*256u+j]=encodeSample(vec4(light,d*.125));
+    }
+    reject[lane]=back;
+    barrier();
+    if (lane==0u) {
+        float total=0.0;
+        for (int j=0;j<64;j++) total+=reject[j];
+        relocated[id]=vec4(origin.xyz,origin.w*(1.0-smoothstep(60.0,100.0,total)));
+    }
+}
+
+vec4 filterRay(uint id,uint i,bool valid) {
+    vec4 raw=incoming[i];
+    if ((akWord(6338u)&4u)==0u) return raw;
+    ivec2 pixel=ivec2(i%16u,i/16u);
+    vec3 mean=raw.rgb,second=raw.rgb*raw.rgb;
+    float sum=1.0;
+    for (int j=0;j<4;j++) {
+        ivec2 tap=ivec2(j==0 ? -1 : (j==1 ? 1 : 0),j==2 ? -1 : (j==3 ? 1 : 0));
+        vec4 v=incoming[akOctTap(pixel+tap,16)];
+        float w=exp2(-abs(raw.a-v.a)*7.0/max(.35,raw.a));
+        mean+=w*v.rgb;
+        second+=w*v.rgb*v.rgb;
+        sum+=w;
+    }
+    mean/=sum;
+    vec3 sigma=sqrt(max(vec3(0),second/sum-mean*mean));
+    vec3 result=mix(raw.rgb,mean,.32);
+    if (valid) {
+        vec4 old=akUnpackProbe(probes[id].sharp[i]);
+        float agreement=1.0-smoothstep(.03,.25,abs(old.a-raw.a)/max(.4,raw.a));
+        vec3 range=1.7*sigma+.025+.12*abs(mean);
+        vec3 history=clamp(old.rgb,mean-range,mean+range);
+        result=mix(result,history,.84*agreement);
+        raw.a=mix(raw.a,old.a,.65*agreement);
+    }
+    return vec4(result,raw.a);
+}
+
+void integrateProbe(uint lane,uint id,bool history) {
+    for (uint j=lane;j<256u;j+=64u) {
+        vec3 d=sampleDir(j,id);
+        float a=1.0/dot(abs(d),vec3(1));
+        axes[j]=vec4(d,1.0/(a*a*a));
+        incoming[j]=akUnpackProbe(captured[id*256u+j]);
+    }
+    barrier();
+    vec4 samples[4];
+    for (uint j=0u;j<4u;j++) samples[j]=filterRay(id,lane+64u*j,history);
+    barrier();
+    for (uint j=0u;j<4u;j++) {
+        uint at=lane+64u*j;
+        incoming[at]=samples[j];
+        probes[id].sharp[at]=encodeSample(samples[j]);
+    }
+    if (lane==0u) probes[id].offset=relocated[id];
+    barrier();
+
+    vec3 axis=akOctDirection((vec2(lane%8u,lane/8u)+.5)*.25-1.0);
+    vec3 irradiance=vec3(0),rough=vec3(0);
+    vec2 moments=vec2(0);
+    vec3 sum=vec3(0);
+    for (uint j=0u;j<256u;j++) {
+        float c=max(dot(axes[j].xyz,axis),0.0);
+        float c4=c*c*c*c;
+        float c8=c4*c4;
+        float c16=c8*c8;
+        vec3 w=axes[j].w*vec3(c,c16,c16*c16*c16);
+        vec4 v=incoming[j];
+        float d=min(v.a,2.0);
+        irradiance+=v.rgb*w.x;
+        rough+=v.rgb*w.y;
+        moments+=vec2(d,d*d)*w.z;
+        sum+=w;
+    }
+    // Normalizing by the cosine sum stores irradiance / pi.
+    irradiance/=max(.00001,sum.x);
+    rough/=max(.00001,sum.y);
+    moments/=max(.00001,sum.z);
+    float variance=max(.0,moments.y-moments.x*moments.x);
+    if (history) {
+        uvec4 old=probes[id].diffuse[lane];
+        vec4 prev=akUnpackProbe(old.xy);
+        float agreement=1.0-smoothstep(.025,.25,abs(prev.a-moments.x));
+        vec3 range=vec3(.02)+.42*irradiance;
+        irradiance=mix(irradiance,clamp(prev.rgb,irradiance-range,irradiance+range),.86*agreement);
+        moments.x=mix(moments.x,prev.a,.68*agreement);
+        variance=mix(variance,akUnpackProbe(old.zw).a,.68*agreement);
+    }
+    probes[id].diffuse[lane]=uvec4(encodeSample(vec4(irradiance,moments.x)),encodeSample(vec4(rough,variance)));
+}
+
+void main() {
+    uint group=work.first+gl_WorkGroupID.x;
+    uint lane=gl_LocalInvocationID.x;
+    if (work.phase==6u) { importGrid(group*64u+lane); return; }
+    if (work.phase==7u) { lightSurfel(group*64u+lane); return; }
+    uint tag=akWord(akWord(6349u)+group);
+    ivec3 cell=probeCoord(tag&255u);
+    uint id=akProbeIndex(cell);
+    if (work.phase==8u) traceProbe(lane,id,cell);
+    else integrateProbe(lane,id,(tag&256u)!=0u);
+}

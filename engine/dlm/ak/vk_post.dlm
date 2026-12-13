@@ -127,7 +127,7 @@ native {
     }
 
     fn ak_vk_post_plan(graph: &mut AkVkGraph, post: &AkVkPostState, hdr: USize, base: USize, normal: USize,
-        depth: USize, emission: USize, lights: USize, display: USize, tone: &mut USize) -> AkVkPostPlan {
+        depth: USize, emission: USize, lights: USize, probes: USize, indirect: Bool, display: USize, tone: &mut USize) -> AkVkPostPlan {
         let sampled: AkVkAccess = AkVkAccess(0x80,0x20,5,false,true);
         let storage: AkVkAccess = AkVkAccess(0x80,0x20,0,false,true);
         let color: AkVkAccess = AkVkAccess(0x400,0x100,2,true,false);
@@ -150,6 +150,7 @@ native {
                 ak_vk_graph_use(graph,prior,sampled);
             }
             if k >= 4 { ak_vk_graph_use(graph,lights,storage); }
+            if k == 4 && indirect { ak_vk_graph_use(graph,probes,storage); }
             if k == 4 || k == 5 || k == 7 {
                 if k == 4 { ak_vk_graph_use(graph,base,sampled); ak_vk_graph_use(graph,normal,sampled); }
                 ak_vk_graph_use(graph,emission,sampled);
