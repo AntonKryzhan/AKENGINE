@@ -76,15 +76,19 @@ native {
             if ak_rect_hit(layout.viewport,x,y) { return; }
         }
         if ak_studio_press(app,layout,x,y,button) { return; }
-        if button == 1 && (ak_rect_hit(layout.mixer,x,y) || ak_rect_hit(layout.timeline,x,y)) {
+        if button == 1 && (ak_rect_hit(layout.mixer,x,y) || ak_rect_hit(layout.timeline,x,y) ||
+            ak_rect_hit(layout.nav,x,y) || ak_rect_hit(layout.behavior,x,y)) {
             let mut panel: U32 = 1;
             if ak_rect_hit(layout.timeline,x,y) { panel = 2; }
+            if ak_rect_hit(layout.nav,x,y) { panel = 3; }
+            if ak_rect_hit(layout.behavior,x,y) { panel = 4; }
             if panel == app.media.panel { panel = 0; }
             ak_editor_media_panel(app,panel);
             return;
         }
         if app.media.panel != 0 && ak_rect_hit(layout.viewport,x,y) {
-            if button == 1 { ak_media_press(app,layout.viewport,x,y); }
+            if button == 1 && app.media.panel >= 3 { ak_ai_press(app,layout.viewport,x,y); }
+            else if button == 1 { ak_media_press(app,layout.viewport,x,y); }
             return;
         }
         if !app.play.active && button == 1 && ak_rect_hit(layout.designer,x,y) {
@@ -141,7 +145,8 @@ native {
             let row: USize = cast<USize>((y-layout.properties.y)/29);
             if row >= ak_panel_capacity(layout.properties) || row+app.inspector >= len(&rows.fields) { return; }
             let field_: USize = rows.fields[row+app.inspector];
-            if (field_ >= 403 && field_ <= 405) || field_ == 427 || field_ == 428 || field_ == 431 || field_ == 432 {
+            if field_ == 520 { ak_ai_set_field(&mut app.doc,&app.ai,field_,utf8_bytes("")); }
+            else if (field_ >= 403 && field_ <= 405) || field_ == 427 || field_ == 428 || field_ == 431 || field_ == 432 {
                 ak_media_set(&mut app.doc,&mut app.media,field_,utf8_bytes(""));
             } else if field_ == 435 { ak_track_press(app,2); }
             else if field_ == 327 || field_ == 329 || field_ == 330 || (field_ >= 340 && field_ <= 346) {
@@ -162,6 +167,10 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.ai.drag != 0 {
+            if event[0] == 4 || event[0] == 3 { ak_ai_drag(app,x,y,event[0] == 3); }
+            return true;
+        }
         if app.media.drag != 0 {
             if event[0] == 4 || event[0] == 3 { ak_media_drag(app,vp,x,y,event[0] == 3); }
             return true;
@@ -207,6 +216,8 @@ native {
         } else if ak_rect_hit(layout.properties,x,y) {
             if up { app.inspector = saturating_sub(app.inspector,USize(3)); }
             else { app.inspector = app.inspector+3; }
+        } else if app.media.panel == 4 && ak_rect_hit(ak_ai_zone(vp),x,y) {
+            ak_ai_zoom(&mut app.ai,ak_ai_zone(vp),x,y,up);
         } else if ak_rect_hit(vp,x,y) && app.media.panel == 0 && !app.ui.open {
             ak_view_zoom(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up);
         }

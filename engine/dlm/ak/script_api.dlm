@@ -70,6 +70,17 @@ native {
         c.output.count = c.output.count+1;
     }
 
+    fn ak_ai_set(c: &mut AkScriptContext, target: AkScriptRef, slot: U32, value: F64) -> Unit {
+        ak_ui_write(c,target,300,slot,value);
+    }
+    fn ak_ai_enable(c: &mut AkScriptContext, target: AkScriptRef, enabled: Bool) -> Unit {
+        let mut bit: U32 = 0; if enabled { bit = 1; }
+        ak_ui_write(c,target,301,bit,0.0);
+    }
+    fn ak_ai_target(c: &mut AkScriptContext, agent: AkScriptRef, goal: AkScriptRef) -> Unit {
+        ak_ui_write(c,agent,302,goal.index,cast<F64>(goal.generation));
+    }
+
     fn ak_audio_play(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
         ak_ui_write(c,target,280,0,0.0);
     }

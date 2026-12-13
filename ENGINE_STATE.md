@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S63–S66 DLM NavMesh, agents and Behavior Tree
+
+- NavMesh bakes Terrain, static box tops and authored surfaces in meters. Static colliders cut clearance. Use Surface, Block, Area or Ignore on individual objects. The scene shares one cell size, radius, height, step, slope and snap profile. Path previews the route to Target.
+- Behavior attaches an agent. Click the type for the palette, select a parent and use + Child. Drag nodes, click an output and then a child to reparent, use Up and Down for sibling order. F5 shows active branches and blackboard values. MoveBy and Wander use the spawn position. Guard and Priority reevaluate each tick. Set Offset to the height of the pivot above the feet.
+- AKSCENE 25 adds optional navigation, navsource, agent and task records. Trees allow 128 nodes, 32 levels and 16 numeric slots. Emit sends event kind 9 with the selected slot value and target peer. DLM v1 scripts can call `ak_ai_set`, `ak_ai_target` and `ak_ai_enable`. Run `ak_aiprobe`, `ak_scriptprobe` and `ak_player <scene> --headless --ticks 360 --stream-stats`.
+
 ## S59–S62 DLM audio, UI animation and Timeline
 
 - Drop a project WAV onto the viewport or use `audio.add path.wav`. Mixer edits the selected source and six buses. F5 auditions live faders, Mute and Solo. F7 discards changes. The active camera listens in world meters. PCM 8/16/24/32 and float32 mono/stereo WAV at 8–192 kHz decode once per path, up to 256 MiB total. Output is stereo PCM16 at 48 kHz via WinMM or ALSA.

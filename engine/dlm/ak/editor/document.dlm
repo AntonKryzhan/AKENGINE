@@ -80,10 +80,13 @@ native {
         for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
         let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
         for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
+        let mut tasks: Buffer<AkTask> = buffer<AkTask>(len(&e.tasks));
+        for i in 0..len(&tasks) { tasks[i] = e.tasks[i]; }
         let mut keys: Buffer<AkSequenceKey> = buffer<AkSequenceKey>(len(&e.keys));
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
         return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab),
-            e.widget,ak_edit_copy(&e.caption),e.receiver,e.sound,ak_edit_copy(&e.clip),move keys);
+            e.widget,ak_edit_copy(&e.caption),e.receiver,e.sound,ak_edit_copy(&e.clip),move keys,
+            e.surface_nav,e.agent,e.goal,move tasks);
     }
 
     record AkBodyChange repr(C) {
@@ -179,6 +182,7 @@ native {
         {
             let dst: &mut AkWorld = &mut next.scene.world;
             dst.free_head = world.free_head;
+            dst.navigation = world.navigation;
             dst.sequence = world.sequence; dst.buses = world.buses;
             dst.ui_revision = world.ui_revision;
             resize(&mut dst.widgets,len(&world.widgets));

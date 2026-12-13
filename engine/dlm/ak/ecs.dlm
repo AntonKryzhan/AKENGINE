@@ -1,6 +1,7 @@
 module ak.ecs
 import ak.transform
 import ak.media
+import ak.ai_types
 import ak.world
 import ak.text
 import game.bindings
@@ -106,12 +107,14 @@ native {
         family: AkFamily; prefab: Buffer<U8>;
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
+        surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
     }
     record AkWorld repr(C) {
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
         tree: Buffer<U32>; widgets: Buffer<U32>; ui_revision: U64;
+        navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
         free_head: U32;
         weather: AkWeather;
@@ -190,6 +193,7 @@ native {
                     world.entities[slot].behaviours[j].target = zero<AkEntityId>();
                 }
             }
+            if world.entities[slot].goal.index == id.index { world.entities[slot].goal = zero<AkEntityId>(); }
             if world.entities[slot].receiver.index == id.index { world.entities[slot].receiver = zero<AkEntityId>(); }
             if world.entities[slot].family.parent.index == id.index { world.entities[slot].family = zero<AkFamily>(); }
             if world.entities[slot].shot.target.index == id.index { world.entities[slot].shot.target = zero<AkEntityId>(); }

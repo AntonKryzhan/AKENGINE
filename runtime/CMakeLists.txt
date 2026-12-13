@@ -115,4 +115,17 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
         VERBATIM
     )
     set_target_properties(ak_mediaprobe PROPERTIES FOLDER "Tools")
+
+    set(ai_probe "${dlm_binary_directory}/ak_aiprobe${dlm_suffix}")
+    add_custom_target(ak_aiprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/aiprobe/dlm/aiprobe.dlm" -o "${ai_probe}"
+        COMMAND "${ai_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/aiprobe/test_ai.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+        BYPRODUCTS "${ai_probe}" "${ai_probe}.c" "${ai_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_aiprobe PROPERTIES FOLDER "Tools")
 endif()

@@ -4,14 +4,14 @@ import ak.raster
 import ak.input
 import ak.clock
 import game.scripts
-import ak.script_runtime
+import ak.agents
 
 native {
     fn ak_simulation_players(world: &AkWorld) -> Buffer<AkEntityId> {
         let mut players: Buffer<AkEntityId> = buffer<AkEntityId>(0);
         for row in 0..len(&world.order) {
             let item: &AkEntity = &world.entities[cast<USize>(world.order[row])-1];
-            if (item.components & U32(65)) == U32(65) && item.sprite.speed > 0.0 && item.script.kind != 3 {
+            if (item.components & U32(65)) == U32(65) && item.sprite.speed > 0.0 && item.script.kind != 3 && item.agent.mode == 0 {
                 push(&mut players,ak_ecs_id_at(world,row));
             }
         }
@@ -82,8 +82,10 @@ native {
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family(scene,game) { return false; }
+        if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
         if len(&scene.physics.bodies) != 0 {
-            if !ak_simulation_tick(scene,command,seconds) { return false; }
+            let input: AkCharacterInput = ak_ai_input(&*scene,&game.ai,command);
+            if !ak_simulation_tick(scene,input,seconds) { return false; }
             if ak_physics_write_transforms(&scene.physics,&mut scene.world) { game.changed = true; }
         }
         if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family(scene,game) { return false; }

@@ -172,6 +172,10 @@ native {
         if code == -27 { return "Invalid component output"; }
         if code == -28 { return "Script event budget exceeded"; }
         if code == -29 { return "Incompatible physics body"; }
+        if code == -80 { return "NavMesh exceeds the bake budget. Increase cell size or reduce surface area"; }
+        if code == -81 { return "Invalid behavior tree or navigation surface attached to an agent"; }
+        if code == -82 { return "An AI agent cannot drive a static body"; }
+        if code == -83 { return "AI simulation failed"; }
         return "DLM script failure";
     }
 }

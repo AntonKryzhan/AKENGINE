@@ -44,6 +44,18 @@ native {
     }
 
     fn Hud_event(c: &mut AkScriptContext) -> Unit {
+        if c.event.kind == 9 {
+            let agent: AkScriptRef = c.event.source;
+            let banner: AkScriptRef = c.target;
+            if c.event.code == 91 && c.event.value == 0.0 {
+                ak_ai_set(c,agent,3,7.0);
+                ak_ai_target(c,agent,banner);
+            } else if c.event.code == 91 && c.event.value == 7.0 && c.event.peer.index == banner.index {
+                ak_ui_set_text(c,banner,utf8_bytes("AI ready"));
+                ak_ai_enable(c,agent,false);
+            }
+            return;
+        }
         if c.event.kind == 8 && c.event.code == 81 {
             let sound: AkScriptRef = c.event.source;
             let text: AkScriptRef = c.target;

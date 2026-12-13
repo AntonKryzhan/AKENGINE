@@ -33,6 +33,13 @@ native {
         return world.order[row];
     }
 
+    fn ak_ai_valid(world: &AkWorld, e: &AkEntity) -> Bool {
+        if !ak_nav_source_valid(e.surface_nav) || (e.surface_nav.kind == 4 && e.terrain.cells == 0) { return false; }
+        if e.agent.mode == 0 { return len(&e.tasks) == 0 && e.goal.index == 0; }
+        return (e.surface_nav.kind == 0 || e.surface_nav.kind == 5) && (e.components & 1) != 0 && ak_agent_valid(e.agent) && ak_tasks_valid(&e.tasks) &&
+            (e.goal.index == 0 || ak_ecs_row(world,e.goal) != 0);
+    }
+
     fn ak_media_valid(e: &AkEntity, t: AkSequence) -> Bool {
         let audio: Bool = len(&e.clip) != 0;
         if audio && (!ak_sound_valid(e.sound) || len(&e.clip) > 4096 ||
@@ -57,7 +64,7 @@ native {
         for i in 0..len(&world.order) {
             let key: U32 = ak_tree_key(&*world,i);
             let e: &AkEntity = &world.entities[cast<USize>(key)-1];
-            if !ak_media_valid(e,world.sequence) { return false; }
+            if !ak_ai_valid(&*world,e) || !ak_media_valid(e,world.sequence) { return false; }
             if e.widget.kind == 0 { continue; }
             if !ak_widget_valid(e.widget) || !ak_widget_utf8(slice(&e.caption,0,len(&e.caption))) ||
                 (e.receiver.index != 0 && ak_ecs_row(&*world,e.receiver) == 0) || (e.components & U32(1)) == 0 { return false; }

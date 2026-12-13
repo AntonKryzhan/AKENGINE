@@ -3,10 +3,12 @@ import ak.gameplay
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
-        return len(&game.nodes) != 0 || len(&game.host.instances) != 0;
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
+        game.host.fault = ak_ai_open(&mut game.ai,scene);
+        if game.host.fault != 0 { return false; }
         game.host.path = ak_text_copy(path);
         ak_script_collect(&mut game.host,&scene.world);
         if len(&game.host.instances) == 0 { return true; }
@@ -61,6 +63,10 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 300 {
+                push(&mut world.ai_requests,AkAiRequest(s.target.index,s.target.generation,s.channel,s.code,s.value));
+                continue;
+            }
             if s.channel >= 280 {
                 push(&mut world.requests,AkMediaRequest(s.target.index,s.target.generation,s.channel,s.value));
                 continue;
@@ -101,6 +107,7 @@ native {
             abs(o.scale.z) < 0.000001 || ak_geo_length_squared(o.scale) > 1.0e18) { return false; }
         let mut next: USize = 0;
         let mut queued: USize = len(&scene.world.requests);
+        let mut orders: USize = len(&scene.world.ai_requests);
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
@@ -110,6 +117,18 @@ native {
             if signal.channel > 255 {
                 if signal.target.index == 0 { return false; }
                 let op: U32 = signal.channel;
+                if op >= 300 {
+                    orders = orders+1;
+                    if orders > 4096 || op > 302 || scene.world.entities[cast<USize>(signal.target.index)-1].agent.mode == 0 { return false; }
+                    if op == 300 && (signal.code >= 16 || abs(signal.value) > 1.0e12) { return false; }
+                    if op == 301 && (signal.code > 1 || signal.value != 0.0) { return false; }
+                    if op == 302 {
+                        if signal.value < 0.0 || signal.value > 4294967295.0 || signal.value != floor(signal.value) { return false; }
+                        if (signal.code == 0) != (signal.value == 0.0) ||
+                            (signal.code != 0 && ak_ecs_row(&scene.world,AkEntityId(signal.code,cast<U32>(signal.value))) == 0) { return false; }
+                    }
+                    continue;
+                }
                 if op >= 280 {
                     queued = queued+1;
                     if op > 296 || queued > 4096 || signal.code != 0 { return false; }

@@ -362,6 +362,9 @@ native {
         for i in 0..len(&game.host.instances) {
             if game.host.instances[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.host.instances[i].id); }
         }
+        for i in 0..len(&game.ai.minds) {
+            if game.ai.minds[i].moved { ak_partition_track(&mut state.grid,&scene.world,game.ai.minds[i].id); }
+        }
         for i in 0..len(&game.nodes) {
             let node: AkGameNode = game.nodes[i];
             if ak_ecs_row(&scene.world,node.id) == 0 { continue; }
@@ -401,6 +404,20 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" delivered="),game.host.delivered);
             ak_player_metric(&mut line,utf8_bytes(" reloads="),game.host.reloads);
             ak_player_metric(&mut line,utf8_bytes(" traces="),game.host.written);
+        }
+        if len(&game.ai.minds) != 0 {
+            let ai: &AkAiWorld = &game.ai;
+            ak_player_metric(&mut line,utf8_bytes(" agents="),cast<U64>(len(&ai.minds)));
+            ak_player_metric(&mut line,utf8_bytes(" navPolys="),cast<U64>(len(&ai.mesh.polys)));
+            ak_player_metric(&mut line,utf8_bytes(" navRegions="),cast<U64>(ai.mesh.regions));
+            ak_player_metric(&mut line,utf8_bytes(" bakes="),ai.builds);
+            ak_player_metric(&mut line,utf8_bytes(" paths="),ai.search.queries);
+            ak_player_metric(&mut line,utf8_bytes(" unreachable="),ai.search.failed);
+            ak_player_metric(&mut line,utf8_bytes(" expanded="),ai.search.expanded);
+            let mut visits: U64 = 0; let mut emitted: U64 = 0;
+            for i in 0..len(&ai.minds) { visits = visits+ai.minds[i].visits; emitted = emitted+ai.minds[i].emitted; }
+            ak_player_metric(&mut line,utf8_bytes(" btVisits="),visits);
+            ak_player_metric(&mut line,utf8_bytes(" btEvents="),emitted);
         }
         ak_player_metric(&mut line,utf8_bytes(" ticks="),game.ticks);
         ak_player_metric(&mut line,utf8_bytes(" score="),game.score);

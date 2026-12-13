@@ -174,6 +174,9 @@ native {
                 if mode != 0 { item.name = ak_edit_copy(&name); }
                 if mode != 2 { item.prefab = ak_text_copy(path); }
             }
+            let goal: AkEntityId = ak_prefab_target(&ids,item.goal,mode == 2);
+            if item.goal.index != 0 && goal.index == 0 { return none; }
+            item.goal = goal;
             let shot: AkEntityId = ak_prefab_target(&ids,item.shot.target,mode == 2);
             if item.shot.target.index != 0 && shot.index == 0 { return none; }
             item.shot.target = shot;

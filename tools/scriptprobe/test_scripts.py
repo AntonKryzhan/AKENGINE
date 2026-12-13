@@ -111,6 +111,14 @@ def verify(args, work):
         require("delivered=1" in stats and "traces=1" in stats and editor.read_bytes() == player.read_bytes(),
                 "Editor and player dispatched different UI events")
         run(args.player, player, "--headless", "--scripts", manifest, "--ui-click", "Start", error="UI click")
+    ai, ai_pack = work / "ai.akscene", work / "ai.akpak"
+    edit(hud, "select Box", "ai.add", "bt.add 1 Emit 91", "bt.set 2 Slot 3", save=ai, export=ai_pack)
+    edit(ai, "simulate 6", save=editor)
+    for path, manifest in ((ai, module), (ai_pack, f"{ai_pack}.akdlm")):
+        stats = run(args.player, path, "--scripts", manifest, "--headless", "--ticks", "6",
+                    "--save", player, "--stream-stats")
+        require("btEvents=2 " in stats and "delivered=2 " in stats and '"AI ready"' in player.read_text(encoding="utf-8")
+                and editor.read_bytes() == player.read_bytes(), "Behavior Tree event, blackboard, target or disable command failed")
     cue, packed, mix = work / "cue.akscene", work / "cue.akpak", work / "mix.wav"
     with wave.open(str(work / "ping.wav"), "wb") as w:
         w.setparams((1, 2, 48000, 0, "NONE", "NONE"))
