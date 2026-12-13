@@ -1,6 +1,7 @@
 module ak.editor.commands
 import ak.editor.vfx
 import ak.editor.browser
+import ak.editor.workbench
 import ak.editor.publish
 import ak.editor.scripts
 import ak.editor.weather
@@ -12,9 +13,10 @@ import ak.assets
 import ak.editor.text_input
 
 native {
-    record AkPalette repr(C) { ids: Array<U32,42>; count: USize; selected: USize; }
+    record AkPalette repr(C) { ids: Array<U32,90>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
+        desk: AkDesk;
         perf: AkProfile; meter: AkHud; capture: Bool; workers: USize; gpu: AkGpuPolicy;
         ui: AkUiDesign; media: AkMediaEditor; ai: AkAiEditor; fx: AkFxEditor;
         project: AkProject; project_panel: Bool; project_row: USize;
@@ -33,6 +35,7 @@ native {
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
+        if id >= 42 { return ak_desk_name(id); }
         let names: Array<Utf8,42> = array<Array<Utf8,42>>("editor.close","scene.new_entity","scene.new_mesh",
             "scene.new_camera","scene.new_light","scene.delete_selection","scene.save","scene.load","assets.rescan",
             "edit.undo","edit.redo","edit.duplicate_selection","viewport.focus_selection","viewport.reset",
@@ -62,6 +65,7 @@ native {
 
     fn ak_editor_select(app: &mut AkEditor, id: AkEntityId) -> Unit {
         app.doc.live.selected = id;
+        ak_trail_push(&mut app.desk.trail,id);
         app.play.focus = 0;
         app.inspector = 0;
         app.reveal = true;
@@ -69,11 +73,19 @@ native {
     }
 
     fn ak_editor_scan(app: &mut AkEditor) -> Bool {
+        return ak_editor_index(app,true);
+    }
+
+    fn ak_editor_index(app: &mut AkEditor, refresh: Bool) -> Bool {
         let mut files: AkAssetManifest = ak_asset_manifest(slice(&app.doc.root,0,len(&app.doc.root)));
         if files.status != 0 {
+            if !refresh {
+                ak_desk_note(&mut app.desk,utf8_bytes("Could not index asset folder. Use Rescan to retry."),true);
+                return false;
+            }
             return ak_edit_fail(&mut app.doc,"Asset scan failed",slice(&files.error,0,len(&files.error)),files.status);
         }
-        if !ak_edit_assets(&app.doc.live.scene.world,&app.doc.root,&mut app.doc.library,&mut app.doc.error) { return false; }
+        if refresh && !ak_edit_assets(&app.doc.live.scene.world,&app.doc.root,&mut app.doc.library,&mut app.doc.error) { return false; }
         let mut previous: Buffer<U8> = buffer<U8>(0);
         if app.browser.selected != 0 { previous = ak_browser_path(&app.manifest,app.browser.selected-1); }
         for i in 0..len(&files.records) {
@@ -81,6 +93,8 @@ native {
         }
         app.drop = zero<AkDrop>(); app.browser.selected = 0; app.browser.browse = false;
         app.manifest = move files;
+        resize(&mut app.desk.thumbs,0); app.desk.folder_hash = 0;
+        app.desk.line = 0; app.desk.folder_line = 0; app.desk.last_click = 0;
         ak_browser_order(&mut app.browser,&app.manifest);
         if len(&previous) != 0 {
             let at: USize = ak_browser_find(&app.manifest,slice(&previous,0,len(&previous)));
@@ -88,6 +102,7 @@ native {
         }
         app.ui.hud.invalid = true;
         app.scanned = true;
+        if !refresh { return true; }
         app.hierarchy = 0;
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&app.manifest.records)));
         ak_text_append(&mut app.notice,utf8_bytes(" assets scanned"));
@@ -99,7 +114,7 @@ native {
         if app.play.active { return false; }
         if ak_text_equal(key,utf8_bytes("import")) {
             if !ak_browser_import(&mut app.doc,&app.browser,arg) { return false; }
-            app.scanned = false;
+            app.scanned = false; app.desk.attempted = false;
         }
         if !app.scanned && !ak_editor_scan(app) { return false; }
         app.files = true; app.browser.browse = false;
@@ -149,7 +164,7 @@ native {
     fn ak_editor_input_action(app: &mut AkEditor, key: USize, value: Slice<U8>) -> Bool {
         if key == 277 {
             if !ak_prefab_save(&mut app.doc,value,false) { return false; }
-            app.scanned = false;
+            app.scanned = false; app.desk.attempted = false;
             app.notice = ak_text_copy(utf8_bytes("Saved prefab   /   ")); ak_text_append(&mut app.notice,value); return true;
         }
         if key == 278 { return ak_editor_browser(app,utf8_bytes("import"),value); }
@@ -200,7 +215,9 @@ native {
 
     fn ak_editor_begin_text(app: &mut AkEditor, field_: USize) -> Bool {
         if app.play.active { return false; }
-        if field_ >= 600 && field_ <= 662 {
+        if field_ == 700 { app.text = ak_edit_copy(&app.desk.filter); }
+        else if field_ == 701 { app.text = ak_edit_copy(&app.desk.properties); }
+        else if field_ >= 600 && field_ <= 662 {
             app.text = ak_fx_field(&app.doc,field_,false);
         } else if field_ >= 500 && field_ <= 548 {
             app.text = ak_ai_field(&app.doc,&app.ai,field_,false);
@@ -249,7 +266,9 @@ native {
         if app.field_ == 0 { return true; }
         if app.field_ == 36 { app.field_ = 0; return true; }
         ak_editor_reset_message(app);
-        if app.field_ >= 600 {
+        if app.field_ == 700 { app.desk.filter = move app.text; app.desk.line = 0; }
+        else if app.field_ == 701 { app.desk.properties = move app.text; app.inspector = 0; }
+        else if app.field_ >= 600 {
             if !ak_fx_set(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) {
                 return ak_edit_fail(&mut app.doc,"Invalid effect value",slice(&app.text,0,len(&app.text)),0);
             }
@@ -359,6 +378,8 @@ native {
         app.inspector = 0;
         app.reveal = true;
         resize(&mut app.filter,0);
+        app.desk.trail = zero<AkSelectionTrail>(); app.desk.game = false;
+        app.desk.revision = 0; resize(&mut app.desk.properties,0);
         if id != 37 { ak_editor_frame_scene(app); }
         ak_editor_watch(app,interval);
         return true;
@@ -386,12 +407,14 @@ native {
         }
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
         let mut next: AkEditor = zero<AkEditor>();
+        next.workers = app.workers; next.gpu = app.gpu;
         next.project = move project; next.doc = move doc;
         next.play.scripts = move scripts; next.bindings = move bindings;
         next.view = ak_view_default(); next.view.aspect = aspect;
         next.project_row = at;
         ak_editor_frame_scene(&mut next);
         ak_editor_watch(&mut next,interval);
+        ak_dock_store(&mut next.desk.dock,&next.project,&next.doc,false);
         *app = move next;
         return true;
     }
@@ -504,6 +527,7 @@ native {
         }
         if id == 7 {
             if !ak_edit_reload(&mut app.doc) { return false; }
+            app.desk.trail = zero<AkSelectionTrail>();
             app.ai.baked = false; app.ai.link = 0; app.ai.palette = false;
             app.ui.hud.invalid = true;
             ak_editor_frame_scene(app);
@@ -608,8 +632,117 @@ native {
         return true;
     }
 
+    fn ak_desk_enabled(app: &AkEditor, id: U32) -> Bool {
+        if id == 41 || id == 45 || id == 80 || id == 81 || id == 61 || (id >= 54 && id <= 56) { return true; }
+        if app.play.active { return id == 0 || id == 32 || (id >= 49 && id <= 53); }
+        if id <= 41 { return ak_command_enabled(&app.doc,id) && (id != 31 || app.recovery.index.count != 0); }
+        if id == 78 { return app.media.panel == 0 && !app.ui.open; }
+        if id == 66 || id == 67 { return ak_trail_target(&app.desk.trail,&app.doc.live.scene.world,id == 67) != 32; }
+        if id == 64 || id == 65 || (id >= 68 && id <= 76) {
+            if !ak_command_enabled(&app.doc,17) { return false; }
+            let at: USize = cast<USize>(app.doc.live.selected.index)-1;
+            let e: &AkEntity = &app.doc.live.scene.world.entities[at];
+            if id == 64 { return true; }
+            if id == 65 { return e.family.parent.index != 0; }
+            if (e.components & 1) == 0 || e.widget.kind != 0 { return false; }
+            if id == 70 { return app.desk.paste; }
+            if id == 71 { return (e.components & 4) == 0; }
+            if id == 72 { return (e.components & 8) == 0; }
+            if id == 73 { return (e.components & 16) == 0; }
+            if id == 74 || id == 76 {
+                return (id == 74 || (e.components & 64) == 0) &&
+                    ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected) >= len(&app.doc.live.scene.physics.bodies);
+            }
+            if id == 75 { return e.script.kind == 0; }
+        }
+        return id < 90;
+    }
+
+    fn ak_desk_action(app: &mut AkEditor, id: U32) -> Bool {
+        if id == 42 { app.desk.hand = true; app.desk.game = false; }
+        else if id == 43 { app.desk.no_grid = !app.desk.no_grid; }
+        else if id == 44 { app.desk.no_gizmos = !app.desk.no_gizmos; }
+        else if id == 45 { app.desk.dock.maximized = !app.desk.dock.maximized; }
+        else if id >= 46 && id <= 53 {
+            let mut mode: U32 = 0;
+            if id >= 49 && app.media.panel != id-48 { mode = id-48; }
+            let ui: Bool = id == 48 && !app.ui.open;
+            ak_editor_media_panel(app,mode);
+            app.desk.game = id == 47; app.ui.open = ui; app.ui.hud.invalid = true;
+        } else if (id >= 54 && id <= 56) || id == 77 {
+            app.desk.dock.maximized = false; app.desk.dock.hidden = false;
+            if id == 77 { app.desk.dock.tab = 0; return ak_editor_begin_text(app,700); }
+            app.desk.dock.tab = id-54;
+        } else if id == 57 || id == 58 || id == 78 || id == 79 {
+            app.desk.dock.maximized = false;
+            if id == 57 || id == 79 {
+                if app.files { resize(&mut app.filter,0); app.hierarchy = 0; }
+                app.files = false; app.reveal = true;
+                if id == 79 { return ak_editor_begin_text(app,34); }
+            } else {
+                app.inspector = 0;
+                if id == 78 { return ak_editor_begin_text(app,701); }
+            }
+        } else if id == 59 { app.desk.dock = zero<AkDock>(); }
+        else if id == 60 { app.desk.dock = AkDock(192,278,154,0,true,true,false); }
+        else if id == 61 { app.desk.dock.hidden = !app.desk.dock.hidden; app.desk.dock.maximized = false; }
+        else if id == 62 {
+            app.project_panel = true;
+            app.project_row = ak_project_current(&app.project,&app.doc);
+            if app.project_row >= len(&app.project.levels) { app.project_row = app.project.start; }
+        } else if id == 63 { return ak_editor_begin_text(app,278); }
+        else if id == 64 { return ak_editor_begin_text(app,277); }
+        else if id == 65 { let child: AkEntityId = app.doc.live.selected; return ak_family_parent(&mut app.doc,child,zero<AkEntityId>()); }
+        else if id == 66 || id == 67 {
+            let i: USize = ak_trail_target(&app.desk.trail,&app.doc.live.scene.world,id == 67);
+            if i == 32 { return false; }
+            app.desk.trail.at = i;
+            let selected: AkEntityId = app.desk.trail.items[i];
+            ak_editor_select(app,selected);
+        } else if id >= 68 && id <= 70 {
+            if id == 69 { app.notice = ak_text_copy(utf8_bytes("Transform copied")); }
+            return ak_desk_transform(&mut app.doc,&mut app.desk,id);
+        } else if id >= 71 && id <= 76 {
+            app.inspector = 0; app.desk.groups = 0; resize(&mut app.desk.properties,0);
+            return ak_desk_component(&mut app.doc,id);
+        } else if id == 80 {
+            if app.play.active { return ak_editor_play_control(app,2); }
+            return ak_editor_play_control(app,0);
+        } else if id == 81 { return ak_editor_play_control(app,1); }
+        else if id == 82 || id == 83 {
+            if !ak_dock_store(&mut app.desk.dock,&app.project,&app.doc,id == 82) {
+                return ak_edit_fail(&mut app.doc,"Layout missing, invalid or not writable",utf8_bytes(""),0);
+            }
+            if id == 82 { app.notice = ak_text_copy(utf8_bytes("Layout saved")); }
+            else { app.notice = ak_text_copy(utf8_bytes("Layout restored")); }
+        } else if id == 84 || id == 85 {
+            resize(&mut app.folded,0);
+            if id == 85 {
+                let w: &AkWorld = &app.doc.live.scene.world;
+                resize(&mut app.folded,len(&w.entities)+1);
+                for i in 0..len(&w.order) {
+                    let k: USize = cast<USize>(w.order[i]);
+                    if w.entities[k-1].family.children != 0 { app.folded[k] = ak_ecs_id_at(w,i); }
+                }
+                app.hierarchy = 0; app.reveal = false;
+            }
+        } else if id == 86 { app.view.local = !app.view.local; }
+        else if id == 87 { app.desk.game = false; app.view.ortho = !app.view.ortho; }
+        else if id == 88 { ak_palette_open(app); }
+        else if id == 89 { app.desk.dock.list = !app.desk.dock.list; app.desk.line = 0; }
+        else { return false; }
+        return true;
+    }
+
     fn ak_editor_command(app: &mut AkEditor, id: U32, argument: Slice<U8>, interactive: Bool) -> Bool {
+        if id >= 90 { return false; }
+        if id >= 42 {
+            if app.drag.button != 0 || !ak_editor_commit_text(app) || !ak_desk_enabled(&*app,id) { return false; }
+            ak_editor_reset_message(app);
+            return ak_desk_action(app,id);
+        }
         if id == 41 { return ak_prof_key(&mut app.perf,0x1ffc9,app.capture); }
+        if id == 32 && app.play.active { app.colliders = !app.colliders; return true; }
         if app.play.active {
             if id != 0 { return false; }
             ak_play_stop(&mut app.play,&mut app.doc,false);
@@ -626,6 +759,9 @@ native {
             if id == 7 { app.notice = ak_text_copy(utf8_bytes("Unsaved changes. Reload again to discard  /  Esc to cancel")); }
             return false;
         }
+        if id >= 18 && id <= 20 { app.desk.hand = false; app.desk.game = false; }
+        if id == 12 || id == 13 || (id >= 23 && id <= 28) { app.desk.game = false; }
+        if id == 17 { resize(&mut app.desk.properties,0); app.desk.dock.maximized = false; }
         if !ak_editor_execute(app,id,argument) {
             if len(&app.doc.error) != 0 { return false; }
             return ak_edit_fail(&mut app.doc,"Unavailable command",utf8_bytes(ak_command_name(id)),0);
@@ -686,8 +822,12 @@ native {
         if app.drag.button != 0 || !ak_editor_commit_text(app) { return false; }
         ak_editor_reset_message(app);
         ak_control_reset(&mut app.play.controls,&mut app.input);
+        if button < 2 && !app.play.active {
+            if !ak_editor_play_start(app) { return false; }
+            ak_editor_media_panel(app,0);
+            if button == 0 { return true; }
+        }
         if button == 0 {
-            if !app.play.active { return ak_editor_play_start(app); }
             if app.play.invalid { return ak_edit_fail(&mut app.doc,"Stop the failed simulation first",utf8_bytes(""),0); }
             if app.play.flow.mode == 1 { ak_flow_command(&mut app.play.flow,342); }
             app.play.paused = !app.play.paused;
@@ -695,7 +835,6 @@ native {
             return true;
         }
         if button == 1 {
-            if !app.play.active && !ak_editor_play_start(app) { return false; }
             app.play.paused = true;
             if app.play.flow.mode == 1 { ak_flow_command(&mut app.play.flow,342); }
             return ak_editor_play_step(app);
@@ -899,13 +1038,13 @@ native {
             return len(arg) == 0 && ak_family_parent(&mut app.doc,child,zero<AkEntityId>());
         }
         if ak_scene_equals(input,command,utf8_bytes("prefab.save")) {
-            app.scanned = false;
+            app.scanned = false; app.desk.attempted = false;
             return ak_prefab_save(&mut app.doc,arg,false);
         }
         if ak_scene_equals(input,command,utf8_bytes("prefab.spawn")) {
             return ak_prefab_spawn(&mut app.doc,arg,app.view.focus,false);
         }
-        if ak_scene_equals(input,command,utf8_bytes("prefab.apply")) { app.scanned = false; return len(arg) == 0 && ak_prefab_action(&mut app.doc,0); }
+        if ak_scene_equals(input,command,utf8_bytes("prefab.apply")) { app.scanned = false; app.desk.attempted = false; return len(arg) == 0 && ak_prefab_action(&mut app.doc,0); }
         if ak_scene_equals(input,command,utf8_bytes("prefab.revert")) { return len(arg) == 0 && ak_prefab_action(&mut app.doc,1); }
         if ak_scene_equals(input,command,utf8_bytes("prefab.unpack")) { return len(arg) == 0 && ak_prefab_action(&mut app.doc,2); }
         if ak_scene_equals(input,command,utf8_bytes("select")) || ak_scene_equals(input,command,utf8_bytes("select.id")) {
@@ -1010,7 +1149,7 @@ native {
             }
             return false;
         }
-        for i in 0..42 {
+        for i in 0..90 {
             let id: U32 = cast<U32>(i);
             if !ak_scene_equals(input,command,utf8_bytes(ak_command_name(id))) { continue; }
             if (id == 17 || id == 29 || id == 35 || id == 38) && len(arg) == 0 { return false; }
@@ -1021,6 +1160,7 @@ native {
     }
 
     fn ak_palette_title(id: U32) -> Utf8 {
+        if id >= 42 { return ak_desk_title(id); }
         let titles: Array<Utf8,42> = array<Array<Utf8,42>>("Close editor","New entity","New mesh","New camera",
             "New light","Delete selection","Save scene","Reload scene","Rescan assets","Undo","Redo","Duplicate",
             "Focus selection","Reset view","Toggle snap","Previous entity","Next entity","Rename selection","Move",
@@ -1031,7 +1171,12 @@ native {
     }
 
     fn ak_palette_shortcut(id: U32) -> Utf8 {
-        let keys: Array<Utf8,42> = array<Array<Utf8,42>>("Esc","N","","","","Del","Ctrl+S","Ctrl+L","R",
+        if id >= 42 { return ak_desk_key(id); }
+        if id == 18 { return "W"; }
+        if id == 19 { return "E"; }
+        if id == 20 { return "R"; }
+        if id == 38 { return "Ctrl+O"; }
+        let keys: Array<Utf8,42> = array<Array<Utf8,42>>("Ctrl+Q","N","","","","Del","Ctrl+S","Ctrl+L","Shift+R",
             "Ctrl+Z","Ctrl+Y","Ctrl+D","F","Home","G","Up","Down","F2","","","","","","","","","","","",
             "Ctrl+Shift+S","Ctrl+Shift+R","Ctrl+R","F4","","","","","","","","","F12");
         return keys[cast<USize>(id)];
@@ -1058,11 +1203,11 @@ native {
 
     fn ak_palette_search(app: &mut AkEditor) -> Unit {
         let mut palette: AkPalette = zero<AkPalette>();
-        let mut scores: Array<USize,42> = zero<Array<USize,42>>();
+        let mut scores: Array<USize,90> = zero<Array<USize,90>>();
         let query: Slice<U8> = slice(&app.text,0,len(&app.text));
-        for i in 0..42 {
-            let id: U32 = cast<U32>((i+1)%42);
-            if !ak_command_enabled(&app.doc,id) || (id == 31 && app.recovery.index.count == 0) { continue; }
+        for i in 0..90 {
+            let id: U32 = cast<U32>((i+1)%90);
+            if id == 88 || !ak_desk_enabled(&*app,id) { continue; }
             let mut score: USize = ak_palette_score(utf8_bytes(ak_palette_title(id)),query);
             let by_name: USize = ak_palette_score(utf8_bytes(ak_command_name(id)),query);
             if by_name > score { score = by_name; }
@@ -1105,8 +1250,41 @@ native {
         app.drop = zero<AkDrop>();
         if app.ui.drag.id.index != 0 { app.ui.drag = zero<AkUiDrag>(); app.ui.hud.invalid = true; }
         if app.drag.button == 0 { return; }
-        if app.drag.axis < 5 { app.view = app.drag.view; }
+        if app.drag.axis < 5 || app.drag.axis == 10 || app.drag.axis == 11 { app.view = app.drag.view; }
         ak_drag_finish(&mut app.doc,&mut app.drag,false);
+    }
+
+    fn ak_desk_shortcut(key: U64, ctrl: Bool, shift: Bool, alt: Bool) -> U32 {
+        if alt {
+            if key == 0x1ff51 { return 66; }
+            if key == 0x1ff53 { return 67; }
+            return 90;
+        }
+        if ctrl {
+            if key == ak_input_ascii("1") { return 46; }
+            if key == ak_input_ascii("2") { return 47; }
+            if key == ak_input_ascii("3") { return 58; }
+            if key == ak_input_ascii("4") { return 57; }
+            if key == ak_input_ascii("9") { return 54; }
+            if key == ak_input_ascii("p") { return 80; }
+            if key == ak_input_ascii("o") { return 38; }
+            if key == ak_input_ascii("q") { return 0; }
+            if key == ak_input_ascii("`") { return 61; }
+            if shift && key == ak_input_ascii("f") { return 77; }
+            if shift && key == ak_input_ascii("c") { return 55; }
+            if shift && key == ak_input_ascii("z") { return 10; }
+            return 90;
+        }
+        if shift && key == ak_input_ascii(" ") { return 45; }
+        if key == ak_input_ascii("q") { return 42; }
+        if key == ak_input_ascii("w") { return 18; }
+        if key == ak_input_ascii("e") { return 19; }
+        if key == ak_input_ascii("r") {
+            if shift { return 8; }
+            return 20;
+        }
+        if key == ak_input_ascii("x") { return 86; }
+        return 90;
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
@@ -1159,6 +1337,10 @@ native {
             ak_input_finish(&mut app.input);
             return true;
         }
+        if app.play.active && app.field_ == 0 && event[0] == 10 && event[2] == 0 &&
+            event[1] == ak_input_ascii("p") && (ak_input_modifiers(&app.input) & 1) != 0 {
+            ak_editor_play_control(app,2); return true;
+        }
         if app.play.active && app.field_ == 0 {
             if event[0] == 13 || (event[0] == 12 && event[1] == 0) { ak_editor_cancel_drag(app); return true; }
             if event[0] == 10 && event[1] == 0x1ff1b && event[2] == 0 {
@@ -1181,10 +1363,17 @@ native {
         if app.input.unfocused { return false; }
         if ak_input_triggered(actions.pressed,0) {
             if app.drag.button != 0 { ak_editor_cancel_drag(app); }
-            else if app.field_ != 0 || (app.pending != 0 && app.pending != 1) {
+            else if app.field_ != 0 || app.pending != 0 {
                 app.field_ = 0;
                 ak_editor_reset_message(app);
-            } else { ak_editor_command(app,0,utf8_bytes(""),true); }
+            } else if app.media.panel == 0 && !app.ui.open && !app.desk.game &&
+                (app.play.panel || app.sky_panel || app.material_panel || app.land.open || app.graph.open) {
+                app.play.panel = false; app.sky_panel = false; app.material_panel = false; app.land.open = false;
+                app.land.brush = 0; app.graph.open = false;
+            } else if app.desk.dock.maximized { app.desk.dock.maximized = false; }
+            else if app.desk.game { app.desk.game = false; }
+            else if app.media.panel != 0 || app.ui.open { ak_editor_media_panel(app,0); }
+            else { ak_editor_reset_message(app); }
             return true;
         }
         if app.drag.button != 0 { return false; }
@@ -1208,10 +1397,18 @@ native {
             if !ak_text_key(&mut app.text,&mut app.caret,event,actions) { return false; }
             if app.field_ == 36 { ak_palette_search(app); }
             if app.field_ == 34 { app.hierarchy = 0; }
+            if app.field_ == 700 { app.desk.line = 0; }
+            if app.field_ == 701 { app.inspector = 0; }
             resize(&mut app.doc.error,0);
             return true;
         }
         if event[0] != 10 { return false; }
+        let alt: Bool = ak_input_key(&app.input,0x1ffe9).down || ak_input_key(&app.input,0x1ffea).down;
+        let shortcut: U32 = ak_desk_shortcut(event[1],actions.ctrl,actions.shift,alt);
+        if shortcut < 90 {
+            if event[2] == 0 { ak_editor_command(app,shortcut,utf8_bytes(""),true); }
+            return true;
+        }
         if actions.ctrl && event[1] == ak_input_ascii("k") && event[2] == 0 { ak_palette_open(app); return true; }
         if actions.ctrl && event[1] == ak_input_ascii("f") { return ak_editor_begin_text(app,34); }
         if actions.ctrl && event[2] == 0 {

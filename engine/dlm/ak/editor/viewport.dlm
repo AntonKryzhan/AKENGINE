@@ -210,8 +210,8 @@ native {
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
-        if app.play.active && !app.colliders {
-            let game: AkRasterCamera = ak_shot_camera(world,width,height,app.play.camera.reversed_z,app.doc.library.canvas_time);
+        if (app.play.active && !app.colliders) || (!app.play.active && app.desk.game && app.media.panel == 0) {
+            let game: AkRasterCamera = ak_shot_camera(world,width,height,!app.play.active || app.play.camera.reversed_z,app.doc.library.canvas_time);
             target.pass_.orthographic = game.canvas;
             target.pass_.picking = true;
             ak_raster_scene_pass(&mut target.frame,world,game,&app.doc.library,&mut target.pass_);
@@ -222,9 +222,10 @@ native {
         target.pass_.picking = true;
         ak_raster_scene_pass(&mut target.frame,world,camera,&app.doc.library,&mut target.pass_);
         if app.media.panel == 5 && app.fx.tab == 0 { return true; }
-        ak_view_grid(&mut target.frame,&target.pass_,app.view,camera);
+        if !app.desk.no_grid { ak_view_grid(&mut target.frame,&target.pass_,app.view,camera); }
         let selected: U32 = app.doc.live.selected.index;
         ak_view_outline(&mut target.frame,&target.pass_,selected);
+        if app.desk.no_gizmos { return true; }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
             let index: U32 = world.order[row];
@@ -273,7 +274,11 @@ native {
             }
         }
         app.drag = ak_drag_begin(app.view,button,cast<F32>(x),cast<F32>(y));
-        if button != 1 || ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height)) { return; }
+        if button == 1 && (ak_input_key(&app.input,0x1ffe9).down || ak_input_key(&app.input,0x1ffea).down) {
+            app.drag.axis = 11; return;
+        }
+        if button == 1 && app.desk.hand { app.drag.axis = 10; return; }
+        if button != 1 || (!app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
         app.drag = zero<AkDrag>();
         let index: U32 = target.pass_.ids[cast<USize>(y)*target.frame.width+cast<USize>(x)];
         let mut id: AkEntityId = zero<AkEntityId>();

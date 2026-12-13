@@ -1,5 +1,5 @@
 module ak.workspaceprobe
-import ak.editor.studio
+import ak.editor.interaction
 
 native {
     fn probe_click(app: &mut AkEditor, layout: AkWorkspace, r: AkRect) -> Bool {
@@ -37,6 +37,18 @@ native {
         if !ak_edit_history(&mut app.doc,true) || app.doc.live.scene.world.entities[3].family.parent.index != 0 { return 11; }
         if !ak_edit_history(&mut app.doc,false) || ak_ecs_row(&app.doc.live.scene.world,item) == 0 { return 12; }
         app.doc.live.selected = AkEntityId(3,1);
+        desk_key(app,layout,0x1ff51);
+        if !ak_family_folded(&*app,3) { return 70; }
+        desk_key(app,layout,0x1ff53); desk_key(app,layout,0x1ff53);
+        if app.doc.live.selected.index != 4 { return 71; }
+        desk_key(app,layout,0x1ff51);
+        if app.doc.live.selected.index != 3 { return 72; }
+        app.filter = ak_text_copy(utf8_bytes("T:Mesh"));
+        desk_key(app,layout,0x1ff54);
+        if app.doc.live.selected.index != 4 { return 73; }
+        desk_key(app,layout,0x1ff52); desk_key(app,layout,0x1ff52);
+        if app.doc.live.selected.index != 3 { return 74; }
+        resize(&mut app.filter,0);
         if !ak_edit_property(&mut app.doc,2,utf8_bytes("4")) { return 13; }
         let a: AkWorldPosition = ak_ecs_position(&app.doc.live.scene.world.entities[2]);
         let b: AkWorldPosition = ak_ecs_position(&app.doc.live.scene.world.entities[3]);
@@ -106,7 +118,175 @@ native {
         return 0;
     }
 
+    fn desk_pointer(app: &mut AkEditor, r: AkWorkspace, kind: U64, x: I32, y: I32, button: U64) -> Bool {
+        let target: AkViewport = zero<AkViewport>();
+        let event: Array<U64,4> = array<Array<U64,4>>(kind,cast<U64>(x),cast<U64>(y),button);
+        return ak_editor_pointer(app,r,&target,&event);
+    }
+
+    fn desk_click(app: &mut AkEditor, r: AkWorkspace, b: AkRect) -> Unit {
+        desk_pointer(app,r,2,b.x+b.w/2,b.y+b.h/2,1);
+        desk_pointer(app,r,3,b.x+b.w/2,b.y+b.h/2,1);
+    }
+
+    fn desk_key(app: &mut AkEditor, r: AkWorkspace, k: U64) -> Unit {
+        let down: Array<U64,4> = array<Array<U64,4>>(10,k,0,0);
+        let up: Array<U64,4> = array<Array<U64,4>>(11,k,0,0);
+        ak_shell_key(app,r,&down); ak_shell_key(app,r,&up);
+    }
+
+    fn probe_desk() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.bindings = ak_input_defaults();
+        if !ak_edit_new(&mut app.doc,false) { return 40; }
+        let r: AkWorkspace = ak_workspace(1280,800);
+        if r.viewport.h < 490 || r.list.w <= 0 || r.contents.w <= 0 || r.viewport.x < r.list.w ||
+            r.viewport.x+r.viewport.w > r.properties.x { return 41; }
+        let mut pref: AkDock = AkDock(240,360,195,2,true,true,false);
+        let mut bytes: Buffer<U8> = ak_dock_encode(pref);
+        pref = zero<AkDock>();
+        if !ak_dock_decode(&mut pref,&bytes) || !pref.list || !pref.hidden || pref.left != 240 || pref.tab != 2 { return 42; }
+        bytes[4] = 3;
+        if ak_dock_decode(&mut pref,&bytes) || pref.left != 240 { return 43; }
+        let b: AkRect = r.divide[0];
+        desk_pointer(&mut app,r,2,b.x+2,170,1);
+        desk_pointer(&mut app,r,4,b.x+42,170,1);
+        desk_pointer(&mut app,r,3,b.x+42,170,1);
+        if app.desk.dock.left != b.x+40 || app.desk.split != 0 { return 44; }
+        desk_click(&mut app,r,r.controls[45]);
+        let full: AkWorkspace = ak_workspace_for(1280,800,app.desk.dock);
+        if full.viewport.w != 1280 || full.list.w != 0 || full.contents.w != 0 { return 45; }
+        desk_key(&mut app,full,0x1ff1b);
+        if app.quit || app.desk.dock.maximized { return 46; }
+        app.desk.dock = zero<AkDock>();
+        desk_key(&mut app,r,ak_input_ascii("q"));
+        if !app.desk.hand { return 47; }
+        desk_key(&mut app,r,ak_input_ascii("e"));
+        if app.view.tool != 19 || app.desk.hand { return 48; }
+        desk_key(&mut app,r,ak_input_ascii("r"));
+        if app.view.tool != 20 || app.scanned { return 49; }
+        desk_key(&mut app,r,ak_input_ascii("w"));
+        if app.view.tool != 18 { return 50; }
+        desk_click(&mut app,r,r.menus[2]);
+        desk_key(&mut app,r,0x1ff54); desk_key(&mut app,r,0x1ff0d);
+        if app.desk.menu != 0 || app.doc.live.selected.index != 3 || (app.doc.live.scene.world.entities[2].components & 16) == 0 { return 51; }
+        let fields: AkPanelRows = ak_panel_rows(&app);
+        if fields.fields[1] != 901 || fields.fields[2] != 2 || fields.fields[3] != 5 || fields.fields[4] != 8 { return 52; }
+        let axis: AkRect = ak_axis_box(AkRect(r.properties.x,r.properties.y+58,r.properties.w,29),0);
+        let cursor: USize = app.doc.cursor;
+        for i in 0..2 {
+            desk_pointer(&mut app,r,2,axis.x+5,axis.y+8,1);
+            desk_pointer(&mut app,r,4,axis.x+55,axis.y+8,1);
+            if i == 0 { desk_key(&mut app,r,0x1ff1b); }
+            else { desk_pointer(&mut app,r,3,axis.x+55,axis.y+8,1); }
+            if app.drag.button != 0 || app.doc.cursor != cursor+i ||
+                abs(ak_property_real(&app.doc.live.scene.world.entities[2],2)-cast<F64>(i)) > 0.00001 { return 53; }
+        }
+        desk_click(&mut app,r,r.controls[9]);
+        if app.doc.cursor != cursor || ak_property_real(&app.doc.live.scene.world.entities[2],2) != 0.0 { return 54; }
+        desk_click(&mut app,r,r.controls[10]);
+        desk_click(&mut app,r,axis);
+        if app.field_ != 2 { return 55; }
+        desk_key(&mut app,r,0x1ff09);
+        if app.field_ != 3 { return 56; }
+        desk_key(&mut app,r,0x1ff1b);
+        desk_click(&mut app,r,AkRect(r.properties.x,r.properties.y+29,64,28));
+        let compact: AkPanelRows = ak_panel_rows(&app);
+        if len(&compact.fields)+3 != len(&fields.fields) { return 57; }
+        desk_click(&mut app,r,r.add);
+        if app.desk.menu != 9 { return 58; }
+        desk_key(&mut app,r,0x1ff54); desk_key(&mut app,r,0x1ff0d);
+        if (app.doc.live.scene.world.entities[2].components & 8) == 0 || ak_desk_enabled(&app,72) { return 59; }
+        ak_shelf_update(&mut app);
+        desk_click(&mut app,r,AkRect(50,r.list.y,40,26));
+        if app.doc.live.selected.index != 1 { return 60; }
+        desk_click(&mut app,r,r.controls[66]);
+        if app.doc.live.selected.index != 3 { return 61; }
+        desk_click(&mut app,r,r.controls[67]);
+        if app.doc.live.selected.index != 1 { return 62; }
+        desk_pointer(&mut app,r,2,70,r.list.y+35,3);
+        if app.desk.menu != 7 || app.doc.live.selected.index != 2 { return 63; }
+        desk_key(&mut app,r,0x1ff1b);
+        desk_click(&mut app,r,r.query);
+        let letter: Array<U64,4> = array<Array<U64,4>>(5,119,0,0);
+        ak_shell_key(&mut app,r,&letter); desk_key(&mut app,r,ak_input_ascii("e"));
+        if app.field_ != 700 || app.view.tool != 18 { return 64; }
+        desk_key(&mut app,r,0x1ff1b);
+        let shelf: AkShelfRows = ak_shelf_rows(&app,r.contents);
+        let tile: AkRect = ak_shelf_cell(r.contents,&shelf,0);
+        let px: I32 = r.viewport.x+r.viewport.w/2; let py: I32 = r.viewport.y+r.viewport.h/2;
+        desk_pointer(&mut app,r,2,tile.x+25,tile.y+22,1);
+        desk_pointer(&mut app,r,4,px,py,1);
+        desk_pointer(&mut app,r,3,px,py,1);
+        if app.drop.kind != 0 || len(&app.doc.live.scene.world.order) != 4 || app.files { return 65; }
+        desk_click(&mut app,r,r.controls[56]);
+        desk_click(&mut app,r,AkRect(10,r.shelf.y+57,80,24));
+        if len(&app.doc.live.scene.world.order) != 3 { return 66; }
+        desk_click(&mut app,r,r.controls[47]);
+        if !app.desk.game || app.play.active { return 67; }
+        desk_click(&mut app,r,r.controls[46]);
+        if app.desk.game || app.play.active { return 68; }
+        for i in 0..140 { ak_desk_note(&mut app.desk,utf8_bytes("entry"),i%3 == 0); }
+        if len(&app.desk.log) != 128 { return 69; }
+        app.desk.last_click = 0;
+        desk_click(&mut app,r,r.controls[54]);
+        desk_click(&mut app,r,tile);
+        if len(&app.doc.live.scene.world.order) != 3 || app.drop.kind != 0 { return 75; }
+        app.desk.last_click = os_monotonic_ns();
+        desk_click(&mut app,r,tile);
+        if len(&app.doc.live.scene.world.order) != 4 || app.drop.kind != 0 { return 76; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        app.scanned = true;
+        let widths: Array<I32,7> = array<Array<I32,7>>(486,573,640,759,932,1366,1280);
+        let heights: Array<I32,7> = array<Array<I32,7>>(314,480,528,564,650,768,800);
+        for i in 0..7 {
+            let frame: AkWorkspace = ak_workspace_for(widths[i],heights[i],app.desk.dock);
+            if frame.viewport.w < 150 || frame.viewport.h < 125 || frame.viewport.x+frame.viewport.w > widths[i] { return 77; }
+            if !ak_frame_resize(&mut canvas.frame,cast<USize>(widths[i]),cast<USize>(heights[i])) ||
+                !ak_studio_draw(&mut canvas,&mut target,&mut app,frame) { return 78; }
+        }
+        let pointer: Array<U64,4> = array<Array<U64,4>>(2,cast<U64>(px),cast<U64>(py),1);
+        let alt: Array<U64,4> = array<Array<U64,4>>(10,0x1ffe9,0,0);
+        let up: Array<U64,4> = array<Array<U64,4>>(11,0x1ffe9,0,0);
+        ak_shell_key(&mut app,r,&alt);
+        let yaw: F32 = app.view.yaw;
+        ak_editor_pointer(&mut app,r,&target,&pointer);
+        if app.drag.axis != 11 { return 79; }
+        desk_pointer(&mut app,r,3,px+23,py,1);
+        ak_shell_key(&mut app,r,&up);
+        if app.view.yaw == yaw || app.drag.button != 0 { return 80; }
+        desk_key(&mut app,r,ak_input_ascii("q"));
+        ak_editor_pointer(&mut app,r,&target,&pointer);
+        if app.drag.axis != 10 { return 81; }
+        desk_pointer(&mut app,r,3,px+20,py+10,1);
+        if app.drag.button != 0 { return 82; }
+        let rev: U64 = app.doc.live.revision;
+        let laptop: AkWorkspace = ak_workspace(1280,720);
+        ak_menu_open(&mut app,5,220,28);
+        desk_key(&mut app,laptop,0x1ff52); desk_key(&mut app,laptop,0x1ff0d);
+        if app.desk.menu != 17 { return 86; }
+        for i in 0..3 { desk_key(&mut app,laptop,0x1ff54); }
+        desk_key(&mut app,laptop,0x1ff0d);
+        if !app.play.panel || !app.desk.dock.maximized { return 87; }
+        desk_key(&mut app,laptop,0x1ff1b); desk_key(&mut app,laptop,0x1ff1b);
+        if app.play.panel || app.desk.dock.maximized { return 88; }
+        let nodes: Array<AkRect,7> = ak_compass_nodes(app.view,r.viewport);
+        desk_click(&mut app,r,nodes[0]);
+        if app.view.yaw != -90.0 || app.view.pitch != 0.0 { return 84; }
+        desk_click(&mut app,r,nodes[6]);
+        if app.view.yaw != -24.0 || app.view.pitch != 24.0 { return 85; }
+        for i in 46..54 {
+            if !ak_editor_command(&mut app,cast<U32>(i),utf8_bytes(""),true) ||
+                !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || app.doc.live.revision != rev { return 83; }
+        }
+        return 0;
+    }
+
     fn main() -> I32 {
+        let desk: I32 = probe_desk();
+        if desk != 0 { return desk; }
+        os_console(utf8_bytes("DLM workspace, menus, tools, scrubbing, asset dock, selection and history passed\n"),false);
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default();
         let layout: AkWorkspace = ak_workspace(1280,800);

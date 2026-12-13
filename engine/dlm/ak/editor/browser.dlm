@@ -171,6 +171,10 @@ native {
         let mut doc: AkDocument = zero<AkDocument>();
         doc.root = ak_edit_copy(root);
         if !ak_edit_new(&mut doc,false) { return false; }
+        for i in 0..len(&doc.live.scene.world.entities) {
+            let e: &mut AkEntity = &mut doc.live.scene.world.entities[i];
+            if (e.components & 8) != 0 { e.light.intensity = 0.88; e.light.color = AkVec3(0.87,0.93,1.0); }
+        }
         if prefab {
             if !ak_prefab_spawn(&mut doc,path,zero<AkWorldPosition>(),false) { return false; }
         } else if !ak_edit_create(&mut doc,2,zero<AkWorldPosition>(),path) { return false; }

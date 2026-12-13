@@ -37,11 +37,11 @@ native {
     }
 
     fn ak_ui_button(canvas: &mut AkCanvas, r: AkRect, label: Utf8, active: Bool, enabled: Bool) -> Unit {
-        let mut background: U32 = 0xff293443;
-        let mut color: U32 = 0xffdce6f1;
-        if active { background = 0xff126658; color = 0xffc7fff2; }
-        if !enabled { background = 0xff202935; color = 0xff768494; }
+        let mut background: U32 = 0xff343b46;
+        let mut color: U32 = 0xffdbe1ec;
+        if active { background = 0xff285992; color = 0xffe7f2ff; }
+        if !enabled { background = 0xff292e37; color = 0xff828c9d; }
         ak_rect(&mut canvas.frame,r,background);
-        ak_label(canvas,AkRect(r.x+9,r.y,r.w-12,r.h),label,color);
+        ak_ui_text(canvas,AkRect(r.x+6,r.y,r.w-8,r.h),utf8_bytes(label),15,color);
     }
 }

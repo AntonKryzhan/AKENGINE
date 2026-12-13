@@ -1,5 +1,5 @@
 module ak.editor.studio
-import ak.editor.workspace
+import ak.editor.shell
 
 native {
     fn ak_studio_cell(row: AkRect, i: USize) -> AkRect {
@@ -106,6 +106,7 @@ native {
             let row: USize = cast<USize>((y-layout.properties.y)/29);
             if row >= ak_panel_capacity(layout.properties) || row+app.inspector >= len(&rows.fields) { return false; }
             let field_: USize = rows.fields[row+app.inspector];
+            if field_ >= 900 { return false; }
             let focus: AkWorldPosition = app.view.focus;
             return ak_studio_use(app,drag.key,focus,field_);
         }
@@ -116,7 +117,7 @@ native {
             let point: AkWorldPosition = app.view.focus;
             return ak_studio_use(app,drag.key,point,0);
         }
-        if app.media.panel != 0 { return false; }
+        if app.media.panel != 0 || app.desk.game { return false; }
         if app.ui.open {
             let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
             let path: Slice<U8> = slice(&name,0,len(&name));
@@ -173,16 +174,27 @@ native {
         if !release { return app.drop.active; }
         let drag: AkDrop = app.drop;
         app.drop = zero<AkDrop>();
-        if !drag.active || drag.revision != app.doc.live.revision || app.play.active { return false; }
+        if drag.revision != app.doc.live.revision || app.play.active || app.project_panel { return false; }
+        if !drag.active {
+            if drag.kind == 2 && ak_ecs_row(&app.doc.live.scene.world,drag.id) != 0 && ak_desk_click(app,cast<USize>(drag.id.index)) {
+                return ak_editor_command(app,12,utf8_bytes(""),true);
+            }
+            if drag.kind == 1 && ak_rect_hit(layout.contents,drag.origin_x,drag.origin_y) && ak_desk_click(app,100000000+drag.key) {
+                let focus: AkWorldPosition = app.view.focus;
+                return ak_studio_use(app,drag.key,focus,0);
+            }
+            return false;
+        }
+        app.desk.last_click = 0;
         ak_editor_reset_message(app);
         if drag.kind == 2 && !app.files {
-            if ak_rect_hit(layout.files,x,y) && ak_ecs_row(&app.doc.live.scene.world,drag.id) != 0 {
+            if (ak_rect_hit(layout.files,x,y) || (app.desk.dock.tab == 0 && ak_rect_hit(layout.shelf,x,y))) && ak_ecs_row(&app.doc.live.scene.world,drag.id) != 0 {
                 app.doc.live.selected = drag.id;
                 return ak_editor_begin_text(app,277);
             }
             return ak_studio_reparent(app,layout,drag.id,x,y);
         }
-        if drag.kind == 1 && app.files { return ak_studio_place(app,layout,target,drag); }
+        if drag.kind == 1 { return ak_studio_place(app,layout,target,drag); }
         return false;
     }
 
@@ -256,13 +268,8 @@ native {
             if button == 1 { ak_studio_project_click(app,layout,x,y); }
             return true;
         }
+        if ak_shell_press(app,layout,x,y,button) { return true; }
         if app.play.active || button != 1 { return false; }
-        if ak_rect_hit(layout.project,x,y) {
-            app.project_panel = true;
-            app.project_row = ak_project_current(&app.project,&app.doc);
-            if app.project_row >= len(&app.project.levels) { app.project_row = app.project.start; }
-            return true;
-        }
         if ak_rect_hit(layout.list,x,y) { ak_studio_begin(app,layout,x,y); return true; }
         for i in 0..3 {
             if ak_rect_hit(ak_studio_cell(layout.tools,i),x,y) {
@@ -292,7 +299,7 @@ native {
                     if i == 2 { ak_editor_scan(app); }
                 } else if ak_command_enabled(&app.doc,17) && len(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].prefab) != 0 &&
                     ak_prefab_action(&mut app.doc,i) {
-                    if i == 0 { app.scanned = false; }
+                    if i == 0 { app.scanned = false; app.desk.attempted = false; }
                     app.notice = ak_text_copy(utf8_bytes("Prefab updated"));
                     app.reveal = true;
                 }
@@ -438,7 +445,8 @@ native {
             r = AkRect(layout.list.x,layout.list.y+row*29,layout.list.w,28);
             label = "Move to root";
             if cast<USize>(row)+app.hierarchy < len(&rows.entries) { label = "Set parent"; }
-        } else if drag.kind == 2 && ak_rect_hit(layout.files,drag.x,drag.y) {
+        } else if drag.kind == 2 && (ak_rect_hit(layout.files,drag.x,drag.y) ||
+            (app.desk.dock.tab == 0 && ak_rect_hit(layout.shelf,drag.x,drag.y))) {
             label = "Save prefab"; r = layout.files;
         } else if drag.kind == 2 && ak_rect_hit(ak_studio_cell(layout.tools,1),drag.x,drag.y) {
             label = "Move to root"; r = ak_studio_cell(layout.tools,1);
@@ -466,6 +474,8 @@ native {
     }
 
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
+        ak_shelf_update(app);
+        if layout.shelf.h > 0 && app.desk.dock.tab == 0 { ak_shelf_index(app); }
         ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
@@ -489,8 +499,12 @@ native {
             e.transform = p.transform; e.position = p.position; e.bounds = p.bounds; e.components = p.components; e.family = p.family;
         }
         if !ok || layout.viewport.w < 150 || layout.viewport.h < 125 { return ok; }
-        if app.files { ak_studio_assets(canvas,&*app,layout); }
-        else { ak_studio_tree(canvas,&*app,layout); }
+        if layout.list.w != 0 {
+            if app.files { ak_studio_assets(canvas,&*app,layout); }
+            else { ak_studio_tree(canvas,&*app,layout); }
+        }
+        ak_shelf_draw(canvas,app,layout);
+        ak_shell_draw(canvas,layout,&*app);
         if app.drop.active { ak_studio_hint(canvas,&*app,layout); }
         if app.project_panel { ak_studio_project_draw(canvas,&*app,layout); }
         if app.field_ >= 270 && app.field_ <= 281 {
@@ -521,6 +535,8 @@ native {
                 ak_label(canvas,AkRect(vp.x+vp.w-212,vp.y+261,201,23),"F9   Capture Vulkan 720p",0xff99dbff);
             }
         }
+        if app.field_ == 36 { ak_palette_draw(canvas,layout,&*app); }
+        if app.desk.menu != 0 { ak_menu_draw(canvas,layout,&*app); }
         return true;
     }
 }

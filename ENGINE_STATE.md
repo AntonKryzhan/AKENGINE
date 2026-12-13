@@ -1,5 +1,12 @@
 # AK Engine State
 
+## DLM editor workspace
+
+- Drag the three splitters to resize Hierarchy, Inspector and the Project / Console / History dock. Layout > Save layout writes a 32-byte AKD1 record with a checksum to the project or scene directory under `.akcache/editor.layout`. Interactive startup restores valid settings. A missing or invalid record leaves the defaults in place.
+- Q/W/E/R select hand, move, rotate and scale. Shift+R rescans assets. Alt+left drag orbits, F frames selection, X changes local/world space, Shift+Space maximizes the view. Ctrl+1/2 selects Scene/Game, Ctrl+P starts or stops Play and Ctrl+K searches commands. Window > Scene tools expands the viewport for panels that need more space.
+- Ctrl+F accepts names and filters such as `t:mesh floor`. Drag entities to parent them, drop on Project to save a prefab or drag an asset to the viewport or a compatible property. Drag X/Y/Z labels to change a transform in one undo step. Alt+Left/Right navigates selection history. Esc cancels the current interaction. Ctrl+Q requests exit.
+- Command IDs 0–41 and scene, project and package formats are unchanged. IDs 42–89 also work through `--edit`. Run `ak_workspaceprobe` for pointer, shortcut, layout, preview and history checks. Win64 is cross-compiled. Native desktop input and DPI still need Windows verification.
+
 ## S115–S118 RTGI, ReSTIR GI and SVGF
 
 - Player and Editor accept `--rtgi` independently of `--rt` in Vulkan Deferred, Hybrid and Forward+. Use `--rtgi-rays 1..8` per cell (default 2) and `--rtgi-history 1..64` frames (default 24). Set history to 1 to disable temporal reuse. `--no-restir` selects plain Monte Carlo and `--no-svgf` skips the three spatial wavelet passes. Defaults, scenes and packages are unchanged.

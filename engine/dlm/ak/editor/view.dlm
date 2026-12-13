@@ -260,12 +260,12 @@ native {
         if drag.axis == 4 { ak_view_seek(doc,x,drag.handle_.units); return; }
         let dx: F32 = x-drag.x;
         let dy: F32 = y-drag.y;
-        if drag.button == 2 || (drag.button == 3 && drag.view.ortho) {
+        if drag.axis == 10 || drag.button == 2 || ((drag.button == 3 || drag.axis == 11) && drag.view.ortho) {
             *view = drag.view;
             ak_view_pan(view,dx,dy,height);
             return;
         }
-        if drag.button == 3 {
+        if drag.button == 3 || drag.axis == 11 {
             view.yaw = ak_math_wrap_angle(drag.view.yaw-dx*0.3);
             view.pitch = ak_math_clamp(drag.view.pitch+dy*0.3,-89.9,89.9);
             return;
