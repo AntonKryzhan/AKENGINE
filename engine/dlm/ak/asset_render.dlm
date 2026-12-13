@@ -255,7 +255,7 @@ native {
             let shaded: AkMeshBinding = ak_mesh_shader(&mut store_.library,binding,&entity.shader);
             store_.library.bindings[slot] = shaded;
         }
-        ak_frame_workers(&mut store_.library.workers,len(&world.order),64);
+        ak_mesh_workers(&mut store_.library,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {
             ak_render_fail(&mut store_,utf8_bytes("Invalid indexed geometry"),0,-19);
         }

@@ -42,6 +42,13 @@ native {
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
         ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);
         ak_prof_field(out,"vkImages",m.images); ak_prof_field(out,"vkBuffers",m.buffers); ak_prof_field(out,"vkBlocks",m.blocks);
+        let mut lanes: USize = m.jobs.lanes;
+        if lanes < m.ecs.lanes { lanes = m.ecs.lanes; }
+        ak_prof_field(out,"workers",cast<U64>(lanes)); ak_prof_field(out,"renderJobs",cast<U64>(m.jobs.ranges));
+        ak_prof_field(out,"renderItems",cast<U64>(m.jobs.items)); ak_prof_field(out,"renderWaves",cast<U64>(m.jobs.waves));
+        ak_prof_field(out,"ecsJobs",cast<U64>(m.ecs.ranges)); ak_prof_field(out,"ecsItems",cast<U64>(m.ecs.items));
+        ak_prof_field(out,"ecsChanges",cast<U64>(m.ecs.changes)); ak_prof_field(out,"ecsWaves",cast<U64>(m.ecs.waves));
+        ak_prof_field(out,"framesInFlight",cast<U64>(m.slots)); ak_prof_field(out,"prepareAheadNs",m.prepared);
         ak_prof_field(out,"upload",m.upload); ak_prof_field(out,"vertices",m.vertices);
         ak_prof_field(out,"batches",m.batches); ak_prof_field(out,"triangles",m.triangles);
     }

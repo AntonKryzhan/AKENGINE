@@ -505,7 +505,8 @@ native {
         if changed { ak_residency_bind(state,source,world); }
         if state.issue.status != 0 { return false; }
         let limits: AkWorkBudget = ak_frame_admit(&state.costs,state.stream.budget.loads,state.stream.budget.bytes,len(&state.bound));
-        ak_frame_workers(&mut state.library.workers,len(&state.bound),limits.grain);
+        if changed { ak_mesh_workers(&mut state.library,len(&state.bound),limits.grain); }
+        else { ak_frame_workers(&mut state.library.workers,len(&state.bound),limits.grain); }
         if ak_stream_dispatch_budget(&mut state.stream,limits) { state.refresh = true; }
         if state.waiting && !state.refresh && state.stream.stats.in_flight == 0 && !state.grid.stats.limited {
             ak_residency_blocked(state);

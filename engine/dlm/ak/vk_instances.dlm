@@ -58,43 +58,88 @@ native {
         return count+1;
     }
 
-    fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
-        library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
-        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) || (entity.components & U32(81)) != U32(17) { return true; }
-        let mut binding: AkMeshBinding = zero<AkMeshBinding>();
-        if slot < len(&library.bindings) { binding = library.bindings[slot]; }
-        else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
-        let index: USize = binding.mesh;
-        if index == 0 || index >= len(&library.meshes) { return true; }
-        let mesh: &AkMesh = &library.meshes[index];
-        if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return true; }
-        if ak_material_blends(library.materials[binding.material].surface) ||
-            (binding.material == 0 && collector.geometry[index].mixed) { return false; }
-        let mut bounds: AkAabb = mesh.bounds;
-        let mut pose: USize = 0;
-        if len(&mesh.rig.weights) != 0 {
-            let skin: AkPose = ak_pose_sample(&mesh.rig,entity.playback,library.canvas_time);
-            if !ak_geo_valid_aabb(skin.bounds) { return true; }
-            bounds = skin.bounds;
-            push(&mut collector.poses,move skin);
-            pose = len(&collector.poses);
-        }
+    record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; }
+
+    fn ak_gpu_object(entity: &AkEntity, slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera, pose: USize) -> AkGpuReady {
         let t: AkEulerTransform = entity.transform.value;
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation)));
         let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
         let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
-        if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return true; }
+        if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return zero<AkGpuReady>(); }
+        let mut key: U32 = 0;
+        if slot < 2047 { key = cast<U32>(slot+2); }
+        return AkGpuReady(binding,AkGpuObject(rotation,position,radius,t.scale,center,pose,key),1);
+    }
+
+    fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
+        bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera) -> AkGpuReady {
+        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) ||
+            (entity.components & U32(81)) != U32(17) { return zero<AkGpuReady>(); }
+        let mut binding: AkMeshBinding = zero<AkMeshBinding>();
+        if slot < len(bindings) { binding = bindings[slot]; }
+        else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
+        let index: USize = binding.mesh;
+        if index == 0 || index >= len(meshes) || binding.material >= len(materials) { return zero<AkGpuReady>(); }
+        let mesh: &AkMesh = &meshes[index];
+        if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return zero<AkGpuReady>(); }
+        if ak_material_blends(materials[binding.material].surface) || (binding.material == 0 && geometry[index].mixed) {
+            return AkGpuReady(binding,zero<AkGpuObject>(),2);
+        }
+        if len(&mesh.rig.weights) != 0 { return AkGpuReady(binding,zero<AkGpuObject>(),3); }
+        return ak_gpu_object(entity,slot,binding,mesh.bounds,camera,0);
+    }
+
+    fn ak_gpu_job(row: USize, world: &AkWorld, order: &Buffer<U32>, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
+        bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera) -> AkGpuReady guarantees(ThreadSafe) {
+        let slot: USize = cast<USize>(order[row])-1;
+        return ak_gpu_prepare(&world.entities[slot],slot,meshes,materials,bindings,geometry,camera);
+    }
+
+    fn ak_gpu_dispatch(world: &AkWorld, library: &AkMeshLibrary, collector: &AkGpuCollector, camera: AkRasterCamera,
+        jobs: &mut AkJobStats) -> Buffer<AkGpuReady> {
+        let count: USize = ak_raster_instance_count(world,&library.selection);
+        let grain: USize = ak_jobs_grain(&library.workers,count,64);
+        if count < 512 || !ak_jobs_parallel(&library.workers,count,grain) { return zero<Buffer<AkGpuReady>>(); }
+        ak_jobs_record(jobs,&library.workers,count,grain);
+        if library.selection.enabled {
+            return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job,world,&library.selection.meshes,
+                &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+        }
+        return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job,world,&world.order,
+            &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+    }
+
+    // Only the owner assigns palette offsets and bucket numbers, in source order.
+    fn ak_gpu_commit(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
+        library: &AkMeshLibrary, camera: AkRasterCamera, item: AkGpuReady) -> Bool {
+        if item.mode == 0 { return true; }
+        if item.mode == 2 { return false; }
+        let binding: AkMeshBinding = item.binding;
+        let mesh: &AkMesh = &library.meshes[binding.mesh];
+        let mut object: AkGpuObject = item.object;
+        if item.mode == 3 {
+            let skin: AkPose = ak_pose_sample(&mesh.rig,entity.playback,library.canvas_time);
+            if !ak_geo_valid_aabb(skin.bounds) { return true; }
+            let ready: AkGpuReady = ak_gpu_object(entity,slot,binding,skin.bounds,camera,len(&collector.poses)+1);
+            if ready.mode == 0 { return true; }
+            object = ready.object;
+            push(&mut collector.poses,move skin);
+        }
         let bucket: USize = ak_gpu_bucket(collector,binding);
         if len(&collector.buckets[bucket-1].objects)%64 == 0 {
             let mut sections: USize = 1;
             if binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
             collector.groups = collector.groups+sections;
         }
-        let mut key: U32 = 0;
-        if slot < 2047 { key = cast<U32>(slot+2); }
-        push(&mut collector.buckets[bucket-1].objects,AkGpuObject(rotation,position,radius,t.scale,center,pose,key));
+        push(&mut collector.buckets[bucket-1].objects,object);
         return true;
+    }
+
+    fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
+        library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
+        let item: AkGpuReady = ak_gpu_prepare(entity,slot,&library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+        return ak_gpu_commit(collector,entity,slot,library,camera,item);
     }
 
     fn ak_gpu_collector(library: &AkMeshLibrary) -> AkGpuCollector {

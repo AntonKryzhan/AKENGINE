@@ -1,5 +1,6 @@
 module ak.ecs
 import ak.transform
+import ak.jobs
 import ak.media
 import ak.ai_types
 import ak.world
@@ -110,7 +111,9 @@ native {
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
         vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState;
     }
+    record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkWorld repr(C) {
+        hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
         order: Buffer<U32>;
@@ -198,6 +201,7 @@ native {
         ak_vfx_forget(&mut world.trails,cast<USize>(id.index)-1);
         ak_vfx_forget(&mut world.decals,cast<USize>(id.index)-1);
         resize(&mut world.tree,0);
+        world.hierarchy = zero<AkTreeJobs>();
         let widgets: USize = len(&world.widgets);
         for i in 0..widgets {
             if world.widgets[i] == id.index {

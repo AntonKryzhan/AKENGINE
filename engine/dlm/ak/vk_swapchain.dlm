@@ -10,7 +10,7 @@ native {
         extent: VkExtent2D; format: VkSurfaceFormatKHR; minimum: U32; transform: U32; alpha: U32; status: AkVkStatus;
     }
     record AkVkSwapchain repr(C) {
-        device: OpaqueHandle; handle_: OpaqueHandle; available: OpaqueHandle; acquired: OpaqueHandle; acquiring: Bool;
+        device: OpaqueHandle; handle_: OpaqueHandle; available: OpaqueHandle; spare: OpaqueHandle; acquired: OpaqueHandle; acquiring: Bool;
         destroy: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_semaphore: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_fence: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
@@ -43,6 +43,14 @@ native {
     }
 
     unsafe fn ak_vk_native_surface(get: RawFnPtr, surface: &mut AkVkSurface, native_: Array<USize,5>) -> AkVkStatus {
+        if native_[0] == 3 {
+            let create: RawFnPtr = ak_vk_instance_function(get,surface.instance,"vkCreateHeadlessSurfaceEXT\0");
+            if create == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkCreateHeadlessSurfaceEXT"); }
+            let info: VkHeadlessSurfaceCreateInfoEXT = VkHeadlessSurfaceCreateInfoEXT(1000256000,null<U8>(),0);
+            let result: I32 = call_trusted(vkCreateHeadlessSurfaceEXT,create,surface.instance,as_raw(borrowed_ptr(&info)),
+                null<U8>(),as_raw(borrowed_ptr(&mut surface.handle_)));
+            return AkVkStatus(result,"vkCreateHeadlessSurfaceEXT");
+        }
         if native_[1] == 0 || native_[2] == 0 { return AkVkStatus(-1007,"Native window handle"); }
         if native_[0] == 1 {
             let create: RawFnPtr = ak_vk_instance_function(get,surface.instance,"vkCreateWin32SurfaceKHR\0");
@@ -174,6 +182,7 @@ native {
             call_trusted(vkWaitForFences,chain.wait_fence,chain.device,1,as_raw(borrowed_ptr(&chain.acquired)),1,U64(18446744073709551615));
         }
         if chain.acquired != void_ { call_trusted(vkDestroyFence,chain.drop_fence,chain.device,chain.acquired,null<U8>()); }
+        if chain.spare != void_ { call_trusted(vkDestroySemaphore,chain.drop_semaphore,chain.device,chain.spare,null<U8>()); }
         if chain.available != void_ { call_trusted(vkDestroySemaphore,chain.drop_semaphore,chain.device,chain.available,null<U8>()); }
         if chain.handle_ != void_ { call_trusted(vkDestroySwapchainKHR,chain.destroy,chain.device,chain.handle_,null<U8>()); }
     }
@@ -181,7 +190,7 @@ native {
     unsafe fn ak_vk_swapchain_owner(api: &AkVkApi, wsi: AkVkWsiApi, device: OpaqueHandle) ->
         Resource<AkVkSwapchain,ak_vk_swapchain_destroy> {
         let void_: OpaqueHandle = ak_vk_null();
-        return resource(AkVkSwapchain(device,void_,void_,void_,false,
+        return resource(AkVkSwapchain(device,void_,void_,void_,void_,false,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(wsi.destroy),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(wsi.destroy_semaphore),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyFence),

@@ -71,7 +71,12 @@ native {
     }
 
     fn ak_simulation_family(scene: &mut AkScene, game: &mut AkGameState) -> Bool {
-        let changes: I32 = ak_tree_sync(&mut scene.world);
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        return ak_simulation_family_jobs(scene,game,&serial);
+    }
+
+    fn ak_simulation_family_jobs(scene: &mut AkScene, game: &mut AkGameState, workers: &AkFrameWorkers) -> Bool {
+        let changes: I32 = ak_tree_jobs(&mut scene.world,workers,&mut game.jobs);
         if changes > 0 {
             game.changed = true;
             ak_physics_sync_transforms(&mut scene.physics,&scene.world);
@@ -90,6 +95,13 @@ native {
     }
 
     fn ak_simulation_frame(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        return ak_simulation_jobs(scene,game,command,seconds,&serial);
+    }
+
+    fn ak_simulation_jobs(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64,
+        workers: &AkFrameWorkers) -> Bool {
+        game.jobs = zero<AkJobStats>();
         let linked: Bool = len(&scene.world.tree) != 0;
         if !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
         for i in 0..len(&scene.world.tree) {
@@ -104,17 +116,17 @@ native {
         let custom: Bool = len(&game.host.instances) != 0;
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
-        if linked && !ak_simulation_family(scene,game) { return false; }
+        if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
         if len(&scene.physics.bodies) != 0 {
             let input: AkCharacterInput = ak_ai_input(&*scene,&game.ai,command);
             if !ak_simulation_tick(scene,input,seconds) { return false; }
-            if ak_physics_write_transforms(&scene.physics,&mut scene.world) { game.changed = true; }
+            if ak_physics_write_jobs(&scene.physics,&mut scene.world,workers,&mut game.jobs) { game.changed = true; }
         }
-        if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family(scene,game) { return false; }
+        if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
-        if linked && !ak_simulation_family(scene,game) { return false; }
+        if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;
         if game.trails { ak_simulation_trails(&mut scene.world,game.elapsed); }

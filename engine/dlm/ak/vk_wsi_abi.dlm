@@ -6,6 +6,7 @@ native {
     record VkWin32SurfaceCreateInfoKHR repr(C) {
         sType: U32; pNext: Ptr<U8>; flags: U32; hinstance: USize; hwnd: USize;
     }
+    record VkHeadlessSurfaceCreateInfoEXT repr(C) { sType: U32; pNext: Ptr<U8>; flags: U32; }
     record VkXlibSurfaceCreateInfoKHR repr(C) {
         sType: U32; pNext: Ptr<U8>; flags: U32; dpy: USize; window: USize;
     }
@@ -29,6 +30,8 @@ native {
     extern "C" fn vkGetInstanceProcAddr(instance: OpaqueHandle, name: Ptr<U8>) -> RawFnPtr from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetDeviceProcAddr(device: OpaqueHandle, name: Ptr<U8>) -> RawFnPtr from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateWin32SurfaceKHR(instance: OpaqueHandle, info: Ptr<VkWin32SurfaceCreateInfoKHR>,
+        allocator: Ptr<U8>, surface: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCreateHeadlessSurfaceEXT(instance: OpaqueHandle, info: Ptr<VkHeadlessSurfaceCreateInfoEXT>,
         allocator: Ptr<U8>, surface: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateXlibSurfaceKHR(instance: OpaqueHandle, info: Ptr<VkXlibSurfaceCreateInfoKHR>,
         allocator: Ptr<U8>, surface: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);

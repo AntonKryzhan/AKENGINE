@@ -21,7 +21,7 @@ import std.native_os
 native {
     record AkFlowOrder repr(C) { tick: USize; index: USize; }
     record AkPlayerArgs repr(C) {
-        trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64;
+        trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64; workers: USize;
         orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool;
         scene: Buffer<U8>;
         package_: Buffer<U8>;
@@ -237,6 +237,12 @@ native {
                 if i == count || len(&args.trace) != 0 { return move args; }
                 args.trace = os_arg(i); i = i+1;
                 if !ak_asset_has_extension(slice(&args.trace,0,len(&args.trace)),utf8_bytes(".json")) { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--workers")) {
+                if i == count || args.workers != 0 { return move args; }
+                let raw: Buffer<U8> = os_arg(i); i = i+1;
+                let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
+                if !n.valid || n.value > 16 { return move args; }
+                args.workers = cast<USize>(n.value)+1;
             } else if ak_text_equal(text,utf8_bytes("--profiler")) {
                 args.profiler = true;
             } else if ak_text_equal(text,utf8_bytes("--profile-frames")) || ak_text_equal(text,utf8_bytes("--frame-budget-us")) {
@@ -409,8 +415,9 @@ native {
         os_console(slice(&message,0,len(&message)),false);
     }
 
-    fn ak_player_physics_step(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64) -> Bool {
-        if ak_simulation_frame(scene,game,command,seconds) { return true; }
+    fn ak_player_physics_step(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64,
+        workers: &AkFrameWorkers) -> Bool {
+        if ak_simulation_jobs(scene,game,command,seconds,workers) { return true; }
         if game.host.fault != 0 { ak_player_script_error(&*game); return false; }
         os_console(utf8_bytes("Gameplay or physics could not advance the configured fixed timestep\n"),true);
         return false;
@@ -627,6 +634,8 @@ native {
                 let surface: Array<USize,5> = window_surface(&window);
                 let opened: AkVkStatus = ak_vk_window_open(&mut swap,surface,&state.library);
                 if opened.result != 0 { ak_player_vulkan_error(opened); return 1; }
+                let live: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
+                live.limit = settings.frames_in_flight;
                 size = VkExtent2D(cast<U32>(surface[3]),cast<U32>(surface[4]));
             }
         } else {
@@ -693,6 +702,7 @@ native {
             }
             ak_prof_end(profile,0,level_start);
             let stream_start: U64 = ak_prof_start(&*profile);
+            ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
                 if gpu && state.textures_changed {
@@ -754,6 +764,7 @@ native {
             }
             let mut timeout: USize = 8;
             if u.menu.open || input.unfocused || !visible { timeout = 16; }
+            if gpu && redraw && visible && frame_start >= next_draw { timeout = 1; }
             let was_open: Bool = u.menu.open;
             let modal: Bool = flow.mode >= 2;
             let old_port: U32 = controls.port;
@@ -870,8 +881,10 @@ native {
                         unsafe {
                             let device_: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
                             if len(&device_.swap) != 0 {
-                                let target: &mut AkVkDeferredFrame = resource_get_mut(&mut device_.swap[0].frame);
-                                target.akari.history.frame = 0; target.post.clock.history.frame = 0;
+                                for slot in 0..len(&device_.swap[0].frames) {
+                                    let target: &mut AkVkDeferredFrame = resource_get_mut(&mut device_.swap[0].frames[slot]);
+                                    target.akari.history.frame = 0; target.post.clock.history.frame = 0;
+                                }
                             }
                         }
                     }
@@ -911,7 +924,7 @@ native {
                         motion.z = 0.0;
                     }
                     game.host.pressed = actions.pressed; game.host.held = actions.active;
-                    if !ak_player_physics_step(scene,game,command,clock.fixed_delta) { return 1; }
+                    if !ak_player_physics_step(scene,game,command,clock.fixed_delta,&state.library.workers) { return 1; }
                     if report && len(&game.events) != 0 { ak_player_game_info(&*game); }
                     if game.camera.index != 0 {
                         let eye: AkRasterCamera = ak_raster_camera(&scene.world,1,1,settings.reversed_z);
@@ -922,11 +935,12 @@ native {
                         let offset: AkVec3 = ak_world_relative(scene.physics.bodies[controlled].position,before,1024.0);
                         camera.position = ak_world_add_offset(camera.position,offset,1024.0);
                     }
-                    if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                    if game.changed || ak_physics_write_jobs(&scene.physics,&mut scene.world,&state.library.workers,&mut game.jobs) {
                         ak_player_track_game(state,&*scene,&*game);
                         ak_player_stream_bodies(state,&*scene);
                         redraw = true;
                     }
+                    ak_prof_ecs(profile,game.jobs);
                 }
                 if ak_player_move(&mut camera,motion) { redraw = true; }
                 ak_control_finish(&mut controls,&mut input,actions.active);
@@ -1072,7 +1086,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1252,7 +1266,8 @@ native {
                     command = ak_simulation_controls(camera,c);
                     ak_control_finish(&mut controls,&mut input,c.buttons.active);
                 }
-                if !ak_player_physics_step(&mut scene,&mut game,command,dt) { ak_scripts_close(&mut game,&mut scene); return 1; }
+                ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+                if !ak_player_physics_step(&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 ak_prof_end(profile,2,sim_start);
                 let media_start: U64 = ak_prof_start(&*profile);
                 if media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0 || len(&scene.world.requests) != 0 {
@@ -1276,11 +1291,12 @@ native {
                 }
                 if args.stream_stats || profile.active {
                     let stream_start: U64 = ak_prof_start(&*profile);
-                    if game.changed || ak_physics_write_transforms(&scene.physics,&mut scene.world) {
+                    if game.changed || ak_physics_write_jobs(&scene.physics,&mut scene.world,&state.library.workers,&mut game.jobs) {
                         ak_player_track_game(&mut state,&scene,&game);
                         ak_player_stream_bodies(&mut state,&scene);
                     }
                     let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
+                    ak_prof_ecs(profile,game.jobs);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     ak_prof_end(profile,1,stream_start);
                     ak_prof_stream(profile,&state); ak_prof_commit(profile,0);
@@ -1345,6 +1361,7 @@ native {
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
         if save_only && !args.stream_stats && !profile.active { return 0; }
         if ((!args.stream_stats && !profile.active) || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
+        ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
         state.library.canvas_time = user.view.time;
         if summary || save_only || len(&args.image) != 0 {
             let mut view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,state.library.canvas_time);

@@ -466,6 +466,7 @@ native {
     }
 
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
             target.frame.perf = zero<AkPerfDraw>();

@@ -824,6 +824,36 @@ native {
         }
     }
 
+    record AkPhysicsDelta repr(C) { moved: Bool; position: AkVec3; }
+
+    fn ak_physics_transform_job(i: USize, bodies: &Buffer<AkPhysicsBody>, ecs: &AkWorld) -> AkPhysicsDelta guarantees(ThreadSafe) {
+        let body: AkPhysicsBody = bodies[i];
+        if !ak_physics_enabled(body) || body.kind == 0 || ak_ecs_row(ecs,body.entity) == 0 { return zero<AkPhysicsDelta>(); }
+        let before: AkWorldPosition = ak_ecs_position(&ecs.entities[cast<USize>(body.entity.index)-1]);
+        if ak_world_cells_equal(before.cell,body.position.cell) &&
+            before.x == body.position.x && before.y == body.position.y && before.z == body.position.z { return zero<AkPhysicsDelta>(); }
+        return AkPhysicsDelta(true,ak_world_relative(body.position,zero<AkWorldPosition>(),1024.0));
+    }
+
+    fn ak_physics_write_jobs(physics: &AkPhysicsWorld, ecs: &mut AkWorld, workers: &AkFrameWorkers, stats: &mut AkJobStats) -> Bool {
+        let count: USize = len(&physics.bodies);
+        let grain: USize = ak_jobs_grain(workers,count,128);
+        if count < 512 || !ak_jobs_parallel(workers,count,grain) { return ak_physics_write_transforms(physics,ecs); }
+        let changes: Buffer<AkPhysicsDelta> = parallel_map(&workers.pool[0],0,count,grain,ak_physics_transform_job,&physics.bodies,&*ecs);
+        ak_jobs_record(stats,workers,count,grain);
+        let mut moved: Bool = false;
+        for i in 0..count {
+            if !changes[i].moved { continue; }
+            let body: AkPhysicsBody = physics.bodies[i];
+            let entity: &mut AkEntity = &mut ecs.entities[cast<USize>(body.entity.index)-1];
+            let old: AkEulerTransform = entity.transform.value;
+            ak_ecs_set_transform(entity,AkEulerTransform(changes[i].position,old.rotation,old.scale));
+            ak_ecs_set_position(entity,body.position,true);
+            moved = true; stats.changes = stats.changes+1;
+        }
+        return moved;
+    }
+
     fn ak_physics_write_transforms(physics: &AkPhysicsWorld, ecs: &mut AkWorld) -> Bool {
         let mut moved: Bool = false;
         for i in 0..len(&physics.bodies) {

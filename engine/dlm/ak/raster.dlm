@@ -776,19 +776,33 @@ native {
         ak_raster_mesh_pass(frame,camera,mesh,object,library,material,lights,vertices,&mut pass_);
     }
 
+    fn ak_raster_vertex_job(i: USize, vertices: &Buffer<AkMeshVertex>, effect: U32, object: AkRasterObject,
+        camera: AkRasterCamera, time: F64, pbr: Bool, lights: &Buffer<AkRasterLight>) -> AkRasterVertex guarantees(ThreadSafe) {
+        let v: AkMeshVertex = ak_plant_wind(vertices[i],effect,object.scale.y,time);
+        if pbr {
+            return AkRasterVertex(ak_geo_rotate(camera.view,ak_raster_position(v,object)),
+                ak_raster_normal(v,object),cast<F64>(v.u),cast<F64>(v.v));
+        }
+        return ak_raster_vertex(v,object,camera,lights);
+    }
+
     fn ak_raster_mesh_pass(frame: &mut AkFrameBuffer, camera: AkRasterCamera, mesh: &AkMesh,
         object: AkRasterObject, library: &AkMeshLibrary, material: USize,
         lights: &Buffer<AkRasterLight>, vertices: &mut Buffer<AkRasterVertex>, pass_: &mut AkRasterPass) -> Unit {
         let count: USize = len(&mesh.vertices);
         let use_ranges: Bool = material == 0 && len(&mesh.ranges) != 0;
         let pbr: Bool = use_ranges || material != 0;
-        resize(vertices,count);
-        for i in 0..count {
-            let v: AkMeshVertex = ak_plant_wind(mesh.vertices[i],library.materials[material].effect,object.scale.y,library.canvas_time);
-            if pbr {
-                vertices[i] = AkRasterVertex(ak_geo_rotate(camera.view,ak_raster_position(v,object)),
-                    ak_raster_normal(v,object),cast<F64>(v.u),cast<F64>(v.v));
-            } else { vertices[i] = ak_raster_vertex(v,object,camera,lights); }
+        let effect: U32 = library.materials[material].effect;
+        let grain: USize = ak_jobs_grain(&library.workers,count,256);
+        if count >= 2048 && ak_jobs_parallel(&library.workers,count,grain) {
+            *vertices = parallel_map(&library.workers.pool[0],0,count,grain,ak_raster_vertex_job,
+                &mesh.vertices,effect,object,camera,library.canvas_time,pbr,lights);
+            ak_jobs_record(&mut frame.perf.memory.jobs,&library.workers,count,grain);
+        } else {
+            resize(vertices,count);
+            for i in 0..count {
+                vertices[i] = ak_raster_vertex_job(i,&mesh.vertices,effect,object,camera,library.canvas_time,pbr,lights);
+            }
         }
         let mut range: USize = 0;
         for tri in 0..len(&mesh.indices)/3 {
@@ -1355,7 +1369,7 @@ native {
                 ak_akari_volume_update(&mut frame.akari.volume,world,camera,library);
                 let mut ambient: AkVec3 = ak_akari_grey(0.16);
                 if world.weather.enabled { ambient = ak_sky_ambient(ak_sky_frame(world.weather,camera.position,library.canvas_time)); }
-                if len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
+                if !library.workers.serial && len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
                     ak_frame_workers(&mut frame.lighting_workers,len(&frame.hdr),256);
                     ak_akari_render(&mut frame.akari,&mut frame.hdr,world,camera,frame.width,frame.height,ambient,&frame.lighting_workers);
                 } else {
@@ -1381,7 +1395,7 @@ native {
             stamp = ak_prof_draw_end(&mut frame.perf,10,stamp);
             let mut grade: AkPost = world.post;
             if film {
-                if len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
+                if !library.workers.serial && len(&library.workers.pool) == 0 && len(&frame.hdr) >= 65536 {
                     ak_frame_workers(&mut frame.lighting_workers,len(&frame.hdr),256);
                     ak_film_render(&mut frame.film,&mut frame.hdr,&frame.akari.pixels,&frame.lighting_workers);
                 } else { ak_film_render(&mut frame.film,&mut frame.hdr,&frame.akari.pixels,&library.workers); }
@@ -1414,6 +1428,7 @@ native {
         let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
         let count: USize = ak_raster_instance_count(world,&library.selection);
         let batch: Buffer<AkRasterInstance> = ak_raster_batch(world,library,camera,frustum,view);
+        ak_jobs_record(&mut frame.perf.memory.jobs,&library.workers,len(&batch),library.workers.grain);
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;

@@ -204,6 +204,19 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
     )
     set_target_properties(ak_profileprobe PROPERTIES FOLDER "Tools")
 
+    set(jobs_probe "${dlm_binary_directory}/ak_jobsprobe${dlm_suffix}")
+    add_custom_target(ak_jobsprobe
+        COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
+            --target executable "${PROJECT_SOURCE_DIR}/tools/jobsprobe/dlm/jobsprobe.dlm" -o "${jobs_probe}"
+        COMMAND "${jobs_probe}"
+        COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/jobsprobe/test_jobs.py"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${player_binary}"
+        BYPRODUCTS "${jobs_probe}" "${jobs_probe}.c" "${jobs_probe}.h"
+        DEPENDS ak_editor ak_player
+        VERBATIM
+    )
+    set_target_properties(ak_jobsprobe PROPERTIES FOLDER "Tools")
+
     set(AK_GAME_PROJECT "" CACHE PATH "AKPROJECT directory for the standalone ak_game target")
     if(AK_GAME_PROJECT)
         set(AK_GAME_DLL_DIR "" CACHE PATH "Additional private DLLs for ak_game")

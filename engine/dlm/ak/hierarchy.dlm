@@ -88,7 +88,41 @@ native {
     }
 
     // Preserve ECS order for simulation. A separate preorder keeps siblings stable.
+    // Keep DFS order for the editor. Simulation has a separate, stable order by depth.
+    fn ak_tree_compile(world: &mut AkWorld) -> Bool {
+        if len(&world.tree) < 256 { return true; }
+        let mut counts: Array<USize,257> = zero<Array<USize,257>>();
+        let mut offsets: Array<USize,257> = zero<Array<USize,257>>();
+        for i in 0..len(&world.tree) {
+            let at: USize = cast<USize>(world.tree[i])-1;
+            let d: USize = cast<USize>(world.entities[at].family.depth);
+            counts[d] = counts[d]+1;
+        }
+        let mut graph: AkWorkGraph = zero<AkWorkGraph>();
+        let mut total: USize = 0;
+        for d in 1..257 {
+            if counts[d] == 0 { break; }
+            offsets[d] = total;
+            let node: USize = ak_work_add(&mut graph,total,counts[d],2,0,cast<U64>(counts[d]));
+            if node != 0 && !ak_work_after(&mut graph,node-1,node) { return false; }
+            total = total+counts[d];
+        }
+        if total < 256 { return true; }
+        resize(&mut world.hierarchy.ids,total);
+        for i in 0..len(&world.tree) {
+            let id: U32 = world.tree[i];
+            let slot: USize = cast<USize>(id)-1;
+            let d: USize = cast<USize>(world.entities[slot].family.depth);
+            if d == 0 { continue; }
+            world.hierarchy.ids[offsets[d]] = AkEntityId(id,world.slots[slot].generation);
+            offsets[d] = offsets[d]+1;
+        }
+        world.hierarchy.plan = ak_jobs_compile(&mut graph,64);
+        return world.hierarchy.plan.valid;
+    }
+
     fn ak_tree_build(world: &mut AkWorld) -> Bool {
+        world.hierarchy = zero<AkTreeJobs>();
         let n: USize = len(&world.order);
         resize(&mut world.tree,0);
         let mut linked: Bool = false;
@@ -131,7 +165,7 @@ native {
             }
             node = next[cast<USize>(node)];
         }
-        return len(&world.tree) == n && ak_widget_index(world);
+        return len(&world.tree) == n && ak_widget_index(world) && ak_tree_compile(world);
     }
 
     fn ak_tree_bind(child: &mut AkEntity, base: AkWorldPosition, t: AkEulerTransform, revision: U64) -> Bool {
@@ -147,21 +181,105 @@ native {
         return ak_geo_vec_finite(child.family.local) && ak_geo_vec_finite(child.family.scale);
     }
 
-    fn ak_tree_place(child: &mut AkEntity, base: AkWorldPosition, t: AkEulerTransform, revision: U64) -> Bool {
+    record AkTreeDelta repr(C) { action: I32; position: AkWorldPosition; value: AkEulerTransform; }
+
+    fn ak_tree_delta(family: AkFamily, base: AkWorldPosition, t: AkEulerTransform) -> AkTreeDelta {
         let q: AkQuat = ak_transform_quat_from_euler(t.rotation);
-        let delta: AkVec3 = ak_geo_rotate(q,ak_tree_product(child.family.local,t.scale));
+        let delta: AkVec3 = ak_geo_rotate(q,ak_tree_product(family.local,t.scale));
         let p: AkWorldPosition = ak_world_add_offset(base,delta,1024.0);
-        let mut value: AkEulerTransform = child.transform.value;
+        let mut value: AkEulerTransform = zero<AkEulerTransform>();
         value.position = ak_world_relative(p,zero<AkWorldPosition>(),1024.0);
-        value.rotation = ak_tree_euler(ak_geo_quat_normalize(ak_geo_quat_multiply(q,child.family.rotation)));
-        value.scale = ak_tree_product(t.scale,child.family.scale);
-        if !ak_world_is_finite(p) || !ak_transform_euler_finite(value) || !ak_tree_valid_scale(t.scale) { return false; }
-        ak_ecs_set_transform(child,value);
-        ak_ecs_set_position(child,p,true);
+        value.rotation = ak_tree_euler(ak_geo_quat_normalize(ak_geo_quat_multiply(q,family.rotation)));
+        value.scale = ak_tree_product(t.scale,family.scale);
+        if !ak_world_is_finite(p) || !ak_transform_euler_finite(value) || !ak_tree_valid_scale(t.scale) {
+            return AkTreeDelta(-1,p,value);
+        }
+        return AkTreeDelta(1,p,value);
+    }
+
+    fn ak_tree_apply(child: &mut AkEntity, change: AkTreeDelta, revision: U64) -> Unit {
+        ak_ecs_set_transform(child,change.value);
+        ak_ecs_set_position(child,change.position,true);
         child.family.own = child.transform.revision;
         child.family.inherited = revision;
         child.family.moved = true;
+    }
+
+    fn ak_tree_place(child: &mut AkEntity, base: AkWorldPosition, t: AkEulerTransform, revision: U64) -> Bool {
+        let change: AkTreeDelta = ak_tree_delta(child.family,base,t);
+        if change.action < 0 { return false; }
+        ak_tree_apply(child,change,revision);
         return true;
+    }
+
+    fn ak_tree_job(row: USize, world: &AkWorld) -> AkTreeDelta guarantees(ThreadSafe) {
+        let id: AkEntityId = world.hierarchy.ids[row];
+        let mut result: AkTreeDelta = zero<AkTreeDelta>();
+        result.action = -1;
+        if ak_ecs_row(world,id) == 0 { return result; }
+        let child: &AkEntity = &world.entities[cast<USize>(id.index)-1];
+        let f: AkFamily = child.family;
+        if ak_ecs_row(world,f.parent) == 0 { return result; }
+        let parent: &AkEntity = &world.entities[cast<USize>(f.parent.index)-1];
+        if parent.family.depth+1 != f.depth { return result; }
+        if !f.bound || f.own != child.transform.revision { result.action = 2; return result; }
+        if f.inherited == parent.transform.revision { result.action = 0; return result; }
+        return ak_tree_delta(f,ak_ecs_position(parent),parent.transform.value);
+    }
+
+    fn ak_tree_jobs(world: &mut AkWorld, workers: &AkFrameWorkers, stats: &mut AkJobStats) -> I32 {
+        if !world.hierarchy.plan.valid || !ak_jobs_parallel(workers,len(&world.hierarchy.ids),64) { return ak_tree_sync(world); }
+        let mut fence: AkJobFence = zero<AkJobFence>();
+        let mut changed: I32 = 0;
+        while !ak_jobs_done(&world.hierarchy.plan,fence) {
+            let wave: AkJobWave = ak_jobs_issue(&world.hierarchy.plan,&mut fence);
+            if wave.count == 0 { return -1; }
+            let first: USize = world.hierarchy.plan.slices[wave.first].first;
+            let end: USize = first+wave.items;
+            let mut dirty: Bool = false;
+            for i in first..end {
+                let id: AkEntityId = world.hierarchy.ids[i];
+                if ak_ecs_row(&*world,id) == 0 { return -1; }
+                let child: &AkEntity = &world.entities[cast<USize>(id.index)-1];
+                let parent: AkEntityId = child.family.parent;
+                if ak_ecs_row(&*world,parent) == 0 { return -1; }
+                let base: &AkEntity = &world.entities[cast<USize>(parent.index)-1];
+                if base.family.depth+1 != child.family.depth { return -1; }
+                if !child.family.bound || child.family.own != child.transform.revision ||
+                    child.family.inherited != base.transform.revision { dirty = true; break; }
+            }
+            if !dirty {
+                if !ak_jobs_join(&mut fence,wave.count,true) { return -1; }
+                continue;
+            }
+            let mut work: Buffer<AkTreeDelta> = buffer<AkTreeDelta>(0);
+            if wave.items >= 256 {
+                let grain: USize = ak_jobs_grain(workers,wave.items,64);
+                work = parallel_map(&workers.pool[0],first,end,grain,ak_tree_job,&*world);
+                ak_jobs_record(stats,workers,wave.items,grain);
+                for i in 0..len(&work) { if work[i].action < 0 { return -1; } }
+            }
+            for i in first..end {
+                let mut item: AkTreeDelta = zero<AkTreeDelta>();
+                if len(&work) != 0 { item = work[i-first]; }
+                else { item = ak_tree_job(i,&*world); }
+                if item.action < 0 { return -1; }
+                if item.action == 0 { continue; }
+                let slot: USize = cast<USize>(world.hierarchy.ids[i].index)-1;
+                let at: USize = cast<USize>(world.entities[slot].family.parent.index)-1;
+                let revision: U64 = world.entities[at].transform.revision;
+                if item.action == 2 {
+                    let base: AkWorldPosition = ak_ecs_position(&world.entities[at]);
+                    let pose: AkEulerTransform = world.entities[at].transform.value;
+                    if !ak_tree_bind(&mut world.entities[slot],base,pose,revision) { return -1; }
+                } else {
+                    ak_tree_apply(&mut world.entities[slot],item,revision);
+                    stats.changes = stats.changes+1; changed = 1;
+                }
+            }
+            if !ak_jobs_join(&mut fence,wave.count,true) { return -1; }
+        }
+        return changed;
     }
 
     // Explicit child edits and physics writes are world-space. Rebase once, then

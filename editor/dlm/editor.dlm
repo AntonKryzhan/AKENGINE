@@ -4,7 +4,7 @@ import std.native_os
 
 native {
     record AkEditorArgs repr(C) {
-        trace: Buffer<U8>; profiler: Bool;
+        trace: Buffer<U8>; profiler: Bool; workers: USize;
         project: Buffer<U8>; new_project: Bool;
         publish: Buffer<U8>; options: AkPublishOptions;
         scene: Buffer<U8>; assets: Buffer<U8>; scripts: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
@@ -35,6 +35,11 @@ native {
             else if ak_edit_equal(&item,utf8_bytes("--profile")) && len(&args.trace) == 0 {
                 if !ak_asset_has_extension(slice(&value,0,len(&value)),utf8_bytes(".json")) { return move args; }
                 args.trace = move value;
+            }
+            else if ak_edit_equal(&item,utf8_bytes("--workers")) && args.workers == 0 {
+                let n: AkTextNumber = ak_text_number(slice(&value,0,len(&value)),10);
+                if !n.valid || n.value > 16 { return move args; }
+                args.workers = cast<USize>(n.value)+1;
             }
             else if ak_edit_equal(&item,utf8_bytes("--autosave")) {
                 let seconds: AkTextNumber = ak_text_number(slice(&value,0,len(&value)),10);
@@ -338,7 +343,7 @@ native {
         }
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--profile trace.json] [--workers 0..16] [--profiler] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -348,6 +353,7 @@ native {
             ak_prof_open(&mut app.perf,0); app.perf.visible = args.profiler; app.capture = len(&args.trace) != 0;
         }
         let init: U64 = ak_prof_start(&app.perf);
+        app.workers = args.workers;
         app.play.scripts = move args.scripts;
         if len(&args.project) == 0 { app.doc.path = ak_edit_copy(&args.scene); }
         app.doc.root = ak_asset_root(slice(&args.assets,0,len(&args.assets)));

@@ -1,5 +1,6 @@
 module ak.profile
 import ak.text
+import ak.jobs
 import std.native_library
 import std.native_os
 
@@ -14,6 +15,7 @@ native {
         resident: U64; limit: U64; staging: U64; arena: U64; active: U64; pending: U64; failures: U64;
         allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
         blocks: U64; upload: U64; vertices: U64; batches: U64; triangles: U64;
+        jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
     }
     record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }
     record AkPerfGpu repr(C) {
@@ -184,11 +186,20 @@ native {
         }
     }
 
+    fn ak_prof_ecs(p: &mut AkProfile, jobs: AkJobStats) -> Unit {
+        if !p.active || p.frozen || jobs.ranges == 0 { return; }
+        let ecs: &mut AkJobStats = &mut p.current.memory.ecs;
+        ecs.lanes = jobs.lanes; ecs.ranges = ecs.ranges+jobs.ranges;
+        ecs.items = ecs.items+jobs.items; ecs.waves = ecs.waves+jobs.waves;
+        ecs.changes = ecs.changes+jobs.changes;
+    }
+
     fn ak_prof_draw(p: &mut AkProfile, d: &AkPerfDraw) -> Unit {
         if d.serial == 0 || d.serial != ak_prof_serial(&*p) { return; }
         for i in 0..d.used { ak_prof_cpu(p,d.ids[i],d.starts[i],d.ns[i]); }
         {
             let m: &mut AkPerfMemory = &mut p.current.memory;
+            m.jobs = d.memory.jobs; m.slots = d.memory.slots; m.prepared = d.memory.prepared;
             m.vk = d.memory.vk; m.local = d.memory.local; m.host = d.memory.host;
             m.images = d.memory.images; m.buffers = d.memory.buffers; m.blocks = d.memory.blocks;
             m.upload = d.memory.upload; m.vertices = d.memory.vertices; m.batches = d.memory.batches; m.triangles = d.memory.triangles;
@@ -224,6 +235,8 @@ native {
         p.last_memory = m;
         p.total = p.total+1; p.current = zero<AkPerfSample>();
         p.current.memory = m;
+        p.current.memory.jobs = zero<AkJobStats>(); p.current.memory.ecs = zero<AkJobStats>();
+        p.current.memory.prepared = 0;
     }
 
     fn ak_prof_insert(values: &mut Array<U64,240>, at: USize, value: U64) -> Unit {

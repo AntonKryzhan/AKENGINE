@@ -416,6 +416,17 @@ native {
         return library.sprite_slots[texture];
     }
 
+    fn ak_mesh_workers(library: &mut AkMeshLibrary, count: USize, grain: USize) -> Unit {
+        let mut size: USize = count;
+        if !library.workers.serial && size < 128 && len(&library.workers.pool) == 0 {
+            for i in 0..len(&library.bindings) {
+                let mesh: USize = library.bindings[i].mesh;
+                if mesh < len(&library.meshes) && len(&library.meshes[mesh].vertices) >= 2048 { size = 128; break; }
+            }
+        }
+        ak_frame_workers(&mut library.workers,size,grain);
+    }
+
     fn ak_mesh_library() -> AkMeshLibrary {
         let mut library: AkMeshLibrary = zero<AkMeshLibrary>();
         library.linear = ak_texture_linear();

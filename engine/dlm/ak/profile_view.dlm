@@ -130,7 +130,15 @@ native {
         resize(&mut line,0);
         if p.frames > 1 { ak_text_append(&mut line,utf8_bytes("Warm   ")); }
         ak_text_append(&mut line,utf8_bytes("Budget  ")); ak_prof_label(&mut line,p.budget);
-        ak_prof_value(&mut line," ms    Over  ",p.slow); ak_prof_value(&mut line,"    Batches  ",s.memory.batches);
+        ak_prof_value(&mut line," ms    Over  ",p.slow);
+        let ranges: USize = s.memory.jobs.ranges+s.memory.ecs.ranges;
+        if ranges == 0 { ak_prof_value(&mut line,"    Batches  ",s.memory.batches); }
+        else {
+            ak_prof_value(&mut line,"    Jobs  ",cast<U64>(ranges));
+            let mut lanes: USize = s.memory.jobs.lanes;
+            if lanes < s.memory.ecs.lanes { lanes = s.memory.ecs.lanes; }
+            ak_prof_value(&mut line," / ",cast<U64>(lanes));
+        }
         ak_prof_row(h,x,207,w,0xffb4c3d6,&line);
         if p.frozen { ak_pause_text(h,AkRect(x,231,w,20),13,3,ink,utf8_bytes("Left / Right    Inspect     F11    Resume")); }
         else { ak_pause_text(h,AkRect(x,231,w,20),13,3,0xff93adc6,utf8_bytes("F10    View      F11    Freeze      F12    Hide")); }

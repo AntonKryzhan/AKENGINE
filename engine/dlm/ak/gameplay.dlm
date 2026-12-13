@@ -12,6 +12,7 @@ native {
     }
     record AkGameEvent repr(C) { kind: U32; source: AkEntityId; actor: AkEntityId; channel: U32; value: U64; }
     record AkGameState repr(C) {
+        jobs: AkJobStats;
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
         controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; ai: AkAiWorld; trails: Bool;

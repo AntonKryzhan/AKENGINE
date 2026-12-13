@@ -12,7 +12,7 @@ native {
         budget: U64; load: U32; over: U32; under: U32;
     }
     record AkWorkBudget repr(C) { background: U32; bytes: U64; grain: USize; }
-    record AkFrameWorkers repr(C) { pool: Buffer<Executor>; grain: USize; }
+    record AkFrameWorkers repr(C) { pool: Buffer<Executor>; grain: USize; lanes: USize; serial: Bool; }
 
     fn ak_work_add(graph: &mut AkWorkGraph, first: USize, count: USize, priority: U32, deadline: U64, cost: U64) -> USize {
         let id: USize = len(&graph.nodes);
@@ -23,7 +23,11 @@ native {
     fn ak_work_after(graph: &mut AkWorkGraph, producer: USize, consumer: USize) -> Bool {
         if producer == consumer || producer >= len(&graph.nodes) || consumer >= len(&graph.nodes) { return false; }
         let head: USize = graph.nodes[producer].head;
-        if head != 0 && graph.edges[head-1].target == consumer { return true; }
+        let mut edge: USize = head;
+        while edge != 0 {
+            if graph.edges[edge-1].target == consumer { return true; }
+            edge = graph.edges[edge-1].next;
+        }
         push(&mut graph.edges,AkWorkEdge(consumer,head));
         graph.nodes[producer].head = len(&graph.edges);
         graph.nodes[consumer].incoming = graph.nodes[consumer].incoming+1;
@@ -179,6 +183,9 @@ native {
 
     fn ak_frame_workers(workers: &mut AkFrameWorkers, instances: USize, grain: USize) -> Unit {
         workers.grain = grain;
-        if instances >= 128 && len(&workers.pool) == 0 { push(&mut workers.pool,executor(4,64)); }
+        if workers.grain == 0 { workers.grain = 1; }
+        if workers.serial || instances < 128 || len(&workers.pool) != 0 { return; }
+        if workers.lanes == 0 { workers.lanes = 4; }
+        push(&mut workers.pool,executor(workers.lanes,64));
     }
 }

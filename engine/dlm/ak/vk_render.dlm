@@ -155,7 +155,7 @@ native {
     }
 
     fn ak_vk_prof_scene(m: &mut AkPerfMemory, scene: &AkVkScene, plan: &AkVkUpload) -> Unit {
-        m.upload = plan.size;
+        m.jobs = scene.jobs; m.slots = 1; m.upload = plan.size;
         m.vertices = cast<U64>(len(&scene.vertices)); m.triangles = cast<U64>(len(&scene.indices)/3);
         m.batches = cast<U64>(len(&scene.draws));
     }

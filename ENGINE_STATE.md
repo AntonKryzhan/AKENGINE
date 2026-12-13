@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S87–S90 DLM job system and frame scheduling
+
+- Player and Editor accept `--workers 0..16`. Zero runs ECS and render kernels serially. The default pool starts on demand with four workers. Hierarchy jobs run by depth. Physics transforms and render packets commit in stable order.
+- Windowed Vulkan Deferred and Hybrid use up to two independently fenced frame slots, bounded by `maxFramesInFlight`. Each slot owns its render targets and texture copies. AKARI and Film keep one slot for ordered history. Capture series prepare the next packet before waiting and download only the final image.
+- `akProfile` adds worker, job, item, wave and ECS change counts. `framesInFlight` reports allocated slots. `prepareAheadNs` measures CPU preparation before the preceding fence wait. Run `ak_jobsprobe`, `tools/jobsprobe/test_jobs.py <editor> <player> --vulkan` and, with VK_EXT_headless_surface and timestamp support, `ak_jobsprobe --surface`.
+
 ## S83–S86 DLM profiler
 
 - F12 toggles the profiler in Player and Editor. F10 cycles CPU, GPU and memory. F11 freezes capture for Left/Right inspection. In Editor, F9 captures four Vulkan Hybrid frames at 1280×720. Use `profile.vulkan N` for 1–240 frames, `profile.budget 16667` for a budget in µs and `profile.save trace.json` for export.

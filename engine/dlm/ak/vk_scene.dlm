@@ -9,6 +9,7 @@ native {
     }
     record AkVkDraw repr(C) { first: U32; count: U32; base: I32; material: AkMeshMaterial; gpu: AkGpuCall; slot: USize; }
     record AkVkScene repr(C) {
+        jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
     }
@@ -77,6 +78,14 @@ native {
             cast<F32>(quad.v0)+v*cast<F32>(quad.height));
     }
 
+    fn ak_vk_quad_job(i: USize, items: &Buffer<AkSpriteQuad>, camera: AkRasterCamera) -> AkVkVertex guarantees(ThreadSafe) {
+        let corner: USize = i%4;
+        let mut u: F32 = 0.0; let mut v: F32 = 0.0;
+        if corner == 1 || corner == 2 { u = 1.0; }
+        if corner > 1 { v = 1.0; }
+        return ak_vk_canvas_vertex(items[i/4],camera,u,v);
+    }
+
     fn ak_vk_canvas_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkScene {
         let mut scene: AkVkScene = zero<AkVkScene>();
         let items: Buffer<AkSpriteQuad> = ak_canvas_quads(world,library,camera.position,camera.tangent_x,camera.tangent_y);
@@ -84,7 +93,12 @@ native {
             scene.status = AkVkStatus(-1003,"Vulkan sprite count");
             return move scene;
         }
-        resize(&mut scene.vertices,len(&items)*4);
+        let grain: USize = ak_jobs_grain(&library.workers,len(&items)*4,512);
+        let parallel: Bool = len(&items) >= 1024 && ak_jobs_parallel(&library.workers,len(&items)*4,grain);
+        if parallel {
+            scene.vertices = parallel_map(&library.workers.pool[0],0,len(&items)*4,grain,ak_vk_quad_job,&items,camera);
+            ak_jobs_record(&mut scene.jobs,&library.workers,len(&items)*4,grain);
+        } else { resize(&mut scene.vertices,len(&items)*4); }
         resize(&mut scene.indices,len(&items)*6);
         let mut first: USize = 0;
         for i in 0..len(&items) {
@@ -96,10 +110,12 @@ native {
             }
             let at: USize = len(&scene.draws)-1;
             scene.draws[at].count = scene.draws[at].count+6;
-            scene.vertices[i*4] = ak_vk_canvas_vertex(item,camera,0.0,0.0);
-            scene.vertices[i*4+1] = ak_vk_canvas_vertex(item,camera,1.0,0.0);
-            scene.vertices[i*4+2] = ak_vk_canvas_vertex(item,camera,1.0,1.0);
-            scene.vertices[i*4+3] = ak_vk_canvas_vertex(item,camera,0.0,1.0);
+            if !parallel {
+                scene.vertices[i*4] = ak_vk_canvas_vertex(item,camera,0.0,0.0);
+                scene.vertices[i*4+1] = ak_vk_canvas_vertex(item,camera,1.0,0.0);
+                scene.vertices[i*4+2] = ak_vk_canvas_vertex(item,camera,1.0,1.0);
+                scene.vertices[i*4+3] = ak_vk_canvas_vertex(item,camera,0.0,1.0);
+            }
             let base: U32 = cast<U32>((i-first)*4);
             scene.indices[i*6] = base;
             scene.indices[i*6+1] = base+1;
@@ -205,8 +221,34 @@ native {
         scene.gpu.words[22] = bits(F32(96.0));
     }
 
+    // DLM resize grows to the requested length. Reserve the complete static
+    // packet before filling it so every indirect group keeps its original offsets.
+    fn ak_vk_packet_words(collector: &AkGpuCollector, lib: &AkMeshLibrary) -> USize {
+        let mut words: USize = 6352+collector.groups*16;
+        for i in 0..len(&collector.buckets) {
+            let bucket: &AkGpuBucket = &collector.buckets[i];
+            let index: USize = bucket.binding.mesh;
+            let mesh: &AkMesh = &lib.meshes[index];
+            let n: USize = len(&bucket.objects);
+            let mut sections: USize = 1;
+            if bucket.binding.material == 0 && len(&mesh.ranges) != 0 { sections = len(&mesh.ranges); }
+            let mut levels: USize = 1+len(&mesh.levels);
+            if levels > 3 || (index >= 4 && index <= 6) { levels = 3; }
+            words = words+n*16+sections*levels*(n+5*((n+63)/64));
+            if words > 268435455 { return 0; }
+        }
+        for i in 0..len(&collector.poses) {
+            words = words+5+len(&collector.poses[i].joints)*16+len(&collector.poses[i].weights);
+            if words > 268435455 { return 0; }
+        }
+        return words;
+    }
+
     fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
+        let words: USize = ak_vk_packet_words(&*collector,library);
+        if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
+        scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
         let mut group: USize = 0;
         let mut occluders: AkGpuOccluders = zero<AkGpuOccluders>();
@@ -493,12 +535,20 @@ native {
         let count: USize = ak_raster_instance_count(world,&library.selection);
         let mut batch: Buffer<AkRasterInstance> = buffer<AkRasterInstance>(0);
         let mut collector: AkGpuCollector = zero<AkGpuCollector>();
-        if deferred { collector = ak_gpu_collector(library); }
-        else { batch = ak_raster_batch(world,library,camera,frustum,view); }
+        let mut ready: Buffer<AkGpuReady> = buffer<AkGpuReady>(0);
+        if deferred {
+            collector = ak_gpu_collector(library);
+            ready = ak_gpu_dispatch(world,library,&collector,camera,&mut scene.jobs);
+        } else {
+            batch = ak_raster_batch(world,library,camera,frustum,view);
+            if len(&batch) != 0 { ak_jobs_record(&mut scene.jobs,&library.workers,count,library.workers.grain); }
+        }
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
-            if deferred && ak_gpu_collect(&mut collector,&world.entities[slot],slot,library,camera) { continue; }
+            if row < len(&ready) {
+                if ak_gpu_commit(&mut collector,&world.entities[slot],slot,library,camera,ready[row]) { continue; }
+            } else if deferred && ak_gpu_collect(&mut collector,&world.entities[slot],slot,library,camera) { continue; }
             let mut instance: AkRasterInstance = zero<AkRasterInstance>();
             if row < len(&batch) { instance = batch[row]; }
             else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }

@@ -282,6 +282,7 @@ native {
         let loaded: AkSettingsLoad = ak_settings_load(slice(&settings,0,len(&settings)),true);
         if loaded.status != 0 { return ak_edit_fail(doc,"Invalid project settings",utf8_bytes(""),loaded.status); }
         let mut copy: AkEditState = ak_edit_branch(&doc.live);
+        if !ak_tree_compile(&mut copy.scene.world) { return ak_edit_fail(doc,"Invalid hierarchy",utf8_bytes(""),0); }
         if !ak_edit_physics(&mut copy.scene,&doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) { return false; }
         copy.revision = doc.live.revision;
         ak_edit_exchange(&mut doc.live,&mut copy);
@@ -420,7 +421,7 @@ native {
     fn ak_play_profile(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput, p: &mut AkProfile) -> Bool {
         if !session.active || session.invalid || session.flow.mode != 0 { return false; }
         let simulation: U64 = ak_prof_start(&*p);
-        if !ak_simulation_frame(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta) {
+        if !ak_simulation_jobs(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta,&doc.library.workers) {
             session.invalid = true; session.paused = true;
             if session.game.host.fault != 0 {
                 session.panel = true; session.inspect = session.game.host.failed;
@@ -428,7 +429,10 @@ native {
             }
             return ak_edit_fail(doc,"Simulation paused. Invalid game or physics step",utf8_bytes(""),0);
         }
-        if !ak_game_active(&session.game) { ak_physics_write_transforms(&doc.live.scene.physics,&mut doc.live.scene.world); }
+        if !ak_game_active(&session.game) {
+            ak_physics_write_jobs(&doc.live.scene.physics,&mut doc.live.scene.world,&doc.library.workers,&mut session.game.jobs);
+        }
+        ak_prof_ecs(p,session.game.jobs);
         session.ticks = session.ticks+1;
         if session.game.host.pause {
             session.paused = true; session.panel = true;

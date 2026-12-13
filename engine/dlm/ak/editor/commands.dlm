@@ -15,7 +15,7 @@ native {
     record AkPalette repr(C) { ids: Array<U32,42>; count: USize; selected: USize; }
 
     record AkEditor repr(C) {
-        perf: AkProfile; meter: AkHud; capture: Bool;
+        perf: AkProfile; meter: AkHud; capture: Bool; workers: USize;
         ui: AkUiDesign; media: AkMediaEditor; ai: AkAiEditor; fx: AkFxEditor;
         project: AkProject; project_panel: Bool; project_row: USize;
         browser: AkBrowser; drop: AkDrop; folded: Buffer<AkEntityId>;
@@ -563,6 +563,7 @@ native {
         let frozen: Bool = app.perf.frozen;
         ak_prof_open(&mut app.perf,budget);
         frame.perf.serial = ak_prof_serial(&app.perf);
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
         let result: AkVkStatus = ak_vk_render_series(&mut frame,&app.doc.live.scene.world,camera,&app.doc.library,true,&layer.layer,&mut app.perf,count);
         app.play.previous = os_monotonic_ns();
         if result.result != 0 {
@@ -672,6 +673,7 @@ native {
     }
 
     fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
         if !ak_play_profile(&mut app.play,&mut app.doc,zero<AkCharacterInput>(),&mut app.perf) { return false; }
         let level: U64 = ak_prof_start(&app.perf);
         let ok: Bool = ak_editor_play_pump(app,true);
@@ -750,6 +752,7 @@ native {
             }
             app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
+            ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
             if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
             if app.play.paused || app.play.flow.mode != 0 {
                 app.ui.hud.dirty = true;
