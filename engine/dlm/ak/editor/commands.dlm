@@ -1,7 +1,7 @@
 module ak.editor.commands
 import ak.editor.vfx
 import ak.editor.browser
-import ak.editor.projects
+import ak.editor.publish
 import ak.editor.scripts
 import ak.editor.weather
 import ak.editor.recovery
@@ -393,6 +393,11 @@ native {
         return true;
     }
 
+    fn ak_editor_publish(app: &mut AkEditor, options: &AkPublishOptions, path: Slice<U8>) -> Bool {
+        if app.play.active { return ak_edit_fail(&mut app.doc,"Stop play before publishing",path,0); }
+        return ak_project_publish(&mut app.doc,&app.project,slice(&app.play.scripts,0,len(&app.play.scripts)),options,path,&mut app.notice);
+    }
+
     fn ak_editor_project_action(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
         if app.play.active { return false; }
         if ak_text_equal(key,utf8_bytes("open")) || ak_text_equal(key,utf8_bytes("create")) {
@@ -408,6 +413,10 @@ native {
             let file: Buffer<U8> = ak_project_level(&app.project,at);
             if !ak_editor_switch_scene(app,38,slice(&file,0,len(&file))) { return false; }
             app.project_row = at;
+        } else if ak_text_equal(key,utf8_bytes("publish")) || ak_text_equal(key,utf8_bytes("windows")) {
+            let mut options: AkPublishOptions = zero<AkPublishOptions>();
+            options.windows = os_path_separator(U8(92)) || ak_text_equal(key,utf8_bytes("windows"));
+            return ak_editor_publish(app,&options,arg);
         } else if ak_text_equal(key,utf8_bytes("build")) {
             if !ak_project_build(&mut app.doc,&app.project,slice(&app.play.scripts,0,len(&app.play.scripts)),arg) { return false; }
             app.notice = ak_text_copy(utf8_bytes("Project built   /   "));

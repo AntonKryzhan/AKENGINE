@@ -36,6 +36,7 @@ set(dlm_game_modules
     "${dlm_modules}/ak/ui_layout.dlm" "${dlm_modules}/ak/ui_paint.dlm" "${dlm_modules}/ak/ui_events.dlm"
     "${AK_DLM_LIBRARY}/std/native_font.dlm" "${AK_DLM_LIBRARY}/std/native_binary.dlm"
     "${dlm_modules}/ak/hierarchy.dlm" "${dlm_modules}/ak/project.dlm"
+    "${dlm_modules}/ak/distribution.dlm" "${dlm_modules}/ak/install_os.dlm" "${dlm_modules}/ak/assets.dlm"
     "${AK_DLM_LIBRARY}/std/native_library.dlm"
     "${dlm_modules}/ak/script_api.dlm" "${dlm_modules}/ak/script_library.dlm"
     "${dlm_modules}/ak/script_host.dlm" "${dlm_modules}/ak/script_runtime.dlm"

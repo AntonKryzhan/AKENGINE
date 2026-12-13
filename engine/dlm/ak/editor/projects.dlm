@@ -124,15 +124,14 @@ native {
         return true;
     }
 
-    fn ak_project_build(doc: &mut AkDocument, project: &AkProject, scripts: Slice<U8>, arg: Slice<U8>) -> Bool {
+    fn ak_project_prepare(doc: &mut AkDocument, project: &AkProject, arg: Slice<U8>, build: &mut AkDocument) -> Bool {
         if ak_edit_dirty(&*doc) { return ak_edit_fail(doc,"Save the scene before building the project",arg,0); }
         let current: AkProject = ak_project_load(slice(&project.root,0,len(&project.root)));
         if !current.valid || current.digest != project.digest { return ak_edit_fail(doc,"Project changed on disk. Reopen it",arg,0); }
         if ak_project_current(project,&*doc) >= len(&project.levels) {
             return ak_edit_fail(doc,"Register or open a project scene before building",arg,0);
         }
-        let mut build: AkDocument = zero<AkDocument>();
-        if !ak_project_document(&mut build,project,project.start) { doc.error = move build.error; return false; }
+        if !ak_project_document(build,project,project.start) { doc.error = ak_edit_copy(&build.error); return false; }
         let mut total: USize = 0;
         for i in 0..len(&project.levels) {
             if i == project.start { continue; }
@@ -142,6 +141,12 @@ native {
             total = total+len(&data_.bytes);
             push(&mut build.levels,AkPackedLevel(ak_edit_copy(&project.levels[i].path),move data_.bytes));
         }
+        return true;
+    }
+
+    fn ak_project_build(doc: &mut AkDocument, project: &AkProject, scripts: Slice<U8>, arg: Slice<U8>) -> Bool {
+        let mut build: AkDocument = zero<AkDocument>();
+        if !ak_project_prepare(doc,project,arg,&mut build) { return false; }
         let mut dst: Buffer<U8> = ak_text_copy(arg);
         if len(arg) == 0 { dst = ak_project_file(project,utf8_bytes("Build/game.akpak")); }
         let path: Slice<U8> = slice(&dst,0,len(&dst));

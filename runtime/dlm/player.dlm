@@ -8,6 +8,7 @@ import ak.input
 import ak.pause
 import ak.settings
 import ak.project
+import ak.distribution
 import ak.scene
 import ak.raster
 import ak.residency
@@ -19,6 +20,8 @@ native {
     record AkPlayerArgs repr(C) {
         scene: Buffer<U8>;
         package_: Buffer<U8>;
+        title: Buffer<U8>; level: Buffer<U8>;
+        verify: Bool; list_levels: Bool; portable: Bool;
         assets: Buffer<U8>;
         scripts: Buffer<U8>;
         settings: Buffer<U8>;
@@ -39,6 +42,55 @@ native {
     }
     record AkPlayerMotion repr(C) { x: F32; y: F32; z: F32; yaw: F32; pitch: F32; }
 
+    fn ak_player_boot(args: &mut AkPlayerArgs) -> Bool {
+        let required: Bool = args.verify || args.list_levels || args.portable || len(&args.level) != 0;
+        if args.help { return true; }
+        if len(&args.scene) != 0 || len(&args.package_) != 0 || len(&args.assets) != 0 { return !required; }
+        let exe: Buffer<U8> = ak_install_image();
+        let parent: USize = ak_settings_parent(slice(&exe,0,len(&exe)));
+        if parent == 0 { return !required; }
+        let root: Slice<U8> = slice(&exe,0,parent);
+        let path: Buffer<U8> = ak_asset_join(root,utf8_bytes("game.akgame"));
+        let stat: OsFileSize = os_file_size(slice(&path,0,len(&path)));
+        if (stat.status == 2 || stat.status == 3) && !required {
+            let leaf: Slice<U8> = slice(&exe,parent,len(&exe)-parent);
+            if ak_settings_folded(leaf,utf8_bytes("ak_player")) || ak_settings_folded(leaf,utf8_bytes("ak_player.exe")) { return true; }
+            let adjacent: Buffer<U8> = ak_asset_join(root,utf8_bytes("game.akpak"));
+            let local: OsFileSize = os_file_size(slice(&adjacent,0,len(&adjacent)));
+            if local.status == 0 { return ak_dist_bad(utf8_bytes("game.akgame")); }
+            return true;
+        }
+        let d: AkDistribution = ak_dist_read(root);
+        if !d.valid || d.windows != os_path_separator(U8(92)) ||
+            !ak_text_equal(slice(&exe,parent,len(&exe)-parent),slice(&d.files[0].name,0,len(&d.files[0].name))) {
+            return ak_dist_bad(utf8_bytes("game.akgame"));
+        }
+        if len(&args.scripts) != 0 || (args.portable && len(&args.directory) != 0) { return false; }
+        if !ak_dist_check(root,&d,args.verify,args.verify) { return false; }
+        let mut slot: USize = d.project.start;
+        if len(&args.level) != 0 { slot = ak_project_index(&d.project,slice(&args.level,0,len(&args.level))); }
+        if slot >= len(&d.project.levels) { os_console(utf8_bytes("Unknown game level\n"),true); return false; }
+        if args.list_levels {
+            for j in 0..len(&d.project.levels) {
+                if j == d.project.start { os_console(utf8_bytes("* "),false); }
+                else { os_console(utf8_bytes("  "),false); }
+                let name: &Buffer<U8> = &d.project.levels[j].path;
+                os_console(slice(name,0,len(name)),false); os_console(utf8_bytes("\n"),false);
+            }
+        }
+        if slot != d.project.start {
+            let level: &Buffer<U8> = &d.project.levels[slot].path;
+            args.scene = ak_text_copy(slice(level,0,len(level)));
+        }
+        args.package_ = ak_asset_join(root,utf8_bytes("game.akpak"));
+        if d.scripted { args.scripts = ak_asset_join(root,utf8_bytes("game.akpak.akdlm")); }
+        args.title = ak_text_copy(slice(&d.project.name,0,len(&d.project.name)));
+        if len(&args.directory) == 0 {
+            args.directory = ak_install_user(root,slice(&d.project.name,0,len(&d.project.name)),args.portable);
+        }
+        return true;
+    }
+
     fn ak_player_args() -> AkPlayerArgs {
         let mut args: AkPlayerArgs = zero<AkPlayerArgs>();
         let mut location: Buffer<U8> = buffer<U8>(0);
@@ -52,6 +104,16 @@ native {
                 args.help = true;
             } else if ak_text_equal(text, utf8_bytes("--headless")) {
                 args.headless = true;
+            } else if ak_text_equal(text,utf8_bytes("--verify-game")) {
+                args.verify = true; args.headless = true;
+            } else if ak_text_equal(text,utf8_bytes("--list-levels")) {
+                args.list_levels = true; args.headless = true;
+            } else if ak_text_equal(text,utf8_bytes("--portable")) {
+                args.portable = true;
+            } else if ak_text_equal(text,utf8_bytes("--level")) {
+                if i == count || len(&args.level) != 0 { return move args; }
+                args.level = os_arg(i); i = i+1;
+                if len(&args.level) == 0 { return move args; }
             } else if ak_text_equal(text,utf8_bytes("--stream-stats")) {
                 args.stream_stats = true;
             } else if ak_text_equal(text,utf8_bytes("--user-dir")) {
@@ -185,6 +247,7 @@ native {
             args.package_ = move args.scene;
             args.scene = buffer<U8>(0);
         }
+        if !ak_player_boot(&mut args) { return move args; }
         if len(&args.scene) == 0 {
             if len(&args.package_) == 0 && len(&args.assets) == 0 && !args.help {
                 let game: OsFileSize = os_file_size(utf8_bytes("game.akpak"));
@@ -536,6 +599,12 @@ native {
         if images.issue.status != 0 { ak_player_error(utf8_bytes("UI image"),slice(&images.issue.path,0,len(&images.issue.path)),images.issue.status,0); return 1; }
         let width: USize = ak_user_width(&u.preferences); let height: USize = width*9/16;
         let window: Window = window_open("AK Engine",width,height);
+        if len(&args.title) != 0 && os_path_separator(U8(92)) {
+            unsafe {
+                let info: Array<USize,5> = window_surface(&window);
+                ak_install_title(info[2],slice(&args.title,0,len(&args.title)));
+            }
+        }
         window_key_events(&window);
         let gpu: Bool = renderer >= 3;
         let mut swap: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
@@ -808,7 +877,9 @@ native {
         if data_.status != 0 { return -84; }
         let bytes: Slice<U8> = slice(&data_.bytes,0,len(&data_.bytes));
         if (ak_archive_hash(bytes)^bits(dt)) != u.key { return -84; }
-        return ak_save_load(path,u.key,bytes,source,s,g,media,&mut u.view);
+        let result: I32 = ak_save_load(path,u.key,bytes,source,s,g,media,&mut u.view);
+        if len(&args.title) != 0 { g.host.poll_at = U64(18446744073709551615); }
+        return result;
     }
 
     fn ak_player_slot(op: U32, args: &AkPlayerArgs, source: &mut AkAssetSource,
@@ -862,10 +933,13 @@ native {
     fn main() -> I32 {
         let args: AkPlayerArgs = ak_player_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_player [scene.akscene|game.akpak] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--ticks count] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
+        if (args.verify || args.list_levels) && !args.has_ticks && !args.stream_stats && len(&args.image) == 0 &&
+            len(&args.save) == 0 && len(&args.save_settings) == 0 && len(&args.save_game) == 0 && args.save_slot == 0 &&
+            len(&args.load_game) == 0 && args.load_slot == 0 && len(&args.clicks) == 0 && args.menu == 0 { return 0; }
         let mut source: AkAssetSource = ak_asset_source_open(slice(&args.assets,0,len(&args.assets)),
             slice(&args.package_,0,len(&args.package_)));
         let settings_path: Buffer<U8> = ak_player_settings_path(&args);
@@ -904,6 +978,7 @@ native {
         if !ak_scripts_open(&mut game,&scene,slice(&args.scripts,0,len(&args.scripts))) {
             ak_player_script_error(&game); return 1;
         }
+        if len(&args.title) != 0 { game.host.poll_at = U64(18446744073709551615); }
         let mut media: AkMediaState = zero<AkMediaState>();
         if !ak_media_open(&mut media,&mut scene.world,&mut game.host,&mut source) {
             ak_player_error(utf8_bytes("Scene audio"),slice(&media.mixer.bank.error,0,len(&media.mixer.bank.error)),media.mixer.bank.status,0);

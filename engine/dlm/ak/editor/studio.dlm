@@ -201,7 +201,10 @@ native {
         if index >= 6 { y = box_.y+139; }
         if index >= 9 { y = box_.y+box_.h-105; }
         if index >= 12 { y = box_.y+box_.h-72; }
-        if index >= 15 { y = box_.y+box_.h-39; }
+        if index >= 15 {
+            let width: I32 = (box_.w-40)/4;
+            return AkRect(box_.x+14+(width+4)*cast<I32>(index-15),box_.y+box_.h-39,width,26);
+        }
         return ak_studio_cell(AkRect(box_.x+14,y,box_.w-28,26),index%3);
     }
 
@@ -228,10 +231,10 @@ native {
         }
         let fields: Array<USize,9> = array<Array<USize,9>>(270,271,281,275,276,280,272,273,274);
         let names: Array<Utf8,3> = array<Array<Utf8,3>>("scene","start","remove");
-        for i in 0..18 {
+        for i in 0..19 {
             if !ak_rect_hit(ak_studio_control(box_,i),x,y) { continue; }
             ak_editor_reset_message(app);
-            if i == 17 { app.project_panel = false; return; }
+            if i == 18 { app.project_panel = false; return; }
             if i >= 3 && !app.project.valid { return; }
             if i < 9 { ak_editor_begin_text(app,fields[i]); }
             else if i == 9 { app.project_row = saturating_sub(first,count); }
@@ -243,6 +246,7 @@ native {
                 if ak_editor_project_action(app,utf8_bytes(names[i-12]),slice(&path,0,len(&path))) && i == 12 { app.project_panel = false; }
             } else if i == 15 { ak_editor_project_action(app,utf8_bytes("save"),utf8_bytes("")); }
             else if i == 16 { ak_editor_project_action(app,utf8_bytes("build"),utf8_bytes("")); }
+            else if i == 17 && ak_editor_project_action(app,utf8_bytes("publish"),utf8_bytes("")) { app.project_panel = false; }
             return;
         }
     }
@@ -400,16 +404,16 @@ native {
         }
         if app.project.valid { ak_studio_text(canvas,AkRect(x,y+69,w,30),&app.project.root,0xffa5bccd); }
         else { ak_label(canvas,AkRect(x,y+69,w,30),"Open an existing folder or create a project",0xffa5bccd); }
-        let labels: Array<Utf8,18> = array<Array<Utf8,18>>("Open project","New 3D project","New 2D project","Rename","Fixed Hz","Build profile",
-            "New 3D scene","New 2D scene","Register scene","Previous","Find startup","Next","Open scene","Set startup","Unregister","Save scene","Build package","Close");
+        let labels: Array<Utf8,19> = array<Array<Utf8,19>>("Open project","New 3D project","New 2D project","Rename","Fixed Hz","Build profile",
+            "New 3D scene","New 2D scene","Register scene","Previous","Find startup","Next","Open scene","Set startup","Unregister","Save scene","Build package","Publish game","Close");
         let levels: AkRect = ak_studio_levels(box_);
         let count: USize = ak_panel_capacity(levels);
         let first: USize = (app.project_row/count)*count;
-        for i in 0..18 {
-            let mut enabled: Bool = i < 3 || i == 17 || app.project.valid;
+        for i in 0..19 {
+            let mut enabled: Bool = i < 3 || i == 18 || app.project.valid;
             if i == 9 { enabled = first != 0; }
             if i == 11 { enabled = first+count < len(&app.project.levels); }
-            ak_ui_button(canvas,ak_studio_control(box_,i),labels[i],i == 16 && enabled,enabled);
+            ak_ui_button(canvas,ak_studio_control(box_,i),labels[i],i == 17 && enabled,enabled);
         }
         let current: USize = ak_project_current(&app.project,&app.doc);
         ak_rect(&mut canvas.frame,levels,0xff111a25);

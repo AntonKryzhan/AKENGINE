@@ -5,6 +5,7 @@ import std.native_os
 native {
     record AkEditorArgs repr(C) {
         project: Buffer<U8>; new_project: Bool;
+        publish: Buffer<U8>; options: AkPublishOptions;
         scene: Buffer<U8>; assets: Buffer<U8>; scripts: Buffer<U8>; save: Buffer<U8>; image: Buffer<U8>;
         package_: Buffer<U8>; edits: Buffer<USize>; interval: U64; create: U32; headless: Bool; help: Bool; valid: Bool;
     }
@@ -41,11 +42,26 @@ native {
             else if ak_edit_equal(&item,utf8_bytes("--scripts")) && len(&args.scripts) == 0 { args.scripts = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--assets")) && len(&args.assets) == 0 { args.assets = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--export")) && len(&args.package_) == 0 { args.package_ = move value; }
+            else if (ak_edit_equal(&item,utf8_bytes("--publish")) || ak_edit_equal(&item,utf8_bytes("--windows"))) && len(&args.publish) == 0 {
+                args.publish = move value;
+                args.options.windows = os_path_separator(U8(92)) || ak_edit_equal(&item,utf8_bytes("--windows"));
+                args.headless = true;
+            }
+            else if ak_edit_equal(&item,utf8_bytes("--runtime")) && len(&args.options.runtime) == 0 { args.options.runtime = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--dll-dir")) && len(&args.options.dll_dir) == 0 { args.options.dll_dir = move value; }
+            else if ak_edit_equal(&item,utf8_bytes("--include-dll")) && len(&args.options.libraries) < 256 {
+                push(&mut args.options.libraries,AkLevel(move value));
+            }
+            else if ak_edit_equal(&item,utf8_bytes("--windows-scripts")) && len(&args.options.windows_scripts) == 0 { args.options.windows_scripts = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--save")) && len(&args.save) == 0 { args.save = move value; }
             else if ak_edit_equal(&item,utf8_bytes("--render")) && len(&args.image) == 0 { args.image = move value; }
             else { return move args; }
             i = i+1;
         }
+        if len(&args.publish) != 0 && len(&args.project) == 0 { return move args; }
+        if len(&args.options.runtime) != 0 && len(&args.publish) == 0 { return move args; }
+        if (len(&args.options.dll_dir) != 0 || len(&args.options.libraries) != 0) && !args.options.windows { return move args; }
+        if len(&args.options.windows_scripts) != 0 && (!args.options.windows || os_path_separator(U8(92))) { return move args; }
         if len(&args.project) != 0 {
             if len(&args.assets) != 0 || (!args.new_project && args.create != 0) || (args.new_project && len(&args.scene) != 0) { return move args; }
             if args.new_project && args.create == 0 { args.create = 3; }
@@ -300,9 +316,17 @@ native {
     }
 
     fn main() -> I32 {
+        if os_arg_count() == 2 {
+            let command: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&command,utf8_bytes("--verify-build")) {
+                let folder: Buffer<U8> = os_arg(1);
+                if len(&folder) != 0 && ak_publish_verify(slice(&folder,0,len(&folder))) { return 0; }
+                return 1;
+            }
+        }
         let args: AkEditorArgs = ak_editor_args();
         if args.help || !args.valid {
-            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--render path.bmp] [--headless]\n"),!args.valid);
+            os_console(utf8_bytes("Usage: ak_editor [scene.akscene] [--project directory|--new-project directory] [--new-2d|--new-3d] [--assets directory] [--scripts module.akdlm] [--autosave seconds] [--edit command]... [--save path.akscene] [--export game.akpak] [--publish directory | --windows directory] [--runtime ak_player] [--dll-dir directory] [--include-dll name.dll]... [--windows-scripts module.akdlm] [--render path.bmp] [--headless]\n       ak_editor --verify-build directory\n"),!args.valid);
             if args.help { return 0; }
             return 2;
         }
@@ -337,6 +361,9 @@ native {
         }
         if len(&args.package_) != 0 && !ak_editor_build_game(&mut app,slice(&args.package_,0,len(&args.package_))) {
             return ak_editor_error(&app.doc,slice(&args.package_,0,len(&args.package_)));
+        }
+        if len(&args.publish) != 0 && !ak_editor_publish(&mut app,&args.options,slice(&args.publish,0,len(&args.publish))) {
+            return ak_editor_error(&app.doc,utf8_bytes("Publish"));
         }
         if len(&args.image) == 0 && (args.headless || app.quit) {
             if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }

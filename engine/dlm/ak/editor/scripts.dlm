@@ -189,9 +189,8 @@ native {
         return move out;
     }
 
-    fn ak_component_export(doc: &mut AkDocument, source: Slice<U8>, path: Slice<U8>) -> Bool {
-        let mut host: AkScriptHost = zero<AkScriptHost>();
-        ak_script_collect(&mut host,&doc.live.scene.world);
+    fn ak_component_prepare(doc: &mut AkDocument, source: Slice<U8>, path: Slice<U8>, file: &mut OsRead, host: &mut AkScriptHost) -> Bool {
+        ak_script_collect(host,&doc.live.scene.world);
         for i in 0..len(&doc.levels) {
             let level: AkSceneLoad = ak_scene_parse_mode(slice(&doc.levels[i].bytes,0,len(&doc.levels[i].bytes)),true);
             if level.status != 0 { return ak_edit_fail(doc,"Invalid project scene",path,level.status); }
@@ -199,16 +198,30 @@ native {
             ak_script_collect(&mut other,&level.scene.world);
             for j in 0..len(&other.instances) { push(&mut host.instances,other.instances[j]); }
         }
-        if len(&host.instances) == 0 { return ak_edit_export_game(doc,path); }
+        if len(&host.instances) == 0 { return true; }
         if len(source) == 0 { return ak_edit_fail(doc,ak_script_reason(-25),source,-25); }
         let mut errors: Buffer<U8> = ak_text_copy(source);
         ak_text_append(&mut errors,utf8_bytes(".error"));
         let diagnostics: OsRead = os_file_read(slice(&errors,0,len(&errors)),32768);
         if len(&diagnostics.bytes) != 0 { return ak_edit_fail(doc,"Fix script build errors before export",source,0); }
+        *file = os_file_read(source,64);
+        if file.status != 0 || ak_script_revision(&file.bytes) == 0 { return ak_edit_fail(doc,ak_script_reason(-20),source,-20); }
+        return true;
+    }
+
+    fn ak_component_check(doc: &mut AkDocument, host: &mut AkScriptHost, source: Slice<U8>, file: &OsRead) -> Bool {
         host.path = ak_text_copy(source);
-        let file: OsRead = os_file_read(source,64);
-        let code: I32 = ak_script_replace(&mut host,&doc.live.scene,0,0.0,&file.bytes);
+        let code: I32 = ak_script_replace(host,&doc.live.scene,0,0.0,&file.bytes);
         if code != 0 { return ak_edit_fail(doc,ak_script_reason(code),source,code); }
+        return true;
+    }
+
+    fn ak_component_export(doc: &mut AkDocument, source: Slice<U8>, path: Slice<U8>) -> Bool {
+        let mut file: OsRead = zero<OsRead>();
+        let mut host: AkScriptHost = zero<AkScriptHost>();
+        if !ak_component_prepare(doc,source,path,&mut file,&mut host) { return false; }
+        if len(&file.bytes) == 0 { return ak_edit_export_game(doc,path); }
+        if !ak_component_check(doc,&mut host,source,&file) { return false; }
         let mut sidecar: Buffer<U8> = ak_text_copy(path);
         ak_text_append(&mut sidecar,utf8_bytes(".akdlm"));
         if ak_text_equal(source,slice(&sidecar,0,len(&sidecar))) { return ak_edit_export_game(doc,path); }

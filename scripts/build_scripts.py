@@ -23,7 +23,7 @@ def symbol(name):
     return result
 
 
-def registry(project):
+def registry(project, allow_empty=False):
     classes = {}
     imports = set()
     locations = {}
@@ -45,6 +45,8 @@ def registry(project):
             if hook in methods:
                 raise ValueError(f"Duplicate handler {name}_{hook}")
             methods.add(hook)
+    if not classes and allow_empty:
+        return "", []
     if not classes:
         raise ValueError(f"No DLM behaviour hooks under {project / 'game'}")
     if len({symbol(n) for n in classes}) != len(classes) or any(not symbol(n) for n in classes):
@@ -85,9 +87,11 @@ def atomic_write(path, data):
         Path(f.name).unlink(missing_ok=True)
 
 
-def build(project, output, compiler, lib):
-    adapter, classes = registry(project)
-    suffix = ".dll" if os.name == "nt" else ".so"
+def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False):
+    adapter, classes = registry(project, allow_empty)
+    if not classes:
+        return
+    suffix = ".dll" if windows_cc or os.name == "nt" else ".so"
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         entry = Path(temp) / "ak_script_entry.dlm"
         entry.write_text(adapter, encoding="utf-8")
@@ -95,10 +99,17 @@ def build(project, output, compiler, lib):
         args = [compiler, "build", "--allow-unsafe", "--lib", str(project), "--lib", str(MODULES)]
         if lib:
             args.extend(["--lib", str(lib)])
-        proc = subprocess.run(args + ["--target", "sharedlib", str(entry), "-o", str(binary)],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if proc.returncode:
-            raise ValueError(proc.stdout.decode("utf-8", "replace").strip())
+        commands = [args + ["--target", "sharedlib"] + (["--c-only"] if windows_cc else []) +
+                    [str(entry), "-o", str(binary)]]
+        if windows_cc:
+            cc = [windows_cc]
+            if Path(windows_cc).stem.lower() == "zig":
+                cc.extend(["cc", "-target", "x86_64-windows-gnu"])
+            commands.append(cc + ["-shared", "-O2", f"{binary}.c", "-o", str(binary)])
+        for command in commands:
+            proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if proc.returncode:
+                raise ValueError(proc.stdout.decode("utf-8", "replace").strip())
         data = binary.read_bytes()
         digest = hashlib.sha256(data).hexdigest()[:16]
         image = Path(f"{output}.{digest}{suffix}")

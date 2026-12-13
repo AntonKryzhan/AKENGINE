@@ -1,5 +1,13 @@
 # AK Engine State
 
+## S75–S78 DLM standalone game builds
+
+- Save the project and choose **Publish game** or use `ak_editor --project Game --windows Game/Build/Windows`. The native target uses `--publish`. Both accept `--runtime` and trusted `--scripts` modules. The editor commands are `project.publish` and `project.windows`. Rebuilds require an empty folder or an intact export of the same game.
+- `python scripts/build_game.py Game --editor bin/ak_editor.exe --zip Game/Build/Game.zip` compiles project behaviours and packs verified files. CMake exposes `ak_game` with `-DAK_GAME_PROJECT=<project>`. Linux cross builds use `--windows --runtime ak_player.exe --windows-cc zig` or MinGW. Use `--dll-dir` to resolve private imports and repeat `--include-dll` for dynamically loaded DLLs.
+- AKGAME01 schema 1 records the platform, startup level, level paths and file sizes and hashes. Unknown schemas require re-export. Keep the executable, manifest, AKPAK and native libraries together. Only run trusted builds. Checksums detect corruption and do not authenticate code.
+- Use `ak_editor --verify-build <folder>` or the game's `--verify-game`, `--list-levels` and `--level Scenes/Other.akscene`. Profiles use LocalAppData or XDG data under AKENGINE/<game>. `--portable` selects adjacent UserData. Run `ak_publishprobe` for packaging, dependency, rollback and relocation checks.
+- DLM 0.152.1 Linux tests and Win64 cross-linking passed. This Linux host lacks the Visual Studio 17 2022 generator, MSVC and a Windows desktop. Native Windows startup remains unverified.
+
 ## S71–S74 DLM input, gamepads, saves and settings
 
 - Esc or Start opens the player menu. Tab or LB/RB changes pages. Enter or A captures a binding, Delete or X clears it, F10 or Y applies changes. Window size and renderer take effect on restart. Editor Play reads the same profile and keeps its F5–F8 shortcuts.
