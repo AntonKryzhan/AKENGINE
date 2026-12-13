@@ -35,6 +35,17 @@ for group, passes in (
     module = "vk_rt_" + group + "_shaders"
     modules[dlm / (module + ".dlm")] = ("module ak." + module + "\n\nnative {\n"
                                          + "\n\n".join(stages) + "\n}\n")
+for module, caller, source, variants in (
+    ("vk_rtgi_shaders", "vk_rtgi", "ak_rtgi.comp",
+     (("trace", "AK_GI_TRACE"), ("resample", "AK_GI_RESAMPLE"), ("temporal", "AK_GI_TEMPORAL"), ("filter", "AK_GI_FILTER"))),
+    ("vk_rtgi_resolve_shaders", "vk_deferred", "ak_deferred.frag",
+     (("resolve", "AK_RTGI"), ("akari", "AK_RTGI_AKARI"))),
+):
+    stages = []
+    for name, flag in variants:
+        emit(source, "gi_" + name, caller, define=flag, collection=stages, ray=True)
+    modules[dlm / (module + ".dlm")] = ("module ak." + module + "\n\nnative {\n"
+                                         + "\n\n".join(stages) + "\n}\n")
 for path, text in modules.items():
     if not path.exists() or path.read_text() != text:
         path.write_text(text, encoding="utf-8", newline="\n")

@@ -1,4 +1,4 @@
-"""S99-S114 shadows, clustered lights, scattering, probes and ray queries."""
+"""S99-S118 shadows, clustered lights, scattering, probes, ray queries and RTGI."""
 import argparse
 import json
 from pathlib import Path
@@ -296,12 +296,84 @@ def ray_queries(root, editor, player):
     print("8193 ray instances, one BLAS, serial and parallel pixels match")
 
 
+def ray_gi(root, editor, player):
+    level = scene(root, sun=False)
+    stage = level.read_text(encoding="utf-8").split("entity 5 ")[0]
+    stage = stage.replace("0 1 4 0 15 0 1.5 2 1.5", "0 1.4 3 0 0 0 3 2.8 1.5")
+    stage += 'entity 9 1 "Emitter" 0 2 -4 0 0 0 8 5 0.15\nmesh 9 1 "builtin:cube" "red.mtl"\n'
+    wall = 'entity 10 1 "Wall" 0 2 -3 0 0 0 15 9 0.2\nmesh 10 1 "builtin:cube" "black.mtl"\n'
+    dark = stage.replace("red.mtl", "black.mtl")
+    for name, props in (("red", "Ke 8 0 0"), ("black", ""), ("mask", "map_Kd mask.tga")):
+        (root / (name+".mtl")).write_text(f"newmtl {name}\nKd 0 0 0\n{props}\n", encoding="ascii")
+
+    def render(text, *flags, frames=3):
+        level.write_text(text, encoding="utf-8")
+        rows, pixels = capture(player, level, "--rtgi", *flags, frames=frames)
+        assert [r["rtGiReset"] for r in rows] == [1]+[0]*(frames-1)
+        for i, row in enumerate(rows):
+            assert row["rtMode"] == 4, "The --rtgi suite needs VK_KHR_ray_query"
+            assert 224 <= row["rtGiBytes"] == 16+208*row["rtGiWidth"]*row["rtGiHeight"] <= 128*1024**2
+            assert row["rtGiHistory"] == min(row["rtGiLimit"]-1, i)
+            assert row["rtGiRays"] == (1 if "--rtgi-rays" in flags else 2)
+            assert row["restir"] == int("--no-restir" not in flags)
+            assert row["svgfPasses"] == (0 if "--no-svgf" in flags else 3)
+        return pixels
+
+    level.write_text(stage, encoding="utf-8")
+    off, plain = capture(player, level, frames=1)
+    assert not off[0]["rtGiBytes"] and not off[0]["rtGiHistory"]
+    level.write_text(dark, encoding="utf-8")
+    assert plain == capture(player, level, frames=1)[1]
+    lit, black = render(stage), render(dark)
+    changed = sum(a > b+20 for a, b in zip(lit[2::4], black[2::4]))
+    assert changed > 50000
+    sealed = render(stage+wall)
+    assert sealed == render(dark+wall)
+    assert render(stage, "--rt-distance", "1", frames=1) == render(dark, "--rt-distance", "1", frames=1)
+    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 32, 32, 32, 40)
+    for alpha, ref in ((0, lit), (255, sealed)):
+        (root / "mask.tga").write_bytes(header + bytes((0, 0, 0, alpha))*1024)
+        assert render(stage+wall.replace("black.mtl", "mask.mtl")) == ref
+    print("Diffuse off-screen emitter, occlusion, cutouts, range OK", changed, "pixels")
+
+    def delta(*flags):
+        a, b = [render(stage, "--rtgi-rays", "1", *flags, frames=i) for i in (4, 5)]
+        return sum(abs(x-y) for x, y in zip(a, b)), sum(b[2::4])
+
+    raw, _ = delta("--no-restir", "--no-svgf", "--rtgi-history", "1")
+    temporal, _ = delta("--no-restir", "--no-svgf")
+    reservoir, _ = delta("--no-svgf")
+    wavelet, _ = delta("--no-restir")
+    filtered, red = delta()
+    assert 0 < temporal < raw*.6 and 0 < reservoir < temporal
+    assert 0 < wavelet < temporal*.5 and 0 < filtered < min(wavelet, reservoir*.5)
+    assert abs(red-sum(lit[2::4])) < .1*sum(lit[2::4])
+    print("Frame 4/5 RGB delta, raw, temporal, ReSTIR, SVGF, combined", raw, temporal, reservoir, wavelet, filtered)
+
+    post = ("post 1 1 0.12 1 0.5 1 1 0.12 1 1.2 1 1 32 0.9 8 4\n"
+            "film 0.75 0.9 -4 4 2.5 1 0.625 0.5 0 0.18 0.8 2 12 0 0.18 0.08\n"
+            "akari 3 0.9 1 1 0.35 3.8 0.4 0 0.056 0.65 0.11 0.39 1 0 0.5 0.95 1.73 1.46 2.1 0\n")
+    film = stage.replace("AKSCENE 6", "AKSCENE 20").replace("entity 1 1", post+"entity 1 1")
+    film += 'entity 8 1 "Lamp" 2.5 3.5 2 0 0 0 1 1 1\nlight 8 1 point 140 1 0.96 0.88 15 20 35\n'
+    level.write_text(film, encoding="utf-8")
+    for host in (editor, player):
+        rows, _ = capture(host, level, "--rtgi", "--rt", "--ddgi", "--vt", "--rtgi-rays", "3",
+                          "--rtgi-history", "2", frames=3, editor=host == editor, renderer="vulkan-forward-plus")
+        assert [r["rtGiHistory"] for r in rows] == [0, 1, 1]
+        assert rows[-1]["rtMode"] == 7 and rows[-1]["rtGiRays"] == 3 and rows[-1]["probeHistory"] > 0
+    level.write_text(stage.split("entity 3 ")[0], encoding="utf-8")
+    rows, _ = capture(player, level, "--rtgi", "--rt-shadows", "--no-shadows", frames=2, renderer="vulkan-deferred")
+    assert rows[-1]["rtMode"] == 4 and rows[-1]["rtInstances"] == 0 and rows[-1]["rtGiHistory"] == 1
+    print("RTGI with Film, AKARI, probes, Editor, Forward+ and empty TLAS OK")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
     parser.add_argument("player", type=Path)
     parser.add_argument("--vulkan", action="store_true")
     parser.add_argument("--rt", action="store_true")
+    parser.add_argument("--rtgi", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -320,6 +392,10 @@ def main():
                         ("--rt-distance", "0"), ("--rt-distance", "8193"), ("--rt-distance", "7.5"),
                         ("--rt", "--rt-shadows"), ("--rt-reflections", "--rt"), ("--rt-shadows", "--rt-shadows"),
                         ("--rt-distance", "1", "--rt-distance", "2"), ("--rt-distance",),
+                        ("--rtgi", "--rtgi"), ("--no-svgf", "--no-svgf"), ("--no-restir", "--no-restir"),
+                        ("--rtgi-rays",), ("--rtgi-rays", "0"), ("--rtgi-rays", "9"), ("--rtgi-rays", "1.5"),
+                        ("--rtgi-history",), ("--rtgi-history", "0"), ("--rtgi-history", "65"), ("--rtgi-history", "-1"),
+                        ("--rtgi-history", "24", "--rtgi-history", "2"), ("--rtgi-rays", "2", "--rtgi-rays", "3"),
                         ("--no-volumetrics", "--no-volumetrics"), ("--forward-plus", "--forward-plus")):
                 run(host, level, *bad, reject=True)
             run(host, level, "--shadow-pages", "256", "--no-pcss", "--no-contact-shadows", "--no-shadow-cache")
@@ -330,6 +406,8 @@ def main():
             probes(root, args.editor, args.player)
         if args.rt:
             ray_queries(root, args.editor, args.player)
+        if args.rtgi:
+            ray_gi(root, args.editor, args.player)
 
 
 if __name__ == "__main__":

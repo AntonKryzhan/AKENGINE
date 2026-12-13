@@ -78,7 +78,7 @@ native {
         if requested.width == 0 || requested.height == 0 { return AkVkStatus(1,"Vulkan window extent"); }
         // Temporal history belongs to consecutive frames and cannot be striped across slots.
         let mut slots: USize = 1;
-        if limit >= 2 && (canvas || (library.policy.probes == 0 && !ak_akari_enabled(post) && !ak_film_active(post))) { slots = 2; }
+        if limit >= 2 && (canvas || ((device.rt.requested & 4) == 0 && library.policy.probes == 0 && !ak_akari_enabled(post) && !ak_film_active(post))) { slots = 2; }
         if len(live) != 0 {
             let current: &AkVkWindowSwap = &live[0];
             let active_frame: &AkVkDeferredFrame = resource_get(&current.frames[0]);

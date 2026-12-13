@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S115–S118 RTGI, ReSTIR GI and SVGF
+
+- Player and Editor accept `--rtgi` independently of `--rt` in Vulkan Deferred, Hybrid and Forward+. Use `--rtgi-rays 1..8` per cell (default 2) and `--rtgi-history 1..64` frames (default 24). Set history to 1 to disable temporal reuse. `--no-restir` selects plain Monte Carlo and `--no-svgf` skips the three spatial wavelet passes. Defaults, scenes and packages are unchanged.
+- `vk_rtgi.dlm` uses one fenced slot and at most 128 MiB of history. Opaque receivers get one diffuse bounce from the S114 TLAS. ReSTIR reconnects samples with visibility tests. SVGF accumulates luminance moments and feeds the finest scale back into history. F10 shows samples, history and passes. In `akProfile`, `rtGiHistory` is the available frame count before local rejection. `rtGiReset` is 0 for continuity, 1 for initialization or resource reload, 2 for camera cuts, 3 for scene or lighting changes and 4 for quality changes.
+- Rebuild shaders with `python scripts/compile_shadows.py`. Check `ak_shadowprobe --rtgi`, `ak_shadowprobe --rtgi-surface` and `tools/shadowprobe/test_shadows.py <editor> <player> --vulkan --rt --rtgi`. Tested with DLM 0.152.1 and Vulkan lavapipe. Win64 cross-build only. Linux has no Windows desktop and CMake could not create the Visual Studio 17 2022 generator. Next check GPU time and history stability on RTX hardware.
+
 ## S111–S114 Vulkan ray queries
 
 - Player and Editor accept `--rt`, `--rt-shadows`, `--rt-reflections` and `--rt-distance 1..8192` in metres (default 128). Deferred, Hybrid and Forward+ use Vulkan 1.2 with buffer device addresses, KHR acceleration structures and ray queries. Unsupported devices report raster fallback. Defaults, scenes and packages are unchanged.

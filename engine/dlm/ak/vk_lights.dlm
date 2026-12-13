@@ -92,7 +92,7 @@ native {
                 let p: AkVec3 = ak_geo_rotate(camera.view,light.position);
                 let d: AkVec3 = ak_geo_rotate(camera.view,light.forward);
                 let visible: Bool = ak_light_visible(p,d,l.range,cone,camera);
-                if l.range <= 0.0 || !is_finite(l.range) || !ak_geo_vec_finite(p) || (!policy.no_grid && !visible && (policy.rays & 2) == 0) {
+                if l.range <= 0.0 || !is_finite(l.range) || !ak_geo_vec_finite(p) || (!policy.no_grid && !visible && (policy.rays & 6) == 0) {
                     frame.culled = frame.culled+1;
                     continue;
                 }

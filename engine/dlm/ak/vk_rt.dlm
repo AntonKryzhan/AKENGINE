@@ -297,7 +297,7 @@ native {
         if frame.copy.size != 0 {
             call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,resource_get(&frame.stage.owner).buffer_,
                 resource_get(&frame.input_.owner).buffer_,1,as_raw(borrowed_ptr(&frame.copy)));
-            ak_ray_barrier(api,cmd,0x1000,0x2000080,0x1000,0x200020);
+            ak_ray_barrier(api,cmd,0x1000,0x2000880,0x1000,0x200020);
         }
         if frame.stats.tlas == 0 { return; }
         let pool: &AkRayPool = &frame.pool[0];
@@ -329,6 +329,6 @@ native {
         }
         call_trusted(vkCmdBuildAccelerationStructuresKHR,device.rt.build,cmd,1,
             as_raw(borrowed_ptr(&infos[count])),as_raw(borrowed_ptr(&pointers[count])));
-        ak_ray_barrier(api,cmd,0x2000000,0x80,0x400000,0x200000);
+        ak_ray_barrier(api,cmd,0x2000000,0x880,0x400000,0x200000);
     }
 }

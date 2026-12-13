@@ -146,8 +146,14 @@ native {
             let rt: AkPerfRays = s.memory.shadows.lighting.rays;
             ak_prof_value(&mut line,"    RT  ",cast<U64>(rt.mode));
             ak_prof_value(&mut line,"    BLAS  ",cast<U64>(rt.blas));
-            ak_prof_value(&mut line,"    Inst  ",cast<U64>(rt.instances));
-            ak_prof_value(&mut line,"    TLAS  ",cast<U64>(rt.tlas));
+            if rt.gi.bytes != 0 {
+                ak_prof_value(&mut line,"    GI spp  ",cast<U64>(rt.gi.samples));
+                ak_prof_value(&mut line,"    History  ",cast<U64>(rt.gi.history));
+                ak_prof_value(&mut line,"    SVGF  ",cast<U64>(rt.gi.passes));
+            } else {
+                ak_prof_value(&mut line,"    Inst  ",cast<U64>(rt.instances));
+                ak_prof_value(&mut line,"    TLAS  ",cast<U64>(rt.tlas));
+            }
         } else if p.tab == 1 && s.memory.shadows.lighting.probes.count != 0 {
             let gi: AkPerfProbes = s.memory.shadows.lighting.probes;
             ak_prof_value(&mut line,"    Probes  ",cast<U64>(gi.updates));

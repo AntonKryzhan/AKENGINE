@@ -160,11 +160,12 @@ native {
         limit: U64) -> AkVkStatus {
         let p: AkGpuPolicy = lib.policy;
         let mut mode: U32 = p.rays;
-        if p.no_shadows { mode = mode & 2; }
+        if p.no_shadows { mode = mode & 6; }
         let mut reach: USize = p.ray_range;
         if reach == 0 { reach = 128; }
         packet.words = buffer<U32>(4);
         packet.words[0] = mode; packet.words[1] = bits(cast<F32>(reach));
+        if p.no_shadows { packet.words[2] = 1; }
         if p.no_local { packet.words[3] = 1; }
         packet.images = buffer<USize>(len(&lib.textures));
         packet.shared = buffer<USize>(len(&lib.meshes));

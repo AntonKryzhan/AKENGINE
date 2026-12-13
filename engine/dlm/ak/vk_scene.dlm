@@ -18,7 +18,7 @@ native {
         casters: Buffer<AkSunCaster>;
     }
     record AkVkScene repr(C) {
-        ray_objects: AkGpuCollector;
+        ray_objects: AkGpuCollector; gi_lighting: U64;
         sun: AkSunFrame; lamps: AkLightFrame;
         jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
@@ -548,6 +548,16 @@ native {
                 let p: AkVec3 = ak_geo_rotate(camera.view,light.position);
                 let direction: AkVec3 = ak_geo_rotate(camera.view,light.forward);
                 let data_: AkEntityLight = light.data_;
+                if (library.policy.rays & 4) != 0 {
+                    let mut h: U64 = ak_sun_mix(scene.gi_lighting,cast<U64>(data_.kind));
+                    if data_.kind != 0 {
+                        h = ak_sun_vec(h,ak_world_cell_delta(camera.position.cell,light.origin.cell,1024.0));
+                        h = ak_sun_mix(ak_sun_mix(ak_sun_mix(h,bits(light.origin.x)),bits(light.origin.y)),bits(light.origin.z));
+                    }
+                    h = ak_sun_vec(ak_sun_vec(h,light.forward),data_.color);
+                    h = ak_sun_vec(h,AkVec3(data_.inner,data_.outer,data_.range));
+                    scene.gi_lighting = ak_sun_mix(h,cast<U64>(bits(data_.intensity)));
+                }
                 let outer: F32 = ak_math_clamp(data_.outer,0.0,179.0);
                 let inner: F32 = ak_math_clamp(data_.inner,0.0,outer);
                 let color: AkVec3 = AkVec3(ak_math_clamp(data_.color.x,0.0,65504.0),ak_math_clamp(data_.color.y,0.0,65504.0),

@@ -26,8 +26,13 @@ native {
     }
 
     unsafe fn ak_vk_compute_program(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle, code: Slice<U32>) -> AkVkStatus {
+        return ak_vk_compute_program_push(api,target,binding,code,16);
+    }
+
+    unsafe fn ak_vk_compute_program_push(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle,
+        code: Slice<U32>, bytes: U32) -> AkVkStatus {
         let sets: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(binding);
-        let layout: AkVkStatus = ak_vk_pipeline_layout(api,target.logical,slice(&sets,0,1),32,16,&mut target.layout);
+        let layout: AkVkStatus = ak_vk_pipeline_layout(api,target.logical,slice(&sets,0,1),32,bytes,&mut target.layout);
         if layout.result != 0 { return layout; }
         let shader: AkVkStatus = ak_vk_shader_module(api,target.logical,code,&mut target.vertex);
         if shader.result != 0 { return shader; }

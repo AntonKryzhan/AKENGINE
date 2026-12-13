@@ -24,7 +24,12 @@ native {
         mode: U32; count: USize; updates: USize; history: USize; voxels: USize; lights: USize;
         bytes: U64; uploaded: U64; relight: Bool; filtered: Bool;
     }
+    record AkPerfRtGi repr(C) {
+        width: U32; height: U32; samples: U32; history: U32; limit: U32; reset: U32;
+        restir: U32; passes: U32; bytes: U64;
+    }
     record AkPerfRays repr(C) {
+        gi: AkPerfRtGi;
         requested: U32; mode: U32; blas: USize; instances: USize; triangles: USize;
         builds: USize; refits: USize; tlas: U32; bytes: U64; upload: U64;
     }

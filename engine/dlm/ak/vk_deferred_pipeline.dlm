@@ -77,7 +77,11 @@ native {
     }
 
     unsafe fn ak_vk_light_layout_ex(api: &AkVkApi, descriptors: &mut AkVkLightDescriptors, akari: Bool, rays: Bool) -> AkVkStatus {
-        let mut bindings: Array<VkDescriptorSetLayoutBinding,10> = array<Array<VkDescriptorSetLayoutBinding,10>>(
+        return ak_vk_light_layout_gi(api,descriptors,akari,rays,false);
+    }
+
+    unsafe fn ak_vk_light_layout_gi(api: &AkVkApi, descriptors: &mut AkVkLightDescriptors, akari: Bool, rays: Bool, indirect: Bool) -> AkVkStatus {
+        let mut bindings: Array<VkDescriptorSetLayoutBinding,11> = array<Array<VkDescriptorSetLayoutBinding,11>>(
             VkDescriptorSetLayoutBinding(0,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(1,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(2,1,1,48,null<OpaqueHandle>()),
@@ -86,13 +90,18 @@ native {
             VkDescriptorSetLayoutBinding(5,1,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(7,7,1,48,null<OpaqueHandle>()),
             VkDescriptorSetLayoutBinding(6,7,1,48,null<OpaqueHandle>()),
-            VkDescriptorSetLayoutBinding(8,1000150000,1,16,null<OpaqueHandle>()),
-            VkDescriptorSetLayoutBinding(9,7,1,16,null<OpaqueHandle>()));
+            VkDescriptorSetLayoutBinding(8,1000150000,1,48,null<OpaqueHandle>()),
+            VkDescriptorSetLayoutBinding(9,7,1,48,null<OpaqueHandle>()),
+            VkDescriptorSetLayoutBinding(10,7,1,48,null<OpaqueHandle>()));
         let mut count: USize = 7;
         if akari { count = 8; }
         if rays {
             if !akari { bindings[7] = bindings[9]; }
             count = count+2;
+            if indirect {
+                if !akari { bindings[9] = bindings[10]; }
+                count = count+1;
+            }
         }
         let layout: AkVkStatus = ak_vk_set_layout(api,descriptors.logical,slice(&bindings,0,count),&mut descriptors.layout);
         if layout.result != 0 { return layout; }

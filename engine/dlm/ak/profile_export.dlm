@@ -87,6 +87,15 @@ native {
         ak_prof_field(out,"rtTlas",cast<U64>(rt.tlas));
         ak_prof_field(out,"rtBytes",rt.bytes);
         ak_prof_field(out,"rtUploadBytes",rt.upload);
+        ak_prof_field(out,"rtGiWidth",cast<U64>(rt.gi.width));
+        ak_prof_field(out,"rtGiHeight",cast<U64>(rt.gi.height));
+        ak_prof_field(out,"rtGiRays",cast<U64>(rt.gi.samples));
+        ak_prof_field(out,"rtGiHistory",cast<U64>(rt.gi.history));
+        ak_prof_field(out,"rtGiLimit",cast<U64>(rt.gi.limit));
+        ak_prof_field(out,"rtGiReset",cast<U64>(rt.gi.reset));
+        ak_prof_field(out,"rtGiBytes",rt.gi.bytes);
+        ak_prof_field(out,"restir",cast<U64>(rt.gi.restir));
+        ak_prof_field(out,"svgfPasses",cast<U64>(rt.gi.passes));
         let gi: AkPerfProbes = lamps.probes;
         ak_prof_field(out,"probeMode",cast<U64>(gi.mode));
         ak_prof_field(out,"probeCount",cast<U64>(gi.count));

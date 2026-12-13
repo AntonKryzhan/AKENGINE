@@ -3,6 +3,10 @@
 #extension GL_EXT_ray_query : require
 #endif
 #extension GL_GOOGLE_include_directive : require
+#ifdef AK_RTGI_AKARI
+#define AK_AKARI
+#define AK_RTGI
+#endif
 #define AK_LIGHT_SET 0
 #define AK_CONTACT
 layout(set = 0, binding = 3) uniform sampler2D depthMap;
@@ -24,6 +28,9 @@ layout(push_constant) uniform Camera {
 } camera;
 
 #include "ak_akari_view.glsl"
+#ifdef AK_RTGI
+#include "ak_rtgi.glsl"
+#endif
 #ifdef AK_AKARI
 #include "ak_akari.glsl"
 #endif
@@ -41,6 +48,15 @@ vec3 akOpaque(ivec2 pixel,vec3 position) {
 #ifdef AK_AKARI
     light=akariResolve(pixel,position,n,albedo,material.w,light,screenGI);
     if (option(7)>0.0) return light;
+#endif
+#ifdef AK_RTGI
+    // Cross-fade just the diffuse indirect term. Keep the receiver's
+    // contact loss, direct light, emission and specular probe response.
+    vec4 gi=giUpsample(pixel,position,n);
+    vec3 ambient=akWord(6290u)==0u ? vec3(.16) : vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
+    vec3 rho=albedo.rgb*(1.0-albedo.a)*(1.0-mix(vec3(.04),albedo.rgb,albedo.a))*material.w;
+    light+=gi.a*((gi.rgb-ambient)*rho-screenGI.rgb);
+    screenGI.a=mix(screenGI.a,1.0,gi.a);
 #endif
 #ifdef AK_RAY
     light=akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);

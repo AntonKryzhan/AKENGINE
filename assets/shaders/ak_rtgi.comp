@@ -1,0 +1,337 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#if defined(AK_GI_TRACE) || defined(AK_GI_RESAMPLE)
+#extension GL_EXT_ray_query : require
+#define AK_LIGHT_SET 0
+#include "ak_pbr.glsl"
+#endif
+#define AK_GI_COMPUTE
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D baseMetalMap;
+layout(set=0,binding=1) uniform sampler2D normalMap;
+layout(set=0,binding=2) uniform sampler2D emissiveMap;
+layout(set=0,binding=3) uniform sampler2D depthMap;
+layout(push_constant) uniform Camera {
+    vec4 projection;
+    vec4 dimensions;
+    vec4 background;
+    vec4 turn;                // current view to previous view
+    vec3 translation;
+    uint frame;
+    uvec4 params;             // grid size, candidate count and history/flags
+} camera;
+#include "ak_akari_view.glsl"
+#include "ak_rtgi.glsl"
+
+ivec2 extent() { return ivec2(camera.params.xy); }
+bool resampling() { return (camera.params.w&1u)!=0u; }
+bool filtering() { return (camera.params.w&2u)!=0u; }
+float giFootprint(float z) { return 2.0*z/(camera.projection.y*float(extent().y)); }
+
+#if defined(AK_GI_TRACE) || defined(AK_GI_RESAMPLE)
+uint giPack(vec3 n) {
+    vec2 v=n.xy/max(1.e-8,dot(abs(n),vec3(1)));
+    if (n.z<0.0) v=(1.0-abs(v.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(v,vec2(0)));
+    return packSnorm2x16(v);
+}
+vec3 giTurn(vec4 q,vec3 v) { return v+2.0*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
+uint giHash(uint a) {
+    a^=a>>16; a*=0x7feb352du; a^=a>>15; a*=0x846ca68bu;
+    return a^(a>>16);
+}
+float giRandom(inout uint seed) {
+    seed=giHash(seed+0x9e3779b9u);
+    return float(seed>>8)*5.960464477539063e-8;
+}
+
+float giCosine(GiPath r,vec3 n) {
+    vec3 d=r.meta.z==2u ? r.hit.xyz : akUnit(r.hit.xyz-r.p,n);
+    return max(0.0,dot(n,d));
+}
+// Target is luminance times projected solid angle. The common 1/pi
+// cancels the cosine-weighted proposal density of a fresh path.
+void giOffer(inout GiPath r,inout float sum,inout uint seed,GiPath s,float w,uint count) {
+    r.meta.y+=count;
+    if (w<=0.0 || isnan(w) || isinf(w)) return;
+    sum+=w;
+    if (giRandom(seed)*sum<w) {
+        r.hit=s.hit;
+        r.radiance=s.radiance;
+        r.normal=s.normal;
+        r.meta.z=s.meta.z;
+    }
+}
+void giFinish(inout GiPath r,vec3 n,float sum) {
+    float target=giLuma(r.radiance)*giCosine(r,n);
+    r.hit.w=target>1.e-8 ? sum/(float(r.meta.y)*target) : 0.0;
+}
+void giReconnect(inout GiPath r,inout float sum,inout uint seed,GiPath s,vec3 n,uint cap) {
+    uint count=min(cap,s.meta.y);
+    if (s.meta.z==0u || s.hit.w<=0.0) { r.meta.y+=count; return; }
+    float jacobian=1.0,reach=akRayRange();
+    vec3 d=s.hit.xyz;
+    if (s.meta.z==1u) {
+        vec3 oldVector=s.hit.xyz-s.p;
+        vec3 newVector=s.hit.xyz-r.p;
+        float a=length(oldVector),b=length(newVector);
+        if (min(a,b)<.0005 || b>reach) return;
+        d=newVector/b;
+        vec3 m=giNormal(s.normal);
+        float before=-dot(m,oldVector/a),after=-dot(m,d);
+        if (min(before,after)<.025) return;
+        jacobian=after*a*a/(before*b*b);
+        if (jacobian<.1 || jacobian>10.0) return;
+        reach=b-2.0*akRayBias(s.hit.xyz)/after;
+    }
+    float cosine=dot(n,d);
+    if (cosine<=0.0) return;
+    if (distance(s.p,r.p)>akRayBias(r.p) && akRayVisibility(r.p,n,d,reach)==0.0) return;
+    float w=giLuma(s.radiance)*cosine*s.hit.w*jacobian*float(count);
+    giOffer(r,sum,seed,s,w,count);
+}
+#endif
+
+#ifdef AK_GI_TRACE
+uint giReproject(vec3 p,vec3 n,uint key) {
+    if ((camera.params.w&4u)==0u) return 0u;
+    vec3 old=giTurn(camera.turn,p)+camera.translation;
+    if (old.z<=camera.dimensions.w || old.z>=camera.dimensions.z) return 0u;
+    vec2 uv=.5+.5*old.xy*vec2(camera.projection.x,-camera.projection.y)/old.z;
+    if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return 0u;
+    vec3 m=giTurn(camera.turn,n);
+    float width=giFootprint(old.z);
+    ivec2 origin=ivec2(floor(uv*vec2(extent())-.5));
+    float best=2.25*width*width;
+    uint matchId=0u;
+    for (int i=0;i<4;i++) {
+        ivec2 cell=origin+ivec2(i&1,i>>1);
+        if (!giInside(cell,extent())) continue;
+        int j=giIndex(cell,extent());
+        GiPath s=giData[j].previous;
+        if (key!=s.meta.x || s.p.z<=0.0 || dot(m,giNormal(s.n))<.93) continue;
+        vec3 delta=s.p-old;
+        float d2=dot(delta,delta);
+        if (d2>=best || abs(dot(m,delta))>max(.001,.35*width)) continue;
+        best=d2;
+        matchId=uint(j)+1u;
+    }
+    return matchId;
+}
+vec3 giDirection(vec3 n,vec2 sampleUV) {
+    float a=6.28318530718*sampleUV.x;
+    vec3 t=normalize(cross(abs(n.z)<.95 ? vec3(0,0,1) : vec3(1,0,0),n));
+    return normalize((cos(a)*t+sin(a)*cross(n,t))*sqrt(sampleUV.y)+n*sqrt(1.0-sampleUV.y));
+}
+void giTrace(inout GiPath s,vec3 n,vec3 d) {
+    float bias=akRayBias(s.p);
+    vec3 start=s.p+n*(2.0*bias);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,start,bias,d,akRayRange());
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                           rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
+    }
+    if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT) {
+        s.meta.z=2u;
+        s.hit=vec4(d,0);
+        s.radiance=akWord(6290u)==0u ? vec3(.16) : vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
+        return;
+    }
+    uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
+    uvec3 tri=akRtTriangle(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,true));
+    vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
+    vec3 local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+    vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
+    if (dot(hitN,d)>0.0) hitN=-hitN;
+    s.meta.z=1u;
+    s.hit=vec4(start+d*rayQueryGetIntersectionTEXT(q,true),0);
+    s.normal=giPack(hitN);
+    s.radiance=akRayShade(s.hit.xyz,hitN,-d,m,akRtUV(m,tri,b));
+}
+void giGenerate(ivec2 cell,int index) {
+    if (index==0) giHeader=camera.params;
+    ivec2 pixel=ivec2((vec2(cell)+.5)*vec2(textureSize(depthMap,0))/vec2(extent()));
+    float key=texelFetch(emissiveMap,pixel,0).a;
+    GiPath r=GiPath(vec3(0),0u,vec4(0),vec3(0),0u,uvec4(0));
+    if (key<=0.0 || texelFetch(baseMetalMap,pixel,0).a>=.999) {
+        giData[index].current=r;
+        return;
+    }
+    r.p=akViewDir(vec2(pixel)+.5)*akViewZ(pixel);
+    vec3 n=decodeNormal(texelFetch(normalMap,pixel,0).xy);
+    if (dot(n,r.p)>0.0) n=-n;
+    r.n=giPack(n);
+    r.meta.x=floatBitsToUint(key);
+    r.meta.w=giReproject(r.p,n,r.meta.x);
+    uint seed=giHash(uint(index)+1u);
+    float x=giRandom(seed),y=giRandom(seed);
+    seed^=giHash(camera.frame+104729u);
+    float sum=0.0;
+    vec3 integral=vec3(0);
+    for (uint k=0u;k<camera.params.z;k++) {
+        float sequence=float((camera.frame%65536u)*camera.params.z+k);
+        vec2 u=fract(vec2(x,y)+sequence*vec2(.754877666,.569840296));
+        GiPath s=r;
+        giTrace(s,n,giDirection(n,u));
+        integral+=s.radiance;
+        if (resampling()) giOffer(r,sum,seed,s,giLuma(s.radiance),1u);
+    }
+    if (resampling()) {
+        if (r.meta.w!=0u) {
+            GiPath prev=giData[r.meta.w-1u].previous;
+            vec4 inv=vec4(-camera.turn.xyz,camera.turn.w);
+            prev.p=giTurn(inv,prev.p-camera.translation);
+            if (prev.meta.z==1u) {
+                prev.hit.xyz=giTurn(inv,prev.hit.xyz-camera.translation);
+                prev.normal=giPack(giTurn(inv,giNormal(prev.normal)));
+            } else prev.hit.xyz=giTurn(inv,prev.hit.xyz);
+            giReconnect(r,sum,seed,prev,n,min(24u,camera.params.z*((camera.params.w>>8)-1u)));
+        }
+        giFinish(r,n,sum);
+    } else r.radiance=integral/float(camera.params.z);
+    giData[index].current=r;
+}
+#endif
+
+#ifdef AK_GI_RESAMPLE
+void giSpatial(ivec2 cell,int index) {
+    GiPath r=giData[index].current;
+    giData[index].previous=r;
+    vec3 incoming=r.radiance;
+    if (r.p.z>0.0 && resampling()) {
+        vec3 n=giNormal(r.n);
+        float sum=giLuma(r.radiance)*giCosine(r,n)*r.hit.w*float(r.meta.y);
+        uint seed=giHash(uint(index)^giHash(camera.frame+1u));
+        float angle=6.28318530718*giRandom(seed);
+        vec2 axis=vec2(cos(angle),sin(angle));
+        for (int k=0;k<3;k++) {
+            ivec2 q=cell+ivec2(round(axis*(1.0+4.0*giRandom(seed))));
+            axis=mat2(-.5,.8660254,-.8660254,-.5)*axis;
+            if (!giInside(q,extent())) continue;
+            GiPath s=giData[giIndex(q,extent())].current;
+            if (s.p.z<=0.0 || dot(giNormal(s.n),n)<.92 ||
+                abs(dot(s.p-r.p,n))>giFootprint(r.p.z)*.65) continue;
+            giReconnect(r,sum,seed,s,n,camera.params.z*3u);
+        }
+        giFinish(r,n,sum);
+        incoming=r.radiance*(r.hit.w*giCosine(r,n));
+    }
+    if (any(isinf(incoming)) || any(isnan(incoming))) incoming=vec3(0);
+    giData[index].ping=vec4(clamp(incoming,0.0,65504.0),0);
+}
+#endif
+
+#ifdef AK_GI_TEMPORAL
+void giTemporal(ivec2 cell,int index) {
+    GiPath r=giData[index].current;
+    vec3 raw=giData[index].ping.rgb;
+    if (r.p.z<=0.0) {
+        giData[index].pong=vec4(0);
+        giData[index].nextMoments=vec4(0);
+        return;
+    }
+    vec3 n=giNormal(r.n);
+    float width=giFootprint(r.p.z);
+    float l=giLuma(raw);
+    vec2 moment=vec2(l,l*l);
+    vec2 local=moment;
+    float total=1.0;
+    for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+        ivec2 q=cell+ivec2(x,y);
+        if ((x==0 && y==0) || !giInside(q,extent())) continue;
+        int j=giIndex(q,extent());
+        vec3 a=giData[j].current.p;
+        if (a.z<=0.0) continue;
+        float w=giSurfaceWeight(r.p,n,a,giNormal(giData[j].current.n),width);
+        float v=giLuma(giData[j].ping.rgb);
+        local+=w*vec2(v,v*v);
+        total+=w;
+    }
+    local/=total;
+    float localVar=max(0.0,local.y-local.x*local.x);
+    float count=1.0;
+    vec3 result=raw;
+    if (r.meta.w!=0u) {
+        int j=int(r.meta.w)-1;
+        vec4 old=giData[j].moments;
+        vec3 history=giData[j].history.rgb;
+        count=min(old.z+1.0,float(camera.params.w>>8));
+        float v=max(0.0,old.y-old.x*old.x);
+        float sigma=sqrt(max(v,localVar)+.0001);
+        float oldL=giLuma(history);
+        float limit=3.0*sigma+.02+.12*local.x;
+        float bounded=clamp(oldL,local.x-limit,local.x+limit);
+        if (oldL>1.e-6) history*=bounded/oldL;
+        float reactive=smoothstep(limit,3.0*limit,abs(oldL-local.x));
+        count=mix(count,min(2.0,count),reactive);
+        result=mix(history,raw,1.0/count);
+        moment=mix(old.xy,moment,max(.1,1.0/count));
+    }
+    float variance=max(moment.y-moment.x*moment.x,0.0);
+    variance=mix(max(variance,localVar),variance,smoothstep(1.0,5.0,count));
+    giData[index].nextMoments=vec4(moment,count,variance);
+    giData[index].pong=vec4(result,variance);
+}
+#endif
+
+#ifdef AK_GI_FILTER
+vec4 giRead(int j,int stepWidth) {
+    if (stepWidth==2) return giData[j].ping;
+    return giData[j].pong;
+}
+void giWavelet(ivec2 cell,int index) {
+    int stepWidth=int(camera.background.w);
+    vec4 center=giRead(index,stepWidth);
+    vec4 result=center;
+    vec3 p=giData[index].current.p;
+    if (p.z>0.0 && filtering()) {
+        vec3 n=giNormal(giData[index].current.n);
+        float width=giFootprint(p.z);
+        float lum=giLuma(center.rgb);
+        float variance=center.w;
+        float mass=1.0;
+        vec3 sum=center.rgb;
+        const float h[3]=float[3](1.0,2.0/3.0,1.0/6.0);
+        for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+            ivec2 q=cell+stepWidth*ivec2(x,y);
+            if ((x==0 && y==0) || !giInside(q,extent())) continue;
+            int j=giIndex(q,extent());
+            vec3 a=giData[j].current.p;
+            if (a.z<=0.0) continue;
+            float w=h[abs(x)]*h[abs(y)]*giSurfaceWeight(p,n,a,giNormal(giData[j].current.n),width*sqrt(float(stepWidth)));
+            if (w<.0001) continue;
+            vec4 value=giRead(j,stepWidth);
+            float sigma=3.0*sqrt(max(center.w,value.w))+.025+.04*lum;
+            w*=exp(-abs(lum-giLuma(value.rgb))/sigma);
+            sum+=w*value.rgb;
+            variance+=w*w*value.w;
+            mass+=w;
+        }
+        result=vec4(sum/mass,variance/(mass*mass));
+    }
+    // Only the finest scale feeds history. Larger scales never compound blur.
+    if (stepWidth==1) {
+        giData[index].history=result;
+        giData[index].moments=giData[index].nextMoments;
+    }
+    if (stepWidth==2) giData[index].pong=result;
+    else giData[index].ping=result;
+}
+#endif
+
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if (!giInside(p,extent())) return;
+    int index=giIndex(p,extent());
+#ifdef AK_GI_TRACE
+    giGenerate(p,index);
+#elif defined(AK_GI_RESAMPLE)
+    giSpatial(p,index);
+#elif defined(AK_GI_TEMPORAL)
+    giTemporal(p,index);
+#elif defined(AK_GI_FILTER)
+    giWavelet(p,index);
+#endif
+}

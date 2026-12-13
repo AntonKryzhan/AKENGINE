@@ -76,6 +76,7 @@ native {
     unsafe fn ak_ray_support(rt: &AkRayApi, api: &AkVkApi, physical: OpaqueHandle, properties: &VkPhysicalDeviceProperties) -> VkAccelerationLimits {
         let none: VkAccelerationLimits = zero<VkAccelerationLimits>();
         if !rt.capable || properties.apiVersion < 0x402000 || properties.limits.maxPerStageDescriptorStorageBuffers < 5 { return none; }
+        if (rt.requested & 4) != 0 && properties.limits.maxPerStageDescriptorStorageBuffers < 6 { return none; }
         let mut count: U32 = 0;
         if call_trusted(vkEnumerateDeviceExtensionProperties,rt.extensions,physical,null<U8>(),
             as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>()) != 0 || count == 0 || count > 4096 { return none; }

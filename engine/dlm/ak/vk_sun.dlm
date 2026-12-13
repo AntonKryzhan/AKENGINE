@@ -43,6 +43,11 @@ native {
         if ak_text_equal(name,utf8_bytes("--rt-reflections")) { return 19; }
         if ak_text_equal(name,utf8_bytes("--rt")) { return 20; }
         if ak_text_equal(name,utf8_bytes("--rt-distance")) { return 21; }
+        if ak_text_equal(name,utf8_bytes("--rtgi")) { return 22; }
+        if ak_text_equal(name,utf8_bytes("--rtgi-rays")) { return 23; }
+        if ak_text_equal(name,utf8_bytes("--rtgi-history")) { return 24; }
+        if ak_text_equal(name,utf8_bytes("--no-restir")) { return 25; }
+        if ak_text_equal(name,utf8_bytes("--no-svgf")) { return 26; }
         return 0;
     }
 
@@ -67,12 +72,25 @@ native {
             p.rays = p.rays | mask;
             return true;
         }
+        if option == 22 && (p.rays & 4) == 0 { p.rays = p.rays | 4; return true; }
+        if option == 25 && !p.no_restir { p.no_restir = true; return true; }
+        if option == 26 && !p.no_svgf { p.no_svgf = true; return true; }
         if option == 15 && !p.raw_probes { p.raw_probes = true; return true; }
-        if ((option < 5 || option > 7) && option != 16 && option != 17 && option != 21) || *cursor >= os_arg_count() { return false; }
+        if ((option < 5 || option > 7) && option != 16 && option != 17 && option != 21 && option != 23 && option != 24) || *cursor >= os_arg_count() { return false; }
         let raw: Buffer<U8> = os_arg(*cursor);
         *cursor = *cursor+1;
         let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
         if !n.valid { return false; }
+        if option == 23 {
+            if p.gi_rays != 0 || n.value < 1 || n.value > 8 { return false; }
+            p.gi_rays = cast<U32>(n.value);
+            return true;
+        }
+        if option == 24 {
+            if p.gi_history != 0 || n.value < 1 || n.value > 64 { return false; }
+            p.gi_history = cast<U32>(n.value);
+            return true;
+        }
         if option == 21 {
             if p.ray_range != 0 || n.value < 1 || n.value > 8192 { return false; }
             p.ray_range = cast<USize>(n.value);

@@ -367,10 +367,81 @@ native {
         return 0;
     }
 
-    unsafe fn shadow_window(rays: Bool) -> I32 {
+    fn rtgi_model() -> Bool {
+        if size_of<AkRtGiPush>() != 96 { return false; }
+        let odd: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(353,217),134217728);
+        let uhd: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(3840,2160),4294967295);
+        let tiny: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(1,1),224);
+        return odd.width == 177 && odd.height == 109 && odd.bytes == 177*109*208+16 &&
+            uhd.width == 960 && uhd.height == 540 && uhd.bytes <= 134217728 &&
+            tiny.width == 1 && tiny.height == 1 && tiny.bytes == 224 &&
+            ak_rtgi_grid(VkExtent2D(0,320),4096).bytes == 0 &&
+            ak_rtgi_grid(VkExtent2D(1,1),223).bytes == 0 &&
+            ak_rtgi_grid(VkExtent2D(4294967295,65536),224).bytes == 224;
+    }
+
+    unsafe fn rtgi_capture(reversed: Bool) -> I32 {
+        let loader: AkVkLoader = ak_vk_loader();
+        if loader.status.result != 0 { return 83; }
+        let api: &AkVkApi = &loader.api;
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.policy.rays = 7;
+        lib.policy.gi_history = 3;
+        lib.policy.forward_plus = !reversed;
+        let mut world: AkWorld = shadow_scene(&mut lib,8.0);
+        shadow_lamps(&mut world);
+        let mut output: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut output,353,217) { return 84; }
+        let size: VkExtent2D = VkExtent2D(353,217);
+        let mut camera: AkRasterCamera = ak_raster_camera(&world,353,217,reversed);
+        let mut device_owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
+        let device: &mut AkVkDevice = resource_get_mut(&mut device_owner);
+        ak_ray_request(&mut device.rt,&loader.library,lib.policy.rays);
+        if ak_vk_device_open(api,device,size,1,1048576).result != 0 || !device.rt.enabled { return 85; }
+        let mut frame: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,reversed,0);
+        let state: &mut AkVkDeferredFrame = resource_get_mut(&mut frame);
+        state.post.settings = world.post;
+        if ak_vk_deferred_setup(api,device,state,&lib).result != 0 { return 86; }
+        let mut last: U64 = 0;
+        for i in 0..16 {
+            if i == 2 { camera.position.x = 0.15; }
+            if i == 4 { camera.cut = 1; }
+            if i == 6 { world.entities[4].light.intensity = 0.0; }
+            if i == 8 { shadow_move(&mut world,1.4); }
+            if i == 9 { lib.materials[0].surface.emission.x = 2.0; }
+            if i == 10 { lib.policy.no_restir = true; lib.policy.no_svgf = true; }
+            if i == 11 { lib.policy.gi_history = 1; }
+            if i == 13 { lib.policy.gi_rays = 8; }
+            if i == 14 { camera.position.x = 12.0; }
+            if i == 15 { camera.tangent_y = camera.tangent_y*0.8; }
+            let scene: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+            if scene.status.result != 0 { return 102; }
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,!state.resident);
+            let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,&lib).result != 0 { return 103; }
+            let r: AkPerfRays = state.sun.stats.lighting.rays;
+            let gi: AkPerfRtGi = r.gi;
+            if r.mode != 7 || gi.width != 177 || gi.height != 109 || gi.bytes != 177*109*208+16 { return 104; }
+            if i < 10 && (gi.restir != 1 || gi.passes != 3) { return 105; }
+            if i >= 10 && (gi.restir != 0 || gi.passes != 0) { return 106; }
+            if (i < 13 && gi.samples != 2) || (i >= 13 && gi.samples != 8) { return 107; }
+            let resets: Array<U32,16> = array<Array<U32,16>>(1,0,0,0,2,0,3,0,3,3,4,4,0,4,2,2);
+            let age: Array<U32,16> = array<Array<U32,16>>(0,1,2,2,0,1,0,1,0,0,0,0,0,0,0,0);
+            if gi.reset != resets[i] || gi.history != age[i] || state.indirect.clock.age != age[i]+1 {
+                return 110+cast<I32>(i);
+            }
+            let hash: U64 = shadow_checksum(&output);
+            if (i == 2 || i == 6 || i == 8 || i == 9) && last == hash { return 108; }
+            last = hash;
+        }
+        return 0;
+    }
+
+    unsafe fn shadow_window(rays: Bool, indirect: Bool) -> I32 {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         lib.policy.shadow_pages = 96;
         if rays { lib.policy.rays = 3; }
+        if indirect { lib.policy.rays = 7; }
         lib.policy.forward_plus = true;
         let mut world: AkWorld = shadow_scene(&mut lib,30.0);
         let mut owner: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
@@ -401,6 +472,18 @@ native {
             }
             let stats: AkPerfShadows = profile.current.memory.shadows;
             if rays && (stats.lighting.rays.mode != 3 || stats.lighting.rays.instances != 3) { return 99; }
+            if indirect {
+                let info: AkPerfRtGi = stats.lighting.rays.gi;
+                if profile.current.memory.slots != 1 || stats.lighting.rays.mode != 7 ||
+                    info.width != (size.width+1)/2 || info.height != (size.height+1)/2 ||
+                    info.restir != 1 || info.passes != 3 { return 126; }
+                if frame == 0 || frame == 11 || frame == 16 || frame == 35 || frame == 38 {
+                    if info.history != 0 || info.reset != 1 { return 127; }
+                }
+                if (frame == 1 || frame == 12 || frame == 17 || frame == 36 || frame == 39) &&
+                    (info.history != 1 || info.reset != 0) { return 128; }
+                if (frame == 4 || frame == 6) && (info.reset != 3 || info.history != 0) { return 129; }
+            }
             if stats.selected != 96 || stats.hits+stats.dirty != stats.selected { return 33; }
             if (frame == 11 || frame == 16) && stats.hits != 0 { return 34; }
             if !stats.lighting.forward_plus || (frame >= 4 && stats.lighting.faces != 7) { return 46; }
@@ -424,6 +507,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !rtgi_model() { return 101; }
         if !ray_model() { return 100; }
         if !shadow_model() { return 3; }
         if !local_model() { return 4; }
@@ -436,7 +520,16 @@ native {
         if os_arg_count() != 1 { return 2; }
         let arg: Buffer<U8> = os_arg(0);
         let rays: Bool = ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rt-surface"));
-        if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rt")) {
+        let indirect: Bool = ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rtgi-surface"));
+        if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rtgi")) {
+            unsafe {
+                let reversed: I32 = rtgi_capture(true);
+                if reversed != 0 { return reversed; }
+                let forward: I32 = rtgi_capture(false);
+                if forward != 0 { return forward; }
+            }
+            os_console(utf8_bytes("RTGI history, cuts, motion, relighting, material and filter changes passed both depth conventions\n"),false);
+        } else if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rt")) {
             unsafe {
                 let reversed: I32 = ray_capture(true);
                 if reversed != 0 { return reversed; }
@@ -444,9 +537,9 @@ native {
                 if forward != 0 { return forward; }
             }
             os_console(utf8_bytes("BLAS sharing, refit, TLAS motion, empty scene and resets passed both depth conventions\n"),false);
-        } else if rays || ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--surface")) {
+        } else if rays || indirect || ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--surface")) {
             unsafe {
-                let result: I32 = shadow_window(rays);
+                let result: I32 = shadow_window(rays,indirect);
                 if result != 0 { return result; }
             }
             os_console(utf8_bytes("Sun, local shadows and DDGI, 44 WSI frames, fog toggle, hot reload and resize OK\n"),false);

@@ -94,7 +94,11 @@ vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
         vec3 l;
         float falloff=akIncident(lamp,p,l);
         if (falloff<=0.0 || dot(n,l)<=0.0) continue;
+        #ifdef AK_GI_TRACE
+        if (rt[2]==0u && (i+1u==lightHeader.w || (lamp.directionKind.w!=0.0 && rt[3]==0u))) {
+#else
         if (akRayShadows() && (i+1u==lightHeader.w || (lamp.cones.z>0.0 && rt[3]==0u))) {
+#endif
             float reach=lamp.directionKind.w==0.0 ? akRayRange() : length(lamp.positionRange.xyz-p);
             falloff*=akRayVisibility(p,n,l,reach);
         }
