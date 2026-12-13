@@ -76,6 +76,17 @@ native {
         ak_prof_field(out,"clusterPeak",cast<U64>(lamps.maximum));
         if lamps.measured { ak_prof_field(out,"clusterMeasured",1); }
         else { ak_prof_field(out,"clusterMeasured",0); }
+        let rt: AkPerfRays = lamps.rays;
+        ak_prof_field(out,"rtRequested",cast<U64>(rt.requested));
+        ak_prof_field(out,"rtMode",cast<U64>(rt.mode));
+        ak_prof_field(out,"rtBlas",cast<U64>(rt.blas));
+        ak_prof_field(out,"rtInstances",cast<U64>(rt.instances));
+        ak_prof_field(out,"rtTriangles",cast<U64>(rt.triangles));
+        ak_prof_field(out,"rtBuilds",cast<U64>(rt.builds));
+        ak_prof_field(out,"rtRefits",cast<U64>(rt.refits));
+        ak_prof_field(out,"rtTlas",cast<U64>(rt.tlas));
+        ak_prof_field(out,"rtBytes",rt.bytes);
+        ak_prof_field(out,"rtUploadBytes",rt.upload);
         let gi: AkPerfProbes = lamps.probes;
         ak_prof_field(out,"probeMode",cast<U64>(gi.mode));
         ak_prof_field(out,"probeCount",cast<U64>(gi.count));

@@ -1,4 +1,7 @@
 #version 450
+#ifdef AK_RAY
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #define AK_LIGHT_SET 0
 #define AK_CONTACT
@@ -25,6 +28,9 @@ layout(push_constant) uniform Camera {
 #include "ak_akari.glsl"
 #endif
 
+#ifdef AK_RAY
+float akConfidence=0.0;
+#endif
 vec3 akOpaque(ivec2 pixel,vec3 position) {
     vec4 albedo=texelFetch(baseMetalMap,pixel,0);
     vec4 material=texelFetch(normalMap,pixel,0);
@@ -36,7 +42,13 @@ vec3 akOpaque(ivec2 pixel,vec3 position) {
     light=akariResolve(pixel,position,n,albedo,material.w,light,screenGI);
     if (option(7)>0.0) return light;
 #endif
+#ifdef AK_RAY
+    light=akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);
+    light=akRayBlend(light,position,n,albedo.rgb,material.z,albedo.a,material.w,akConfidence);
+    return light;
+#else
     return akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);
+#endif
 }
 
 float akReflectScene(AkAtmosphere f,vec3 start,vec3 ray,vec3 wave,out ivec2 coord,out vec3 position) {
@@ -146,5 +158,9 @@ void main() {
         dist=water;
     }
     if (atmosphere) light=akVolume(f,viewDir,ray,dist,light);
+#ifdef AK_RAY
+    radiance=vec4(light,submerged || debugView ? 1.0 : akConfidence);
+#else
     radiance=vec4(light,1.0);
+#endif
 }

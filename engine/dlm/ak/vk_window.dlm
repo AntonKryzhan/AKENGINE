@@ -44,6 +44,10 @@ native {
         if get_instance == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetInstanceProcAddr"); }
         if get_device == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetDeviceProcAddr"); }
         let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
+        if library.policy.rays != 0 {
+            let pending: &mut AkVkDevice = resource_get_mut(&mut owner);
+            ak_ray_request(&mut pending.rt,&loader.library,library.policy.rays);
+        }
         let names: Array<Ptr<U8>,2> = array<Array<Ptr<U8>,2>>(data(utf8_bytes("VK_KHR_surface\0")),data(utf8_bytes(extension)));
         let initialized: AkVkStatus = ak_vk_instance_open(&api,resource_get_mut(&mut owner),slice(&names,0,2));
         if initialized.result != 0 { return initialized; }

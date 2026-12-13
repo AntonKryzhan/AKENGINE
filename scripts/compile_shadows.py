@@ -23,6 +23,18 @@ emit("ak_akari.comp", "akari_prepare", "vk_akari", "vk_akari_shaders", "AKARI_PR
 emit("ak_deferred.frag", "akari_resolve", "vk_deferred", "vk_akari_shaders", "AK_AKARI")
 emit("ak_shadow.frag", "vt_shadow", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
 emit("ak_forward_transparent.frag", "vt_transparent", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")
+for group, passes in (
+    ("surface", (("gbuffer", "ak_gbuffer.frag", None), ("tiles", "ak_gbuffer.frag", "AK_VIRTUAL"),
+                 ("film", "ak_film.frag", "AK_SSR"))),
+    ("resolve", (("resolve", "ak_deferred.frag", None), ("akari", "ak_deferred.frag", "AK_AKARI"))),
+    ("blend", (("glass", "ak_forward_transparent.frag", None), ("virtual", "ak_forward_transparent.frag", "AK_VIRTUAL"))),
+):
+    stages = []
+    for name, source, flags in passes:
+        emit(source, "ray_" + name, "vk_deferred", define=flags, collection=stages, ray=True)
+    module = "vk_rt_" + group + "_shaders"
+    modules[dlm / (module + ".dlm")] = ("module ak." + module + "\n\nnative {\n"
+                                         + "\n\n".join(stages) + "\n}\n")
 for path, text in modules.items():
     if not path.exists() or path.read_text() != text:
         path.write_text(text, encoding="utf-8", newline="\n")

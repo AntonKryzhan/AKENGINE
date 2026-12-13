@@ -55,6 +55,12 @@ void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
     vec3 base=source(pixel);
     result=vec4(base,1.0);
+#ifdef AK_RAY_COMPOSITE
+    // Opaque confidence is in HDR alpha. Premultiplied transparent layers
+    // consume their share of the remaining screen-space contribution.
+    float available=1.0-clamp(texelFetch(sourceMap,pixel,0).a,0.0,1.0);
+    if (available==0.0) return;
+#endif
     vec3 surface=texelFetch(normalMap,pixel,0).xyz;
     float z=depth(pixel);
     if(z<=0.0 || surface.z>=setting(10u)) return;
@@ -100,6 +106,9 @@ void main() {
         float gloss=1.0-surface.z/setting(10u);
         float weight=post.indirect.w*gloss*gloss*smoothstep(0.0,setting(15u),edge)*
             smoothstep(0.02,0.25,facing)*(1.0-high/reach)*(1.0-smoothstep(0.5,1.0,gap/setting(9u)));
+#ifdef AK_RAY_COMPOSITE
+        weight*=available;
+#endif
         vec4 mat=texelFetch(baseMap,pixel,0);
         vec3 f0=mix(vec3(0.04),mat.rgb,mat.a);
         vec3 spec=mix(f0,vec3(1),pow(1.0-nv,5.0));

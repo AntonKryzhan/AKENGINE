@@ -35,6 +35,8 @@ add_custom_command(
         "${dlm_modules}/ak/vk_instances.dlm" "${dlm_modules}/ak/vk_clusters.dlm" "${dlm_modules}/ak/vk_compute.dlm" "${dlm_modules}/ak/vk_compute_shaders.dlm"
         "${dlm_modules}/ak/vk_vfx_shaders.dlm"
         "${dlm_modules}/ak/vk_shadow_shaders.dlm" "${dlm_modules}/ak/vk_sun.dlm" "${dlm_modules}/ak/vk_lights.dlm" "${dlm_modules}/ak/vk_volume_shader.dlm"
+        "${dlm_modules}/ak/vk_rt_abi.dlm" "${dlm_modules}/ak/vk_rt_scene.dlm" "${dlm_modules}/ak/vk_rt.dlm"
+        "${dlm_modules}/ak/vk_rt_surface_shaders.dlm" "${dlm_modules}/ak/vk_rt_resolve_shaders.dlm" "${dlm_modules}/ak/vk_rt_blend_shaders.dlm"
         "${dlm_modules}/ak/vk_probes.dlm" "${dlm_modules}/ak/vk_probe_shader.dlm"
         "${dlm_modules}/ak/vk_akari.dlm" "${dlm_modules}/ak/vk_akari_shaders.dlm"
         "${dlm_modules}/ak/vk_post.dlm" "${dlm_modules}/ak/vk_post_shaders.dlm" "${dlm_modules}/ak/vk_film_shaders.dlm"

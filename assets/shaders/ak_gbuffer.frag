@@ -1,4 +1,7 @@
 #version 450
+#ifdef AK_RAY
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #define AK_SURFACE_TEXTURE
 #define AK_PBR_MAPS

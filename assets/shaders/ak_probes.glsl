@@ -147,3 +147,16 @@ vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughnes
     return clamp(color,0.0,65504.0);
 }
 #endif
+
+#if defined(AK_RAY) && !defined(AK_OPAQUE_GEOMETRY)
+// Replace the environment contribution only where the triangle trace is
+// reliable. Keep diffuse DDGI intact and preserve probe misses.
+vec3 akRayBlend(vec3 color,vec3 p,vec3 n,vec3 base,float rough,float metal,float ao,out float confidence) {
+    vec4 hit=akRaySpecular(p,n,base,rough,metal,ao);
+    confidence=hit.a;
+    if (hit.a==0.0) return color;
+    vec3 env=vec3(0);
+    if ((akWord(6338u)&2u)!=0u) env=akApplyProbes(env,p,n,base,rough,metal,ao,vec4(0,0,0,1));
+    return clamp(color+hit.a*(hit.rgb-env),0.0,65504.0);
+}
+#endif

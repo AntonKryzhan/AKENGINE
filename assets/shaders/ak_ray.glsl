@@ -1,0 +1,136 @@
+// The acceleration structure and all lighting vectors use camera-relative
+// view coordinates. The instance custom index addresses a 16-byte aligned hit record.
+layout(set=AK_LIGHT_SET,binding=8) uniform accelerationStructureEXT akScene;
+layout(std430,set=AK_LIGHT_SET,binding=9) readonly buffer AkRayData { uint rt[]; };
+
+vec3 akRtVector(uint a) {
+    return uintBitsToFloat(uvec3(rt[a],rt[a+1],rt[a+2]));
+}
+float akRayRange() { return uintBitsToFloat(rt[1]); }
+bool akRayShadows() { return (rt[0]&1u)!=0u; }
+
+vec4 akRtPixel(uint start,ivec2 p,ivec2 size,bool edge) {
+    p=edge ? clamp(p,ivec2(0),size-1) : (p+size)%size;
+    vec4 c=unpackUnorm4x8(rt[start+2u+uint(p.y*size.x+p.x)]);
+    c.rgb=mix(c.rgb/12.92,pow((c.rgb+.055)/1.055,vec3(2.4)),greaterThan(c.rgb,vec3(.04045)));
+    return vec4(c.rgb*c.a,c.a);
+}
+
+vec4 akRtSample(uint start,vec2 uv,bool edge) {
+    if (start==0u) return vec4(1);
+    ivec2 size=ivec2(rt[start],rt[start+1]);
+    vec2 p=(edge ? clamp(uv,vec2(0),vec2(1)) : fract(uv))*vec2(size)-.5;
+    ivec2 a=ivec2(floor(p));
+    vec2 f=fract(p);
+    vec4 c=mix(mix(akRtPixel(start,a,size,edge),akRtPixel(start,a+ivec2(1,0),size,edge),f.x),
+               mix(akRtPixel(start,a+ivec2(0,1),size,edge),akRtPixel(start,a+1,size,edge),f.x),f.y);
+    return vec4(c.rgb/max(c.a,1.e-6),c.a);
+}
+
+uvec3 akRtTriangle(uint m,uint tri) {
+    uint a=rt[m+1]+tri*3u;
+    return rt[m]+8u*uvec3(rt[a],rt[a+1],rt[a+2]);
+}
+
+vec2 akRtUV(uint m,uvec3 v,vec3 b) {
+    vec2 t=b.x*uintBitsToFloat(uvec2(rt[v.x+6],rt[v.x+7]))+
+      b.y*uintBitsToFloat(uvec2(rt[v.y+6],rt[v.y+7]))+
+      b.z*uintBitsToFloat(uvec2(rt[v.z+6],rt[v.z+7]));
+    t=t*uintBitsToFloat(uvec2(rt[m+12],rt[m+13]))+uintBitsToFloat(uvec2(rt[m+14],rt[m+15]));
+    if (any(isinf(t)) || any(isnan(t))) return vec2(0);
+    return vec2(t.x,1.0-t.y);
+}
+
+vec3 akBary(vec2 b) { return vec3(1.0-b.x-b.y,b); }
+
+// Non-opaque candidates are only emitted for textured cutouts. Both
+// visibility and closest-hit queries use the G-buffer's alpha threshold.
+bool akCandidate(uint m,uint tri,vec2 xy) {
+    vec2 uv=akRtUV(m,akRtTriangle(m,tri),akBary(xy));
+    return akRtSample(rt[m+2],uv,rt[m+16]!=0u).a>=.5;
+}
+
+float akRayBias(vec3 p) {
+    return max(.00035,1.2e-6*max(abs(p.x),max(abs(p.y),abs(p.z))));
+}
+
+float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
+    float cosine=dot(n,d);
+    if (cosine<=0.0) return 0.0;
+    float bias=akRayBias(p);
+    float reach=min(distanceToLight,akRayRange())-2.0*bias;
+    if (reach<=bias) return 1.0;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q,akScene,gl_RayFlagsTerminateOnFirstHitEXT,0xff,
+        p+n*bias*(2.0-cosine),bias,d,reach);
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                           rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
+    }
+    return rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+#ifndef AK_OPAQUE_GEOMETRY
+// Secondary hits can be outside every screen cluster. Evaluate their
+// local illumination at the actual surface and keep the key sun shadowed.
+vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
+    vec3 base=akRtVector(m+4u)*akRtSample(rt[m+2],uv,rt[m+16]!=0u).rgb;
+    float metal=uintBitsToFloat(rt[m+7]);
+    float rough=clamp(uintBitsToFloat(rt[m+11]),.045,1.0);
+    vec3 f0=mix(vec3(.04),base,metal);
+    vec3 ambient=akWord(6290u)==0u ? vec3(.16) : vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
+    vec3 c=akRtVector(m+8u)*akRtSample(rt[m+3],uv,(rt[m+17]&8u)!=0u).rgb;
+    c+=ambient*(1.0-f0)*(1.0-metal)*base;
+    float a=rough*rough;
+    bool visible=p.z>=akFloat(6u) && p.z<akFloat(7u) &&
+        all(lessThan(abs(p.xy),p.z*vec2(akFloat(4u),akFloat(5u))));
+    AkLightCursor cur=akLightCursor(p);
+    if (!visible) { cur.groups=0u; cur.tail=0u; }
+    uint i;
+    while (akNextLight(cur,i)) {
+        AkLight lamp=akGetLight(i);
+        vec3 l;
+        float falloff=akIncident(lamp,p,l);
+        if (falloff<=0.0 || dot(n,l)<=0.0) continue;
+        if (akRayShadows() && (i+1u==lightHeader.w || (lamp.cones.z>0.0 && rt[3]==0u))) {
+            float reach=lamp.directionKind.w==0.0 ? akRayRange() : length(lamp.positionRange.xyz-p);
+            falloff*=akRayVisibility(p,n,l,reach);
+        }
+        c+=lamp.colorStrength.rgb*(falloff*lamp.colorStrength.w)*akLightBRDF(n,view,l,base,f0,metal,a*a);
+    }
+    return clamp(c,0.0,65504.0);
+}
+
+vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao) {
+    if ((rt[0]&2u)==0u || rough>=.68 || ao<=0.0) return vec4(0);
+    vec3 view=akUnit(-p,vec3(0,0,-1));
+    vec3 n=akUnit(normal,view);
+    if (dot(n,view)<0.0) n=-n;
+    vec3 d=reflect(-view,n);
+    float bias=akRayBias(p);
+    vec3 origin=p+n*(bias*2.0);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,origin,bias,d,akRayRange());
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                           rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
+    }
+    if (rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return vec4(0);
+    float t=rayQueryGetIntersectionTEXT(q,true);
+    uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
+    uvec3 tri=akRtTriangle(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,true));
+    vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
+    vec3 local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+    vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
+    if (dot(hitN,d)>0.0) hitN=-hitN;
+    vec3 incident=akRayShade(origin+t*d,hitN,-d,m,akRtUV(m,tri,b));
+    vec3 f0=mix(vec3(.04),base,metal);
+    vec3 f=mix(f0,max(f0,vec3(1.0-rough)),pow(1.0-clamp(dot(n,view),0.0,1.0),5.0));
+    float weight=(1.0-smoothstep(.15,.68,rough))*(1.0-smoothstep(.87,1.0,t/akRayRange()));
+    return vec4(incident*f*ao*(1.0-.45*rough),weight);
+}
+#endif

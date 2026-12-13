@@ -18,6 +18,7 @@ native {
         casters: Buffer<AkSunCaster>;
     }
     record AkVkScene repr(C) {
+        ray_objects: AkGpuCollector;
         sun: AkSunFrame; lamps: AkLightFrame;
         jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
@@ -599,6 +600,23 @@ native {
         if deferred {
             scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights);
             if scene.status.result != 0 { return move scene; }
+            if library.policy.rays != 0 {
+                // Mixed meshes bypass the GPU opaque batches. Collect their
+                // opaque sections even when the object is behind the camera.
+                for row in 0..count {
+                    let slot: USize = cast<USize>(ak_raster_instance_id(world,&library.selection,row))-1;
+                    if slot >= len(&library.bindings) { continue; }
+                    let b: AkMeshBinding = library.bindings[slot];
+                    if b.mesh == 0 || b.material != 0 || b.mesh >= len(&collector.geometry) || !collector.geometry[b.mesh].mixed { continue; }
+                    let entity: &AkEntity = &world.entities[slot];
+                    if ak_gpu_prepare(entity,slot,&library.meshes,&library.materials,&library.bindings,&collector.geometry,camera).mode != 2 { continue; }
+                    let mesh: &AkMesh = &library.meshes[b.mesh];
+                    let mut extra: AkGpuReady = ak_gpu_object(entity,slot,b,mesh.bounds,camera,0);
+                    if len(&mesh.rig.weights) != 0 { extra.mode = 3; }
+                    ak_gpu_commit(&mut collector,entity,slot,library,camera,extra);
+                }
+                scene.ray_objects = move collector;
+            }
             if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
             ak_vk_ribbons(&mut scene,world,camera,library);
             ak_vk_decals(&mut scene,world,camera,library);

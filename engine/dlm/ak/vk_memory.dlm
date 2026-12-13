@@ -51,9 +51,16 @@ native {
 
     unsafe fn ak_vk_allocate(api: &AkVkApi, device: &AkVkDevice, resource_: &mut AkVkMemory,
         details: VkMemoryRequirements, required: U32, preferred: U32) -> AkVkStatus {
+        return ak_vk_allocate_flags(api,device,resource_,details,required,preferred,false);
+    }
+
+    unsafe fn ak_vk_allocate_flags(api: &AkVkApi, device: &AkVkDevice, resource_: &mut AkVkMemory,
+        details: VkMemoryRequirements, required: U32, preferred: U32, address_: Bool) -> AkVkStatus {
         let slot: U32 = ak_vk_memory_type(device,details.memoryTypeBits,required,preferred);
         if slot == 32 { return AkVkStatus(-1002,"Vulkan memory type"); }
-        let info: VkMemoryAllocateInfo = VkMemoryAllocateInfo(5,null<U8>(),details.size,slot);
+        let mut info: VkMemoryAllocateInfo = VkMemoryAllocateInfo(5,null<U8>(),details.size,slot);
+        let flags: VkMemoryAllocateFlagsInfo = VkMemoryAllocateFlagsInfo(1000060000,null<U8>(),2,0);
+        if address_ { info.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&flags)))); }
         let status: I32 = call_trusted(vkAllocateMemory,api.allocateMemory,device.logical,as_raw(borrowed_ptr(&info)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.memory)));
         if status != 0 { return AkVkStatus(status,"vkAllocateMemory"); }
@@ -78,7 +85,7 @@ native {
         let mut required: U32 = 0;
         let mut preferred: U32 = 1;
         if host { required = 2; preferred = 4; }
-        let allocated: AkVkStatus = ak_vk_allocate(api,device,resource_,requirements,required,preferred);
+        let allocated: AkVkStatus = ak_vk_allocate_flags(api,device,resource_,requirements,required,preferred,(usage & 0x20000) != 0);
         if allocated.result != 0 { return allocated; }
         let bound: I32 = call_trusted(vkBindBufferMemory,api.bindBufferMemory,device.logical,resource_.buffer_,resource_.memory,0);
         return AkVkStatus(bound,"vkBindBufferMemory");

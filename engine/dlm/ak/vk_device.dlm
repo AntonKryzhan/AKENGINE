@@ -1,5 +1,6 @@
 module ak.vk_device
-import ak.vk_wsi_abi
+import ak.vk_rt_abi
+import std.native_os
 
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
@@ -9,7 +10,7 @@ native {
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
         instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; present: OpaqueHandle; adapter: AkVkAdapter;
-        memory: VkPhysicalDeviceMemoryProperties;
+        rt: AkRayApi; memory: VkPhysicalDeviceMemoryProperties;
         wait_idle: FnPtr<OpaqueHandle,I32>;
         destroy_device: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
         destroy_instance: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
@@ -29,7 +30,7 @@ native {
     }
 
     unsafe fn ak_vk_device_owner(api: &AkVkApi) -> Resource<AkVkDevice,ak_vk_device_destroy> {
-        return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),
+        return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),zero<AkRayApi>(),
             zero<VkPhysicalDeviceMemoryProperties>(),fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(api.deviceWaitIdle),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyDevice),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyInstance)));
@@ -158,7 +159,11 @@ native {
             if properties.deviceType == 2 { score = 4; }
             else if properties.deviceType == 1 { score = 3; }
             else if properties.deviceType == 3 { score = 2; }
+            let rays: VkAccelerationLimits = ak_ray_support(&device.rt,api,physical,&properties);
+            if rays.alignment != 0 { score = score+8; }
             if score > device.adapter.score {
+                device.rt.enabled = rays.alignment != 0;
+                device.rt.limits = rays;
                 device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
                     queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false);
             }
@@ -176,6 +181,7 @@ native {
         app.pApplicationName = data(name);
         app.pEngineName = data(name);
         app.apiVersion = U32(0x00400000);
+        if device.rt.capable { app.apiVersion = U32(0x00402000); }
 
         let mut instance: VkInstanceCreateInfo = zero<VkInstanceCreateInfo>();
         instance.sType = 1;
@@ -195,7 +201,10 @@ native {
         let queues: Array<VkDeviceQueueCreateInfo,2> = array<Array<VkDeviceQueueCreateInfo,2>>(
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.queue_family,1,as_raw(borrowed_ptr(&priority))),
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
-        let names: Array<Ptr<U8>,1> = array<Array<Ptr<U8>,1>>(data(utf8_bytes("VK_KHR_swapchain\0")));
+        let mut names: Array<Ptr<U8>,4> = zero<Array<Ptr<U8>,4>>();
+        let query_: VkRayQueryFeatures = VkRayQueryFeatures(1000348013,null<U8>(),1);
+        let accel: VkAccelerationFeatures = VkAccelerationFeatures(1000150013,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&query_)))),1,0,0,0,0);
+        let addr: VkAddressFeatures = VkAddressFeatures(1000257000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&accel)))),1,0,0);
         let mut logical: VkDeviceCreateInfo = zero<VkDeviceCreateInfo>();
         // VkPhysicalDeviceFeatures has 55 VkBool32 members. Only request
         // multiDrawIndirect (9) and drawIndirectFirstInstance (10) as a pair.
@@ -218,13 +227,24 @@ native {
         logical.queueCreateInfoCount = 1;
         if device.adapter.queue_family != device.adapter.present_family { logical.queueCreateInfoCount = 2; }
         logical.pQueueCreateInfos = data(&queues);
-        if query.surface != ak_vk_null() {
-            logical.enabledExtensionCount = 1;
-            logical.ppEnabledExtensionNames = data(&names);
+        if device.rt.enabled {
+            names[0] = data(utf8_bytes("VK_KHR_deferred_host_operations\0"));
+            names[1] = data(utf8_bytes("VK_KHR_acceleration_structure\0"));
+            names[2] = data(utf8_bytes("VK_KHR_ray_query\0"));
+            logical.enabledExtensionCount = 3;
+            logical.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&addr))));
+        } else if device.rt.requested != 0 {
+            os_console(utf8_bytes("AKENGINE: Vulkan 1.2 ray queries unavailable, using raster lighting\n"),true);
         }
+        if query.surface != ak_vk_null() {
+            names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_KHR_swapchain\0"));
+            logical.enabledExtensionCount = logical.enabledExtensionCount+1;
+        }
+        if logical.enabledExtensionCount != 0 { logical.ppEnabledExtensionNames = data(&names); }
         let created: I32 = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
             as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
         if created != 0 { return AkVkStatus(created,"vkCreateDevice"); }
+        if device.rt.enabled && !ak_ray_load(&mut device.rt,device.logical) { return AkVkStatus(-1004,"Vulkan ray query entry points"); }
         call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.queue_family,0,
             as_raw(borrowed_ptr(&mut device.queue)));
         device.present = device.queue;

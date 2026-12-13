@@ -1,0 +1,219 @@
+module ak.vk_rt_scene
+import ak.vk_scene
+
+native {
+    record AkRayShape repr(C) {
+        vertex: USize; index: USize; vertices: USize; primitives: USize;
+        topology: U64; points: U64; dynamic_: Bool;
+    }
+    // VkAccelerationStructureInstanceKHR, row-major object-to-view transform.
+    record AkRayInstance repr(C) { matrix: Array<F32,12>; custom: U32; flags: U32; reference: U64; }
+    record AkRaySection repr(C) { bucket: USize; shape: USize; material: USize; opaque: Bool; }
+    record AkRayPacket repr(C) {
+        sections: Buffer<AkRaySection>;
+        words: Buffer<U32>; shapes: Buffer<AkRayShape>; objects: Buffer<AkRayInstance>;
+        images: Buffer<USize>; shared: Buffer<USize>; transforms: U64; content: U64;
+    }
+
+    fn ak_ray_transform(item: AkGpuObject, shape: USize, material: USize, opaque: Bool) -> AkRayInstance {
+        let x: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(item.scale.x,0.0,0.0));
+        let y: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(0.0,item.scale.y,0.0));
+        let z: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(0.0,0.0,item.scale.z));
+        let p: AkVec3 = item.position;
+        let mut flags: U32 = 0x01000000;
+        if opaque { flags = flags | 0x04000000; }
+        return AkRayInstance(array<Array<F32,12>>(x.x,y.x,z.x,p.x,x.y,y.y,z.y,p.y,x.z,y.z,z.z,p.z),
+            cast<U32>(material/4) | 0xff000000,flags,cast<U64>(shape));
+    }
+
+    fn ak_ray_instance(packet: &mut AkRayPacket, obj: AkGpuObject, part: AkRaySection) -> Unit {
+        let instance: AkRayInstance = ak_ray_transform(obj,part.shape,part.material,part.opaque);
+        let mut h: U64 = ak_sun_mix(packet.transforms,instance.reference);
+        for k in 0..12 { h = ak_sun_mix(h,cast<U64>(bits(instance.matrix[k]))); }
+        packet.transforms = ak_sun_mix(ak_sun_mix(h,cast<U64>(instance.custom)),cast<U64>(instance.flags));
+        push(&mut packet.objects,instance);
+    }
+
+    // Texture content follows descriptor reloads. Hash the mesh itself so an
+    // in-place edit with the same vertex/index counts also invalidates the BLAS.
+    fn ak_ray_signature(batch: &AkGpuCollector, lib: &AkMeshLibrary) -> U64 {
+        if len(&batch.poses) != 0 { return 0; }
+        let p: AkGpuPolicy = lib.policy;
+        let mut key: U64 = ak_sun_mix(cast<U64>(p.rays),cast<U64>(p.ray_range));
+        if p.no_shadows { key = ak_sun_mix(key,1); }
+        if p.no_local { key = ak_sun_mix(key,2); }
+        let mut seen: Buffer<Bool> = buffer<Bool>(len(&lib.meshes));
+        for b in 0..len(&batch.buckets) {
+            let group: &AkGpuBucket = &batch.buckets[b];
+            let k: AkMeshBinding = group.binding;
+            let mesh: &AkMesh = &lib.meshes[k.mesh];
+            key = ak_sun_mix(ak_sun_mix(key,cast<U64>(k.mesh)),cast<U64>(k.material));
+            let mut count: USize = 1;
+            if k.material == 0 && len(&mesh.ranges) != 0 { count = len(&mesh.ranges); }
+            key = ak_sun_mix(key,cast<U64>(count));
+            for j in 0..count {
+                let mut slot: USize = k.material;
+                if k.material == 0 && len(&mesh.ranges) != 0 {
+                    let r: AkMeshRange = mesh.ranges[j];
+                    slot = r.material;
+                    key = ak_sun_mix(ak_sun_mix(key,cast<U64>(r.first)),cast<U64>(r.count));
+                }
+                let m: AkMeshMaterial = lib.materials[slot];
+                if m.effect == 1 || m.effect == 2 { return 0; }
+                let map: AkTextureMap = m.texture;
+                key = ak_sun_vec(ak_sun_vec(key,m.diffuse),m.surface.emission);
+                key = ak_sun_vec(key,AkVec3(m.surface.roughness,m.surface.metallic,m.surface.opacity));
+                key = ak_sun_vec(key,AkVec3(map.scale_u,map.scale_v,map.offset_u));
+                key = ak_sun_mix(ak_sun_mix(key,cast<U64>(bits(map.offset_v))),cast<U64>(map.index));
+                key = ak_sun_mix(ak_sun_mix(key,cast<U64>(m.maps.images[3])),cast<U64>(m.maps.clamp_mask));
+                let mut flags: U64 = 0;
+                if map.clamp_ { flags = 1; }
+                if m.surface.particle || m.surface.blend { flags = flags+2; }
+                key = ak_sun_mix(key,flags);
+            }
+            for j in 0..len(&group.objects) {
+                let s: AkVec3 = group.objects[j].scale;
+                if abs(s.x) < 0.0000001 || abs(s.y) < 0.0000001 || abs(s.z) < 0.0000001 { return 0; }
+            }
+            if seen[k.mesh] { continue; }
+            seen[k.mesh] = true;
+            key = ak_sun_mix(ak_sun_mix(key,cast<U64>(len(&mesh.vertices))),cast<U64>(len(&mesh.indices)));
+            for j in 0..len(&mesh.vertices) {
+                let v: AkMeshVertex = mesh.vertices[j];
+                key = ak_sun_vec(ak_sun_vec(key,v.position),v.normal);
+                key = ak_sun_mix(key,(cast<U64>(bits(v.u)) << 32) | cast<U64>(bits(v.v)));
+            }
+            for j in 0..len(&mesh.indices) { key = ak_sun_mix(key,cast<U64>(mesh.indices[j])); }
+        }
+        return key;
+    }
+
+    fn ak_ray_image(packet: &mut AkRayPacket, lib: &AkMeshLibrary, id: USize) -> USize {
+        if id == 0 || id >= len(&lib.textures) { return 0; }
+        if packet.images[id] != 0 { return packet.images[id]; }
+        let tex: &AkTexture = &lib.textures[id];
+        if len(&tex.levels) == 0 { return 0; }
+        let mut mip: AkTextureLevel = tex.levels[0];
+        for i in 1..len(&tex.levels) {
+            if mip.width <= 1024 && mip.height <= 1024 { break; }
+            mip = tex.levels[i];
+        }
+        let n: USize = mip.width*mip.height;
+        if n == 0 || mip.offset+n > len(&tex.pixels) { return 0; }
+        let at: USize = len(&packet.words);
+        packet.images[id] = at;
+        resize(&mut packet.words,at+2+n);
+        packet.words[at] = cast<U32>(mip.width); packet.words[at+1] = cast<U32>(mip.height);
+        for j in 0..n { packet.words[at+2+j] = tex.pixels[mip.offset+j]; }
+        return at;
+    }
+
+    fn ak_ray_vec(words: &mut Buffer<U32>, at: USize, v: AkVec3) -> Unit {
+        words[at] = bits(v.x); words[at+1] = bits(v.y); words[at+2] = bits(v.z);
+    }
+
+    fn ak_ray_material(packet: &mut AkRayPacket, shape: AkRayShape, lib: &AkMeshLibrary, m: AkMeshMaterial) -> USize {
+        let map: AkTextureMap = m.texture;
+        let color: USize = ak_ray_image(packet,lib,map.index);
+        let glow: USize = ak_ray_image(packet,lib,m.maps.images[3]);
+        let at: USize = (len(&packet.words)+3)/4*4;
+        resize(&mut packet.words,at+20);
+        packet.words[at] = cast<U32>(shape.vertex); packet.words[at+1] = cast<U32>(shape.index);
+        packet.words[at+2] = cast<U32>(color); packet.words[at+3] = cast<U32>(glow);
+        ak_ray_vec(&mut packet.words,at+4,m.diffuse);
+        packet.words[at+7] = bits(m.surface.metallic);
+        ak_ray_vec(&mut packet.words,at+8,m.surface.emission);
+        packet.words[at+11] = bits(m.surface.roughness);
+        packet.words[at+12] = bits(map.scale_u); packet.words[at+13] = bits(map.scale_v);
+        packet.words[at+14] = bits(map.offset_u); packet.words[at+15] = bits(map.offset_v);
+        if map.clamp_ { packet.words[at+16] = 1; }
+        packet.words[at+17] = m.maps.clamp_mask;
+        return at;
+    }
+
+    fn ak_ray_shape(packet: &mut AkRayPacket, mesh: &AkMesh, first: USize, count: USize,
+        effect: U32, size: F32, time: F64, dynamic_: Bool) -> USize {
+        let vertex: USize = len(&packet.words);
+        let n: USize = len(&mesh.vertices);
+        let index: USize = vertex+n*8;
+        resize(&mut packet.words,index+count);
+        let mut positions: U64 = 1;
+        let mut topology: U64 = cast<U64>(n);
+        for j in 0..n {
+            let v: AkMeshVertex = ak_plant_wind(mesh.vertices[j],effect,size,time);
+            let at: USize = vertex+8*j;
+            ak_ray_vec(&mut packet.words,at,v.position);
+            ak_ray_vec(&mut packet.words,at+3,v.normal);
+            packet.words[at+6] = bits(v.u); packet.words[at+7] = bits(v.v);
+            positions = ak_sun_vec(positions,v.position);
+        }
+        for j in 0..count {
+            let k: U32 = mesh.indices[first+j];
+            packet.words[index+j] = k;
+            topology = ak_sun_mix(topology,cast<U64>(k));
+        }
+        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_));
+        return len(&packet.shapes)-1;
+    }
+
+    fn ak_ray_packet(packet: &mut AkRayPacket, batch: &AkGpuCollector, lib: &AkMeshLibrary,
+        limit: U64) -> AkVkStatus {
+        let p: AkGpuPolicy = lib.policy;
+        let mut mode: U32 = p.rays;
+        if p.no_shadows { mode = mode & 2; }
+        let mut reach: USize = p.ray_range;
+        if reach == 0 { reach = 128; }
+        packet.words = buffer<U32>(4);
+        packet.words[0] = mode; packet.words[1] = bits(cast<F32>(reach));
+        if p.no_local { packet.words[3] = 1; }
+        packet.images = buffer<USize>(len(&lib.textures));
+        packet.shared = buffer<USize>(len(&lib.meshes));
+        for b in 0..len(&batch.buckets) {
+            let bucket: &AkGpuBucket = &batch.buckets[b];
+            let key: AkMeshBinding = bucket.binding;
+            let mesh: &AkMesh = &lib.meshes[key.mesh];
+            let sections: Bool = key.material == 0 && len(&mesh.ranges) != 0;
+            let mut parts: USize = 1;
+            if sections { parts = len(&mesh.ranges); }
+            for j in 0..parts {
+                let mut range: AkMeshRange = AkMeshRange(0,len(&mesh.indices),key.material);
+                if sections { range = mesh.ranges[j]; }
+                let m: AkMeshMaterial = lib.materials[range.material];
+                if ak_material_blends(m.surface) || m.surface.particle || range.count < 3 { continue; }
+                let wind: Bool = m.effect == 1 || m.effect == 2;
+                let shared: Bool = range.first == 0 && range.count == len(&mesh.indices) && !wind;
+                let mut shape: USize = 0;
+                let mut desc: USize = 0;
+                let mut height: F32 = 0.0;
+                for i in 0..len(&bucket.objects) {
+                    let obj: AkGpuObject = bucket.objects[i];
+                    if abs(obj.scale.x) < 0.0000001 || abs(obj.scale.y) < 0.0000001 || abs(obj.scale.z) < 0.0000001 { continue; }
+                    if desc == 0 || obj.pose != 0 || (wind && height != obj.scale.y) {
+                        height = obj.scale.y;
+                        if obj.pose != 0 {
+                            let skin: AkMesh = ak_mesh_deform(mesh,&batch.poses[obj.pose-1]);
+                            shape = ak_ray_shape(packet,&skin,range.first,range.count,m.effect,height,lib.canvas_time,true);
+                        } else if shared && packet.shared[key.mesh] != 0 {
+                            shape = packet.shared[key.mesh]-1;
+                        } else {
+                            shape = ak_ray_shape(packet,mesh,range.first,range.count,m.effect,height,lib.canvas_time,wind);
+                            if shared { packet.shared[key.mesh] = shape+1; }
+                        }
+                        let geometry: AkRayShape = packet.shapes[shape];
+                        desc = ak_ray_material(packet,geometry,lib,m);
+                        if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit {
+                            return AkVkStatus(-1003,"Vulkan ray hit buffer range");
+                        }
+                        push(&mut packet.sections,AkRaySection(b,shape,desc,packet.words[desc+2] == 0));
+                    }
+                    let part: AkRaySection = packet.sections[len(&packet.sections)-1];
+                    ak_ray_instance(packet,obj,part);
+                }
+            }
+        }
+        let mut hash: U64 = cast<U64>(len(&packet.words));
+        for i in 0..len(&packet.words) { hash = ak_sun_mix(hash,cast<U64>(packet.words[i])); }
+        packet.content = hash;
+        return ak_vk_ok();
+    }
+}

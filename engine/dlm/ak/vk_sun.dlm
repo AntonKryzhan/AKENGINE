@@ -39,6 +39,10 @@ native {
         if ak_text_equal(name,utf8_bytes("--no-probe-denoise")) { return 15; }
         if ak_text_equal(name,utf8_bytes("--probe-spacing")) { return 16; }
         if ak_text_equal(name,utf8_bytes("--probe-budget")) { return 17; }
+        if ak_text_equal(name,utf8_bytes("--rt-shadows")) { return 18; }
+        if ak_text_equal(name,utf8_bytes("--rt-reflections")) { return 19; }
+        if ak_text_equal(name,utf8_bytes("--rt")) { return 20; }
+        if ak_text_equal(name,utf8_bytes("--rt-distance")) { return 21; }
         return 0;
     }
 
@@ -57,12 +61,23 @@ native {
             p.probes = p.probes | mask;
             return true;
         }
+        if option >= 18 && option <= 20 {
+            let mask: U32 = option-17;
+            if (p.rays & mask) != 0 { return false; }
+            p.rays = p.rays | mask;
+            return true;
+        }
         if option == 15 && !p.raw_probes { p.raw_probes = true; return true; }
-        if ((option < 5 || option > 7) && option != 16 && option != 17) || *cursor >= os_arg_count() { return false; }
+        if ((option < 5 || option > 7) && option != 16 && option != 17 && option != 21) || *cursor >= os_arg_count() { return false; }
         let raw: Buffer<U8> = os_arg(*cursor);
         *cursor = *cursor+1;
         let n: AkTextNumber = ak_text_number(slice(&raw,0,len(&raw)),10);
         if !n.valid { return false; }
+        if option == 21 {
+            if p.ray_range != 0 || n.value < 1 || n.value > 8192 { return false; }
+            p.ray_range = cast<USize>(n.value);
+            return true;
+        }
         if option == 16 {
             if p.probe_spacing != 0 || (n.value != 1 && n.value != 2 && n.value != 4 && n.value != 8) { return false; }
             p.probe_spacing = cast<USize>(n.value);

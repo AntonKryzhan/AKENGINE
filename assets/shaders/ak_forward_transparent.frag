@@ -1,4 +1,7 @@
 #version 450
+#ifdef AK_RAY
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #define AK_LIGHT_SET 1
 #define AK_SURFACE_TEXTURE
@@ -51,6 +54,10 @@ void main() {
     if (alpha <= 0.0) discard;
     vec3 radiance = akRadiance(viewPosition, s.n, base, s.roughness, s.metallic, s.ao, s.emission);
     radiance=akApplyProbes(radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,vec4(0));
+#ifdef AK_RAY
+    float confidence;
+    radiance=akRayBlend(radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,confidence);
+#endif
     if (akWord(6290u)!=0u) {
         AkAtmosphere f=akWeather();
         vec3 dir=normalize(viewPosition);

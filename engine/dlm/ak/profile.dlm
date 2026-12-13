@@ -24,7 +24,12 @@ native {
         mode: U32; count: USize; updates: USize; history: USize; voxels: USize; lights: USize;
         bytes: U64; uploaded: U64; relight: Bool; filtered: Bool;
     }
+    record AkPerfRays repr(C) {
+        requested: U32; mode: U32; blas: USize; instances: USize; triangles: USize;
+        builds: USize; refits: USize; tlas: U32; bytes: U64; upload: U64;
+    }
     record AkPerfLighting repr(C) {
+        rays: AkPerfRays;
         probes: AkPerfProbes;
         forward_plus: Bool; visible: USize; culled: USize; grid: USize; slices: USize; bytes: U64;
         shadowed: USize; faces: USize; reused: USize; draws: USize;

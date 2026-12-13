@@ -11,13 +11,18 @@ modules = {}
 akari = []
 
 
-def emit(source, name, caller, module=None, define=None, collection=None):
+def emit(source, name, caller, module=None, define=None, collection=None, ray=False):
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / "shader.spv"
         flags = ["-D" + define, "-g0"] if define else ["-Os"]
+        if ray:
+            variant = "-DAK_RAY_COMPOSITE" if source == "ak_film.frag" else "-DAK_RAY"
+            flags = ["--target-env", "vulkan1.2", "--glsl-version", "460", variant, "-g0"]
+            if define:
+                flags.append("-D" + define)
         subprocess.run(["glslangValidator", "-V", *flags, source, "-o", str(binary)],
                        cwd=root / "assets/shaders", check=True)
-        subprocess.run(["spirv-val", "--target-env", "vulkan1.0", str(binary)], check=True)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.2" if ray else "vulkan1.0", str(binary)], check=True)
         data = binary.read_bytes()
     size = len(data) // 4
     words = struct.unpack(f"<{size}I", data)

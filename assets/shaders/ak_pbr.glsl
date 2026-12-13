@@ -47,6 +47,10 @@ vec3 akLightBRDF(vec3 n, vec3 v, vec3 l, vec3 base, vec3 f0, float metallic, flo
     return (diffuse + specular) * nl;
 }
 
+#ifdef AK_RAY
+#include "ak_ray.glsl"
+#endif
+
 vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float metallic, float ao, vec3 emission) {
     vec3 v = akUnit(-position, vec3(0.0, 0.0, -1.0));
     vec3 n = akUnit(normal, v);
@@ -60,6 +64,10 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
 #ifndef AK_OPAQUE_GEOMETRY
     if (lightHeader.w!=0u) {
         uint at = (lightHeader.w-1u)*16u;
+#ifdef AK_RAY
+        if (akRayShadows()) sun=akRayVisibility(position,n,-akRead4(at+4u).xyz,akRayRange());
+        else
+#endif
         sun = akSunVisibility(position,n,-akRead4(at+4u).xyz);
     }
 #endif
@@ -83,6 +91,12 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
         vec3 direction;
         float attenuation=akIncident(light,position,direction);
         if (attenuation<=0.0 || dot(n,direction)<=0.0) continue;
+#ifdef AK_RAY
+        if (light.directionKind.w!=0.0 && akRayShadows() && rt[3]==0u && light.cones.z>0.0 &&
+            distance(light.positionRange.xyz,position)<=akRayRange())
+            attenuation*=akRayVisibility(position,n,direction,distance(light.positionRange.xyz,position));
+        else
+#endif
         if (light.cones.z>0.0) attenuation*=akLocalVisibility(light,position,n,direction);
         if (lightHeader.w == i+1u) attenuation *= sun;
         vec3 incoming = light.colorStrength.rgb * (light.colorStrength.w * attenuation);

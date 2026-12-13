@@ -286,6 +286,10 @@ native {
     }
 
     unsafe fn ak_vk_descriptor_pool(api: &AkVkApi, frame: &mut AkVkFrame, sets: U32, combined: U32, storage: U32) -> AkVkStatus {
+        return ak_vk_descriptor_pool_ex(api,frame,sets,combined,storage,false);
+    }
+
+    unsafe fn ak_vk_descriptor_pool_ex(api: &AkVkApi, frame: &mut AkVkFrame, sets: U32, combined: U32, storage: U32, rays: Bool) -> AkVkStatus {
         if frame.repeat_sampler == ak_vk_null() {
             let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,1,&mut frame.repeat_sampler);
             if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
@@ -294,10 +298,11 @@ native {
             let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,1,&mut frame.clamp_sampler);
             if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
         }
-        let sizes: Array<VkDescriptorPoolSize,2> = array<Array<VkDescriptorPoolSize,2>>(
-            VkDescriptorPoolSize(1,combined),VkDescriptorPoolSize(7,storage));
+        let sizes: Array<VkDescriptorPoolSize,3> = array<Array<VkDescriptorPoolSize,3>>(
+            VkDescriptorPoolSize(1,combined),VkDescriptorPoolSize(7,storage),VkDescriptorPoolSize(1000150000,1));
         let mut count: U32 = 1;
         if storage != 0 { count = 2; }
+        if rays { count = 3; }
         let info: VkDescriptorPoolCreateInfo = VkDescriptorPoolCreateInfo(33,null<U8>(),0,sets,count,data(&sizes));
         let created: I32 = call_trusted(vkCreateDescriptorPool,api.createDescriptorPool,frame.logical,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut frame.descriptors)));

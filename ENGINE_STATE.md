@@ -1,5 +1,12 @@
 # AK Engine State
 
+## S111–S114 Vulkan ray queries
+
+- Player and Editor accept `--rt`, `--rt-shadows`, `--rt-reflections` and `--rt-distance 1..8192` in metres (default 128). Deferred, Hybrid and Forward+ use Vulkan 1.2 with buffer device addresses, KHR acceleration structures and ray queries. Unsupported devices report raster fallback. Defaults, scenes and packages are unchanged.
+- `vk_rt_abi.dlm`, `vk_rt_scene.dlm` and `vk_rt.dlm` manage shared indexed BLAS, deformed mesh refits and camera-relative TLAS per fenced slot. F10 and `akProfile` expose builds, refits and memory. `rtTlas` is 0 for reuse, 1 for build and 2 for update.
+- `ak_ray.glsl` handles cutouts, direct shadows for the key sun and selected local lights, and single-bounce glossy reflections. HDR alpha carries hit confidence to Film SSR. Blended surfaces receive lighting but do not occlude rays. Secondary diffuse and emission maps use mips up to 1024 pixels per axis.
+- Rebuild with `python scripts/compile_shadows.py`. Checked `ak_shadowprobe --rt`, `ak_shadowprobe --rt-surface` and `tools/shadowprobe/test_shadows.py <editor> <player> --vulkan --rt` with DLM 0.152.1 and Vulkan lavapipe. Win64 cross-build only. Linux has no Windows desktop and CMake could not create the Visual Studio 17 2022 generator. Next check GPU time and image stability on RTX hardware.
+
 ## S107–S110 Dynamic diffuse GI and reflection probes
 
 - Enable `--ddgi` in Editor or Player for Vulkan Deferred, Hybrid and Forward+. `--irradiance-probes` and `--reflection-probes` select the individual terms. Existing scenes, packages and defaults are unchanged.

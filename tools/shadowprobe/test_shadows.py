@@ -1,4 +1,4 @@
-"""S99-S110 shadows, clustered lights, scattering and world-space probes."""
+"""S99-S114 shadows, clustered lights, scattering, probes and ray queries."""
 import argparse
 import json
 from pathlib import Path
@@ -219,11 +219,89 @@ def probes(root, editor, player):
     print("Light bins match full traversal and Editor honors the probe budget")
 
 
+def ray_queries(root, editor, player):
+    level = scene(root)
+    rows, sun = capture(player, level, "--rt-shadows", frames=2)
+    assert rows[0]["rtMode"] == 1, "The --rt suite needs Vulkan 1.2 with VK_KHR_ray_query"
+    assert rows[0]["rtBlas"] == rows[0]["rtBuilds"] == 2 and rows[0]["rtInstances"] == 4
+    assert rows[0]["rtTriangles"] > 700 and rows[0]["rtTlas"] == 1 and rows[0]["rtBytes"] > 0
+    assert not any(rows[1][k] for k in ("rtTlas", "rtBuilds", "rtRefits", "rtUploadBytes"))
+    off, direct = capture(player, level, "--no-shadows", frames=1)
+    assert not off[0]["rtBytes"] and sum(a+20 < b for a, b in zip(sun[2::4], direct[2::4])) > 1000
+    assert capture(player, level, "--rt-shadows", "--no-shadows", frames=1)[1] == direct
+    assert sun != capture(player, level, frames=1)[1]
+    level = scene(root, sun=False)
+    base = level.read_text(encoding="utf-8")
+    point = 'entity 8 1 "Lamp" 2.5 3.5 2 0 0 0 1 1 1\nlight 8 1 point 140 1 0.96 0.88 15 20 35\n'
+    spot = 'entity 7 1 "Spot" -3 4 2 44 45 0 1 1 1\nlight 7 1 spot 220 0.5 0.6 1 16 24 40\n'
+    for mode, light in (("vulkan-deferred", point), ("vulkan-forward-plus", spot)):
+        level.write_text(base+light, encoding="utf-8")
+        _, lit = capture(player, level, "--rt-shadows", frames=1, renderer=mode)
+        _, free = capture(player, level, "--rt-shadows", "--no-local-shadows", frames=1, renderer=mode)
+        assert sum(a+20 < b for a, b in zip(lit[2::4], free[2::4])) > 1000
+        assert lit == capture(player, level, "--rt-shadows", "--no-clustered", frames=1, renderer=mode)[1]
+    print("Ray shadows, clustered parity and static BLAS/TLAS reuse OK")
+
+    stage = base.split("entity 5 ")[0].replace("0 1 4 0 15 0 1.5 2 1.5", "0 1.4 3 0 0 0 3 2.8 1.5")
+    stage = stage.replace('mesh 4 1 "builtin:cube" "builtin:default"', 'mesh 4 1 "builtin:cube" "metal.mtl"')
+    stage += 'entity 9 1 "Emitter" 0 2 -4 0 0 0 8 5 0.15\nmesh 9 1 "builtin:cube" "red.mtl"\n'
+    wall = 'entity 10 1 "Wall" 0 2 -3 0 0 0 15 9 0.2\nmesh 10 1 "builtin:cube" "black.mtl"\n'
+    for name, props in (("red", "Kd 0 0 0\nKe 8 0 0"), ("black", "Kd 0 0 0"),
+                        ("metal", "Kd 0.9 0.9 0.9\nPm 1\nPr 0.1"), ("mask", "Kd 0 0 0\nmap_Kd mask.tga")):
+        (root / (name+".mtl")).write_text("newmtl "+name+"\n"+props+"\n", encoding="ascii")
+
+    def render(text, *flags):
+        level.write_text(text, encoding="utf-8")
+        return capture(player, level, "--rt-reflections", *flags, frames=1)[1]
+
+    dark = stage.replace("red.mtl", "black.mtl")
+    reflected, black = render(stage), render(dark)
+    assert sum(a > b+20 for a, b in zip(reflected[2::4], black[2::4])) > 50000
+    assert render(stage, "--rt-distance", "1") == render(dark, "--rt-distance", "1")
+    sealed = render(stage+wall)
+    assert sealed == render(dark+wall)
+    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 32, 32, 32, 40)
+    for alpha, ref in ((0, reflected), (255, sealed)):
+        (root / "mask.tga").write_bytes(header + bytes((0, 0, 0, alpha))*1024)
+        assert render(stage+wall.replace("black.mtl", "mask.mtl")) == ref
+    print("Behind-camera mirror, cutout acceptance, blocker and range OK")
+
+    post = ("post 1 1 0.12 1 0.5 1 1 0.12 1 1.2 1 1 32 0.9 8 4\n"
+            "film 0.75 0.9 -4 4 2.5 1 0.625 0.5 0 0.18 0.8 2 12 0 0.18 0.08\n"
+            "akari 3 0.9 1 1 0.35 3.8 0.4 0 0.056 0.65 0.11 0.39 1 0 0.5 0.95 1.73 1.46 2.1 0\n")
+    film = stage.replace("AKSCENE 6", "AKSCENE 20").replace("entity 1 1", post+"entity 1 1")
+    assert render(film) != render(film.replace("red.mtl", "black.mtl"))
+    level.write_text(film+point+spot, encoding="utf-8")
+    rows, lit = capture(player, level, "--rt", "--ddgi", "--vt", frames=3, renderer="vulkan-forward-plus")
+    assert rows[-1]["rtMode"] == 3 and rows[-1]["probeHistory"] > 0 and not rows[-1]["rtBuilds"]
+    check, _ = capture(editor, level, "--rt-shadows", "--rt-reflections", "--rt-distance", "128", frames=2, editor=True)
+    assert check[-1]["rtMode"] == 3 and check[-1]["rtInstances"] == 3
+    level.write_text(stage.split("entity 3 ")[0], encoding="utf-8")
+    empty, _ = capture(player, level, "--rt", frames=2)
+    assert empty[0]["rtBlas"] == empty[0]["rtInstances"] == empty[1]["rtTlas"] == 0
+    print("Film, AKARI, probes, Editor and empty TLAS OK")
+
+    # Adjacent pixels alternate between hits and misses in the same shader wave.
+    lines = ["AKSCENE 6", 'name "Instances"', 'entity 1 1 "Eye" 0 0 0 0 0 0 1 1 1', "camera 1 1 60 0.05 500 1"]
+    for i in range(8193):
+        x, y, z = (i%64-32)*.11, (i//64%32-16)*.11, 7+i//2048
+        lines += [f'entity {i+2} 1 "M{i}" {x} {y} {z} 0 0 0 0.085 0.085 0.085',
+                  f'mesh {i+2} 1 "builtin:cube" "builtin:default"']
+    lines += ['entity 8200 1 "Sun" 0 10 0 53 45 0 1 1 1', "light 8200 1 directional 5 1 0.96 0.88 10 20 35"]
+    level.write_text("\n".join(lines)+"\n", encoding="utf-8")
+    rows, parallel = capture(player, level, "--rt", "--workers", "4", frames=2)
+    assert rows[0]["rtBlas"] == rows[0]["rtBuilds"] == 1 and rows[0]["rtInstances"] == 8193
+    assert rows[0]["rtTriangles"] == 12 and rows[1]["rtUploadBytes"] == rows[1]["rtTlas"] == 0
+    assert parallel == capture(player, level, "--rt", "--workers", "0", "--no-mdi", frames=1)[1]
+    print("8193 ray instances, one BLAS, serial and parallel pixels match")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
     parser.add_argument("player", type=Path)
     parser.add_argument("--vulkan", action="store_true")
+    parser.add_argument("--rt", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -239,6 +317,9 @@ def main():
                         ("--probe-budget", "1.5"), ("--probe-spacing",), ("--ddgi", "--reflection-probes"),
                         ("--probe-budget", "30", "--probe-budget", "90"), ("--irradiance-probes", "--ddgi"),
                         ("--no-probe-denoise", "--no-probe-denoise"), ("--ddgi", "--ddgi"),
+                        ("--rt-distance", "0"), ("--rt-distance", "8193"), ("--rt-distance", "7.5"),
+                        ("--rt", "--rt-shadows"), ("--rt-reflections", "--rt"), ("--rt-shadows", "--rt-shadows"),
+                        ("--rt-distance", "1", "--rt-distance", "2"), ("--rt-distance",),
                         ("--no-volumetrics", "--no-volumetrics"), ("--forward-plus", "--forward-plus")):
                 run(host, level, *bad, reject=True)
             run(host, level, "--shadow-pages", "256", "--no-pcss", "--no-contact-shadows", "--no-shadow-cache")
@@ -247,6 +328,8 @@ def main():
             gpu(root, level, args.editor, args.player)
             local_lights(root, args.editor, args.player)
             probes(root, args.editor, args.player)
+        if args.rt:
+            ray_queries(root, args.editor, args.player)
 
 
 if __name__ == "__main__":
