@@ -46,10 +46,12 @@ void main() {
         uint at=base+12u*data[base+12u*gl_InstanceIndex+10u];
         vec2 cs=uintBitsToFloat(uvec2(data[at+8u],data[at+9u]));
         vec2 d=(uv*vec2(2.0,-2.0)+vec2(-1,1))*uintBitsToFloat(data[at+3u]);
+        bool flame=data[data[1]+list+6u]==6u && surface.factors.w<3.0;
+        if (flame) d.x*=.68;
         p=particleVector(at);
         p.xy+=mat2(cs,vec2(-cs.y,cs.x))*d;
         n=particleVector(at+4u);
-        if (data[data[1]+list+6u]==6u) texcoord.x+=2.0;
+        if (flame) texcoord.x=2.5+.68*(uv.x-.5);
         texcoord.y+=2.0*floor(255.0*uintBitsToFloat(data[at+7u])+0.5);
     }
 #endif

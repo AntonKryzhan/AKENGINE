@@ -21,7 +21,7 @@ native {
             3,160,161,162,0,0,0,0,0,0,0,0,0,0,0,0,
             8,1,2,3,4,33,34,39,40,0,0,0,0,0,0,0,
             5,170,171,172,173,174,0,0,0,0,0,0,0,0,0,0,
-            6,181,182,183,184,185,186,0,0,0,0,0,0,0,0,0);
+            7,181,182,183,184,185,186,187,0,0,0,0,0,0,0,0);
         return map_[menu*16+index];
     }
 
@@ -29,6 +29,7 @@ native {
 
     fn ak_menu_title(id: U32) -> Utf8 {
         if id < 95 { return ak_palette_title(id); }
+        if id == 187 { return "TEXGEN"; }
         if id < 120 { return ak_browser_label(id-100); }
         if id < 130 {
             let b: Array<Utf8,4> = array<Array<Utf8,4>>("none","static","kinematic","dynamic");
@@ -51,7 +52,9 @@ native {
     }
 
     fn ak_menu_active(app: &AkEditor, id: U32) -> Bool {
+        if id >= 46 && id <= 53 && app.tex.open { return false; }
         if id >= 100 && id <= 112 { return app.browser.kind == id-100; }
+        if id == 187 { return app.tex.open; }
         if id == 181 { return app.land.open; }
         if id == 182 || id == 183 { return app.sky_panel && app.sky_page == cast<USize>(id)-182; }
         if id == 184 { return app.play.panel; }
@@ -103,7 +106,7 @@ native {
             let id: U32 = ak_menu_entry(d.menu,i+1);
             let y: I32 = box_.y+5+cast<I32>(i)*step;
             let enabled: Bool = (id < 95 && ak_desk_enabled(app,id)) ||
-                (id >= 100 && !app.play.active && (id < 185 || ak_mat_visible(app)));
+                (id >= 100 && !app.play.active && (id < 185 || id == 187 || ak_mat_visible(app)));
             let mut color: U32 = 0xffe3e8f1; let mut key: U32 = 0xffa4afbf;
             if !enabled { color = 0xff7c8697; key = color; }
             else if id == 5 || id == 0 { color = 0xffffa697; }
@@ -119,7 +122,12 @@ native {
 
     fn ak_scene_tool(app: &mut AkEditor, r: AkWorkspace, id: U32) -> Unit {
         if id == 180 { ak_menu_open(app,17,r.menus[4].x,28); return; }
+        if id == 187 {
+            if r.viewport.w < 630 || r.viewport.h < 340 { app.desk.dock.maximized = true; }
+            ak_tex_begin(&mut app.tex); return;
+        }
         if id >= 185 && !ak_mat_visible(&*app) { return; }
+        app.tex.open = false;
         let widths: Array<I32,6> = array<Array<I32,6>>(360,395,395,388,322,490);
         let heights: Array<I32,6> = array<Array<I32,6>>(365,418,418,490,468,468);
         let i: USize = cast<USize>(id)-181;
@@ -154,6 +162,7 @@ native {
         let id: U32 = ak_menu_entry(menu,app.desk.item+1);
         app.desk.menu = 0; app.desk.hover = 0;
         if id < 95 {
+            if id >= 46 && id <= 53 { app.tex.open = false; }
             if ak_desk_enabled(&*app,id) { ak_editor_command(app,id,utf8_bytes(""),true); }
             return;
         }
@@ -222,6 +231,22 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
+        if app.tex.open && !app.play.active && !app.graphics.open && !app.project_panel && app.field_ == 0 && app.desk.menu == 0 {
+            if event[0] == 13 || (event[0] == 12 && event[1] == 0) { app.tex.drag = 0; app.tex.grip = 0; }
+            if event[0] == 10 && event[2] == 0 {
+                let mods: U32 = ak_input_modifiers(&app.input);
+                if (mods&1) == 0 && ak_tex_search(&mut app.tex,event[1]) { return true; }
+                if event[1] == 0x1ff1b || event[1] == 0x1ffff || ((mods&1) != 0 &&
+                    (event[1] == ak_input_ascii("s") || event[1] == ak_input_ascii("o") || event[1] == ak_input_ascii("z") ||
+                     event[1] == ak_input_ascii("c") || event[1] == ak_input_ascii("x") || event[1] == ak_input_ascii("v") ||
+                     event[1] == ak_input_ascii("d") || event[1] == ak_input_ascii("y"))) {
+                    if !ak_tex_key(&mut app.tex,event[1],(mods&1)!=0,(mods&2)!=0,app.native_window) {
+                        app.notice = ak_text_copy(utf8_bytes("TEXGEN command unavailable"));
+                    }
+                    return true;
+                }
+            }
+        }
         if app.graphics.open || app.terrain.drag != 0 || app.number.field_ != 0 { return ak_editor_key(app,event); }
         let menu: USize = app.desk.menu;
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) {

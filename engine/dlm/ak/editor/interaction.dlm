@@ -219,6 +219,21 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
+            if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
+                if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
+                if app.tex.open { app.tex.open = false; }
+                else if !ak_tex_begin(&mut app.tex) { app.doc.error = ak_text_copy(utf8_bytes("TEXGEN library missing. Open a recipe or create a node.")); }
+                return true;
+            }
+            if app.tex.open {
+                if event[0] == 2 && y >= 64 && y < 94 { app.tex.open = false; }
+                else if app.tex.drag != 0 || app.tex.grip != 0 || ak_rect_hit(vp,x,y) {
+                    if event[0] == 2 && app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
+                    return ak_tex_pointer(app,vp,x,y,event[0],event[3]);
+                }
+            }
+        }
         if app.terrain.drag != 0 {
             if event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.terrain.button)) {
                 if app.terrain.drag == 1 { ak_land_motion(app,vp,x,y,event[0] == 3); }

@@ -485,7 +485,7 @@ native {
                     paint[i] = c;
                 }
                 let total: USize = cast<USize>(ak_scene_u32(input,cursor));
-                if !cursor.valid || total > 96 || (version < 29 && total > 32) { return false; }
+                if !cursor.valid || total > 192 || (version < 29 && total > 32) { return false; }
                 resize(&mut nodes,total);
                 for i in 0..total {
                     let kind_: USize = cast<USize>(ak_scene_u32(input,cursor));
@@ -499,7 +499,7 @@ native {
                     if (version < 28 && kind_ > 14) || (version < 29 && kind_ > 26) { return false; }
                     nodes[i] = AkLandNode(kind_,a,b,amount,detail,cast<I32>(x),cast<I32>(y));
                 }
-                let mut order: Array<USize,96> = zero<Array<USize,96>>();
+                let mut order: Array<USize,192> = zero<Array<USize,192>>();
                 if !ak_land_order(&nodes,&mut order) { return false; }
                 let tiles: USize = cast<USize>(ak_scene_u32(input,cursor));
                 if !cursor.valid || tiles > 4 { return false; }
@@ -1175,7 +1175,7 @@ native {
                 if !ak_scene_emit_real(output,cast<F64>(t.heights[k])) { return false; }
             }
             if version >= 27 {
-                let mut order: Array<USize,96> = zero<Array<USize,96>>();
+                let mut order: Array<USize,192> = zero<Array<USize,192>>();
                 if !ak_land_order(&t.nodes,&mut order) || (len(&t.paint) != 0 && len(&t.paint) != len(&t.heights)) { return false; }
                 push(output,U8(10));
                 ak_scene_emit_signed(output,cast<I64>(len(&t.paint)));

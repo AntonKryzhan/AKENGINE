@@ -62,13 +62,13 @@ float simulate(uint job, uint i, uint dst) {
     vec3 color=mix(tint.rgb,endTint.rgb,u)*curve(read4(job+64),u);
     float angle=radians(physics.z*age)*(2.0*b-1.0);
     if (shape==6u) {
-        float dt=u*.1, fuel=1.0, oxygen=.06+.19*rnd.y, heat=.37, soot=0., rate=0.;
-        for (int j=0;j<10;j++) {
+        float dt=u*.2, fuel=1.0, oxygen=.06+.19*rnd.y, heat=.37, soot=0., rate=0.;
+        for (int j=0;j<5;j++) {
             float time=(float(j)+.5)*dt;
             float mixing=(1.3+1.6*rnd.y+1.1*rnd.z)*(1.0+time);
             oxygen+=(1.0-oxygen)*dt*mixing;
             rate=min(fuel,oxygen)*(4.0+5.0*heat);
-            float burn=dt*rate;
+            float burn=min(min(fuel,oxygen),dt*rate);
             fuel-=burn;
             oxygen-=burn;
             soot+=burn*clamp((time-.018)*18.0,0.,1.)*(1.0-oxygen);
@@ -79,8 +79,11 @@ float simulate(uint job, uint i, uint dst) {
         float glow=hot*hot*(.55+soot*3.1);
         float blue=rate*max(1.0-u*7.0,0.)*.32;
         float smoke=soot*(1.0-hot);
-        color=color*glow*vec3(1.,hot,hot*hot)+blue*vec3(.08,.36,1.)+smoke*vec3(.13,.14,.16);
-        alpha*=clamp(.18+glow+blue+smoke,0.,1.);
+        float core=(1.-rnd.y)*smoothstep(.0,.115,u)*(1.-smoothstep(.34,.73,u));
+        float energy=max(color.r,max(color.g,color.b))*core*(.7+hot);
+        color=color*glow*vec3(1.,hot,hot*hot)+blue*vec3(.08,.36,1.)+smoke*vec3(.13,.14,.16)
+            +energy*vec3(1.,.92,.34+.43*core);
+        alpha*=clamp(.18+glow+blue+smoke+.5*core,0.,1.);
         size*=.88+soot*.62;
         p.y+=u*u*(.36+rnd.z*.32);
         float curl=.31*u*sin(12.0*u+rnd.z*tau);

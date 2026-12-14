@@ -128,7 +128,12 @@ with tempfile.TemporaryDirectory() as work:
                 edit(invalid, reject=True)
                 run(PLAYER, invalid, "--ticks", "1", reject=True)
             edit(copy, "select FX", "vfx.set Backend CPU", save=invalid)
-            compare(frame(copy, modes[1], 40)[0], frame(invalid, modes[1], 40)[0])
+            captured = frame(copy, modes[1], 40)[0]
+            compare(captured, frame(invalid, modes[1], 40)[0])
+            if preset == "Fire":
+                hot = sum(captured[i] > 155 and captured[i + 1] > 222 and captured[i + 2] > 235
+                          for i in range(0, len(captured), 4))
+                assert hot > 40, ("missing yellow-white flame core", hot)
         edit(scene, "select FX", "vfx.preset Sparks", "set fx.rate 4096", "vfx.set Blend Alpha", save=copy)
         image, stats = frame(copy, modes[1], 35)
         assert stats["fxGPU"] == 4096 and stats["vertices"] == 4 and coverage(image) > 400

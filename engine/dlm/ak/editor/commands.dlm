@@ -1,5 +1,6 @@
 module ak.editor.commands
 import ak.editor.vfx
+import ak.editor.texgen_tools
 import ak.editor.selection
 import ak.editor.platform
 import ak.editor.browser
@@ -34,7 +35,7 @@ native {
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
         sky_panel: Bool; sky_page: USize;
-        land: AkLandTools;
+        tex: AkTexGen; land: AkLandTools;
         terrain: AkLandStudio;
         number: AkNumberDrag;
         graph: AkGraphUI;
@@ -853,6 +854,7 @@ native {
         else if id == 44 { app.desk.no_gizmos = !app.desk.no_gizmos; }
         else if id == 45 { app.desk.dock.maximized = !app.desk.dock.maximized; }
         else if id >= 46 && id <= 53 {
+            app.tex.open = false;
             let mut mode: U32 = 0;
             if id >= 49 && app.media.panel != id-48 { mode = id-48; }
             let ui: Bool = id == 48 && !app.ui.open;
@@ -1168,6 +1170,10 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         let arg: Slice<U8> = slice(line,cursor.next,len(line)-cursor.next);
         ak_editor_reset_message(app);
+        if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("texgen.")) {
+            if app.play.active { return false; }
+            return ak_tex_line(&mut app.tex,&mut app.doc,slice(&input,command.start+7,command.count-7),arg);
+        }
         if command.count > 9 && ak_text_equal(slice(&input,command.start,9),utf8_bytes("graphics.")) {
             if app.play.active { return false; }
             return ak_graphics_line(&mut app.graphics,&mut app.doc,slice(&input,command.start+9,command.count-9),arg);

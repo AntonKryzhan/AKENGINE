@@ -194,25 +194,49 @@ vec2 akSunSlope(vec3 sun,vec2 slope) {
     return beam.xz/max(-beam.y,.12);
 }
 
-// Jacobian of the refracted patch on a horizontal receiver. Trace back
-// from the bottom and bound the focusing gain near a fold.
+// The 4 x 256^2 irradiance planes reuse the Fourier scratch after both axes.
+uint akLensStart() { return akOceanStart()+65536u; }
+uint akLensTexel(ivec2 p) { return uint(p.x&255)+uint(p.y&255)*256u; }
+
+#ifndef AK_FROXEL
+float akLens(uint at,vec2 coord) {
+    ivec2 i=ivec2(floor(coord));
+    vec2 k=fract(coord);
+    uvec4 q=uvec4(akWord(at+akLensTexel(i)),akWord(at+akLensTexel(i+ivec2(1,0))),
+                  akWord(at+akLensTexel(i+ivec2(0,1))),akWord(at+akLensTexel(i+1)));
+    vec2 v=mix(vec2(q.xz),vec2(q.yw),k.x);
+    return mix(v.x,v.y,k.y)*(1.0/4096.0);
+}
+
 vec3 akCaustic(AkAtmosphere f,vec3 bottom) {
     float depth=f.level-bottom.y;
-    if (f.waves<=0.0 || depth<=0.0 || depth>12.0 || f.sun.y<=0.0) return vec3(1);
+    if (f.waves<=0.0 || depth<=0.0 || depth>=10.0 || f.sun.y<=0.0) return vec3(1);
+    float range=length(bottom-f.eye);
+    if (range>52.0) return vec3(1);
     vec2 origin=bottom.xz-akSunSlope(f.sun,vec2(0))*depth;
-    vec2 scale=vec2(min(.24,f.waves)*.56,min(.48,f.waves));
-    vec2 coarse=akBand(0u,origin).xz*scale.y;
-    vec2 p=bottom.xz-akSunSlope(f.sun,coarse)*depth;
-    vec2 slope=coarse+akBand(1u,p).xz*scale.x;
-    vec2 beam=akSunSlope(f.sun,slope);
-    vec2 dx=akSunSlope(f.sun,coarse+akBand(1u,p+vec2(.085,0)).xz*scale.x)-beam;
-    vec2 dz=akSunSlope(f.sun,coarse+akBand(1u,p+vec2(0,.085)).xz*scale.x)-beam;
-    vec3 dist=vec3(.986,1.0,1.014)*depth/.085;
-    vec3 area=1.0+(dx.x+dz.y)*dist+dist*dist*(dx.x*dz.y-dx.y*dz.x);
-    vec3 gain=clamp(inversesqrt(area*area+vec3(.038)),.64,2.45);
-    return 1.0+(gain-1.0)*(.52*smoothstep(.03,.46,depth)*smoothstep(.0,.32,f.sun.y)*
-        exp(-depth*(.13+.5*f.absorption))*(1.0-smoothstep(8.0,12.0,depth)));
+    vec3 swell=akBand(0u,origin).xyz*min(.42,f.waves);
+    depth=max(.0,depth+swell.y);
+    // Evaluate the tilted long wave separately to avoid repeating it every 8 m.
+    vec2 p=(bottom.xz-akSunSlope(f.sun,swell.xz)*depth)*32.0-.5;
+    float plane=clamp(log2(max(.625,depth)*1.6),0.0,3.0);
+    uint index=min(2u,uint(plane));
+    uint at=akLensStart()+65536u*index;
+    float w=plane-float(index);
+    float center=mix(akLens(at,p),akLens(at+65536u,p),w);
+    vec3 focus=vec3(center);
+    // Dispersion is sub-texel near shore. Fade it before the pixel footprint grows.
+    if (range<19.0 && center>1.05) {
+        vec2 shift=clamp(f.sun.xz*(.19*depth),vec2(-.52),vec2(.52));
+        vec3 split=vec3(mix(akLens(at,p-shift),akLens(at+65536u,p-shift),w),center,
+                        mix(akLens(at,p+shift),akLens(at+65536u,p+shift),w));
+        focus=mix(focus,split,smoothstep(1.05,2.,center)*(1.-smoothstep(10.,19.,range)));
+    }
+    float strength=smoothstep(.018,.47,depth)*smoothstep(.0,.32,f.sun.y)*
+        (1.-smoothstep(4.,10.,depth))*(1.-smoothstep(13.,52.,range))*
+        exp(-depth*(.047+.20*f.absorption))*clamp(f.intensity*.55,0.,1.);
+    return 1.0+(clamp(focus,vec3(.21),vec3(7.5))-1.)*(strength*.91);
 }
+#endif
 
 vec3 akWater(AkAtmosphere f,vec3 ray,vec4 wave,vec3 p,float thickness,vec3 bottom,vec4 shore) {
     float footprint=smoothstep(.71,.985,1.0-abs(ray.y));

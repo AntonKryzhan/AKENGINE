@@ -78,6 +78,10 @@ native {
     fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54; }
 
     fn ak_land_ports(kind: USize) -> USize {
+        if kind >= 55 && kind <= 68 {
+            let extra: Array<USize,14> = array<Array<USize,14>>(0,1,2,1,1,2,1,1,1,1,2,2,2,0);
+            return extra[kind-55];
+        }
         if kind >= 27 && kind <= 54 {
             let count: Array<USize,28> = array<Array<USize,28>>(0,0,1,1,2,2,2,1,1,1,1,1,1,1,2,1,2,0,1,2,1,1,2,0,1,1,1,1);
             return count[kind-27];
@@ -88,7 +92,15 @@ native {
     }
 
     fn ak_land_node_limit(kind: USize, detail: Bool, high: Bool) -> F32 {
-        if kind > 54 { return 0.0; }
+        if kind > 68 { return 0.0; }
+        if kind >= 55 {
+            let lo: Array<F32,14> = array<Array<F32,14>>(0.0,1.0,1.0,0.0,1.0,0.0,1.0,1.0,0.001,-1.0,0.0,0.0,0.0,1.0);
+            let hi: Array<F32,14> = array<Array<F32,14>>(1.0,32.0,128.0,8.0,6.0,64.0,16.0,16.0,1.0,1.0,1.0,4.0,1.0,4096.0);
+            let top: Array<F32,14> = array<Array<F32,14>>(1.0,1.0,1.0,8.0,1.5,1.0,1.0,1.0,1.0,1.0,1.0,4.0,1.0,1.0);
+            if detail { if high { return top[kind-55]; } if kind == 64 { return -1.0; } return 0.0; }
+            if high { return hi[kind-55]; }
+            return lo[kind-55];
+        }
         if kind >= 27 {
             let lo: Array<F32,28> = array<Array<F32,28>>(0.0,-360.0,-360.0,0.0,-2.0,0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0,1.0,0.0,1.0,1.0,1.0,0.0,0.0,0.0,0.1,0.1,0.0,0.0,0.1,0.0,0.0);
             let hi: Array<F32,28> = array<Array<F32,28>>(1.0,360.0,360.0,1.0,2.0,1.0,4.0,1.0,1.0,64.0,64.0,96.0,32.0,32.0,1.0,32.0,64.0,128.0,0.5,1.0,1.0,64.0,64.0,1.0,1.0,64.0,1.0,1.0);
@@ -132,7 +144,7 @@ native {
 
     fn ak_land_integer(k: USize, detail: Bool) -> Bool {
         if detail { return k <= 2 || k == 13 || k == 14 || k == 53 || k == 54; }
-        return (k >= 5 && k <= 7) || (k >= 36 && k <= 40) || k == 42 || k == 43;
+        return (k >= 5 && k <= 7) || (k >= 36 && k <= 40) || k == 42 || k == 43 || k == 57 || k == 59 || k == 61 || k == 62 || k == 68;
     }
 
     fn ak_land_compatible(k: USize, source: USize) -> Bool {
@@ -143,10 +155,10 @@ native {
     }
 
     // One-based links. A disconnected port is legal while editing.
-    fn ak_land_order(nodes: &Buffer<AkLandNode>, order: &mut Array<USize,96>) -> Bool {
+    fn ak_land_order(nodes: &Buffer<AkLandNode>, order: &mut Array<USize,192>) -> Bool {
         let count: USize = len(nodes);
-        if count > 96 { return false; }
-        let mut done: Array<Bool,97> = zero<Array<Bool,97>>();
+        if count > 192 { return false; }
+        let mut done: Array<Bool,193> = zero<Array<Bool,193>>();
         let mut height: Bool = false;
         done[0] = true;
         let mut at: USize = 0;
@@ -156,7 +168,7 @@ native {
                 if done[i+1] { continue; }
                 let n: AkLandNode = nodes[i];
                 let k: USize = n.kind;
-                if k < 1 || k > 54 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                if k < 1 || k > 68 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
                     !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
                     !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
                 if (ak_land_integer(k,false) && n.amount != floor(n.amount)) ||

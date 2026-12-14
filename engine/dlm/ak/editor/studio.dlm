@@ -531,6 +531,8 @@ native {
         }
         ak_shelf_draw(canvas,app,layout);
         ak_shell_draw(canvas,layout,&*app);
+        let tex_tab: AkRect = ak_tex_tab(layout);
+        if tex_tab.w > 0 { ak_ui_button(canvas,tex_tab,"TEXGEN",app.tex.open,!app.play.active); }
         if target.gpu.disabled && target.reported != 2 {
             let mut reason: Buffer<U8> = ak_text_copy(utf8_bytes("CPU fallback. Vulkan viewport unavailable at "));
             ak_text_append(&mut reason,utf8_bytes(target.gpu.failure.operation));
@@ -581,7 +583,7 @@ native {
             ak_prof_end(&mut app.perf,11,cursor);
             if !ak_view_direct(&*target) { ak_prof_commit(&mut app.perf,2); }
         }
-        if app.perf.visible && app.field_ == 0 && !app.project_panel {
+        if app.perf.visible && app.field_ == 0 && !app.project_panel && !app.tex.open {
             let vp: AkRect = layout.viewport;
             ak_prof_overlay(&mut app.meter,&app.perf,cast<USize>(vp.w),cast<USize>(vp.h));
             ak_ui_compose(&mut canvas.frame,&app.meter.layer,vp.x,vp.y);

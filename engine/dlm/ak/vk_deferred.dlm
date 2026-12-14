@@ -229,23 +229,23 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,2),slice(&views,0,2),1,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,1267> = ak_vk_forward_vertex_shader();
+        let vertex: Array<U32,1382> = ak_vk_forward_vertex_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,light_layout);
         if rays {
             let program: AkVkProgram = AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>()));
             if virtual_ {
-                let fs: Array<U32,33621> = ak_vk_ray_virtual_shader();
+                let fs: Array<U32,33552> = ak_vk_ray_virtual_shader();
                 return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fs,0,len(&fs)),program);
             }
-            let fs: Array<U32,32058> = ak_vk_ray_glass_shader();
+            let fs: Array<U32,31989> = ak_vk_ray_glass_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fs,0,len(&fs)),program);
         }
         if virtual_ {
-            let fragment: Array<U32,27495> = ak_vk_vt_transparent_shader();
+            let fragment: Array<U32,27426> = ak_vk_vt_transparent_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
                 AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
         }
-        let fragment: Array<U32,25933> = ak_vk_forward_fragment_shader();
+        let fragment: Array<U32,25864> = ak_vk_forward_fragment_shader();
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));
     }
@@ -920,30 +920,30 @@ native {
             status = ak_rtgi_setup(api,device,&mut state.indirect,bindings.layout,size);
             if status.result != 0 { return status; }
             if gi {
-                let fs: Array<U32,42114> = ak_vk_gi_akari_shader();
+                let fs: Array<U32,42731> = ak_vk_gi_akari_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             } else {
-                let fs: Array<U32,37559> = ak_vk_gi_resolve_shader();
+                let fs: Array<U32,38176> = ak_vk_gi_resolve_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             }
         } else if state.rt.active {
             if gi {
-                let fs: Array<U32,40445> = ak_vk_ray_akari_shader();
+                let fs: Array<U32,41062> = ak_vk_ray_akari_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             } else {
-                let fs: Array<U32,35885> = ak_vk_ray_resolve_shader();
+                let fs: Array<U32,36502> = ak_vk_ray_resolve_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             }
         } else if gi {
-            let deferred: Array<U32,34330> = ak_vk_akari_resolve_shader();
+            let deferred: Array<U32,34947> = ak_vk_akari_resolve_shader();
             status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                 slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         } else {
-            let deferred: Array<U32,29739> = ak_vk_deferred_fragment_shader();
+            let deferred: Array<U32,30356> = ak_vk_deferred_fragment_shader();
             status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                 slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         }
@@ -1419,6 +1419,12 @@ native {
                 if weather.slices != 0 { groups = groups+192; }
                 if weather.clouds { groups = groups+1600; }
                 ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,groups,5);
+                if weather.ocean && from_bits<F32>(scene.gpu.words[6301]) > 0.0 {
+                    ak_ray_barrier(api,cmd,0x800,0x800,0x60,0x40);
+                    ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,4096,7);
+                    ak_ray_barrier(api,cmd,0x800,0x800,0x40,0x60);
+                    ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,4096,8);
+                }
             } else if step.pass_ == graph.gather {
                 ak_shadow_trace(api,cmd,resource_get(&state.gather),bindings.lighting,size);
             } else if step.pass_ == graph.pick {

@@ -11,7 +11,7 @@ native {
     }
 
     unsafe fn ak_vk_volume_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,13256> = ak_vk_volume_shader();
+        let code: Array<U32,15260> = ak_vk_volume_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
@@ -21,7 +21,7 @@ native {
     }
 
     unsafe fn ak_vk_vfx_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,5282> = ak_vk_vfx_shader();
+        let code: Array<U32,5429> = ak_vk_vfx_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 

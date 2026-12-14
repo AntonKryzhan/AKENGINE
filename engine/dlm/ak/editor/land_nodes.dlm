@@ -3,10 +3,11 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_land_name(k: USize) -> Utf8 {
-        let names: Array<Utf8,55> = array<Array<Utf8,55>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
+        let names: Array<Utf8,69> = array<Array<Utf8,69>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
             "Levels","Slope","Power","Warp","Height","Layer","Scatter",
             "Voronoi","Island","Range","Cavity","Convexity","Invert","Curve","Max","Min","Subtract","Contour","Mask",
-            "Constant","Gradient","Direction","Normalize","Add","Overlay","Difference","Beach","Ledge","Hydraulic","Sediment","Runoff","Expand","Shrink","Climate","Forest","Avoid","Spots","Borders","Flatten","Route","Spread","Grade","Point","Knot","Stroke","Grass","Trees");
+            "Constant","Gradient","Direction","Normalize","Add","Overlay","Difference","Beach","Ledge","Hydraulic","Sediment","Runoff","Expand","Shrink","Climate","Forest","Avoid","Spots","Borders","Flatten","Route","Spread","Grade","Point","Knot","Stroke","Grass","Trees",
+            "Position","Rarefy","Slide","Adjust","Interlink","Pathfind","Relax","Optimize","Spot","Move","Divide","Normalize","Curve key","Scatter");
         return names[k];
     }
 
@@ -16,14 +17,16 @@ native {
         if i < 15 { return names[i]; }
         if s.selected == 0 || s.selected > len(&s.nodes) { return ""; }
         let k: USize = s.nodes[s.selected-1].kind;
-        let a: Array<Utf8,55> = array<Array<Utf8,55>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
+        let a: Array<Utf8,69> = array<Array<Utf8,69>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
             "Threshold","Exponent","Warp X","Relief (m)","Opacity","Threshold",
             "Frequency","Radius","Minimum","Gain","Gain","Mix","Contrast","Mix","Mix","Strength","Level","Threshold",
-            "Value","Angle","Azimuth","Black","Gain","Mix","Gain","Level","Level","Steps","Steps","Steps","Radius","Radius","Heat","Years","Distance","Frequency","Margin","Elevation","Start Z","Radius","Width","X","X","Radius","Threshold","Threshold");
-        let b: Array<Utf8,55> = array<Array<Utf8,55>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
+            "Value","Angle","Azimuth","Black","Gain","Mix","Gain","Level","Level","Steps","Steps","Steps","Radius","Radius","Heat","Years","Distance","Frequency","Margin","Elevation","Start Z","Radius","Width","X","X","Radius","Threshold","Threshold",
+            "X","Distance","Steps","Scale min","Neighbors","Elevation","Passes","Stride","Radius","Offset X","Mix","Gain A","Input","Count");
+        let b: Array<Utf8,69> = array<Array<Utf8,69>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
             "Transition","Bias","Warp Z","Offset (m)","Layer 0-3","Max count",
             "Jitter","Falloff","Maximum","Threshold","Threshold","Bias","Bias","Bias","Bias","Bias","Width","Softness",
-            "Variation","Offset","Gain","White","Bias","Bias","Bias","Width","Rise","Rain","Rain","Gain","Strength","Strength","Moisture","Spread","Threshold","Jitter","Falloff","Strength","End Z","Falloff","Depth","Z","Z","Falloff","Max count","Max count");
+            "Variation","Offset","Gain","White","Bias","Bias","Bias","Width","Rise","Rain","Rain","Gain","Strength","Strength","Moisture","Spread","Threshold","Jitter","Falloff","Strength","End Z","Falloff","Depth","Z","Z","Falloff","Max count","Max count",
+            "Z","Threshold","Min drop","Scale max","Max span","Straighten","Blur","Tolerance","Hardness","Offset Z","Bias","Gain B","Output","Jitter");
         if i == 15 { return a[k]; }
         return b[k];
     }
@@ -48,7 +51,7 @@ native {
 
     fn ak_land_board(vp: AkRect) -> AkRect { return AkRect(vp.x+186,vp.y+73,vp.w-194,vp.h-81); }
     fn ak_land_category(vp: AkRect, i: USize) -> AkRect {
-        return AkRect(vp.x+12+cast<I32>(i)*42,vp.y+75,40,22);
+        return AkRect(vp.x+12+cast<I32>(i)*34,vp.y+75,32,22);
     }
     fn ak_land_clip(vp: AkRect, i: USize) -> AkRect {
         return AkRect(vp.x+348+cast<I32>(i)*88,vp.y+39,85,27);
@@ -78,7 +81,7 @@ native {
     }
 
     fn ak_land_thumbnail(c: &mut AkCanvas, maps: &AkLandMaps, id: USize, x: I32, y: I32, size: I32) -> Unit {
-        if size <= 0 || id == 0 || id > 96 || !maps.ready[id] || maps.side != 32 { return; }
+        if size <= 0 || id == 0 || id > 192 || !maps.ready[id] || maps.side != 32 { return; }
         for j in 0..cast<USize>(size) {
             for i in 0..cast<USize>(size) {
                 let v: F32 = maps.data[id*1024+j*32/cast<USize>(size)*32+i*32/cast<USize>(size)];
@@ -99,8 +102,8 @@ native {
         for row in 0..cast<USize>(board.h/24) {
             ak_rect(&mut c.frame,AkRect(board.x,board.y+cast<I32>(row)*24+(s.pan_y%24+24)%24,board.w,1),0xff202935);
         }
-        let tabs: Array<Utf8,4> = array<Array<Utf8,4>>("Map","Bio","FX","Life");
-        for i in 0..4 { ak_ui_button(c,ak_land_category(vp,i),tabs[i],s.category == i,true); }
+        let tabs: Array<Utf8,5> = array<Array<Utf8,5>>("Map","Bio","FX","Life","MM");
+        for i in 0..5 { ak_ui_button(c,ak_land_category(vp,i),tabs[i],s.category == i,true); }
         if vp.w >= 706 {
             ak_ui_button(c,ak_land_clip(vp,2),"Open graph",false,app.native_window != 0);
             ak_ui_button(c,ak_land_clip(vp,3),"Save graph",false,app.native_window != 0 && len(&s.nodes) != 0);
@@ -124,7 +127,7 @@ native {
                 if i == 13 { ak_ui_button(c,r,"+ Alpine",true,true); continue; }
                 k = k+14;
             }
-            ak_ui_button(c,r,ak_land_name(k),false,len(&s.nodes) < 96);
+            ak_ui_button(c,r,ak_land_name(k),false,len(&s.nodes) < 192);
             if ak_land_output(k) { ak_rect(&mut c.frame,AkRect(r.x,r.y,3,r.h),0xff60d2b3); }
         }
         let actions: Array<Utf8,4> = array<Array<Utf8,4>>("Apply","Populate","Remove","Fit");
@@ -230,7 +233,7 @@ native {
         let board: AkRect = ak_land_board(vp);
         if !ak_rect_hit(board,x,y) {
             if button != 1 { return; }
-            for i in 0..4 {
+            for i in 0..5 {
                 if ak_rect_hit(ak_land_category(vp,i),x,y) {
                     app.terrain.category = i;
                     app.terrain.wire = 0;

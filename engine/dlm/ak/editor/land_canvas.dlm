@@ -395,7 +395,7 @@ native {
                     ak_land_fit(&mut app.terrain,vp);
                     app.notice = ak_text_copy(utf8_bytes("Blended the copied biome with the selected mask. Apply to write terrain"));
                 } else {
-                    app.notice = ak_text_copy(utf8_bytes("Copy a second graph with Height and select a mask. Maximum 96 nodes"));
+                    app.notice = ak_text_copy(utf8_bytes("Copy a second graph with Height and select a mask. Maximum 192 nodes"));
                 }
                 return true;
             }

@@ -964,7 +964,7 @@ native {
                     color = ak_geo_add(ak_raster_product(color,surface.diffuse),surface.surface.emission);
                     alpha = alpha*surface.surface.opacity;
                 }
-                if alpha >= 0.00196 { push(&mut items,AkBillboard(id,material,center,half,p.angle,color,alpha,entity.vfx.blend != 0,entity.vfx.shape == 6)); }
+                if alpha >= 0.00196 { push(&mut items,AkBillboard(id,material,center,half,p.angle,color,alpha,entity.vfx.blend != 0,entity.vfx.shape == 6 && surface.texture.index == 0)); }
             }
             if len(&items) >= 65536 { break; }
         }
@@ -1049,7 +1049,7 @@ native {
                     let mut falloff: F32 = 1.0-dx*dx-dy*dy;
                     if b.flame {
                         let h: F32 = dy*c+dx*s;
-                        let w: F32 = (dx*c-dy*s+0.105*sin(h*5.0+b.center.y*3.0))*(1.85-0.65*h);
+                        let w: F32 = (dx*c-dy*s+h*(1.0-h*h)*(0.46-abs(h)*0.82))*(1.85-0.65*h);
                         falloff = 1.0-h*h-w*w;
                     }
                     if falloff <= 0.0 { continue; }

@@ -203,9 +203,45 @@ void akDeck(AkAtmosphere f,uvec2 cell) {
     sceneWords[at+1u]=packHalf2x16(result.zw);
 }
 
+// A uniform ray lattice transports equal amounts of sunlight. At a fold all
+// intersecting rays contribute. Integer splats keep accumulation order independent.
+void akSunPatch(AkAtmosphere f,uint group) {
+    uvec2 cell=8u*uvec2(group%64u,group/64u)+gl_LocalInvocationID.xy;
+    vec2 p=(vec2(cell)+.5)*(1./64.);
+    vec3 fine=akBand(1u,p).xyz*(min(.24,f.waves)*.56);
+    // Sub-grid capillary waves, periodic across the small spectral tile.
+    vec2 a=vec2(dot(p,vec2(39.,17.)),dot(p,vec2(-14.,48.)))*.785398163
+          -fract(round(vec2(18.9,19.7)*10430.37835)*(f.seconds/65536.))*6.2831853;
+    vec2 ripple=mat2(.052,.023,-.013,.044)*cos(a);
+    vec2 slope=fine.xz+ripple*min(1.,f.waves*9.);
+    vec2 dir=akSunSlope(f.sun,slope);
+    vec2 delta=(dir-akSunSlope(f.sun,vec2(0.)))*32.;
+    vec2 source=(p+dir*fine.y)*32.-.5;
+    uint base=lightHeader.y-4u+akLensStart();
+    for (uint z=0u;z<4u;z++) {
+        vec2 q=source+delta*(.625*float(1u<<z));
+        ivec2 i=ivec2(floor(q));
+        vec2 k=fract(q);
+        uvec4 energy=uvec4(1024.*vec4(1.-k.x,k.x,1.-k.x,k.x)*vec4(1.-k.y,1.-k.y,k.y,k.y)+.5);
+        atomicAdd(sceneWords[base+akLensTexel(i)],energy.x);
+        atomicAdd(sceneWords[base+akLensTexel(i+ivec2(1,0))],energy.y);
+        atomicAdd(sceneWords[base+akLensTexel(i+ivec2(0,1))],energy.z);
+        atomicAdd(sceneWords[base+akLensTexel(i+1)],energy.w);
+        base+=65536u;
+    }
+}
+
 void main() {
     AkAtmosphere f=akWeather();
     uint group=gl_WorkGroupID.x;
+    if (work.phase==7u) {
+        if (f.sun.y>0.) sceneWords[lightHeader.y-4u+akLensStart()+64u*group+gl_LocalInvocationIndex]=0u;
+        return;
+    }
+    if (work.phase==8u) {
+        if (f.sun.y>0.) akSunPatch(f,group);
+        return;
+    }
     if (f.water && f.waves>0.0) {
         if (group<256u) {
             akTransform(f,group,work.phase==5u);

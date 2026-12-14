@@ -184,8 +184,8 @@ native {
         let mut f: AkVfx = ak_vfx_default();
         f.cpu = e.vfx.cpu; a.seed = seed;
         if index == 0 {
-            a.rate = 168.0; a.lifetime = 1.48; a.speed = 2.25; a.spread = 12.0; a.drag = 1.15;
-            a.size = 0.66; a.end_size = 0.46; a.acceleration.y = 0.64; a.opacity = 0.61; a.spin = 12.0;
+            a.rate = 112.0; a.lifetime = 1.48; a.speed = 2.25; a.spread = 12.0; a.drag = 1.15;
+            a.size = 0.66; a.end_size = 0.46; a.acceleration.y = 0.64; a.opacity = 0.82; a.spin = 12.0;
             a.color = AkVec3(3.2,1.52,0.28); a.end_color = AkVec3(1.6,0.11,0.015);
             f.shape = 6; f.extent = AkVec3(0.37,0.0,0.37); f.noise = 0.071; f.frequency = 1.12; f.blend = 1;
             f.curves = array<Array<F32,12>>(0.53,1.22,0.88,1.26,0.75,1.0,1.0,0.0,1.3,1.0,0.78,0.32);

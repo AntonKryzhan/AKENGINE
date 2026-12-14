@@ -193,6 +193,52 @@ def terrain_import(work):
     run(PLAYER, scene, "--ticks", "1")
     edit(source, create, f"terrain.graph.open {output}", "terrain.graph apply", "terrain.graph expand", save=scene)
     assert len(rows(scene, "terrain")) == 9 and len(rows(scene, "plant")) == 9 * 16
+    guid = "b405617d733e4bc4b902274082522fd5"
+    graph.with_suffix(".asset.meta").write_text(f"fileFormatVersion: 2\nguid: {guid}\n")
+    parent = work / "biomes.asset"
+    child = data.split("    - refId: 1\n")[0]
+    child += f"""    - refId: 1
+      type: MapMagic.Nodes.Generator[], MapMagic
+      values:
+      - t: 255
+        v: 4
+    - refId: 2
+      type: MapMagic.Nodes.IInlet[], MapMagic
+      values: []
+    - refId: 3
+      type: MapMagic.Nodes.IOutlet[], MapMagic
+      values: []
+    - refId: 4
+      type: MapMagic.Nodes.BiomesSet200, MapMagic
+      fields:
+      - enabled
+      - layers
+      values:
+      - t: 3
+        v: 1
+      - t: 255
+        v: 5
+    - refId: 5
+      type: MapMagic.Nodes.BiomeLayer[], MapMagic
+      values:
+      - t: 255
+        v: 6
+    - refId: 6
+      type: MapMagic.Nodes.BiomeLayer, MapMagic
+      fields:
+      - graph
+      values:
+      - t: 255
+        v: 7
+    - refId: 7
+      type: MapMagic.Nodes.Graph, MapMagic
+      uniObj: {{fileID: 11400000, guid: {guid}, type: 2}}
+"""
+    parent.write_text(child)
+    edit(source, create, f"terrain.graph.open {parent}", "terrain.graph apply", save=scene)
+    assert len(rows(scene, "plant")) == 16
+    graph.write_text(child)
+    edit(source, create, f"terrain.graph.open {parent}", reject=True)
     for bad in (data.replace("v: 1065353216", "v: 2143289344"), data.replace("v: 4\n", "v: 9000\n"),
                 data.replace("refId: 5", "refId: 2"), data.replace("v: 4\n", "v: 5\n")):
         graph.write_bytes(bad.encode())
@@ -275,7 +321,7 @@ def graphics(work):
 
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
-        for mode in ("--live", "--graphs", "--land"):
+        for mode in ("--live", "--graphs", "--land", "--texgen"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     hierarchy(Path(directory))
     depth_and_order(Path(directory))

@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.chrome
+import ak.editor.texgen_canvas
 
 native {
     record AkPanelRows repr(C) { entries: Buffer<USize>; fields: Buffer<USize>; }
@@ -793,7 +793,9 @@ native {
         }
         app.view.aspect = cast<F32>(vp.w)/cast<F32>(vp.h);
         let design: Bool = app.ui.open && !app.play.active;
-        if app.media.panel == 5 {
+        if app.tex.open && !app.play.active {
+            ak_tex_draw(canvas,app,vp);
+        } else if app.media.panel == 5 {
             if !ak_fx_draw(canvas,app,vp,target) { return false; }
         } else if app.media.panel >= 3 { ak_ai_draw(canvas,app,vp); }
         else if app.media.panel != 0 {
@@ -847,7 +849,7 @@ native {
                 ak_ui_compose(&mut canvas.frame,&app.ui.hud.layer,vp.x,vp.y);
             }
         }
-        if !design && app.media.panel == 0 && (!app.desk.game || app.play.active) {
+        if (!app.tex.open || app.play.active) && !design && app.media.panel == 0 && (!app.desk.game || app.play.active) {
             ak_workspace_preview(canvas,app,vp);
             ak_compass_draw(canvas,&*app,vp);
             if app.land.open && !app.play.active {

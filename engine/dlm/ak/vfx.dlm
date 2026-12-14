@@ -57,18 +57,18 @@ native {
     // Lagrangian fuel parcel. Replay from birth in normalized time so a seek,
     // a dropped frame and a GPU/CPU switch agree without a history buffer.
     fn ak_flame(p: &mut AkParticle, t: F32, edge: F32, seed: F32) -> Unit {
-        let dt: F32 = t*0.1;
+        let dt: F32 = t*0.2;
         let mut fuel: F32 = 1.0;
         let mut oxygen: F32 = 0.06+0.19*edge;
         let mut heat: F32 = 0.37;
         let mut soot: F32 = 0.0;
         let mut rate: F32 = 0.0;
-        for i in 0..10 {
+        for i in 0..5 {
             let time: F32 = (cast<F32>(i)+0.5)*dt;
             let mixing: F32 = (1.3+1.6*edge+1.1*seed)*(1.0+time);
             oxygen = oxygen+(1.0-oxygen)*dt*mixing;
             rate = ak_geo_min_scalar(fuel,oxygen)*(4.0+5.0*heat);
-            let burn: F32 = dt*rate;
+            let burn: F32 = ak_geo_min_scalar(ak_geo_min_scalar(fuel,oxygen),dt*rate);
             fuel = fuel-burn;
             oxygen = oxygen-burn;
             soot = soot+burn*ak_math_saturate((time-0.018)*18.0)*(1.0-oxygen);
@@ -79,9 +79,14 @@ native {
         let glow: F32 = hot*hot*(0.55+soot*3.1);
         let blue: F32 = rate*ak_math_saturate(1.0-t*7.0)*0.32;
         let smoke: F32 = soot*(1.0-hot);
-        p.color = AkVec3(p.color.x*glow+blue*0.08+smoke*0.13,
-            p.color.y*glow*hot+blue*0.36+smoke*0.14,p.color.z*glow*hot*hot+blue+smoke*0.16);
-        p.alpha = p.alpha*ak_math_saturate(0.18+glow+blue+smoke);
+        let rise: F32 = ak_math_saturate(t/0.115);
+        let fade: F32 = ak_math_saturate((t-0.34)/0.39);
+        let core: F32 = (1.0-edge)*rise*rise*(3.0-2.0*rise)*(1.0-fade*fade*(3.0-2.0*fade));
+        let energy: F32 = ak_geo_max_scalar(p.color.x,ak_geo_max_scalar(p.color.y,p.color.z))*core*(0.7+hot);
+        p.color = AkVec3(p.color.x*glow+blue*0.08+smoke*0.13+energy,
+            p.color.y*glow*hot+blue*0.36+smoke*0.14+energy*0.92,
+            p.color.z*glow*hot*hot+blue+smoke*0.16+energy*(0.34+0.43*core));
+        p.alpha = p.alpha*ak_math_saturate(0.18+glow+blue+smoke+0.5*core);
         p.size = p.size*(0.88+soot*0.62);
         p.offset.y = p.offset.y+t*t*(0.36+seed*0.32);
         let curl: F32 = 0.31*t*sin(12.0*t+seed*6.2831853);

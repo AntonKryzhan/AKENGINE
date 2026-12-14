@@ -1034,7 +1034,7 @@ native {
     fn probe_graphs() -> I32 {
         let mut graph: AkLandStudio = zero<AkLandStudio>();
         ak_land_init(&mut graph);
-        for i in 1..55 {
+        for i in 1..69 {
             if !ak_land_add_node(&mut graph,i,0,0) { return 151; }
             let mut source: USize = 1;
             if i == 51 || i == 52 { source = i-1; }
@@ -1042,24 +1042,24 @@ native {
             if ak_land_ports(i) == 2 && !ak_land_link(&mut graph,2,i,1) { return 153; }
         }
         ak_land_preview(&mut graph);
-        for i in 1..55 { if !graph.preview.ready[i] { return 154; } }
+        for i in 1..69 { if !graph.preview.ready[i] { return 154; } }
         for i in 0..len(&graph.preview.data) {
             if !(graph.preview.data[i] >= 0.0 && graph.preview.data[i] <= 1.0) { return 155; }
         }
         if ak_land_link(&mut graph,1,52,0) || ak_land_link(&mut graph,51,12,0) { return 156; }
         graph.page = 4; graph.focused = true;
-        if !ak_land_graph_key(&mut graph,0x1ffff,false,false) || len(&graph.nodes) != 53 ||
-            !ak_land_graph_key(&mut graph,ak_input_ascii("z"),true,false) || len(&graph.nodes) != 54 ||
-            !ak_land_graph_key(&mut graph,ak_input_ascii("y"),true,false) || len(&graph.nodes) != 53 ||
+        if !ak_land_graph_key(&mut graph,0x1ffff,false,false) || len(&graph.nodes) != 67 ||
+            !ak_land_graph_key(&mut graph,ak_input_ascii("z"),true,false) || len(&graph.nodes) != 68 ||
+            !ak_land_graph_key(&mut graph,ak_input_ascii("y"),true,false) || len(&graph.nodes) != 67 ||
             !ak_land_history(&mut graph,false) { return 157; }
-        for i in 54..96 { if !ak_land_add_node(&mut graph,27,0,0) { return 158; } }
+        for i in 68..192 { if !ak_land_add_node(&mut graph,27,0,0) { return 158; } }
         if ak_land_add_node(&mut graph,1,0,0) || !ak_land_graph_file(&mut graph,utf8_bytes("full.akgraph"),true) { return 159; }
         let mut copy: AkLandStudio = zero<AkLandStudio>();
         ak_land_init(&mut copy);
-        if !ak_land_graph_file(&mut copy,utf8_bytes("full.akgraph"),false) || !copy.preview.ready[96] ||
+        if !ak_land_graph_file(&mut copy,utf8_bytes("full.akgraph"),false) || !copy.preview.ready[192] ||
             ak_land_decode(&mut copy,utf8_bytes("AKGRAPH 1 4 1 12 1 0 1 0 0 0")) ||
             ak_land_decode(&mut copy,utf8_bytes("AKGRAPH 1 4 1 36 0 0 0 0 0 0")) ||
-            len(&copy.nodes) != 96 || copy.nodes[51].a != 51 { return 160; }
+            len(&copy.nodes) != 192 || copy.nodes[51].a != 51 { return 160; }
         let mut a: AkEditor = zero<AkEditor>();
         if !ak_edit_new(&mut a.doc,false) || !ak_land_create(&mut a.doc,zero<AkWorldPosition>(),32.0,16,0.0,17) ||
             !ak_land_scatter(&mut a.doc,AkPlantBand(false,3,123,90.0,-10.0,10.0,0.5,1.0)) { return 161; }
@@ -1103,7 +1103,57 @@ native {
         if ak_scene_encode(&a.doc.live.scene,&mut baked) != 0 { return 173; }
         let read_: AkSceneLoad = ak_scene_parse_mode(slice(&baked,0,len(&baked)),true);
         if read_.status != 0 || len(&read_.scene.world.entities[slot].terrain.nodes) != len(&a.terrain.nodes) { return 174; }
-        os_console(utf8_bytes("Terrain graphs, 54 generators, biome masks, 3x3 fill, regeneration, plant ownership and undo passed\n"),false);
+        os_console(utf8_bytes("Terrain graphs, 68 generators, biome masks, 3x3 fill, regeneration, plant ownership and undo passed\n"),false);
+        return 0;
+    }
+
+    fn probe_texgen(gpu: Bool) -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        let layout: AkWorkspace = ak_workspace(1740,960);
+        if !ak_edit_new(&mut a.doc,false) { return 200; }
+        desk_click(&mut a,layout,ak_tex_tab(layout));
+        if !a.tex.open || len(&a.tex.entries) != 530 { return 201; }
+        let board: AkRect = ak_tex_board(layout.viewport);
+        desk_click(&mut a,layout,AkRect(board.x+10,board.y-28,60,21));
+        if !a.tex.board { return 202; }
+        let tile: AkRect = ak_tex_tile(&a.tex,board,0);
+        desk_pointer(&mut a,layout,2,tile.x+25,tile.y+10,1);
+        desk_pointer(&mut a,layout,4,tile.x+30,tile.y+32,1);
+        desk_pointer(&mut a,layout,3,tile.x+30,tile.y+32,1);
+        if a.tex.graph.nodes[0].p[29] != 5.0 || a.tex.graph.nodes[0].p[30] != 22.0 || a.tex.grip != 0 ||
+            !ak_tex_restore(&mut a.tex,false) || a.tex.graph.nodes[0].p[31] != 0.0 || !ak_tex_restore(&mut a.tex,true) { return 203; }
+        if ak_tex_connect(&mut a.tex,1) || !ak_tex_valid(&a.tex.graph) { return 204; }
+        a.tex.tab = 2;
+        desk_key(&mut a,layout,ak_input_ascii("m")); desk_key(&mut a,layout,ak_input_ascii("o"));
+        if len(&a.tex.matches) == 0 || len(&a.tex.matches) == 530 { return 205; }
+        a.tex.tab = 0;
+        for i in 0..530 {
+            if !ak_tex_select(&mut a.tex,i) { return 206; }
+            let plan: AkTexPlan = ak_tex_plan(&a.tex.graph,0,0);
+            if plan.final_ == 0 || plan.slots > len(&plan.passes)+2 { return 207; }
+            for j in 0..len(&plan.passes) {
+                for k in 0..6 {
+                    let ref_: USize = plan.passes[j].inputs[k];
+                    if ref_ > j || (ref_ != 0 && plan.passes[ref_-1].slot == plan.passes[j].slot) { return 208; }
+                }
+            }
+            if gpu && (!ak_tex_render(&mut a.tex,64) || len(&a.tex.image) != 4096) { return 209; }
+        }
+        let mut t: AkTexGen = zero<AkTexGen>();
+        for i in 0..92 {
+            let item: AkTexNode = ak_tex_node(i);
+            if !ak_tex_add(&mut t,item) { return 210; }
+            for port in 0..ak_tex_ports(i) {
+                let plan: AkTexPlan = ak_tex_plan(&t.graph,0,1+i*8+port);
+                if plan.final_ == 0 { return 211; }
+                t.port = port;
+                if gpu && !ak_tex_render(&mut t,32) { return 212; }
+            }
+        }
+        let encoded: Buffer<U8> = ak_tex_encode(&t.graph);
+        if !ak_tex_decode(&mut t.graph,slice(&encoded,0,len(&encoded))) || len(&t.graph.nodes) != 92 ||
+            ak_tex_decode(&mut t.graph,utf8_bytes("AKTEX 1 4 257")) || len(&t.graph.nodes) != 92 { return 213; }
+        os_console(utf8_bytes("TEXGEN catalog, board, undo, validation, 530 recipes and 92 node types passed\n"),false);
         return 0;
     }
 
@@ -1111,6 +1161,8 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--texgen")) { return probe_texgen(false); }
+            if ak_edit_equal(&mode,utf8_bytes("--texgen-vulkan")) { return probe_texgen(true); }
             if ak_edit_equal(&mode,utf8_bytes("--graphs")) { return probe_graphs(); }
             if ak_edit_equal(&mode,utf8_bytes("--live")) { return probe_live(); }
             if ak_edit_equal(&mode,utf8_bytes("--land")) {

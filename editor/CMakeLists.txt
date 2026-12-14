@@ -7,9 +7,10 @@ if(NOT AK_USE_LEGACY_EDITOR)
         OUTPUT "${editor_binary}"
         BYPRODUCTS "${editor_binary}.c" "${editor_binary}.h"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${dlm_binary_directory}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/assets/TexGen.aktlib" "${dlm_binary_directory}/TexGen.aktlib"
         COMMAND ${dlm_command} build ${dlm_build_flags} --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
             --target executable "${dlm_editor}" -o "${editor_binary}"
-        DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${dlm_editor}" ${editor_modules} ${profiler_vulkan_modules}
+        DEPENDS "${PROJECT_SOURCE_DIR}/assets/TexGen.aktlib" "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${dlm_editor}" ${editor_modules} ${profiler_vulkan_modules}
             "${AK_DLM_LIBRARY}/std/native_os.dlm" "${AK_DLM_LIBRARY}/std/native_font.dlm"
             "${AK_DLM_LIBRARY}/std/native_binary.dlm"
             "${dlm_modules}/ak/asset_package.dlm" "${dlm_modules}/ak/assets.dlm" "${dlm_modules}/ak/ecs.dlm" "${dlm_modules}/ak/geometry.dlm"

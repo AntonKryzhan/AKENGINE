@@ -35,8 +35,9 @@ void main() {
         } else {
             vec2 d = uv * 2.0 - 1.0;
             if (flame) {
-                d.x=(d.x+.105*sin(d.y*5.0+viewPosition.y*3.0))*(1.85-.65*d.y);
-                d.x+=.34*(akNoise(uv*vec2(4,3)+viewPosition.xy*2.7,839u)-.5);
+                float h=d.y;
+                float bend=h*(1.0-h*h)*(.46-abs(h)*.82);
+                d.x=(d.x+bend)*(1.85-.65*h);
             }
             float falloff = max(0.0,1.0 - dot(d,d));
             opacity *= falloff * falloff;

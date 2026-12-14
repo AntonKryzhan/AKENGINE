@@ -75,6 +75,15 @@ def check(root, editor, player, vulkan):
         assert ocean != capture(water, gpu, 120)[0] and calm == capture(still, gpu, 120)[0]
         if gpu:
             assert both > max(sky, sea) and min(sky, sea) > base and both + base == sky + sea
+            eye.write_text(eye.read_text().replace("0 3 -8 8", "0 2 -3 42"))
+            pool = edit("pool", "scene.new_terrain 48 32 0 42", "set position.y -1.6", *swell,
+                        "environment clouds 0", "environment hour 12")
+            projected, _ = capture(pool, True, 50)
+            assert projected == capture(pool, True, 50)[0]
+            # Contrast at a two-pixel separation on submerged ground, away from the sky.
+            offsets = ((y*1280+x)*4+1 for y in range(260, 620) for x in range(160, 1120))
+            contrast = sum(abs(projected[i+8]-projected[i]) for i in offsets) / (360*960)
+            assert 2.5 < contrast < 24, ("caustic contrast", contrast)
         print("Coast, Alpine, package parity, wave motion and cloud toggles OK", "Vulkan" if gpu else "CPU")
 
 

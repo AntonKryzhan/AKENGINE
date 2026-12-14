@@ -134,7 +134,7 @@ native {
                         x = stamp.x+cos(phi)*radius; z = stamp.z+sin(phi)*radius;
                     }
                     if mask != 0 {
-                        if mask > 96 || !maps.ready[mask] || maps.side != t.cells+1 { return 0; }
+                        if mask > 192 || !maps.ready[mask] || maps.side != t.cells+1 { return 0; }
                         let px: USize = cast<USize>(floor(ak_math_saturate(x/t.span+0.5)*cast<F32>(t.cells)+0.5));
                         let pz: USize = cast<USize>(floor(ak_math_saturate(z/t.span+0.5)*cast<F32>(t.cells)+0.5));
                         let w: F32 = maps.data[mask*maps.side*maps.side+pz*maps.side+px];
@@ -515,7 +515,7 @@ native {
         return ak_edit_apply(doc,move next,true,false);
     }
 
-    // Retain only output masks across the seam pass, even on a 96-node graph.
+    // Retain only output masks across the seam pass, even on a 192-node graph.
     fn ak_land_masks(s: &AkLandStudio, field: &AkLandMaps) -> AkLandMaps {
         let mut masks: AkLandMaps = zero<AkLandMaps>();
         masks.side = field.side;

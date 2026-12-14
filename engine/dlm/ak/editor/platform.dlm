@@ -54,6 +54,12 @@ native {
     }
 
     fn ak_file_choose(owner: USize, path: Slice<U8>, save: Bool, graph: Bool) -> AkFileChoice {
+        let mut kind: USize = 0;
+        if graph { kind = 1; }
+        return ak_file_pick(owner,path,save,kind);
+    }
+
+    fn ak_file_pick(owner: USize, path: Slice<U8>, save: Bool, kind: USize) -> AkFileChoice {
         let mut result: AkFileChoice = AkFileChoice(buffer<U8>(0),1);
         if owner == 0 || !os_path_separator(U8(92)) || size_of<AkFileRequest>() != 152 { return move result; }
         unsafe {
@@ -65,12 +71,20 @@ native {
             let mut pattern: Utf8 = "AK Engine Scene (*.akscene)|*.akscene|";
             let mut suffix: Utf8 = "akscene";
             if save { symbol = "GetSaveFileNameW"; caption = "Save Scene As"; }
-            if graph {
+            if kind == 1 {
                 caption = "Open Terrain Graph";
                 if save { caption = "Save Terrain Graph"; }
                 pattern = "Terrain Graph (*.akgraph, *.asset)|*.akgraph;*.asset|MapMagic 2 (*.asset)|*.asset|";
                 if save { pattern = "Terrain Graph (*.akgraph)|*.akgraph|"; }
                 suffix = "akgraph";
+            } else if kind == 2 {
+                caption = "Open TEXGEN recipe";
+                if save { caption = "Save TEXGEN recipe"; }
+                pattern = "TEXGEN recipe (*.aktex)|*.aktex|"; suffix = "aktex";
+            } else if kind == 3 {
+                caption = "Bake texture"; pattern = "TGA image (*.tga)|*.tga|"; suffix = "tga";
+            } else if kind == 4 {
+                caption = "TEXGEN source image"; pattern = "Texture (*.png, *.bmp, *.tga)|*.png;*.bmp;*.tga|"; suffix = "png";
             }
             let proc_: RawFnPtr = os_library_procedure(&gui,utf8_bytes(symbol));
             let detail: RawFnPtr = os_library_procedure(&gui,utf8_bytes("CommDlgExtendedError"));

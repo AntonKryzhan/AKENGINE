@@ -392,10 +392,11 @@ native {
     }
 
     fn ak_vk_particle_vertex(b: AkBillboard, c: F32, s: F32, u: F32, v: F32, opacity: F32) -> AkVkVertex {
-        let x: F32 = u*2.0-1.0;
+        let mut x: F32 = u*2.0-1.0;
+        if b.flame { x = x*0.68; }
         let y: F32 = 1.0-v*2.0;
         let point: AkVec3 = AkVec3(b.center.x+c*x-s*y,b.center.y+s*x+c*y,b.center.z);
-        if b.flame { return AkVkVertex(point,b.color,u+2.0,opacity+v); }
+        if b.flame { return AkVkVertex(point,b.color,2.5+0.5*x,opacity+v); }
         return AkVkVertex(point,b.color,u,opacity+v);
     }
 
