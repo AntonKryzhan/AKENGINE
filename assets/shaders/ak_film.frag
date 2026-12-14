@@ -133,13 +133,37 @@ vec3 ycg(vec3 c) { return vec3((c.r+2.0*c.g+c.b)*0.25,(c.r-c.b)*0.5,(2.0*c.g-c.r
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
     vec3 now=source(pixel);
+    vec3 left=source(pixel+ivec2(-1,0)),right=source(pixel+ivec2(1,0));
+    vec3 up=source(pixel+ivec2(0,-1)),down=source(pixel+ivec2(0,1));
+    vec3 center=ycg(now),l=ycg(left),r=ycg(right),u=ycg(up),d=ycg(down);
+    vec3 lo=min(center,min(min(l,r),min(u,d)));
+    vec3 hi=max(center,max(max(l,r),max(u,d)));
+    float span=hi.x-lo.x;
+    if(span>max(0.01,0.07*hi.x)) {
+        // Match ak_film_taa even when history is unavailable.
+        float dx=(l.x+r.x)*0.5-center.x,dy=(u.x+d.x)*0.5-center.x;
+        float axis=clamp(0.5+(abs(dy)-abs(dx))/span,0.0,1.0);
+        vec3 edge=mix(up+down,left+right,axis)*0.5;
+        float blend=0.5*clamp(abs(dx+dy)/span-0.5,0.0,1.0);
+        now=mix(now,edge,blend*(1.0+center.x)/(1.0+max(center.x,ycg(edge).x)));
+    }
     float z=depth(pixel);
     result=vec4(now,min(z,65504.0));
     vec3 prior=reprojection(pixel,z);
     if(prior.z<=0.0 || prior.z>=65504.0) return;
+    float speed=length(prior.xy-vec2(pixel));
     vec3 rgb=vec3(0);
     float weight=0.0;
-    for(int i=0;i<4;++i) {
+    if(speed<0.001) {
+        // A stationary reprojection can land either side of an integer texel.
+        // Do not feed RGBA16F rounding error back into an unchanged pixel.
+        vec4 prev=texelFetch(historyMap,pixel,0);
+        if(prev.a<=0.0 || abs(prior.z-prev.a)>0.01+0.015*prior.z) return;
+        vec3 tolerance=max(abs(now)*(1.0/1024.0),vec3(1.0/16777216.0));
+        if(all(lessThanEqual(abs(prev.rgb-now),tolerance))) return;
+        rgb=prev.rgb;
+        weight=1.0;
+    } else for(int i=0;i<4;++i) {
         vec2 tap=floor(prior.xy)+vec2(i&1,i>>1);
         vec4 old=texelFetch(historyMap,bounded(ivec2(tap)),0);
         if(old.a<=0.0 || abs(prior.z-old.a)>0.01+0.015*prior.z) continue;
@@ -148,14 +172,12 @@ void main() {
         weight+=w.x*w.y;
     }
     if(weight<0.1) return;
-    vec3 lo=ycg(now),hi=lo;
-    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+    for(int y=-1;y<=1;y+=2) for(int x=-1;x<=1;x+=2) {
         vec3 c=ycg(source(pixel+ivec2(x,y)));
         lo=min(lo,c); hi=max(hi,c);
     }
     vec3 c=clamp(ycg(rgb/weight),lo,hi);
     vec3 old=vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);
-    float speed=length(prior.xy-vec2(pixel));
     float delta=abs(c.x-ycg(now).x)/(0.1+hi.x);
     result.rgb=clamp(mix(now,old,post.lens.y*weight/(1.0+0.03*speed+2.0*delta)),0.0,65504.0);
 }

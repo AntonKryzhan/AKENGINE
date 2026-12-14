@@ -38,8 +38,7 @@ native {
 
     fn ak_film_begin(c: &mut AkFilmClock, world: &AkWorld, source: AkRasterCamera, w: USize, h: USize, time: F64) -> AkRasterCamera {
         let mut p: AkPost = world.post;
-        let mut camera: AkRasterCamera = source;
-        if !ak_film_active(p) || source.canvas { c.history.frame = 0; c.valid = false; return camera; }
+        if !ak_film_active(p) || source.canvas { c.history.frame = 0; c.valid = false; return source; }
         let old: AkPost = c.history.settings;
         let elapsed: F64 = time-c.time;
         c.time = time;
@@ -47,18 +46,10 @@ native {
         p.akari[1] = 1.0;
         c.valid = ak_akari_begin(&mut c.history,source,w,h,p) && elapsed >= 0.0 && elapsed <= 0.5 &&
             old.values[13] == p.values[13] && old.film[1] == p.film[1];
-        if p.values[13] > 0.0 && c.valid {
-            let xs: Array<F32,8> = array<Array<F32,8>>(0.0625,-0.1875,0.3125,-0.3125,0.1875,-0.0625,0.4375,-0.4375);
-            let ys: Array<F32,8> = array<Array<F32,8>>(-0.166667,0.166667,-0.388889,-0.055556,0.277778,-0.277778,0.055556,0.388889);
-            let k: USize = cast<USize>(c.history.frame%U64(8));
-            let x: F32 = xs[k]*2.0*source.tangent_x/cast<F32>(w);
-            let y: F32 = ys[k]*2.0*source.tangent_y/cast<F32>(h);
-            camera.view = ak_geo_quat_normalize(ak_geo_quat_multiply(ak_geo_quat_multiply(
-                ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),x),ak_geo_axis_angle(AkVec3(1.0,0.0,0.0),y)),source.view));
-            c.history.next = camera;
-        }
-        if p.values[13] > 0.0 || p.film[0] > 0.0 { ak_akari_motion(&mut c.history,world,camera,c.valid); }
-        return camera;
+        // Geometry, picking, sky and motion must share the unmodified view.
+        // Reconstruct edge coverage in the color resolve, including on camera cuts.
+        if p.values[13] > 0.0 || p.film[0] > 0.0 { ak_akari_motion(&mut c.history,world,source,c.valid); }
+        return source;
     }
 
     fn ak_film_index(v: AkAkariView, x: F32, y: F32) -> USize {
@@ -134,12 +125,41 @@ native {
 
     fn ak_film_taa(i: USize, v: AkAkariView, g: &Buffer<AkAkariPixel>, src: &Buffer<AkVec3>,
         motion: &Buffer<AkAkariMotion>, old: &Buffer<AkFilmSample>) -> AkVec3 guarantees(ThreadSafe) {
-        let now: AkVec3 = src[i];
-        let p: AkVec3 = ak_film_previous(v,i,g[i],motion);
-        if p.z <= 0.0 { return now; }
+        let x: F32 = cast<F32>(i%v.w);
+        let y: F32 = cast<F32>(i/v.w);
+        let left: AkVec3 = src[ak_film_index(v,x-1.0,y)];
+        let right: AkVec3 = src[ak_film_index(v,x+1.0,y)];
+        let up: AkVec3 = src[ak_film_index(v,x,y-1.0)];
+        let down: AkVec3 = src[ak_film_index(v,x,y+1.0)];
+        let center: AkVec3 = ak_film_ycg(src[i]);
+        let yc_l: AkVec3 = ak_film_ycg(left);
+        let yc_r: AkVec3 = ak_film_ycg(right);
+        let yc_u: AkVec3 = ak_film_ycg(up);
+        let yc_d: AkVec3 = ak_film_ycg(down);
+        let mut lo: AkVec3 = ak_geo_min(center,ak_geo_min(ak_geo_min(yc_l,yc_r),ak_geo_min(yc_u,yc_d)));
+        let mut hi: AkVec3 = ak_geo_max(center,ak_geo_max(ak_geo_max(yc_l,yc_r),ak_geo_max(yc_u,yc_d)));
+        let mut now: AkVec3 = src[i];
+        let span: F32 = hi.x-lo.x;
+        if span > ak_geo_max_scalar(0.01,0.07*hi.x) {
+            // Prefer the lower-curvature axis. Limit bright HDR spill onto dark edges.
+            let dx: F32 = (yc_l.x+yc_r.x)*0.5-center.x;
+            let dy: F32 = (yc_u.x+yc_d.x)*0.5-center.x;
+            let axis: F32 = ak_math_saturate(0.5+(abs(dy)-abs(dx))/span);
+            let edge: AkVec3 = ak_geo_scale(ak_akari_mix(ak_geo_add(up,down),ak_geo_add(left,right),axis),0.5);
+            let blend: F32 = 0.5*ak_math_saturate(abs(dx+dy)/span-0.5);
+            now = ak_akari_mix(now,edge,blend*(1.0+center.x)/(1.0+ak_geo_max_scalar(center.x,ak_film_ycg(edge).x)));
+        }
+        let mut p: AkVec3 = ak_film_previous(v,i,g[i],motion);
+        if p.z <= 0.0 || len(old) != v.w*v.h { return now; }
+        let speed: F32 = sqrt((x-p.x)*(x-p.x)+(y-p.y)*(y-p.y));
+        let mut taps: USize = 4;
+        if speed < 0.001 {
+            if old[i].rgb.x == now.x && old[i].rgb.y == now.y && old[i].rgb.z == now.z { return now; }
+            taps = 1; p.x = x; p.y = y;
+        }
         let mut sum: AkVec3 = zero<AkVec3>();
         let mut weight: F32 = 0.0;
-        for j in 0..4 {
+        for j in 0..taps {
             let u: F32 = floor(p.x)+cast<F32>(j%2);
             let t: F32 = floor(p.y)+cast<F32>(j/2);
             let sample: AkFilmSample = old[ak_film_index(v,u,t)];
@@ -149,17 +169,12 @@ native {
             weight = weight+w;
         }
         if weight < 0.1 { return now; }
-        let x: F32 = cast<F32>(i%v.w);
-        let y: F32 = cast<F32>(i/v.w);
-        let mut lo: AkVec3 = ak_film_ycg(now);
-        let mut hi: AkVec3 = lo;
-        for k in 0..9 {
-            let c: AkVec3 = ak_film_ycg(src[ak_film_index(v,x+cast<F32>(k%3)-1.0,y+cast<F32>(k/3)-1.0)]);
+        for k in 0..4 {
+            let c: AkVec3 = ak_film_ycg(src[ak_film_index(v,x+cast<F32>(k%2)*2.0-1.0,y+cast<F32>(k/2)*2.0-1.0)]);
             lo = ak_geo_min(lo,c); hi = ak_geo_max(hi,c);
         }
         let c: AkVec3 = ak_geo_min(hi,ak_geo_max(lo,ak_film_ycg(ak_geo_scale(sum,1.0/weight))));
         let prior: AkVec3 = AkVec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);
-        let speed: F32 = sqrt((x-p.x)*(x-p.x)+(y-p.y)*(y-p.y));
         let delta: F32 = abs(c.x-ak_film_ycg(now).x)/(0.1+hi.x);
         return ak_geo_max(zero<AkVec3>(),ak_akari_mix(now,prior,v.post.values[13]*weight/(1.0+0.03*speed+2.0*delta)));
     }
@@ -248,15 +263,13 @@ native {
             *hdr = move out;
         }
         if p.values[13] > 0.0 {
-            if c.clock.valid && len(&c.previous) == w*h {
-                let mut out: Buffer<AkVec3> = buffer<AkVec3>(0);
-                if threaded { out = parallel_map(&workers.pool[0],0,w*h,workers.grain,ak_film_taa,v,g,&*hdr,&c.clock.history.motion,&c.previous); }
-                else {
-                    resize(&mut out,w*h);
-                    for i in 0..w*h { out[i] = ak_film_taa(i,v,g,&*hdr,&c.clock.history.motion,&c.previous); }
-                }
-                *hdr = move out;
+            let mut out: Buffer<AkVec3> = buffer<AkVec3>(0);
+            if threaded { out = parallel_map(&workers.pool[0],0,w*h,workers.grain,ak_film_taa,v,g,&*hdr,&c.clock.history.motion,&c.previous); }
+            else {
+                resize(&mut out,w*h);
+                for i in 0..w*h { out[i] = ak_film_taa(i,v,g,&*hdr,&c.clock.history.motion,&c.previous); }
             }
+            *hdr = move out;
             resize(&mut c.previous,w*h);
             for i in 0..w*h { c.previous[i] = AkFilmSample(hdr[i],g[i].z,g[i].key); }
         } else { resize(&mut c.previous,0); }

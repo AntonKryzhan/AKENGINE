@@ -785,7 +785,7 @@ native {
                 if status.result != 0 { return status; }
             }
             if post.settings.values[13] > 0.0 {
-                let taa: Array<U32,3310> = ak_vk_film_taa_shader();
+                let taa: Array<U32,4346> = ak_vk_film_taa_shader();
                 for i in 0..2 {
                     status = ak_vk_post_layer(api,device,post,size,5,layout,extra,slice(&taa,0,len(&taa)));
                     if status.result != 0 { return status; }

@@ -35,6 +35,8 @@ native {
                 if k == 3 { camera.position = ak_world_add_offset(camera.position,AkVec3(12.0,0.0,0.0),1024.0); }
                 let view: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),
                     cast<USize>(state.size.height),cast<F64>(k)/60.0);
+                assert(view.view.x == camera.view.x && view.view.y == camera.view.y &&
+                    view.view.z == camera.view.z && view.view.w == camera.view.w);
                 let mut scene: AkVkScene = ak_vk_scene(world,view,library,true);
                 if scene.status.result != 0 { return scene.status; }
                 ak_vk_akari_pack(&mut scene.gpu.words,world,view,library,state.size,&mut state.akari.volume,&mut state.akari.history);
@@ -60,6 +62,29 @@ native {
             }
         }
         return AkVkStatus(0,"AKARI");
+    }
+
+    fn ak_probe_taa(camera: AkRasterCamera, post: AkPost) -> Unit {
+        let v: AkAkariView = AkAkariView(3,3,3,3,camera,post,0.0);
+        let mut g: Buffer<AkAkariPixel> = buffer<AkAkariPixel>(9);
+        let mut src: Buffer<AkVec3> = buffer<AkVec3>(9);
+        let mut motion: Buffer<AkAkariMotion> = buffer<AkAkariMotion>(1);
+        let mut old: Buffer<AkFilmSample> = buffer<AkFilmSample>(0);
+        g[4].z = 4.0; g[4].key = 1;
+        src[4] = AkVec3(1.0,1.0,1.0);
+        let first: AkVec3 = ak_film_taa(4,v,&g,&src,&motion,&old);
+        assert(first.x > 0.0 && first.x < 1.0);
+        motion[0] = AkAkariMotion(ak_geo_quat_identity(),zero<AkVec3>(),true,true);
+        resize(&mut old,9);
+        old[4] = AkFilmSample(AkVec3(0.75,0.75,0.75),4.0,1);
+        let accumulated: AkVec3 = ak_film_taa(4,v,&g,&src,&motion,&old);
+        assert(accumulated.x > first.x && accumulated.x < old[4].rgb.x);
+        old[4].z = 9.0;
+        assert(ak_film_taa(4,v,&g,&src,&motion,&old).x == first.x);
+        old[4].z = 4.0; old[4].key = 2;
+        assert(ak_film_taa(4,v,&g,&src,&motion,&old).x == first.x);
+        src[1] = src[4]; src[7] = src[4];
+        assert(ak_film_taa(4,v,&g,&src,&motion,&old).x == 1.0);
     }
 
     fn ak_probe_film(scene: &mut AkScene, library: &AkMeshLibrary) -> Unit {
@@ -92,6 +117,7 @@ native {
         let camera: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,0.0);
         let rig: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,2.0);
         assert(camera.cut == 0 && rig.cut == 1);
+        ak_probe_taa(camera,p);
         let d: AkVec3 = ak_geo_rotate(rig.view,ak_world_relative(ak_ecs_position(&scene.world.entities[2]),rig.position,1024.0));
         assert(abs(d.x) < 0.001 && abs(d.y) < 0.001 && d.z > 5.0);
         let mut f: AkFrameBuffer = zero<AkFrameBuffer>();

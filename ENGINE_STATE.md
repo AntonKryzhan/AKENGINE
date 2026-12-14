@@ -193,6 +193,8 @@
 
 ## S44–S46 DLM cameras and post-processing
 
+- TAA keeps the camera orientation and pixel coverage fixed for geometry, sky, picking and outlines. CPU and Vulkan smooth edges in the color pass and reproject history for moving objects and cameras. The Game profile can enable TAA during Play even if the scene stores zero history.
+- `ak_workspaceprobe` and `ak_workspaceprobe --vulkan` compare terrain IDs with TAA off and across nine fresh TAA frames, then verify that a real camera rotation changes the mask. `ak_akariprobe` checks edge filtering, history rejection and projection stability.
 - Software and Vulkan perspective views support SSR, TAA, focus and motion blur, metering, 3D LUTs, sharpening and adaptive resolution. Camera shots share the simulation clock across Play, player and export.
 - AKSCENE 20 stores film controls, LUT samples and target references. Scenes without these records retain the previous format. See `docs/AK_Render_Foundation.md`.
 - DLM 0.152.1 Linux builds, headless editor controls, scene and package comparisons, 67 regression renders and the extended `ak_akariprobe` passed. Mesa lavapipe passed Vulkan synchronization validation. Windows x64 editor and player cross-linked.

@@ -485,6 +485,31 @@ native {
             if !probe_view(&mut parallel,&app,288) || parallel.scaled || parallel.detail_at != 0 { return 109; }
             if !probe_view(&mut parallel,&app,288) || parallel.renders != 3 { return 110; }
         }
+        // A Game profile can enable TAA even with zero authored history.
+        // Force fresh frames so a cached viewport cannot mask unstable coverage.
+        let mut profile: AkGraphics = ak_graphics_defaults();
+        let authored: AkPost = ak_post_defaults();
+        if authored.values[13] != 0.0 || !ak_graphics_assign(&mut profile,42,2) { return 231; }
+        let mut stable: Buffer<U32> = buffer<U32>(288*144);
+        for k in 0..10 {
+            if k == 0 { app.doc.live.scene.world.post = authored; }
+            if k == 1 {
+                app.doc.live.scene.world.post = ak_graphics_post(&profile,authored);
+                if app.doc.live.scene.world.post.values[13] <= 0.0 { return 232; }
+            }
+            app.doc.library.canvas_time = cast<F64>(k)/60.0;
+            target.stamp.valid = false;
+            if !probe_view(&mut target,&app,288) { return 233; }
+            for i in 0..len(&stable) {
+                if k == 0 { stable[i] = target.pass_.ids[i]; }
+                else if stable[i] != target.pass_.ids[i] { return 234; }
+            }
+        }
+        app.view.yaw = app.view.yaw+10.0;
+        if !probe_view(&mut target,&app,288) { return 235; }
+        let mut moved: Bool = false;
+        for i in 0..len(&stable) { if stable[i] != target.pass_.ids[i] { moved = true; break; } }
+        if !moved { return 236; }
         app.view.ortho = true;
         if !ak_view_render(&mut target,&app,288,144) || target.active || len(&target.pass_.ids) != 288*144 { return 105; }
         os_console(utf8_bytes("DLM viewport reuse, object IDs, sky, water, post, terrain, history, resize, Game and ortho passed\n"),false);
