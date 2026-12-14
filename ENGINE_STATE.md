@@ -3,8 +3,10 @@
 ## Editor startup
 
 - The window paints immediately. The 3D viewport shows a CPU preview with picking while a worker creates Vulkan pipelines and the first scene fence is polled. The editor redraws the latest view before presenting. The asset browser indexes metadata on open. Rescan still computes content hashes.
-- For recovery, place `scripts/Start-Editor-Safe.cmd` beside `ak_editor.exe`. It starts a blank scene with `--new-3d --viewport cpu --workers 0` for one run. Console lines beginning with `AK startup` identify the last completed stage.
-- Run `ak_workspaceprobe --startup` and `--present` with headless surface support. Cold and warm starts, input, resize, failed surface creation and picking passed on Linux with lavapipe. Win64 was cross-built. Verify cold launch and closing during startup on a Windows GPU.
+- For recovery, run `ak_editor.exe --safe` or place `scripts/Start-Editor-Safe.cmd` beside the executable and run it. The blank CPU scene uses default graphics and layout, serial frame jobs and manual asset indexing until Rescan. Saved settings stay intact. The console reports each startup stage.
+- While Vulkan prepares its first frame, the CPU preview renders geometry and picking without atmospheric or post passes. Software fallback restores configured effects within the interactive preview budget. Headless CPU captures keep their full resolution.
+- Build both Windows executables with `python scripts/build_win64.py --lib path/to/DLM/lib --output build/Win64`. Use a MinGW-w64 UCRT compiler via `--cc`. Add `--verify-only` to check the PE imports of an existing pair.
+- Run `ak_workspaceprobe --startup` and `--present` with headless surface support. Cold and warm starts, input, resize, failed surface creation and picking passed on Linux with lavapipe. Win64 under Wine passed safe, normal, clean and legacy CPU launches, window resize, close and a player scene load. Native Windows GPU startup still needs verification.
 
 ## TEXGEN, water and terrain graphs
 

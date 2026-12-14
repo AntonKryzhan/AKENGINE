@@ -19,8 +19,8 @@ mesh 3 1 "builtin:cube" "builtin:default"
 """
 
 
-def run(*args, reject=False):
-    result = subprocess.run([*args, "--headless"], capture_output=True, timeout=60)
+def run(*args, reject=False, cwd=None):
+    result = subprocess.run([*args, "--headless"], capture_output=True, timeout=60, cwd=cwd)
     if (reject and result.returncode not in (1, 2)) or (not reject and result.returncode):
         raise AssertionError((args, result.returncode, result.stdout, result.stderr))
     return result.stdout + result.stderr
@@ -39,6 +39,28 @@ def edit(scene, *commands, save=None, render=None, reject=False):
 
 def rows(path, name):
     return [shlex.split(line) for line in path.read_text(encoding="utf-8").splitlines() if line.startswith(name + " ")]
+
+
+def safe_start(work):
+    work.mkdir()
+    run(EDITOR, "--safe", "--render", "clean.bmp", cwd=work)
+    profiles = {
+        ".akcache/editor.graphics": b"AKSETTINGS 1\ngraphics.atmosphere=2\ngraphics.water=2\ngraphics.hdr=2\ngraphics.voxelGI=2\n",
+        "project.aksettings": b"AKSETTINGS 1\ngraphics.rtgi=1\n",
+        "assets/example.akscene": SCENE.encode(),
+        "projects/Sandbox/scene.akscene": b"invalid",
+    }
+    for name, data in profiles.items():
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    run(EDITOR, "--safe", "--render", "recovered.bmp", cwd=work)
+    clean = (work / "clean.bmp").read_bytes()
+    assert clean[:2] == b"BM" and clean == (work / "recovered.bmp").read_bytes()
+    for conflict in (["--viewport", "vulkan"], ["--project", "."], ["--new-2d"], ["--workers", "4"], ["--safe"]):
+        run(EDITOR, "--safe", *conflict, cwd=work, reject=True)
+    for name, data in profiles.items():
+        assert (work / name).read_bytes() == data
 
 
 def hierarchy(work):
@@ -323,6 +345,7 @@ with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
         for mode in ("--live", "--graphs", "--land", "--texgen"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
+    safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))
     depth_and_order(Path(directory))
     projects(Path(directory))

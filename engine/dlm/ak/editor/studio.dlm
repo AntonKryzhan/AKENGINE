@@ -492,6 +492,8 @@ native {
     }
 
     fn ak_studio_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
+        let opening: Bool = target.background && app.desk.revision == 0 && target.renders == 0;
+        if opening { os_console(utf8_bytes("AK startup: preparing project panel\n"),false); }
         ak_shelf_update(app);
         if layout.shelf.h > 0 && app.desk.dock.tab == 0 { ak_shelf_index(app); }
         let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
@@ -501,6 +503,7 @@ native {
         if work < 128 && target.mode != 0 && app.media.panel == 0 && (!app.ui.open || app.play.active) &&
             ((!app.desk.no_grid && layout.viewport.w*layout.viewport.h >= 131072) ||
             app.doc.live.scene.world.weather.enabled || app.doc.live.scene.world.post.enabled) { work = 128; }
+        if opening { os_console(utf8_bytes("AK startup: preparing frame jobs\n"),false); }
         ak_jobs_prepare(&mut app.doc.library.workers,app.workers,work);
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
@@ -518,7 +521,9 @@ native {
             ak_tree_sync(&mut app.doc.live.scene.world);
         }
         target.region = zero<AkRect>();
+        if opening { os_console(utf8_bytes("AK startup: drawing viewport\n"),false); }
         let ok: Bool = ak_workspace_draw(canvas,target,app,layout);
+        if opening { os_console(utf8_bytes("AK startup: drawing panels\n"),false); }
         for i in 0..len(&poses) {
             let p: AkStudioPose = poses[i];
             let e: &mut AkEntity = &mut app.doc.live.scene.world.entities[p.at];

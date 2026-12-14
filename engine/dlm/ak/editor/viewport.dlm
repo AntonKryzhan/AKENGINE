@@ -137,7 +137,10 @@ native {
         let w: USize = target.frame.width;
         let h: USize = target.frame.height;
         let mut budget: USize = w*h;
-        if (target.mode == 1 || ak_view_starting(&*target)) && !camera.canvas {
+        let starting: Bool = ak_view_starting(&*target);
+        if starting {
+            if budget > 131072 { budget = 131072; }
+        } else if (target.mode == 1 || target.background) && !camera.canvas {
             let sky: Bool = world.weather.enabled && !target.pass_.orthographic;
             if sky || world.post.enabled {
                 budget = 65536;
@@ -149,11 +152,9 @@ native {
                 }
             }
         }
-        if ak_view_starting(&*target) {
-            if budget > 131072 { budget = 131072; }
-        } else if target.detail { budget = budget*4; }
+        if !starting && target.detail { budget = budget*4; }
         if budget >= w*h {
-            ak_raster_scene_pass(&mut target.frame,world,camera,library,&mut target.pass_);
+            ak_raster_scene_layers(&mut target.frame,world,camera,library,&mut target.pass_,!starting);
             return true;
         }
         let factor: F32 = sqrt(cast<F32>(budget)/cast<F32>(w*h));
@@ -163,11 +164,11 @@ native {
         target.reduced.orthographic = target.pass_.orthographic;
         target.reduced.picking = true;
         target.preview.perf = target.frame.perf;
-        ak_raster_scene_pass(&mut target.preview,world,camera,library,&mut target.reduced);
+        ak_raster_scene_layers(&mut target.preview,world,camera,library,&mut target.reduced,!starting);
         target.frame.perf = target.preview.perf;
         ak_view_expand(&mut target.frame,&mut target.pass_.ids,&target.preview,&target.reduced);
         target.scaled = true;
-        if !ak_view_starting(&*target) && !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
+        if !starting && !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
             target.detail_at = saturating_add(os_monotonic_ns(),U64(220000000));
         }
         return true;

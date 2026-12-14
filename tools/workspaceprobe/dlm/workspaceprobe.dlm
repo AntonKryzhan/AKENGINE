@@ -507,6 +507,12 @@ native {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.scanned = true;
         if !ak_edit_new(&mut app.doc,false) { return 214; }
+        if fallback {
+            let mut profile: AkGraphics = ak_graphics_defaults();
+            profile.configured = true;
+            for i in 32..47 { profile.values[i] = 2; }
+            app.graphics.stored[0] = profile;
+        }
         let mut canvas: AkCanvas = ak_canvas_new();
         let mut target: AkViewport = zero<AkViewport>();
         target.mode = 2; target.background = true;
@@ -518,6 +524,8 @@ native {
         let begin: U64 = os_monotonic_ns();
         if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || len(&target.startup) != 1 ||
             target.active || len(&target.pass_.ids) == 0 || target.gpu.presents != 0 { return 216; }
+        if fallback && (!target.scaled || len(&target.preview.hdr) != 0 || len(&target.preview.akari.pixels) != 0 ||
+            app.doc.live.scene.world.post.enabled || app.doc.live.scene.world.weather.enabled) { return 230; }
         let first: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
         if first.result != 3 { return 217; }
         let mut log_: Buffer<U8> = ak_text_copy(utf8_bytes("Interactive preview ms "));
@@ -548,6 +556,8 @@ native {
         os_console(slice(&log_,0,len(&log_)),false);
         if fallback {
             if target.active || !target.gpu.disabled || target.gpu.failure.result != -1007 || jobs != 1 { return 223; }
+            if !target.scaled || len(&target.preview.hdr) == 0 || target.preview.width*target.preview.height > 20480 ||
+                app.doc.live.scene.world.post.enabled || app.doc.live.scene.world.weather.enabled { return 231; }
             return 0;
         }
         if !target.first_submit || target.active || target.gpu.presents != 0 { return 227; }

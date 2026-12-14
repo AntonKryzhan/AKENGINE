@@ -192,6 +192,10 @@ native {
         if !ak_graphics_load(&mut app.graphics,&app.doc) {
             ak_desk_note(&mut app.desk,utf8_bytes("Invalid graphics settings. Using defaults for the affected profile."),true);
         }
+        ak_editor_recovery(app,interval);
+    }
+
+    fn ak_editor_recovery(app: &mut AkEditor, interval: U64) -> Unit {
         ak_recovery_open(&mut app.recovery,&app.doc,interval);
         if !app.recovery.valid {
             app.doc.error = ak_text_copy(utf8_bytes("Recovery index is unreadable. Autosave suspended"));

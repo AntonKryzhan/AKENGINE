@@ -1410,10 +1410,16 @@ native {
 
     fn ak_raster_scene_pass(frame: &mut AkFrameBuffer, world: &AkWorld, source:  AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
+        ak_raster_scene_layers(frame,world,source,library,pass_,true);
+    }
+
+    // The editor can draw geometry and picking while the GPU prepares the full frame.
+    fn ak_raster_scene_layers(frame: &mut AkFrameBuffer, world: &AkWorld, source: AkRasterCamera, library: &AkMeshLibrary,
+        pass_: &mut AkRasterPass, effects: Bool) -> Unit {
         let mut stamp: U64 = ak_prof_clock(frame.perf.serial);
         let width: USize = frame.width;
         let height: USize = frame.height;
-        let film: Bool = !source.canvas && !pass_.orthographic && ak_film_active(world.post);
+        let film: Bool = effects && !source.canvas && !pass_.orthographic && ak_film_active(world.post);
         let mut camera: AkRasterCamera = source;
         let mut start: U64 = 0;
         if film {
@@ -1423,7 +1429,7 @@ native {
             camera = ak_film_begin(&mut frame.film.clock,world,source,frame.width,frame.height,library.canvas_time);
         } else if frame.film.clock.history.frame != 0 { frame.film = zero<AkFilmScreen>(); }
         ak_frame_clear(frame,camera.reversed_z);
-        if world.post.enabled && !camera.canvas {
+        if effects && world.post.enabled && !camera.canvas {
             resize(&mut frame.hdr,len(&frame.pixels));
             let bg: AkVec3 = AkVec3(library.linear[22],library.linear[28],library.linear[32]);
             for i in 0..len(&frame.hdr) { frame.hdr[i] = bg; }
@@ -1432,7 +1438,7 @@ native {
             resize(&mut pass_.ids,len(&frame.pixels));
             for i in 0..len(&pass_.ids) { pass_.ids[i] = 0; }
         }
-        let indirect: Bool = !camera.canvas && !pass_.orthographic && ak_akari_enabled(world.post);
+        let indirect: Bool = effects && !camera.canvas && !pass_.orthographic && ak_akari_enabled(world.post);
         let debug: Bool = indirect && world.post.akari[7] > 1.0;
         if !indirect { frame.akari.history.frame = 0; }
         if indirect || film {
@@ -1459,7 +1465,7 @@ native {
                 }
                 stamp = ak_prof_draw_end(&mut frame.perf,13,stamp);
             }
-            if world.weather.enabled && !pass_.orthographic && !debug {
+            if effects && world.weather.enabled && !pass_.orthographic && !debug {
                 ak_raster_atmosphere_jobs(frame,camera,ak_sky_frame(world.weather,camera.position,library.canvas_time),&library.linear,&library.workers);
             }
             if (indirect || film) && pass_.has_blend && !debug {

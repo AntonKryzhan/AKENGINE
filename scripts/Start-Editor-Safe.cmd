@@ -8,8 +8,8 @@ if not exist ".\ak_editor.exe" (
     pause
     exit /b 1
 )
-echo AK Engine safe start - empty scene, CPU viewport, no parallel frame jobs
-".\ak_editor.exe" --new-3d --viewport cpu --workers 0
+echo AK Engine safe start - empty scene, CPU viewport, default graphics and layout, manual asset scan
+".\ak_editor.exe" --safe
 set "rc=%errorlevel%"
 popd
 if not "%rc%"=="0" pause
