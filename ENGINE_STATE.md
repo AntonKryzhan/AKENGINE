@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Editor startup
+
+- The window paints immediately. The 3D viewport shows a CPU preview with picking while a worker creates Vulkan pipelines and the first scene fence is polled. The editor redraws the latest view before presenting. The asset browser indexes metadata on open. Rescan still computes content hashes.
+- For recovery, place `scripts/Start-Editor-Safe.cmd` beside `ak_editor.exe`. It starts a blank scene with `--new-3d --viewport cpu --workers 0` for one run. Console lines beginning with `AK startup` identify the last completed stage.
+- Run `ak_workspaceprobe --startup` and `--present` with headless surface support. Cold and warm starts, input, resize, failed surface creation and picking passed on Linux with lavapipe. Win64 was cross-built. Verify cold launch and closing during startup on a Windows GPU.
+
 ## TEXGEN, water and terrain graphs
 
 - Open TEXGEN from the viewport tab or Window → Scene tools. Keep `TexGen.aktlib` beside the editor. Use Library for the bundled 530 recipes, Nodes for wiring, Image for a source texture and +Graph for inline reuse. Apply PBR bakes material maps for the selected mesh. The player reads the baked files. AKTEX 1 stores up to 256 nodes and an optional embedded image. AKTL contains compressed recipes.

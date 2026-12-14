@@ -90,7 +90,7 @@ native {
     }
 
     fn ak_editor_index(app: &mut AkEditor, refresh: Bool) -> Bool {
-        let mut files: AkAssetManifest = ak_asset_manifest(slice(&app.doc.root,0,len(&app.doc.root)));
+        let mut files: AkAssetManifest = ak_asset_inventory(slice(&app.doc.root,0,len(&app.doc.root)),refresh);
         if files.status != 0 {
             if !refresh {
                 ak_desk_note(&mut app.desk,utf8_bytes("Could not index asset folder. Use Rescan to retry."),true);

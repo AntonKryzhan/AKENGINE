@@ -5,6 +5,8 @@ native {
     fn ak_view_attach(target: &mut AkViewport, surface: Array<USize,5>) -> Unit {
         // Retire any prior offscreen capture before attaching or releasing the native window.
         target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
+        target.first_submit = false;
+        resize(&mut target.startup,0);
         target.gpu.native_ = surface;
         target.stamp.valid = false;
         target.active = false;
@@ -12,11 +14,20 @@ native {
     }
 
     fn ak_view_ready(target: &mut AkViewport, profile: &mut AkProfile) -> AkVkStatus {
-        unsafe { return ak_screen_poll(&mut target.gpu,profile); }
+        unsafe {
+            let status: AkVkStatus = ak_screen_poll(&mut target.gpu,profile);
+            if target.first_submit {
+                if status.result == 1 || status.result == 2 { return ak_vk_ok(); }
+                target.first_submit = false;
+                target.stamp.valid = false;
+                if status.result == 0 { os_console(utf8_bytes("AK startup: first Vulkan frame ready\n"),false); }
+            }
+            return status;
+        }
     }
 
     fn ak_view_present(target: &mut AkViewport, app: &mut AkEditor, canvas: &AkFrameBuffer) -> AkVkStatus {
-        if target.gpu.native_[0] == 0 || len(&target.gpu.live) == 0 { return AkVkStatus(3,"CPU canvas"); }
+        if target.first_submit || target.gpu.native_[0] == 0 || len(&target.gpu.live) == 0 { return AkVkStatus(3,"CPU canvas"); }
         unsafe {
             {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
@@ -38,6 +49,7 @@ native {
     }
 
     fn ak_view_failed(target: &mut AkViewport, status: AkVkStatus) -> Bool {
+        target.first_submit = false;
         target.gpu.failure = status;
         target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
         target.gpu.disabled = true; target.active = false;

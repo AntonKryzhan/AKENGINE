@@ -1,5 +1,5 @@
 module ak.editor.viewport
-import ak.editor.gpu_view
+import ak.editor.startup
 import ak.editor.canvas
 import ak.editor.commands
 import ak.editor.colliders
@@ -17,9 +17,15 @@ native {
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+        background: Bool; first_submit: Bool; startup: Buffer<Resource<AkBootThread,ak_boot_drop>>;
+    }
+
+    fn ak_view_starting(target: &AkViewport) -> Bool {
+        return target.first_submit || len(&target.startup) != 0;
     }
 
     fn ak_view_graphics(target: &mut AkViewport, g: AkGraphics, policy: AkGpuPolicy) -> Unit {
+        if target.first_submit { return; }
         let last: AkGpuPolicy = target.policy;
         target.policy = policy;
         if ak_graphics_same(&target.graphics,&g) { return; }
@@ -131,7 +137,7 @@ native {
         let w: USize = target.frame.width;
         let h: USize = target.frame.height;
         let mut budget: USize = w*h;
-        if target.mode == 1 && !camera.canvas {
+        if (target.mode == 1 || ak_view_starting(&*target)) && !camera.canvas {
             let sky: Bool = world.weather.enabled && !target.pass_.orthographic;
             if sky || world.post.enabled {
                 budget = 65536;
@@ -143,7 +149,9 @@ native {
                 }
             }
         }
-        if target.detail { budget = budget*4; }
+        if ak_view_starting(&*target) {
+            if budget > 131072 { budget = 131072; }
+        } else if target.detail { budget = budget*4; }
         if budget >= w*h {
             ak_raster_scene_pass(&mut target.frame,world,camera,library,&mut target.pass_);
             return true;
@@ -159,10 +167,34 @@ native {
         target.frame.perf = target.preview.perf;
         ak_view_expand(&mut target.frame,&mut target.pass_.ids,&target.preview,&target.reduced);
         target.scaled = true;
-        if !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
+        if !ak_view_starting(&*target) && !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
             target.detail_at = saturating_add(os_monotonic_ns(),U64(220000000));
         }
         return true;
+    }
+
+    fn ak_view_boot_poll(target: &mut AkViewport) -> Bool {
+        if len(&target.startup) == 0 { return false; }
+        unsafe {
+            if !ak_boot_poll(resource_get_mut(&mut target.startup[0])) { return false; }
+        }
+        target.stamp.valid = false;
+        return true;
+    }
+
+    unsafe fn ak_view_boot(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> AkVkStatus {
+        let size: VkExtent2D = VkExtent2D(cast<U32>(target.frame.width),cast<U32>(target.frame.height));
+        if len(&target.startup) != 0 {
+            if resource_get(&target.startup[0]).token != 0 { return AkVkStatus(1,"Vulkan starting"); }
+            let work: AkBootWork = ak_boot_result(resource_get_mut(&mut target.startup[0]));
+            resize(&mut target.startup,0);
+            let result: AkVkStatus = ak_boot_adopt(&mut target.gpu,move work,size,camera.reversed_z,world.post,library,&target.graphics);
+            if result.result != 4 { return result; }
+        }
+        let status: AkVkStatus = ak_boot_start(&mut target.startup,target.gpu.native_,size,camera.reversed_z,target.mode == 2,
+            world,library,target.graphics);
+        if status.result != 0 { return status; }
+        return AkVkStatus(1,"Vulkan starting");
     }
 
     fn ak_view_scene(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, pick: Bool) -> Bool {
@@ -170,10 +202,26 @@ native {
         target.scaled = false;
         target.gpu.refine = false;
         target.pass_.picking = true;
+        if target.first_submit { return ak_view_cpu(target,world,camera,library); }
         if !target.pass_.orthographic && (target.mode == 1 || target.mode == 2) && !target.gpu.disabled {
             unsafe {
-                let result: AkVkStatus = ak_view_gpu_render(&mut target.gpu,&mut target.frame,&mut target.pass_.ids,
-                    world,camera,library,pick,target.mode == 2);
+                let mut result: AkVkStatus = ak_vk_ok();
+                let starting: Bool = target.background && target.gpu.native_[0] != 0 && len(&target.gpu.live) == 0;
+                if starting {
+                    result = ak_view_boot(target,world,camera,library);
+                    if result.result == 1 { return ak_view_cpu(target,world,camera,library); }
+                }
+                if result.result == 0 {
+                    result = ak_view_gpu_render(&mut target.gpu,&mut target.frame,&mut target.pass_.ids,
+                        world,camera,library,pick,target.mode == 2);
+                }
+                // Drivers can defer shader compilation until first use. Keep the
+                // CPU canvas and its picking buffer live until the fence signals.
+                if result.result == 0 && starting {
+                    target.first_submit = true;
+                    target.gpu.refine = false;
+                    return ak_view_cpu(target,world,camera,library);
+                }
                 if result.result == 0 { target.active = true; return true; }
                 target.gpu.failure = result;
                 target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);

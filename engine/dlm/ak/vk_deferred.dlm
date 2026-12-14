@@ -836,6 +836,15 @@ native {
 
     unsafe fn ak_vk_deferred_setup(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         library: &AkMeshLibrary) -> AkVkStatus {
+        let status: AkVkStatus = ak_vk_deferred_prepare(api,device,state,library,false);
+        if status.result != 0 { return status; }
+        return ak_vk_deferred_descriptors(api,state,library);
+    }
+
+    // The editor can compile targets against a texture layout snapshot. Bind the
+    // current scene's images and descriptors only after joining the worker.
+    unsafe fn ak_vk_deferred_prepare(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        library: &AkMeshLibrary, defer_images: Bool) -> AkVkStatus {
         state.post.output = state.size;
         state.rt.active = !state.canvas && device.rt.enabled && library.policy.rays != 0;
         state.post.ray_film = state.rt.active && (library.policy.rays & 2) != 0;
@@ -844,13 +853,16 @@ native {
         if !state.canvas && ak_film_active(state.post.settings) {
             state.size = ak_vk_film_extent(state.size,state.post.settings.film[6]);
         }
-        let status: AkVkStatus = ak_vk_deferred_targets(api,device,state,library);
-        if status.result != 0 { return status; }
-        return ak_vk_deferred_descriptors(api,state,library);
+        return ak_vk_deferred_targets_mode(api,device,state,library,defer_images);
     }
 
     unsafe fn ak_vk_deferred_targets(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         library: &AkMeshLibrary) -> AkVkStatus {
+        return ak_vk_deferred_targets_mode(api,device,state,library,false);
+    }
+
+    unsafe fn ak_vk_deferred_targets_mode(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        library: &AkMeshLibrary, defer_images: Bool) -> AkVkStatus {
         let size: VkExtent2D = state.size;
         let output: VkExtent2D = state.post.output;
         let extent: VkExtent3D = VkExtent3D(size.width,size.height,1);
@@ -876,9 +888,13 @@ native {
             status = ak_vk_map(api,&mut state.read_map);
             if status.result != 0 { return status; }
         }
-        let slots: USize = state.vt.slots;
-        status = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots);
-        if status.result != 0 { return status; }
+        if defer_images {
+            state.vt.active = ak_vt_wanted(library,state.canvas,device.adapter.feedback);
+        } else {
+            let slots: USize = state.vt.slots;
+            status = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots);
+            if status.result != 0 { return status; }
+        }
         status = ak_vk_create_commands(api,device,frame);
         if status.result != 0 { return status; }
         if state.canvas { status = ak_vk_material_layout(api,frame); }

@@ -121,6 +121,13 @@ native {
     fn ak_editor_window(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport) -> I32 {
         let window: Window = window_open("AK Engine   /   Scene Editor",canvas.frame.width,canvas.frame.height);
         window_key_events(&window);
+        // Paint before filesystem enumeration, thread pool creation or driver work.
+        let bounds: AkRect = AkRect(0,0,cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height));
+        ak_rect(&mut canvas.frame,bounds,0xff181c23);
+        let caption: AkRect = AkRect(0,cast<I32>(canvas.frame.height)/2-18,cast<I32>(canvas.frame.width),36);
+        ak_ink_center(canvas,caption,utf8_bytes("AK Engine    /    Opening workspace"),15,0xffb5c3d6);
+        window_pixels(&window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+        os_console(utf8_bytes("AK startup: opening workspace\n"),false);
         if os_path_separator(U8(92)) {
             unsafe {
                 let surface: Array<USize,5> = window_surface(&window);
@@ -129,14 +136,27 @@ native {
         }
         if target.mode == 1 || target.mode == 2 {
             unsafe { ak_view_attach(target,window_surface(&window)); }
+            target.background = true;
         }
         let status: I32 = ak_editor_loop(app,canvas,target,&window);
+        // WSI calls may send synchronous messages to the window owner.
+        while len(&target.startup) != 0 {
+            ak_view_boot_poll(target);
+            if resource_get(&target.startup[0]).token == 0 { break; }
+            window_poll(&window,10);
+        }
+        while target.first_submit {
+            ak_view_ready(target,&mut app.perf);
+            if target.first_submit { window_poll(&window,10); }
+        }
         ak_view_attach(target,zero<Array<USize,5>>());
         return status;
     }
 
     fn ak_editor_loop(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport, window: &Window) -> I32 {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
+        let windows: Bool = os_path_separator(U8(92));
+        let mut first_canvas: Bool = true;
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
         let mut retry: Bool = false;
@@ -148,7 +168,10 @@ native {
         let mut cursor: USize = 0;
         while !app.quit {
             let now: U64 = os_monotonic_ns();
+            if ak_view_boot_poll(target) { redraw = true; }
+            let priming: Bool = target.first_submit;
             let ready: AkVkStatus = ak_view_ready(target,&mut app.perf);
+            if priming && !target.first_submit { redraw = true; }
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
             if ready.result == -1000001004 { retry = true; }
             else if !busy && ready.result != 0 {
@@ -177,6 +200,10 @@ native {
                 retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
                 if shown.result == 3 {
                     window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                    if first_canvas {
+                        first_canvas = false;
+                        os_console(utf8_bytes("AK startup: workspace visible\n"),false);
+                    }
                 } else if shown.result == 1 || shown.result == 2 || shown.result == -1000001004 {
                     retry = true; busy = true;
                 } else if shown.result != 0 && shown.result != 1000001003 {
@@ -198,6 +225,7 @@ native {
             }
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
+            if ak_view_starting(&*target) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
             let mut motion: Array<U64,4> = zero<Array<U64,4>>();
@@ -246,8 +274,11 @@ native {
                         layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
                     }
                     redraw = true;
-                } else if kind == 7 { redraw = true; }
-                else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
+                } else if kind == 7 {
+                    // Win32 already repaints its retained CPU bitmap in WM_PAINT.
+                    // Another window_pixels here would invalidate it again.
+                    if !windows || target.gpu.presents != 0 { redraw = true; }
+                } else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
                     if (kind == 2 || (kind == 3 && app.drop.active)) && target.resize_at != 0 {
                         target.resize_at = 0; redraw = true;
                     }

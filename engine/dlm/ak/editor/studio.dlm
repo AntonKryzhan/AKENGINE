@@ -557,7 +557,8 @@ native {
                 backend = "Vulkan GPU"; tint = 0xff7adbc5;
                 if ak_view_direct(&*target) { backend = "Vulkan Direct"; }
                 if target.gpu.software { backend = "Vulkan CPU"; tint = 0xffffc578; }
-            } else if target.scaled { backend = "CPU preview"; tint = 0xffffc578; }
+            } else if ak_view_starting(&*target) { backend = "Vulkan starting"; tint = 0xffffc578; }
+            else if target.scaled { backend = "CPU preview"; tint = 0xffffc578; }
             else if target.gpu.disabled { backend = "CPU fallback"; tint = 0xffffc578; }
             ak_ink(canvas,AkRect(330,32,110,27),backend,tint);
         }

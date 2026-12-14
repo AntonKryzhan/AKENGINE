@@ -493,12 +493,80 @@ native {
 
     fn probe_retire(target: &mut AkViewport, app: &mut AkEditor) -> Bool {
         let start: U64 = os_monotonic_ns();
-        while os_monotonic_ns()-start < 10000000000 {
+        let mut timeout: U64 = 10000000000;
+        if target.gpu.presents == 0 { timeout = 120000000000; }
+        while os_monotonic_ns()-start < timeout {
             let status: AkVkStatus = ak_view_ready(target,&mut app.perf);
             if status.result == 0 { return true; }
             if status.result != 1 && status.result != 2 { ak_view_failed(target,status); return false; }
         }
         return false;
+    }
+
+    fn probe_startup(resize_: Bool, fallback: Bool) -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true;
+        if !ak_edit_new(&mut app.doc,false) { return 214; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2; target.background = true;
+        let mut surface: Array<USize,5> = array<Array<USize,5>>(3,0,0,1280,800);
+        if fallback { surface[0] = 4; target.mode = 1; }
+        ak_view_attach(&mut target,surface);
+        let mut r: AkWorkspace = ak_workspace(1280,800);
+        if !ak_frame_resize(&mut canvas.frame,1280,800) { return 215; }
+        let begin: U64 = os_monotonic_ns();
+        if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || len(&target.startup) != 1 ||
+            target.active || len(&target.pass_.ids) == 0 || target.gpu.presents != 0 { return 216; }
+        let first: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+        if first.result != 3 { return 217; }
+        let mut log_: Buffer<U8> = ak_text_copy(utf8_bytes("Interactive preview ms "));
+        ak_text_unsigned(&mut log_,(os_monotonic_ns()-begin)/1000000);
+        // Input can change both the viewport and the scene while the job owns
+        // a frozen layout. Never pass the new mesh library to the worker.
+        let b: AkRect = r.divide[0];
+        let dx: I32 = b.x+2;
+        desk_pointer(&mut app,r,2,dx,170,1);
+        desk_pointer(&mut app,r,4,dx+40,170,1);
+        desk_pointer(&mut app,r,3,dx+40,170,1);
+        if app.desk.dock.left != b.x+40 || app.desk.split != 0 { return 218; }
+        if resize_ { r = ak_workspace_for(1280,800,app.desk.dock); }
+        else { app.desk.dock = zero<AkDock>(); }
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 219; }
+        ak_editor_frame_scene(&mut app);
+        if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || len(&target.startup) != 1 { return 220; }
+        let mut jobs: USize = 0;
+        while len(&target.startup) != 0 {
+            if os_monotonic_ns()-begin > 120000000000 { return 221; }
+            if !ak_view_boot_poll(&mut target) { continue; }
+            jobs = jobs+1;
+            if jobs > 2 || target.stamp.valid || !ak_studio_draw(&mut canvas,&mut target,&mut app,r) { return 222; }
+        }
+        ak_text_append(&mut log_,utf8_bytes("  Startup ms "));
+        ak_text_unsigned(&mut log_,(os_monotonic_ns()-begin)/1000000); push(&mut log_,U8(10));
+        os_console(slice(&log_,0,len(&log_)),false);
+        if fallback {
+            if target.active || !target.gpu.disabled || target.gpu.failure.result != -1007 || jobs != 1 { return 223; }
+            return 0;
+        }
+        if !target.first_submit || target.active || target.gpu.presents != 0 { return 227; }
+        app.view.yaw = app.view.yaw+7.0;
+        if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || target.active || len(&target.pass_.ids) == 0 ||
+            ak_view_present(&mut target,&mut app,&canvas.frame).result != 3 { return 228; }
+        os_console(utf8_bytes("Camera edit drawn while first frame pending\n"),false);
+        while target.first_submit {
+            if os_monotonic_ns()-begin > 120000000000 || ak_view_ready(&mut target,&mut app.perf).result != 0 { return 229; }
+        }
+        if target.stamp.valid || !ak_studio_draw(&mut canvas,&mut target,&mut app,r) ||
+            !ak_view_direct(&target) || target.gpu.builds != 1 || resize_ != (jobs == 2) { return 224; }
+        let shown: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+        if shown.result != 0 || !probe_retire(&mut target,&mut app) || target.gpu.presents != 1 { return 225; }
+        let pick: AkVkStatus = ak_view_request_id(&mut target,r.viewport.w/2,r.viewport.h/2);
+        if pick.result != 0 || !probe_retire(&mut target,&mut app) || !ak_view_resolve_id(&mut target) ||
+            ak_view_index(&target,r.viewport.w/2,r.viewport.h/2) != app.doc.live.selected.index { return 226; }
+        ak_view_attach(&mut target,zero<Array<USize,5>>());
+        return 0;
     }
 
     fn probe_present() -> I32 {
@@ -1172,6 +1240,16 @@ native {
                 return probe_land(3);
             }
             if ak_edit_equal(&mode,utf8_bytes("--land-vulkan")) { return probe_land(2); }
+            if ak_edit_equal(&mode,utf8_bytes("--startup")) {
+                let ready: I32 = probe_startup(false,false);
+                if ready != 0 { return ready; }
+                let resized: I32 = probe_startup(true,false);
+                if resized != 0 { return resized; }
+                let failed: I32 = probe_startup(false,true);
+                if failed != 0 { return failed; }
+                os_console(utf8_bytes("Async startup, live edit, resize, picking and failed WSI fallback passed\n"),false);
+                return 0;
+            }
             if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
             if ak_edit_equal(&mode,utf8_bytes("--pine")) { return probe_pine(); }
             if ak_edit_equal(&mode,utf8_bytes("--foliage")) { return probe_foliage(); }

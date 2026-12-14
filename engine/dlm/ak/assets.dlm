@@ -161,7 +161,7 @@ native {
             ak_asset_write_guid(&mut cooked,guid);
             ak_text_append(&mut cooked,utf8_bytes(ak_asset_cooked_extension(kind)));
             let mut hash: U64 = 0;
-            if next.bytes <= U64(268435456) {
+            if len(&*block) != 0 && next.bytes <= U64(268435456) {
                 let file: Buffer<U8> = ak_asset_join(base,slice(&source,0,len(&source)));
                 let digest: AkAssetDigest = ak_asset_digest(slice(&file,0,len(&file)),next.bytes,block);
                 if digest.status != 0 {
@@ -220,8 +220,15 @@ native {
     }
 
     fn ak_asset_manifest(base: Slice<U8>) -> AkAssetManifest {
+        return ak_asset_inventory(base,true);
+    }
+
+    // Browser startup needs names, metadata and GUIDs. Explicit rescan and
+    // cooking still use content digests.
+    fn ak_asset_inventory(base: Slice<U8>, digest: Bool) -> AkAssetManifest {
         let mut manifest: AkAssetManifest = zero<AkAssetManifest>();
-        let mut block: Buffer<U8> = buffer<U8>(65536);
+        let mut block: Buffer<U8> = buffer<U8>(0);
+        if digest { resize(&mut block,65536); }
         ak_asset_scan(&mut manifest,base,utf8_bytes(""),&mut block);
         if manifest.status != 0 { return move manifest; }
         manifest.source_order = ak_asset_order(&manifest.records,false);

@@ -319,7 +319,7 @@ native {
         screen.dirty = acquired.status.result == 1000001003;
         // Most drivers queue the semaphore wait. Some WSI implementations
         // block the caller until rendering completes. Poll the fence first there.
-        if gpu.defer_present {
+        if gpu.defer_present || gpu.presents == 0 {
             screen.queued = true; screen.serial = serial;
             return ak_vk_ok();
         }
