@@ -11,7 +11,7 @@ native {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>; texture_parts: Buffer<USize>;
         texture_ids: Buffer<AkResourceHandle>; material_keys: Buffer<USize>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
-        terrain_slots: Buffer<USize>;
+        terrain_slots: Buffer<USize>; terrain_paint: Buffer<USize>; permanent_textures: USize;
         costs: AkFrameCosts;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
     }
@@ -30,12 +30,15 @@ native {
         state.library = ak_mesh_library();
         ak_residency_sync(&mut state,world);
         resize(&mut state.terrain_slots,len(&world.entities));
+        resize(&mut state.terrain_paint,len(&world.entities));
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;
             if world.entities[slot].terrain.cells == 0 { continue; }
             state.terrain_slots[slot] = len(&state.library.meshes);
             push(&mut state.library.meshes,ak_mesh_terrain(&world.entities[slot].terrain));
+            state.terrain_paint[slot] = ak_mesh_land_texture(&mut state.library,&world.entities[slot].terrain,world.entities[slot].surface.color);
         }
+        state.permanent_textures = len(&state.library.textures);
         let mut overrides: Buffer<U8> = buffer<U8>(len(&state.library.meshes));
         state.stream.overrides = false;
         for row in 0..len(&world.order) {
@@ -159,16 +162,16 @@ native {
         for i in 0..len(&state.textures) {
             let at: USize = state.textures[i];
             let part: USize = state.texture_parts[i];
-            if part == 0 { ak_residency_return_texture(&mut state.stream.jobs[at].decoded,&mut state.library.textures[i+1]); }
+            if part == 0 { ak_residency_return_texture(&mut state.stream.jobs[at].decoded,&mut state.library.textures[i+state.permanent_textures]); }
             else {
-                let image: AkTexture = ak_gl_pop(&mut state.library.textures[i+1]);
+                let image: AkTexture = ak_gl_pop(&mut state.library.textures[i+state.permanent_textures]);
                 state.stream.jobs[at].decoded.gl.images[part-1] = move image;
             }
         }
         for i in 0..len(&state.bound) { state.library.bindings[state.bound[i]] = zero<AkMeshBinding>(); }
         resize(&mut state.library.bindings,slots);
         resize(&mut state.library.meshes,len(&state.builtin_orders));
-        resize(&mut state.library.textures,1);
+        resize(&mut state.library.textures,state.permanent_textures);
         resize(&mut state.library.materials,1);
         resize(&mut state.library.sprite_slots,0);
         state.library.animated = false;
@@ -396,8 +399,12 @@ native {
             if state.issue.status != 0 { return false; }
             if mesh == 0 || material == 0 { ready = false; }
             else if demand.draw {
+                let mut paint: USize = 0;
+                if slot < len(&state.terrain_paint) { paint = state.terrain_paint[slot]; }
+                if paint != 0 { images[0] = paint; }
                 let binding: AkMeshBinding = ak_mesh_bind_effects(&mut state.library,mesh,material-1,
                     world.entities[slot].surface,world.entities[slot].emitter,images);
+                ak_mesh_land_material(&mut state.library,binding,paint);
                 let shaded: AkMeshBinding = ak_mesh_shader(&mut state.library,binding,&world.entities[slot].shader);
                 state.library.bindings[slot] = shaded;
                 push(&mut state.bound,slot);

@@ -88,6 +88,62 @@ native {
         push(&mut mesh.vertices, AkMeshVertex(p, n, u, v));
     }
 
+    fn ak_mesh_land_weights(mask: U32) -> AkVec3 {
+        return AkVec3(cast<F32>(mask & 255)/255.0,cast<F32>((mask >> 8) & 255)/255.0,cast<F32>((mask >> 16) & 255)/255.0);
+    }
+
+    fn ak_mesh_land_texture(lib: &mut AkMeshLibrary, t: &AkTerrain, base: AkVec3) -> USize {
+        if t.cells == 0 || (len(&t.paint) == 0 && len(&t.layers) == 0) { return 0; }
+        let grid: USize = t.cells+1;
+        if len(&t.paint) != 0 && len(&t.paint) != grid*grid { return 0; }
+        let mut side: USize = grid;
+        if len(&t.layers) != 0 { side = 513; }
+        let mut pixels: Buffer<U32> = buffer<U32>(side*side);
+        for i in 0..len(&pixels) {
+            let x: USize = i%side;
+            let z: USize = i/side;
+            let mut w: AkVec3 = zero<AkVec3>();
+            if len(&t.paint) != 0 {
+                if side == grid { w = ak_mesh_land_weights(t.paint[i]); }
+                else {
+                    let u: F32 = cast<F32>(x*t.cells)/512.0; let v: F32 = cast<F32>(z*t.cells)/512.0;
+                    let a: USize = cast<USize>(ak_geo_min_scalar(floor(u),cast<F32>(t.cells-1)));
+                    let b: USize = cast<USize>(ak_geo_min_scalar(floor(v),cast<F32>(t.cells-1)));
+                    let k: USize = a+b*grid;
+                    let dx: F32 = u-cast<F32>(a); let dz: F32 = v-cast<F32>(b);
+                    let top: AkVec3 = ak_geo_add(ak_geo_scale(ak_mesh_land_weights(t.paint[k]),1.0-dx),ak_geo_scale(ak_mesh_land_weights(t.paint[k+1]),dx));
+                    let bottom: AkVec3 = ak_geo_add(ak_geo_scale(ak_mesh_land_weights(t.paint[k+grid]),1.0-dx),ak_geo_scale(ak_mesh_land_weights(t.paint[k+grid+1]),dx));
+                    w = ak_geo_add(ak_geo_scale(top,1.0-dz),ak_geo_scale(bottom,dz));
+                }
+            }
+            let grain: F32 = ak_shader_hash(cast<I32>(x%(side-1)),cast<I32>(z%(side-1)),t.seed)-0.5;
+            let mut colors: Array<AkVec3,4> = array<Array<AkVec3,4>>(base,
+                ak_geo_scale(AkVec3(0.31,0.294,0.275),1.0+grain*0.42),
+                ak_geo_scale(AkVec3(0.69,0.48,0.26),1.0+grain*0.16),
+                ak_geo_scale(AkVec3(0.82,0.89,0.96),1.0+grain*0.06));
+            for j in 0..len(&t.layers) {
+                let rgb: U32 = t.layers[j].pixels[(z%128)*128+x%128];
+                colors[t.layers[j].channel] = ak_texture_unpack(rgb | U32(0xff000000),&lib.linear).color;
+            }
+            let mut c: AkVec3 = ak_geo_scale(colors[0],ak_math_saturate(1.0-w.x-w.y-w.z));
+            c = ak_geo_add(c,ak_geo_scale(colors[1],w.x));
+            c = ak_geo_add(c,ak_geo_scale(colors[2],w.y));
+            c = ak_geo_add(c,ak_geo_scale(colors[3],w.z));
+            pixels[i] = U32(0xff000000) | ak_texture_srgb(c.x) | (ak_texture_srgb(c.y) << 8) | (ak_texture_srgb(c.z) << 16);
+        }
+        let tex: AkTexture = ak_texture_build(AkImage(side,side,move pixels,true),&lib.linear);
+        let index: USize = len(&lib.textures);
+        push(&mut lib.textures,move tex);
+        return index;
+    }
+
+    fn ak_mesh_land_material(lib: &mut AkMeshLibrary, binding: AkMeshBinding, texture: USize) -> Unit {
+        if texture == 0 || binding.material == 0 { return; }
+        let m: &mut AkMeshMaterial = &mut lib.materials[binding.material];
+        m.diffuse = AkVec3(1.0,1.0,1.0);
+        m.texture = AkTextureMap(texture,1.0,1.0,0.0,0.0,true);
+    }
+
     fn ak_mesh_terrain(t: &AkTerrain) -> AkMesh {
         let mut m: AkMesh = zero<AkMesh>();
         m.bounds = ak_geo_empty_aabb();
@@ -106,7 +162,11 @@ native {
                 let dx: AkVec3 = ak_geo_subtract(ak_terrain_at(t,r,z),ak_terrain_at(t,l,z));
                 let dz: AkVec3 = ak_geo_subtract(ak_terrain_at(t,x,b),ak_terrain_at(t,x,a));
                 let n: AkVec3 = ak_geo_normalize(ak_geo_cross(dz,dx),AkVec3(0.0,1.0,0.0));
-                ak_mesh_vertex(&mut m,p,n,cast<F32>(x)/cast<F32>(t.cells),1.0-cast<F32>(z)/cast<F32>(t.cells));
+                let mut u: F32 = cast<F32>(x)/cast<F32>(t.cells);
+                let mut v: F32 = cast<F32>(z)/cast<F32>(t.cells);
+                if len(&t.layers) != 0 { u = (u*512.0+0.5)/513.0; v = (v*512.0+0.5)/513.0; }
+                else if len(&t.paint) != 0 { u = (cast<F32>(x)+0.5)/cast<F32>(side); v = (cast<F32>(z)+0.5)/cast<F32>(side); }
+                ak_mesh_vertex(&mut m,p,n,u,1.0-v);
                 if z < t.cells && x < t.cells {
                     let i: U32 = cast<U32>(z*side+x);
                     let j: U32 = i+cast<U32>(side);
@@ -115,7 +175,65 @@ native {
                 }
             }
         }
+        // Regular grid reductions preserve every outer edge vertex for adjacent tiles.
+        if t.cells >= 16 && t.cells%4 == 0 {
+            ak_mesh_grid_lod(&mut m,t,2);
+            ak_mesh_grid_lod(&mut m,t,4);
+        }
         return move m;
+    }
+
+    fn ak_mesh_reduced_face(lod: &mut AkMeshLod, a: USize, b: USize, c: USize) -> Unit {
+        push(&mut lod.indices,cast<U32>(a));
+        push(&mut lod.indices,cast<U32>(b));
+        push(&mut lod.indices,cast<U32>(c));
+    }
+
+    fn ak_mesh_grid_lod(mesh: &mut AkMesh, t: &AkTerrain, stride: USize) -> Unit {
+        let side: USize = t.cells+1;
+        let width: USize = t.cells/stride;
+        let mut lod: AkMeshLod = zero<AkMeshLod>();
+        lod.error = 0.00001;
+        if len(&mesh.levels) != 0 { lod.error = mesh.levels[0].error; }
+        for j in 0..width {
+            for i in 0..width {
+                let a: USize = (j*side+i)*stride;
+                let b: USize = a+stride*side;
+                let c: USize = a+stride;
+                let d: USize = b+stride;
+                let edge: Bool = i == 0 || j == 0 || i+1 == width || j+1 == width;
+                if !edge {
+                    ak_mesh_reduced_face(&mut lod,a,b,c);
+                    ak_mesh_reduced_face(&mut lod,c,b,d);
+                } else {
+                    let mid: USize = a+(side+1)*(stride/2);
+                    for k in 0..stride {
+                        if i == 0 { ak_mesh_reduced_face(&mut lod,mid,a+k*side,a+(k+1)*side); }
+                        if i+1 == width { ak_mesh_reduced_face(&mut lod,mid,c+(k+1)*side,c+k*side); }
+                        if j == 0 { ak_mesh_reduced_face(&mut lod,mid,a+k+1,a+k); }
+                        if j+1 == width { ak_mesh_reduced_face(&mut lod,mid,b+k,b+k+1); }
+                    }
+                    if i != 0 { ak_mesh_reduced_face(&mut lod,mid,a,b); }
+                    if i+1 != width { ak_mesh_reduced_face(&mut lod,mid,d,c); }
+                    if j != 0 { ak_mesh_reduced_face(&mut lod,mid,c,a); }
+                    if j+1 != width { ak_mesh_reduced_face(&mut lod,mid,b,d); }
+                }
+                let mut error: F32 = 0.0;
+                for z in 0..stride+1 {
+                    for x in 0..stride+1 {
+                        let u: F32 = cast<F32>(x)/cast<F32>(stride);
+                        let v: F32 = cast<F32>(z)/cast<F32>(stride);
+                        let mut y: F32 = t.heights[a]*(1.0-u-v)+t.heights[c]*u+t.heights[b]*v;
+                        if x+z > stride { y = t.heights[d]*(u+v-1.0)+t.heights[b]*(1.0-u)+t.heights[c]*(1.0-v); }
+                        error = ak_geo_max_scalar(error,abs(t.heights[a+z*side+x]-y));
+                    }
+                }
+                if edge { error = error*2.0; }
+                lod.error = ak_geo_max_scalar(lod.error,error);
+            }
+        }
+        push(&mut lod.ranges,AkMeshRange(0,len(&lod.indices),0));
+        push(&mut mesh.levels,move lod);
     }
 
     fn ak_mesh_triangle(mesh: &mut AkMesh, a: U32, b: U32, c: U32) -> Unit {
@@ -264,6 +382,25 @@ native {
         }
         mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(-1.6,0.0,-1.6));
         mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(1.6,0.0,1.6));
+        // Keep the trunk and crown wind weights. Both proxies reuse the full mesh's vertex stream.
+        for level in 0..2 {
+            let mut lod: AkMeshLod = zero<AkMeshLod>();
+            let mut sides: USize = 7;
+            lod.error = 0.22;
+            if level == 1 { sides = 4; lod.error = 0.59; }
+            for layer in 0..8 {
+                if level == 1 && layer > 0 && layer%2 == 0 { continue; }
+                let start: USize = layer*45;
+                for j in 0..sides {
+                    let a: USize = start+j*14/sides;
+                    let b: USize = start+(j+1)*14/sides;
+                    ak_mesh_reduced_face(&mut lod,a,a+30,b);
+                    ak_mesh_reduced_face(&mut lod,b,a+30,b+30);
+                }
+            }
+            push(&mut lod.ranges,AkMeshRange(0,len(&lod.indices),0));
+            push(&mut mesh.levels,move lod);
+        }
     }
 
     fn ak_plant_wind(v: AkMeshVertex, mode: U32, size: F32, seconds: F64) -> AkMeshVertex {

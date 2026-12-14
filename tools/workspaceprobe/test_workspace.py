@@ -160,6 +160,39 @@ def projects(work):
     run(PLAYER, "--project", root, reject=True)
 
 
+def landscape(work):
+    root = work / "Landscape"
+    edit(["--new-project", root], "scene.new_terrain 32 16 0 42", "set position.y -1", "project.save")
+    scene = root / "Scenes/Main.akscene"
+    project = ["--project", root]
+    original = scene.read_text(encoding="utf-8").splitlines()
+    assert original[0] != "AKSCENE 27"
+    line = next(i for i, row in enumerate(original) if row.startswith("terrain "))
+    at = line + 18
+    assert len(" ".join(original[line+1:at]).split()) == 289
+    original[0] = "AKSCENE 27"
+    mask = "289 " + "255 " * 289
+    graph = "2 1 0 0 4 5 0 0 12 1 0 8 0 156 0 "
+    layer = "1 1 " + "5538527 " * 16384
+    def write(extra):
+        scene.write_text("\n".join([*original[:at], extra, *original[at:]]) + "\n", encoding="utf-8")
+    for bad in ("288", "289 65535", mask + "33", mask + "1 7 1 0 2 0 0 0 0",
+                mask + graph + "1 4", mask + graph + "1 0 16777216"):
+        write(bad)
+        edit(project, reject=True)
+    write(mask + graph + layer)
+    edit(project, "project.save", "project.build")
+    assert scene.read_bytes().startswith(b"AKSCENE 27")
+    for name in ("loose", "packed", "plain"):
+        if name == "plain":
+            write("0 0 0")
+        src = [root / "Build/game.akpak"] if name == "packed" else project
+        run(PLAYER, *src, "--renderer", "software", "--render", work / (name + "-land.bmp"))
+    painted = (work / "loose-land.bmp").read_bytes()
+    assert painted == (work / "packed-land.bmp").read_bytes()
+    assert painted != (work / "plain-land.bmp").read_bytes()
+
+
 def graphics(work):
     root = work / "Graphics"
     project = ["--project", root]
@@ -205,5 +238,6 @@ with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     hierarchy(Path(directory))
     depth_and_order(Path(directory))
     projects(Path(directory))
+    landscape(Path(directory))
     graphics(Path(directory))
-print("Hierarchy, prefab references, rollback, asset import, graphics profiles, AKPROJECT and multi-scene package passed")
+print("Hierarchy, prefabs, rollback, import, graphics profiles, painted terrain, AKPROJECT and multi-scene package passed")

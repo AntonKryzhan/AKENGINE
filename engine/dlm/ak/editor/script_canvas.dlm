@@ -181,7 +181,7 @@ native {
     }
 
     fn ak_component_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
-        if vp.w < 388 || vp.h < 490 { return; }
+        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 570) { return; }
         ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel,true);
         if !app.play.panel { return; }
         let r: AkRect = ak_component_box(vp);
@@ -204,7 +204,7 @@ native {
     }
 
     fn ak_component_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
-        if vp.w < 388 || vp.h < 490 { return false; }
+        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 570) { return false; }
         if button == 1 && ak_rect_hit(ak_component_button(vp),x,y) {
             app.play.panel = !app.play.panel;
             app.sky_panel = false; app.material_panel = false; app.graph.open = false; app.land.open = false; app.land.brush = 0;

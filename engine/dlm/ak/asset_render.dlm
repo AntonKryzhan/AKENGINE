@@ -252,7 +252,10 @@ native {
                 images[j] = ak_render_texture_mode(&mut store_,source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4);
                 if images[j] == 0 { return move store_; }
             }
+            let paint: USize = ak_mesh_land_texture(&mut store_.library,&entity.terrain,entity.surface.color);
+            if paint != 0 { images[0] = paint; }
             let binding: AkMeshBinding = ak_mesh_bind_effects(&mut store_.library,mesh,material,entity.surface,entity.emitter,images);
+            ak_mesh_land_material(&mut store_.library,binding,paint);
             let shaded: AkMeshBinding = ak_mesh_shader(&mut store_.library,binding,&entity.shader);
             store_.library.bindings[slot] = shaded;
         }

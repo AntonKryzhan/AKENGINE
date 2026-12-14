@@ -86,8 +86,14 @@ native {
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
         if app.field_ == 67 || app.field_ == 68 { app.field_ = 0; return; }
         if app.field_ != 0 {
+            let overlay: Bool = (app.sky_panel && app.field_ >= 157 && app.field_ < 230) ||
+                (app.land.open && app.field_ >= 800 && app.field_ <= 816);
             if !ak_editor_commit_text(app) { return; }
-            if ak_rect_hit(layout.viewport,x,y) { return; }
+            if ak_rect_hit(layout.viewport,x,y) {
+                if !overlay { return; }
+                if app.sky_panel && !ak_rect_hit(AkRect(layout.viewport.x+8,layout.viewport.y+7,270,400),x,y) { return; }
+                if app.land.open && y >= layout.viewport.y+70 && x >= layout.viewport.x+253 { return; }
+            }
         }
         if ak_studio_press(app,layout,x,y,button) { return; }
         if app.desk.game && !app.play.active && ak_rect_hit(layout.viewport,x,y) { return; }
@@ -144,6 +150,46 @@ native {
         }
     }
 
+    fn ak_number_begin(app: &mut AkEditor, x: I32) -> Unit {
+        if !ak_number_field(app.field_) || app.drag.button != 0 { return; }
+        let mut start: F64 = 0.0;
+        if !ak_number_parse(&mut app.text,&mut start) {
+            if app.field_ != 717 { return; }
+            start = 8.0;
+        }
+        app.number = AkNumberDrag(app.field_,x,start,false);
+    }
+
+    fn ak_number_slide(app: &mut AkEditor, x: I32, finish: Bool) -> Unit {
+        let f: USize = app.number.field_;
+        let dx: F64 = cast<F64>(x)-cast<F64>(app.number.x);
+        if f == app.field_ && (abs(dx) >= 3.0 || app.number.moved) {
+            let mods: U32 = ak_input_modifiers(&app.input);
+            let mut step: F64 = ak_number_step(f);
+            if f >= 815 && f <= 816 && app.terrain.selected > 0 && app.terrain.selected <= len(&app.terrain.nodes) {
+                let kind: USize = app.terrain.nodes[app.terrain.selected-1].kind;
+                if (f == 815 && (kind <= 2 || kind == 12 || (kind >= 5 && kind <= 7))) || (f == 816 && (kind <= 2 || kind >= 12)) { step = 0.125; }
+                if kind == 14 && f == 816 { step = 2.0; }
+            }
+            if (mods & 2) != 0 { step = step*0.1; }
+            if (mods & 1) != 0 { step = step*10.0; }
+            let mut n: F64 = app.number.start+step*dx;
+            if f >= 800 && f <= 816 { n = cast<F64>(ak_land_limit(&app.terrain,f-800,cast<F32>(n))); }
+            else if abs(n) <= 1.0e30 && !ak_number_wide(f) && f != 82 && f != 332 && f != 50 {
+                n = cast<F64>(ak_number_bound(&app.doc,f,cast<F32>(n)));
+            }
+            if ak_number_integer(f) { n = floor(n+0.5); }
+            app.number.moved = true;
+            app.text = ak_property_decimal(n,step >= 0.0001);
+            app.caret = AkCaret(len(&app.text),0);
+            if finish {
+                if dx == 0.0 || n == app.number.start { app.field_ = 0; }
+                else { ak_editor_commit_text(app); }
+            }
+        }
+        if finish { app.number = zero<AkNumberDrag>(); }
+    }
+
     fn ak_editor_pointer(app: &mut AkEditor, layout: AkWorkspace, target: &AkViewport, event: &Array<U64,4>) -> Bool {
         let vp: AkRect = layout.viewport;
         if vp.h < 125 || vp.w < 150 || event[1] > 2147483647 || event[2] > 2147483647 {
@@ -155,7 +201,21 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
-        if app.graphics.open { return ak_gfx_pointer(app,layout,x,y,event[0],event[3]); }
+        if app.terrain.drag != 0 {
+            if event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.terrain.button)) {
+                if app.terrain.drag == 1 { ak_land_motion(app,vp,x,y,event[0] == 3); }
+                else { ak_land_nodes_motion(app,vp,x,y,event[0] == 3); }
+            }
+            return true;
+        }
+        if app.number.field_ != 0 && (event[0] == 4 || (event[0] == 3 && event[3] == 1)) {
+            ak_number_slide(app,x,event[0] == 3); return true;
+        }
+        if app.graphics.open {
+            let handled: Bool = ak_gfx_pointer(app,layout,x,y,event[0],event[3]);
+            if handled && event[0] == 2 && event[3] == 1 { ak_number_begin(app,x); }
+            return handled;
+        }
         if app.desk.menu != 0 {
             if event[0] == 2 || event[0] == 4 { return ak_menu_hit(app,layout,x,y,event[0] == 2); }
             return false;
@@ -210,6 +270,7 @@ native {
         let dy: F32 = cast<F32>(y-vp.y);
         if event[0] == 2 {
             ak_editor_press(app,layout,target,x,y,cast<U32>(event[3]));
+            if event[3] == 1 { ak_number_begin(app,x); }
             return true;
         }
         if app.drop.kind != 0 && (event[0] == 4 || (event[0] == 3 && event[3] == 1)) {
@@ -222,6 +283,21 @@ native {
             ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,dx,dy,cast<F32>(vp.h));
             if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
             return true;
+        }
+        if app.land.open && !app.play.active && !app.project_panel && !app.desk.game && !app.ui.open && app.media.panel == 0 &&
+            app.field_ == 0 && app.drag.button == 0 && vp.w >= 360 && vp.h >= 365 && ak_land_selected(&app.doc) {
+            if app.terrain.page == 4 && event[0] == 8 && ak_rect_hit(vp,x,y) {
+                ak_land_zoom(&mut app.terrain,ak_land_board(vp),x,y,event[3] == 1); return true;
+            }
+            if event[0] == 4 && app.terrain.page == 4 && app.terrain.wire != 0 {
+                app.terrain.x = x; app.terrain.y = y; return true;
+            }
+            if event[0] == 4 && app.land.brush != 0 && app.terrain.page < 3 {
+                let hit: AkTerrainPoint = ak_land_hit(&*app,vp,x,y);
+                let redraw: Bool = hit.hit || app.terrain.hover.hit;
+                app.terrain.hover = hit;
+                if redraw { return true; }
+            }
         }
         if event[0] == 4 && !app.project_panel && app.field_ == 0 {
             let hit: U32 = ak_shell_hit(layout,x,y);

@@ -4,7 +4,7 @@ import ak.editor.browser
 import ak.editor.workbench
 import ak.editor.publish
 import ak.editor.scripts
-import ak.editor.weather
+import ak.editor.numbers
 import ak.editor.recovery
 import ak.input
 import ak.profile_view
@@ -32,6 +32,8 @@ native {
         skeleton: Bool;
         sky_panel: Bool; sky_page: USize;
         land: AkLandTools;
+        terrain: AkLandStudio;
+        number: AkNumberDrag;
         graph: AkGraphUI;
         material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
     }
@@ -268,6 +270,51 @@ native {
     }
 
     fn ak_editor_commit_text(app: &mut AkEditor) -> Bool {
+        let f: USize = app.field_;
+        app.number = zero<AkNumberDrag>();
+        if ak_number_field(f) && !(f == 717 && ak_settings_folded(slice(&app.text,0,len(&app.text)),utf8_bytes("auto"))) {
+            let mut raw: F64 = 0.0;
+            if !ak_number_parse(&mut app.text,&mut raw) {
+                app.field_ = 0;
+                return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
+            }
+            if f >= 800 && f <= 816 {
+                app.field_ = 0;
+                if raw > 1.0e30 { raw = 1.0e30; }
+                if raw < -1.0e30 { raw = -1.0e30; }
+                return ak_land_parameter(&mut app.terrain,&mut app.land,f-800,cast<F32>(raw));
+            }
+            if !ak_number_wide(f) {
+                if raw > 1.0e30 { raw = 1.0e30; }
+                if raw < -1.0e30 { raw = -1.0e30; }
+                let mut n: F64 = cast<F64>(ak_number_bound(&app.doc,f,cast<F32>(raw)));
+                if f == 82 || f == 332 || f == 50 {
+                    n = raw;
+                    if f == 50 {
+                        if n > 2147483647.0 { n = 2147483647.0; }
+                        if n < -2147483648.0 { n = -2147483648.0; }
+                    } else {
+                        if n < 0.0 { n = 0.0; }
+                        if n > 4294967295.0 { n = 4294967295.0; }
+                    }
+                }
+                if ak_number_integer(f) {
+                    resize(&mut app.text,0);
+                    ak_text_signed(&mut app.text,cast<I64>(floor(n+0.5)));
+                } else if n != cast<F64>(cast<F32>(raw)) || abs(raw) >= 1.0e30 {
+                    app.text = ak_property_decimal(n,false);
+                }
+            }
+        }
+        let ok: Bool = ak_editor_commit_value(app);
+        if !ok && (ak_number_field(f) || (f >= 231 && f < 264)) {
+            app.field_ = 0;
+            if len(&app.doc.error) == 0 { app.doc.error = ak_text_copy(utf8_bytes("Value rejected. Previous value kept")); }
+        }
+        return ok;
+    }
+
+    fn ak_editor_commit_value(app: &mut AkEditor) -> Bool {
         if app.field_ == 0 { return true; }
         if app.field_ == 36 { app.field_ = 0; return true; }
         ak_editor_reset_message(app);
@@ -1285,6 +1332,8 @@ native {
     }
 
     fn ak_editor_cancel_drag(app: &mut AkEditor) -> Unit {
+        if app.number.field_ != 0 { app.number = zero<AkNumberDrag>(); app.field_ = 0; }
+        ak_land_abort(&mut app.terrain);
         app.fx.drag = 0; app.ai.drag = 0; app.ai.link = 0; app.ai.palette = false;
         if app.media.drag == 3 { app.media.tick = app.media.held.tick; app.media.hud.invalid = true; }
         app.media.drag = 0;
@@ -1339,6 +1388,13 @@ native {
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
+        if app.terrain.drag != 0 && (event[0] == 10 || event[0] == 12 || event[0] == 13) {
+            if event[0] != 10 || event[1] == 0x1ff1b { ak_editor_cancel_drag(app); }
+            if event[0] == 10 { return true; }
+        }
+        if app.terrain.wire != 0 && event[0] == 10 && event[1] == 0x1ff1b { app.terrain.wire = 0; return true; }
+        if app.number.field_ != 0 && (event[0] == 13 || (event[0] == 12 && event[1] == 0) ||
+            (event[0] == 10 && event[1] == 0x1ff1b)) { ak_editor_cancel_drag(app); return true; }
         if app.graphics.open && (app.field_ == 0 || (event[0] == 10 && event[1] == ak_input_ascii("s") && (ak_input_modifiers(&app.input) & 1) != 0)) {
             ak_input_event(&mut app.input,event);
             let ctrl: Bool = (ak_input_modifiers(&app.input) & 1) != 0;

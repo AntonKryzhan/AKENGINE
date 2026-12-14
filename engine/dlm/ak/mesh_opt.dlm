@@ -69,6 +69,7 @@ native {
             }
             mesh.indices[i] = remap[src]-1;
         }
+        ak_mesh_remap_levels(mesh,&remap);
         mesh.vertices = move compact;
         mesh.bounds = bounds;
     }
@@ -227,6 +228,15 @@ native {
         ak_mesh_fetch_pair(mesh,&mut other);
     }
 
+    fn ak_mesh_remap_levels(mesh: &mut AkMesh, remap: &Buffer<U32>) -> Unit {
+        for i in 0..len(&mesh.levels) {
+            for j in 0..len(&mesh.levels[i].indices) {
+                let old: USize = cast<USize>(mesh.levels[i].indices[j]);
+                mesh.levels[i].indices[j] = remap[old]-1;
+            }
+        }
+    }
+
     fn ak_mesh_fetch_pair(mesh: &mut AkMesh, other: &mut Buffer<U32>) -> Unit {
         let mut remap: Buffer<U32> = buffer<U32>(len(&mesh.vertices));
         let mut vertices: Buffer<AkMeshVertex> = buffer<AkMeshVertex>(0);
@@ -239,6 +249,7 @@ native {
             mesh.indices[i] = remap[v]-1;
         }
         for i in 0..len(other) { other[i] = remap[cast<USize>(other[i])]-1; }
+        ak_mesh_remap_levels(mesh,&remap);
         mesh.vertices = move vertices;
     }
 

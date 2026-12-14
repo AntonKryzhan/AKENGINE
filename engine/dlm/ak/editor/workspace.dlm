@@ -669,6 +669,7 @@ native {
         } else if app.field_ == 67 { ak_label(canvas,status,"Enter   Build AKPAK      Esc   Cancel",0xff83e7cd); }
         else if app.field_ == 68 { ak_label(canvas,status,"Enter   Open scene      Esc   Cancel",0xff83e7cd); }
         else if app.field_ == 34 && !app.files { ak_label(canvas,status,"Search by name or type     t:mesh    t:camera    t:light    t:script    t:prefab",0xffaebed0); }
+        else if ak_number_field(app.field_) { ak_label(canvas,status,"Drag left/right     Shift  Fine     Ctrl  Fast     Enter  Apply     Esc  Cancel",0xff83e7cd); }
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.desk.game { ak_label(canvas,status,"Game camera preview     Ctrl+P   Play     Ctrl+1   Scene",0xffaebed0); }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
@@ -811,9 +812,22 @@ native {
         } else {
             let post: AkPost = app.doc.live.scene.world.post;
             let weather: AkWeather = app.doc.live.scene.world.weather;
-            app.doc.live.scene.world.post = ak_graphics_post(&target.graphics,post);
-            app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,weather);
+            let mut effect: AkPost = post;
+            let mut sky: AkWeather = weather;
+            let f: USize = app.field_;
+            let preview: Bool = app.number.moved && f == app.number.field_ && f >= 157 && f < 222;
+            if preview {
+                let n: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+                if f < 168 { sky = ak_weather_adjust(weather,f-157,ak_weather_bound(f-157,n)); }
+                else { effect = ak_post_adjust(post,f-168,ak_post_bound(&app.doc,f-168,n)); }
+                if !ak_weather_valid(sky) { sky = weather; }
+                if !ak_post_valid(effect) { effect = post; }
+                target.stamp.valid = false;
+            }
+            app.doc.live.scene.world.post = ak_graphics_post(&target.graphics,effect);
+            app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,sky);
             let rendered: Bool = ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h));
+            if preview { target.stamp.valid = false; }
             app.doc.live.scene.world.post = post;
             app.doc.live.scene.world.weather = weather;
             if !rendered { return false; }
@@ -835,6 +849,10 @@ native {
         if !design && app.media.panel == 0 && (!app.desk.game || app.play.active) {
             ak_workspace_preview(canvas,app,vp);
             ak_compass_draw(canvas,&*app,vp);
+            if app.land.open && !app.play.active {
+                ak_land_preset(&app.doc,&mut app.terrain);
+                app.land.radius = app.terrain.values[0]; app.land.strength = app.terrain.values[1];
+            }
             ak_land_draw(canvas,&*app,vp);
             ak_sky_draw(canvas,&*app,vp);
             if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
@@ -844,7 +862,8 @@ native {
             if panel.w != 0 && ak_mat_visible(&*app) {
                 ak_ui_button(canvas,ak_mat_toggle(panel),"Material",app.material_panel,true);
                 if vp.w >= 490 {
-                    ak_ui_button(canvas,ak_graph_button(vp),"Graph",app.graph.open,true);
+                    if ak_land_selected(&app.doc) { ak_ui_button(canvas,ak_graph_button(vp),"Shader",app.graph.open,true); }
+                    else { ak_ui_button(canvas,ak_graph_button(vp),"Graph",app.graph.open,true); }
                     if app.graph.open {
                         ak_graph_draw(canvas,&*app,vp);
                         if app.field_ >= 154 && app.field_ <= 156 { ak_ui_field(canvas,ak_graph_value(ak_graph_box(vp),app.field_-154),&*app); }

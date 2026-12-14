@@ -10,6 +10,7 @@ native {
     fn ak_post_button(vp: AkRect) -> AkRect { return AkRect(vp.x+193,vp.y+7,85,26); }
 
     fn ak_post_control_key(page: USize, i: USize) -> USize {
+        if page < 1 || page > 8 || i >= 8 { return 0; }
         let order: Array<USize,64> = array<Array<USize,64>>(0,1,2,3,4,5,6,7,8,9,10,12,17,18,19,24,
             25,26,27,28,33,34,35,29,20,30,31,32,21,22,23,36,
             13,11,14,15,38,50,51,43,39,40,41,42,52,44,45,46,47,48,49,53,12,11,13,51,54,55,56,57,58,59,60,61);
@@ -18,12 +19,14 @@ native {
 
     fn ak_post_control_value(doc: &AkDocument, p: AkPost, k: USize) -> F32 {
         if k >= 54 { return ak_shot_value(doc,k-54); }
+        if k == 16 || k == 37 { return 0.0; }
         if k < 16 { return p.values[k]; }
         if k >= 38 { return p.film[k-38]; }
         return p.akari[k-17];
     }
 
     fn ak_post_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
+        if app.sky_page == 0 || app.sky_page > 8 { return; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
         let x: I32 = vp.x+8;
@@ -87,6 +90,7 @@ native {
     }
 
     fn ak_post_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32) -> Bool {
+        if app.sky_page == 0 || app.sky_page > 8 { return false; }
         if !ak_rect_hit(AkRect(vp.x+8,vp.y+39,269,312),x,y) { return false; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
@@ -133,11 +137,9 @@ native {
             } else if x >= r.x-30 {
                 let delta: F32 = step[(app.sky_page-1)*8+i];
                 if x < r.x { value = value-delta; } else { value = value+delta; }
-                if idx < 16 { value = ak_math_clamp(value,ak_post_limit(idx,false),ak_post_limit(idx,true)); }
-                else if idx == 57 { value = ak_shot_step(&app.doc,ak_shot_value(&app.doc,3),x >= r.x); }
-                else if idx >= 54 && idx <= 56 { value = ak_geo_max_scalar(0.0,value); }
-                else if idx >= 38 && idx < 54 { value = ak_math_clamp(value,ak_film_limit(idx-38,false),ak_film_limit(idx-38,true)); }
-                else if idx < 37 { value = ak_math_clamp(value,ak_akari_limit(idx-17,false),ak_akari_limit(idx-17,true)); }
+                if idx == 57 { value = ak_shot_step(&app.doc,ak_shot_value(&app.doc,3),x >= r.x); }
+                else { value = ak_post_bound(&app.doc,idx,value); }
+                if value == ak_post_control_value(&app.doc,p,idx) { return true; }
                 ak_post_edit(&mut app.doc,idx,value);
             }
         }
@@ -210,10 +212,8 @@ native {
                 let mut next: F32 = v+increments[i];
                 if x < r.x { next = v-increments[i]; }
                 if i == 0 { next = next-floor(next/24.0)*24.0; }
-                if i == 3 { next = ak_math_saturate(next); }
-                if i != 4 && i != 7 && i != 8 { next = ak_geo_max_scalar(0.0,next); }
-                if i == 10 { next = ak_geo_max_scalar(0.001,next); }
-                ak_weather_edit(&mut app.doc,i,next);
+                next = ak_weather_bound(i,next);
+                if next != v { ak_weather_edit(&mut app.doc,i,next); }
             }
             return true;
         }

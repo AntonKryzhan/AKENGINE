@@ -1,5 +1,13 @@
 # AK Engine State
 
+## Terrain Studio and numeric editing
+
+- Drag a number horizontally in the inspector, Sky, Post FX, Graphics or Landscape. Shift adjusts finely, Ctrl speeds up and Esc cancels. Release commits once. `editor/numbers.dlm` bounds finite values and handles linked ranges. Invalid numeric text releases focus and preserves the previous value.
+- Open Landscape → Tiles → + Terrain or + Flat. Drag a PNG, TGA or BMP onto Height or a Paint layer. Shift reverses raising, samples the Set height tool or erases paint and plants. Each stroke is one undo operation. Sculpt and Paint extend to eight aligned neighbors. `editor/land.dlm` stages changed meshes and mip chains when bindings stay stable.
+- Landscape → Graph has 14 node types and up to 32 nodes. Drag output to input, right-click an input to disconnect, pan the background and zoom with the wheel. Apply writes the graph, heights and layer masks to the selected tile. Apply to 3 x 3 tiles includes existing aligned neighbors. Apply before switching tiles or saving. Populate places the current plant type from a connected Scatter output.
+- `scene.dlm` reads AKSCENE 1–27. Only paint, graph or embedded layer data requires version 27. Update Editor and Player together. Each terrain supports 4–256 cells per side, four blended RGB layers (128×128 imported samples each), and one Height and Scatter output each. Terrain grids divisible by four from 16 cells preserve boundary vertices at both reduced levels. Pines share wind weights across 448, 112 and 40 triangle levels.
+- Linux CPU and lavapipe passed `ak_workspaceprobe --land` and `--land-vulkan`, four-tile seams, undo, invalid graph rejection and painted terrain package parity. Nine Ninja smoke probes passed. Win64 uses MinGW UCRT. The host lacks the Visual Studio 17 2022 generator. Next, measure brush latency and foliage LOD transitions on Windows with the RTX 4060.
+
 ## Vulkan graphics preview and foliage
 
 - `vk_rt_scene.dlm` and `vk_rt.dlm` cache rigid and wind geometry. `ak_rt_wind.comp` bends rest vertices before BLAS refits. RTGI keeps history through wind and gradual daylight. AKARI reuses rigid voxel visibility during relighting. Graphics drafts retain compatible Vulkan resources. Scene, project and package formats are unchanged.

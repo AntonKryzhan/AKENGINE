@@ -222,7 +222,7 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if app.graphics.open { return ak_editor_key(app,event); }
+        if app.graphics.open || app.terrain.drag != 0 || app.number.field_ != 0 { return ak_editor_key(app,event); }
         let menu: USize = app.desk.menu;
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) {
             if app.desk.split != 0 { app.desk.dock = app.desk.before; }

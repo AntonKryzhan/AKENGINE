@@ -3,7 +3,12 @@ import ak.shader_graph
 import ak.transform
 
 native {
-    record AkTerrain repr(C) { cells: USize; span: F32; seed: U32; heights: Buffer<F32>; }
+    record AkLandNode repr(C) { kind: USize; a: USize; b: USize; amount: F32; detail: F32; x: I32; y: I32; }
+    record AkLandLayer repr(C) { channel: USize; pixels: Buffer<U32>; }
+    record AkTerrain repr(C) {
+        cells: USize; span: F32; seed: U32; heights: Buffer<F32>;
+        paint: Buffer<U32>; nodes: Buffer<AkLandNode>; layers: Buffer<AkLandLayer>;
+    }
     record AkTerrainPoint repr(C) { p: AkVec3; n: AkVec3; hit: Bool; }
 
     fn ak_terrain_valid(cells: USize, span: F32) -> Bool {
@@ -24,13 +29,23 @@ native {
                 h[z*side+x] = gain*((base-0.5)*1.5+0.38*(ridge*ridge-0.5));
             }
         }
-        return AkTerrain(cells,span,seed,move h);
+        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0));
     }
 
     fn ak_terrain_copy(t: &AkTerrain) -> AkTerrain {
         let mut h: Buffer<F32> = buffer<F32>(len(&t.heights));
         for i in 0..len(&h) { h[i] = t.heights[i]; }
-        return AkTerrain(t.cells,t.span,t.seed,move h);
+        let mut paint: Buffer<U32> = buffer<U32>(len(&t.paint));
+        for i in 0..len(&paint) { paint[i] = t.paint[i]; }
+        let mut nodes: Buffer<AkLandNode> = buffer<AkLandNode>(len(&t.nodes));
+        for i in 0..len(&nodes) { nodes[i] = t.nodes[i]; }
+        let mut layers: Buffer<AkLandLayer> = buffer<AkLandLayer>(0);
+        for i in 0..len(&t.layers) {
+            let mut pixels: Buffer<U32> = buffer<U32>(len(&t.layers[i].pixels));
+            for j in 0..len(&pixels) { pixels[j] = t.layers[i].pixels[j]; }
+            push(&mut layers,AkLandLayer(t.layers[i].channel,move pixels));
+        }
+        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers);
     }
 
     fn ak_terrain_at(t: &AkTerrain, x: USize, z: USize) -> AkVec3 {
@@ -60,29 +75,138 @@ native {
         return AkTerrainPoint(AkVec3(x,h,z),normal,true);
     }
 
-    fn ak_terrain_brush(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32) -> Bool {
-        if t.cells == 0 || !(radius > 0.0 && radius <= t.span*2.0) || !is_finite(value) || !is_finite(x) || !is_finite(z) { return false; }
-        let side: USize = t.cells+1;
-        let original: AkTerrain = ak_terrain_copy(&*t);
-        let mut changed: Bool = false;
-        for i in 0..len(&t.heights) {
-            let p: AkVec3 = ak_terrain_at(&original,i%side,i/side);
-            let d: F32 = ((p.x-x)*(p.x-x)+(p.z-z)*(p.z-z))/(radius*radius);
-            if d >= 1.0 { continue; }
-            let w: F32 = (1.0-d)*(1.0-d);
-            let mut delta: F32 = value;
-            if kind == 2 { delta = value-p.y; }
-            if kind == 3 {
-                let mut sum: F32 = 0.0;
-                let mut count: F32 = 0.0;
-                if i%side != 0 { sum = sum+original.heights[i-1]; count = count+1.0; }
-                if i%side < t.cells { sum = sum+original.heights[i+1]; count = count+1.0; }
-                if i >= side { sum = sum+original.heights[i-side]; count = count+1.0; }
-                if i+side < len(&t.heights) { sum = sum+original.heights[i+side]; count = count+1.0; }
-                delta = (sum/count-p.y)*ak_math_saturate(value);
+    fn ak_land_ports(kind: USize) -> USize {
+        if kind <= 2 { return 0; }
+        if kind == 3 || kind == 4 || kind == 11 { return 2; }
+        return 1;
+    }
+
+    fn ak_land_node_limit(kind: USize, detail: Bool, high: Bool) -> F32 {
+        if kind > 14 { return 0.0; }
+        if detail {
+            let top: Array<F32,15> = array<Array<F32,15>>(0.0,8.0,8.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,8192.0,3.0,4096.0);
+            if high { return top[kind]; }
+            if kind == 1 || kind == 2 || kind == 14 { return 1.0; }
+            if kind == 8 { return -1.0; }
+            if kind == 12 { return -8192.0; }
+            return 0.0;
+        }
+        let top: Array<F32,15> = array<Array<F32,15>>(0.0,128.0,128.0,1.0,1.0,64.0,32.0,12.0,4.0,1.0,8.0,1.0,8192.0,1.0,1.0);
+        if high { return top[kind]; }
+        if kind == 1 || kind == 2 || kind == 10 { return 0.05; }
+        if kind == 5 { return 2.0; }
+        if kind == 6 || kind == 7 { return 1.0; }
+        return 0.0;
+    }
+
+    // One-based links. A disconnected port is legal while editing.
+    fn ak_land_order(nodes: &Buffer<AkLandNode>, order: &mut Array<USize,32>) -> Bool {
+        let count: USize = len(nodes);
+        if count > 32 { return false; }
+        let mut done: Array<Bool,33> = zero<Array<Bool,33>>();
+        let mut output: Array<Bool,15> = zero<Array<Bool,15>>();
+        done[0] = true;
+        let mut at: USize = 0;
+        while at < count {
+            let start: USize = at;
+            for i in 0..count {
+                if done[i+1] { continue; }
+                let n: AkLandNode = nodes[i];
+                let k: USize = n.kind;
+                if k < 1 || k > 14 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                    !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
+                    !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
+                if (k >= 5 && k <= 7 && n.amount != floor(n.amount)) ||
+                    ((k <= 2 || k >= 13) && n.detail != floor(n.detail)) { return false; }
+                if (n.a != 0 && (ak_land_ports(k) == 0 || nodes[n.a-1].kind >= 12)) ||
+                    (n.b != 0 && (ak_land_ports(k) != 2 || nodes[n.b-1].kind >= 12)) { return false; }
+                if !done[n.a] || !done[n.b] { continue; }
+                if (k == 12 || k == 14) && output[k] { return false; }
+                output[k] = true;
+                order[at] = i; at = at+1; done[i+1] = true;
             }
-            t.heights[i] = ak_math_clamp(p.y+delta*w,-32768.0,32768.0);
-            if t.heights[i] != p.y { changed = true; }
+            if start == at { return false; }
+        }
+        return true;
+    }
+
+    fn ak_terrain_tint(old: U32, layer: USize, opacity: F32) -> U32 {
+        let t: F32 = ak_math_saturate(opacity);
+        let mut result: U32 = 0;
+        let mut remaining: U32 = 255;
+        for i in 0..3 {
+            let shift: U32 = cast<U32>(i*8);
+            let mut w: F32 = cast<F32>((old >> shift) & 255)*(1.0-t);
+            if layer == i+1 { w = w+t*255.0; }
+            let mut b: U32 = cast<U32>(floor(w+0.5));
+            if b > remaining { b = remaining; }
+            remaining = remaining-b;
+            result = result | (b << shift);
+        }
+        return result;
+    }
+
+    fn ak_terrain_brush(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32) -> Bool {
+        if kind < 1 || kind > 3 || radius > t.span*2.0 { return false; }
+        return ak_terrain_stamp(t,kind,x,z,radius,value,0.0,1.0,0,false);
+    }
+
+    fn ak_terrain_stamp(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32,
+        hardness: F32, opacity: F32, layer: USize, square: Bool) -> Bool {
+        if !ak_terrain_valid(t.cells,t.span) || kind < 1 || kind > 5 || !(radius > 0.0 && radius <= 32768.0) ||
+            !is_finite(value) || !(hardness >= 0.0 && hardness <= 1.0) || !(opacity > 0.0 && opacity <= 1.0) ||
+            !(abs(x) <= t.span*0.5+radius && abs(z) <= t.span*0.5+radius) || layer > 3 { return false; }
+        let side: USize = t.cells+1;
+        if len(&t.heights) != side*side || (len(&t.paint) != 0 && len(&t.paint) != side*side) { return false; }
+        let scale: F32 = cast<F32>(t.cells)/t.span;
+        let u: F32 = (x+t.span*0.5)*scale;
+        let v: F32 = (z+t.span*0.5)*scale;
+        let reach: F32 = radius*scale;
+        let l: USize = cast<USize>(ak_math_clamp(floor(u-reach),0.0,cast<F32>(t.cells)));
+        let r: USize = cast<USize>(ak_math_clamp(ceil(u+reach),0.0,cast<F32>(t.cells)))+1;
+        let a: USize = cast<USize>(ak_math_clamp(floor(v-reach),0.0,cast<F32>(t.cells)));
+        let b: USize = cast<USize>(ak_math_clamp(ceil(v+reach),0.0,cast<F32>(t.cells)))+1;
+        let mut filtered: Buffer<F32> = buffer<F32>(0);
+        if kind == 3 {
+            resize(&mut filtered,(r-l)*(b-a));
+            for j in a..b {
+                for k in l..r {
+                    let i: USize = j*side+k;
+                    let mut sum: F32 = 0.0;
+                    let mut count: F32 = 0.0;
+                    if k != 0 { sum = sum+t.heights[i-1]; count = count+1.0; }
+                    if k < t.cells { sum = sum+t.heights[i+1]; count = count+1.0; }
+                    if j != 0 { sum = sum+t.heights[i-side]; count = count+1.0; }
+                    if j < t.cells { sum = sum+t.heights[i+side]; count = count+1.0; }
+                    filtered[(j-a)*(r-l)+k-l] = sum/count;
+                }
+            }
+        }
+        let mut changed: Bool = false;
+        for j in a..b {
+            for k in l..r {
+                let i: USize = j*side+k;
+                let dx: F32 = (cast<F32>(k)-u)/reach;
+                let dz: F32 = (cast<F32>(j)-v)/reach;
+                let mut d: F32 = dx*dx+dz*dz;
+                if square { d = ak_geo_max_scalar(dx*dx,dz*dz); }
+                if d >= 1.0 { continue; }
+                let fall: F32 = ak_math_saturate((1.0-d)/ak_geo_max_scalar(0.00001,1.0-hardness*hardness));
+                let w: F32 = fall*fall*opacity;
+                if kind == 4 {
+                    if len(&t.paint) == 0 { resize(&mut t.paint,side*side); }
+                    let color: U32 = ak_terrain_tint(t.paint[i],layer,w);
+                    if color != t.paint[i] { changed = true; t.paint[i] = color; }
+                } else {
+                    let y: F32 = t.heights[i];
+                    let mut delta: F32 = value;
+                    if kind == 2 { delta = value-y; }
+                    if kind == 3 { delta = (filtered[(j-a)*(r-l)+k-l]-y)*ak_math_saturate(value); }
+                    if kind == 5 { delta = value*(ak_shader_hash(cast<I32>(k),cast<I32>(j),t.seed)*2.0-1.0); }
+                    let h: F32 = ak_math_clamp(y+delta*w,-32768.0,32768.0);
+                    if h != y { t.heights[i] = h; changed = true; }
+                }
+            }
         }
         return changed;
     }
@@ -104,9 +228,29 @@ native {
     }
 
     fn ak_terrain_pick(t: &AkTerrain, origin: AkVec3, ray: AkVec3) -> AkTerrainPoint {
+        if !ak_terrain_valid(t.cells,t.span) || len(&t.heights) != (t.cells+1)*(t.cells+1) ||
+            !ak_geo_vec_finite(origin) || !ak_geo_vec_finite(ray) { return zero<AkTerrainPoint>(); }
         let mut best: F32 = 1.0e30;
+        let step: F32 = t.span/cast<F32>(t.cells);
+        let half: F32 = t.span*0.5;
         for z in 0..t.cells {
-            for x in 0..t.cells {
+            let front: F32 = cast<F32>(z)*step-half-origin.z;
+            let mut first: USize = 0;
+            let mut last: USize = t.cells;
+            if ray.z == 0.0 {
+                if front > 0.00001 || front+step < -0.00001 { continue; }
+            } else {
+                let t0: F32 = front/ray.z;
+                let t1: F32 = (front+step)/ray.z;
+                let enter: F32 = ak_geo_max_scalar(0.0,ak_geo_min_scalar(t0,t1));
+                let leave: F32 = ak_geo_min_scalar(best,ak_geo_max_scalar(t0,t1));
+                if enter > leave+0.0001 { continue; }
+                let u: F32 = (origin.x+ray.x*enter+half)/step;
+                let v: F32 = (origin.x+ray.x*leave+half)/step;
+                first = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(u,v))-1.0,0.0,cast<F32>(t.cells)));
+                last = cast<USize>(ak_math_clamp(floor(ak_geo_max_scalar(u,v))+2.0,0.0,cast<F32>(t.cells)));
+            }
+            for x in first..last {
                 let a: AkVec3 = ak_terrain_at(t,x,z);
                 let b: AkVec3 = ak_terrain_at(t,x+1,z);
                 let c: AkVec3 = ak_terrain_at(t,x,z+1);

@@ -10,7 +10,7 @@ native {
     }
 
     fn ak_shot_value(doc: &AkDocument, key: USize) -> F32 {
-        if !ak_shot_available(doc) { return 0.0; }
+        if key >= 8 || !ak_shot_available(doc) { return 0.0; }
         let s: AkShot = doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1].shot;
         let values: Array<F32,8> = array<Array<F32,8>>(0.0,s.start,s.blend,cast<F32>(s.target.index),
             s.offset.x,s.offset.y,s.offset.z,s.orbit);
@@ -142,9 +142,8 @@ native {
         return ak_edit_apply(doc,move next,false,false);
     }
 
-    fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if key >= 54 && key < 62 { return ak_shot_edit(doc,key-54,value); }
-        let mut p: AkPost = doc.live.scene.world.post;
+    fn ak_post_adjust(original: AkPost, key: USize, value: F32) -> AkPost {
+        let mut p: AkPost = original;
         if !ak_post_valid(p) { p = ak_post_defaults(); }
         if key == 16 { p.enabled = value != 0.0; }
         else if key == 37 {
@@ -154,7 +153,14 @@ native {
         else if key >= 17 && key < 37 { p.enabled = true; p.akari[key-17] = value; }
         else if key >= 38 && key < 54 { p.enabled = true; p.film[key-38] = value; }
         else if key < 16 { p.enabled = true; p.values[key] = value; }
-        else { return false; }
+        else { return original; }
+        return p;
+    }
+
+    fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        if !is_finite(value) || key >= 62 { return false; }
+        if key >= 54 { return ak_shot_edit(doc,key-54,value); }
+        let p: AkPost = ak_post_adjust(doc.live.scene.world.post,key,value);
         if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         next.scene.world.post = p;
@@ -180,13 +186,13 @@ native {
     }
 
     fn ak_weather_value(w: AkWeather, i: USize) -> F32 {
+        if i >= 11 { return 0.0; }
         let v: Array<F32,11> = array<Array<F32,11>>(w.hour,w.cycle,w.haze,w.clouds,w.wind,w.fog,w.falloff,w.floor_,w.level,w.waves,w.absorption);
         return v[i];
     }
 
-    fn ak_weather_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if !is_finite(value) { return false; }
-        let mut w: AkWeather = doc.live.scene.world.weather;
+    fn ak_weather_adjust(original: AkWeather, key: USize, value: F32) -> AkWeather {
+        let mut w: AkWeather = original;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); }
         if key == 11 { w.enabled = value != 0.0; }
         else {
@@ -203,8 +209,14 @@ native {
             else if key == 8 { w.level = value; }
             else if key == 9 { w.waves = value; }
             else if key == 10 { w.absorption = value; }
-            else { return false; }
+            else { return original; }
         }
+        return w;
+    }
+
+    fn ak_weather_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        if key > 12 || !is_finite(value) { return false; }
+        let w: AkWeather = ak_weather_adjust(doc.live.scene.world.weather,key,value);
         if !ak_weather_valid(w) { return ak_edit_fail(doc,"Environment value out of range",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         next.scene.world.weather = w;

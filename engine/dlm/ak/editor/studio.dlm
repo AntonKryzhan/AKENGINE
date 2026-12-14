@@ -118,6 +118,14 @@ native {
             return ak_studio_use(app,drag.key,point,0);
         }
         if app.media.panel != 0 || app.desk.game { return false; }
+        if app.land.open && !app.ui.open && ak_land_selected(&app.doc) && ak_browser_texture(slice(&asset,0,len(&asset))) {
+            if app.terrain.page == 1 {
+                for i in 0..4 {
+                    if ak_rect_hit(ak_land_row(vp,i/2,i%2,2),x,y) { return ak_land_import(app,drag.key,i); }
+                }
+            }
+            if app.terrain.page == 3 && ak_rect_hit(ak_land_row(vp,5,0,1),x,y) { return ak_land_import(app,drag.key,4); }
+        }
         if app.ui.open {
             let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
             let path: Slice<U8> = slice(&name,0,len(&name));
