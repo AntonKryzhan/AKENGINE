@@ -3,9 +3,10 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_land_name(k: USize) -> Utf8 {
-        let names: Array<Utf8,27> = array<Array<Utf8,27>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
+        let names: Array<Utf8,55> = array<Array<Utf8,55>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
             "Levels","Slope","Power","Warp","Height","Layer","Scatter",
-            "Voronoi","Island","Range","Cavity","Convexity","Invert","Curve","Max","Min","Subtract","Contour","Mask");
+            "Voronoi","Island","Range","Cavity","Convexity","Invert","Curve","Max","Min","Subtract","Contour","Mask",
+            "Constant","Gradient","Direction","Normalize","Add","Overlay","Difference","Beach","Ledge","Hydraulic","Sediment","Runoff","Expand","Shrink","Climate","Forest","Avoid","Spots","Borders","Flatten","Route","Spread","Grade","Point","Knot","Stroke","Grass","Trees");
         return names[k];
     }
 
@@ -15,12 +16,14 @@ native {
         if i < 15 { return names[i]; }
         if s.selected == 0 || s.selected > len(&s.nodes) { return ""; }
         let k: USize = s.nodes[s.selected-1].kind;
-        let a: Array<Utf8,27> = array<Array<Utf8,27>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
+        let a: Array<Utf8,55> = array<Array<Utf8,55>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
             "Threshold","Exponent","Warp X","Relief (m)","Opacity","Threshold",
-            "Frequency","Radius","Minimum","Gain","Gain","Mix","Contrast","Mix","Mix","Strength","Level","Threshold");
-        let b: Array<Utf8,27> = array<Array<Utf8,27>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
+            "Frequency","Radius","Minimum","Gain","Gain","Mix","Contrast","Mix","Mix","Strength","Level","Threshold",
+            "Value","Angle","Azimuth","Black","Gain","Mix","Gain","Level","Level","Steps","Steps","Steps","Radius","Radius","Heat","Years","Distance","Frequency","Margin","Elevation","Start Z","Radius","Width","X","X","Radius","Threshold","Threshold");
+        let b: Array<Utf8,55> = array<Array<Utf8,55>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
             "Transition","Bias","Warp Z","Offset (m)","Layer 0-3","Max count",
-            "Jitter","Falloff","Maximum","Threshold","Threshold","Bias","Bias","Bias","Bias","Bias","Width","Softness");
+            "Jitter","Falloff","Maximum","Threshold","Threshold","Bias","Bias","Bias","Bias","Bias","Width","Softness",
+            "Variation","Offset","Gain","White","Bias","Bias","Bias","Width","Rise","Rain","Rain","Gain","Strength","Strength","Moisture","Spread","Threshold","Jitter","Falloff","Strength","End Z","Falloff","Depth","Z","Z","Falloff","Max count","Max count");
         if i == 15 { return a[k]; }
         return b[k];
     }
@@ -45,7 +48,7 @@ native {
 
     fn ak_land_board(vp: AkRect) -> AkRect { return AkRect(vp.x+186,vp.y+73,vp.w-194,vp.h-81); }
     fn ak_land_category(vp: AkRect, i: USize) -> AkRect {
-        return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+75,82,22);
+        return AkRect(vp.x+12+cast<I32>(i)*42,vp.y+75,40,22);
     }
     fn ak_land_clip(vp: AkRect, i: USize) -> AkRect {
         return AkRect(vp.x+348+cast<I32>(i)*88,vp.y+39,85,27);
@@ -75,7 +78,7 @@ native {
     }
 
     fn ak_land_thumbnail(c: &mut AkCanvas, maps: &AkLandMaps, id: USize, x: I32, y: I32, size: I32) -> Unit {
-        if size <= 0 || id == 0 || id > 32 || !maps.ready[id] || maps.side != 32 { return; }
+        if size <= 0 || id == 0 || id > 96 || !maps.ready[id] || maps.side != 32 { return; }
         for j in 0..cast<USize>(size) {
             for i in 0..cast<USize>(size) {
                 let v: F32 = maps.data[id*1024+j*32/cast<USize>(size)*32+i*32/cast<USize>(size)];
@@ -96,8 +99,18 @@ native {
         for row in 0..cast<USize>(board.h/24) {
             ak_rect(&mut c.frame,AkRect(board.x,board.y+cast<I32>(row)*24+(s.pan_y%24+24)%24,board.w,1),0xff202935);
         }
-        ak_ui_button(c,ak_land_category(vp,0),"Terrain",!s.biomes,true);
-        ak_ui_button(c,ak_land_category(vp,1),"Biomes",s.biomes,true);
+        let tabs: Array<Utf8,4> = array<Array<Utf8,4>>("Map","Bio","FX","Life");
+        for i in 0..4 { ak_ui_button(c,ak_land_category(vp,i),tabs[i],s.category == i,true); }
+        if vp.w >= 706 {
+            ak_ui_button(c,ak_land_clip(vp,2),"Open graph",false,app.native_window != 0);
+            ak_ui_button(c,ak_land_clip(vp,3),"Save graph",false,app.native_window != 0 && len(&s.nodes) != 0);
+        }
+        if vp.w >= 970 { ak_ui_button(c,ak_land_clip(vp,6),"+ Valley",false,true); }
+        if vp.w >= 1056 { ak_ui_button(c,ak_land_clip(vp,7),"Mix biome",false,len(&s.exchange) != 0); }
+        if vp.w >= 880 {
+            ak_ui_button(c,ak_land_clip(vp,4),"Undo",false,s.cursor > 1);
+            ak_ui_button(c,ak_land_clip(vp,5),"Redo",false,s.cursor < len(&s.history));
+        }
         if vp.w >= 530 {
             ak_ui_button(c,ak_land_clip(vp,0),"Copy",false,len(&s.nodes) != 0);
             ak_ui_button(c,ak_land_clip(vp,1),"Swap",false,len(&s.exchange) != 0);
@@ -105,12 +118,13 @@ native {
         for i in 0..14 {
             let r: AkRect = ak_land_palette(vp,i);
             let mut k: USize = i+1;
-            if s.biomes {
+            if s.category >= 2 { k = k+26+(s.category-2)*14; }
+            else if s.category == 1 {
                 if i == 12 { ak_ui_button(c,r,"+ Coast",true,true); continue; }
                 if i == 13 { ak_ui_button(c,r,"+ Alpine",true,true); continue; }
                 k = k+14;
             }
-            ak_ui_button(c,r,ak_land_name(k),false,len(&s.nodes) < 32);
+            ak_ui_button(c,r,ak_land_name(k),false,len(&s.nodes) < 96);
             if ak_land_output(k) { ak_rect(&mut c.frame,AkRect(r.x,r.y,3,r.h),0xff60d2b3); }
         }
         let actions: Array<Utf8,4> = array<Array<Utf8,4>>("Apply","Populate","Remove","Fit");
@@ -205,7 +219,7 @@ native {
                 if !unlink && source == 0 { ak_land_select_node(&mut app.terrain,id); return true; }
                 if ak_land_link(&mut app.terrain,source,id,port) {
                     ak_land_preview(&mut app.terrain); ak_editor_reset_message(app);
-                } else { app.doc.error = ak_text_copy(utf8_bytes("This connection would create a cycle")); }
+                } else { app.doc.error = ak_text_copy(utf8_bytes("Incompatible ports or cyclic link")); }
                 app.terrain.wire = 0; return true;
             }
         }
@@ -216,9 +230,9 @@ native {
         let board: AkRect = ak_land_board(vp);
         if !ak_rect_hit(board,x,y) {
             if button != 1 { return; }
-            for i in 0..2 {
+            for i in 0..4 {
                 if ak_rect_hit(ak_land_category(vp,i),x,y) {
-                    app.terrain.biomes = i == 1;
+                    app.terrain.category = i;
                     app.terrain.wire = 0;
                     return;
                 }
@@ -226,7 +240,8 @@ native {
             for i in 0..14 {
                 if !ak_rect_hit(ak_land_palette(vp,i),x,y) { continue; }
                 let mut k: USize = i+1;
-                if app.terrain.biomes {
+                if app.terrain.category >= 2 { k = k+26+(app.terrain.category-2)*14; }
+                else if app.terrain.category == 1 {
                     if i >= 12 {
                         ak_land_recipe(&mut app.terrain,i == 12);
                         ak_land_fit(&mut app.terrain,vp);
@@ -244,7 +259,7 @@ native {
             if vp.h >= 392 && ak_rect_hit(ak_land_grid_box(vp),x,y) && len(&app.terrain.adjacent) > 0 {
                 ak_editor_reset_message(app);
                 if ak_land_bake(&mut app.doc,&app.terrain,false,true) {
-                    app.terrain.revision = app.doc.live.revision;
+                    app.terrain.revision = app.doc.live.revision; app.terrain.focused = false;
                     app.notice = ak_text_copy(utf8_bytes("Updated terrain and adjacent tiles"));
                 }
                 return;
@@ -254,7 +269,7 @@ native {
                 if ak_rect_hit(ak_land_action(vp,i),x,y) {
                     ak_editor_reset_message(app);
                     if ak_land_bake(&mut app.doc,&app.terrain,i == 1,false) {
-                        app.terrain.revision = app.doc.live.revision;
+                        app.terrain.revision = app.doc.live.revision; app.terrain.focused = false;
                         app.notice = ak_text_copy(utf8_bytes("Terrain updated"));
                     }
                     return;
@@ -300,6 +315,9 @@ native {
             app.terrain.x = x; app.terrain.y = y;
             if finish { ak_land_connect(app,ak_land_board(vp),x,y,false); }
         }
-        if finish { app.terrain.drag = 0; }
+        if finish {
+            if app.terrain.drag == 2 { ak_land_checkpoint(&mut app.terrain); }
+            app.terrain.drag = 0;
+        }
     }
 }

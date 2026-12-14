@@ -1,5 +1,14 @@
 # AK Engine State
 
+## Play editing, scene files and terrain
+
+- F5 starts or pauses Play in either view. Ctrl+1 / Ctrl+2 switch Scene / Game without restarting. Scene owns gizmos and camera input. Game receives gameplay input. Edits to original objects via Scene gizmos or Inspector Transform update the authoring snapshot. F7 / Esc keeps these edits, F8 applies the simulation, Ctrl+S writes the authoring snapshot. Live edits are unavailable after a level transition.
+- Ctrl/Shift-click selects multiple objects. Ctrl+A/C/X/V/D, Delete and Undo/Redo act on selected subtrees. The scene clipboard is internal. Text fields use Unicode clipboard data on Windows. File → Open Scene (Ctrl+O), Save (Ctrl+S) and Save As (Ctrl+Shift+S) use Windows dialogs. Headless edits retain path arguments.
+- AKSCENE 29 adds `plant child generation terrain generation source` with source 1 for manual planting and 2 for graph output. Only terrain-owned grass and pines are hidden in Hierarchy. The editor adopts unambiguous stock plant instances from older scenes. Scene 29 also supports graphs with up to 96 nodes and kinds 1–54. Use the matching Player.
+- Landscape → Graph opens and saves AKGRAPH 1 files. Each graph starts with seed and node count, followed by kind, two one-based inputs (0 means disconnected), two parameters and canvas X/Y. Copy a graph, select a mask in a second graph and use Mix biome. Apply commits the terrain, layers and explicit Grass/Trees outputs. Populate also evaluates Scatter. Tiles → Fill 3x3 creates missing neighbors. Headless commands include `terrain.graph.open`, `terrain.graph.save` and `terrain.graph valley|expand`.
+- Open graph accepts text MapMagic 2 GraphSerializer200Beta .asset files. It approximates generators with native nodes and reports skipped nodes/layers. Check the preview before Apply. Unity prefabs, external biome references, arbitrary functions, custom generators and infinite generation require separate authoring. Source files are read-only.
+- Run `tools/workspaceprobe/test_workspace.py` with Editor, Player and workspace probe paths for input, Play, graph import, regeneration and undo coverage. Linux CPU and lavapipe checks passed. Win64 was cross-built. Next, exercise native dialogs, clipboard and Play on Windows with a physical GPU.
+
 ## Ocean, clouds, fire and biomes
 
 - Sky → Calm, Swell or Gale sets wind, waves, absorption, cloud cover, haze and fog. Sea level and time stay editable. Vulkan uses two 128² spectral bands and a 320² cloud hemisphere in `ak_volume.comp`, also when fog is off. `ak_atmosphere.glsl` handles surface intersections, reflection, absorption, foam and caustics. Software uses analytic waves and a cheaper cloud model.

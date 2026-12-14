@@ -96,7 +96,7 @@ if(AK_SCRIPT_PYTHON AND TARGET ak_editor AND NOT AK_USE_LEGACY_EDITOR)
             --target executable "${PROJECT_SOURCE_DIR}/tools/workspaceprobe/dlm/workspaceprobe.dlm" -o "${workspace_probe}"
         COMMAND "${workspace_probe}"
         COMMAND ${script_python} "${PROJECT_SOURCE_DIR}/tools/workspaceprobe/test_workspace.py"
-            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}"
+            "${dlm_binary_directory}/ak_editor${dlm_suffix}" "${dlm_binary_directory}/ak_player${dlm_suffix}" "${workspace_probe}"
         BYPRODUCTS "${workspace_probe}" "${workspace_probe}.c" "${workspace_probe}.h"
         DEPENDS ak_editor ak_player
         VERBATIM

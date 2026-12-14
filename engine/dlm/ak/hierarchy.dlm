@@ -121,6 +121,17 @@ native {
         return world.hierarchy.plan.valid;
     }
 
+    fn ak_tree_children(f: AkFamily) -> U32 {
+        return f.children-f.grass-f.trees;
+    }
+
+    fn ak_tree_owner(world: &AkWorld, id: AkEntityId) -> AkEntityId {
+        if ak_ecs_row(world,id) == 0 { return zero<AkEntityId>(); }
+        let family: AkFamily = world.entities[cast<USize>(id.index)-1].family;
+        if family.detail != 0 { return family.parent; }
+        return id;
+    }
+
     fn ak_tree_build(world: &mut AkWorld) -> Bool {
         world.hierarchy = zero<AkTreeJobs>();
         let n: USize = len(&world.order);
@@ -130,6 +141,9 @@ native {
             let at: USize = cast<USize>(world.order[i])-1;
             world.entities[at].family.depth = 0;
             world.entities[at].family.children = 0;
+            world.entities[at].family.grass = 0;
+            world.entities[at].family.trees = 0;
+            if world.entities[at].family.detail != 0 && world.entities[at].family.parent.index == 0 { return false; }
             if world.entities[at].family.parent.index != 0 { linked = true; }
         }
         if !linked { return ak_widget_index(world); }
@@ -144,6 +158,14 @@ native {
                 let k: USize = cast<USize>(p.index)-1;
                 if (world.entities[j].components & world.entities[k].components & U32(1)) == 0 ||
                     !ak_tree_valid_scale(world.entities[k].transform.value.scale) { return false; }
+                if world.entities[k].family.detail != 0 { return false; }
+                if world.entities[j].family.detail != 0 {
+                    if world.entities[k].terrain.cells == 0 || world.entities[j].family.detail > 2 { return false; }
+                    let ref_: Slice<U8> = slice(&world.entities[j].mesh.mesh,0,len(&world.entities[j].mesh.mesh));
+                    if ak_text_equal(ref_,utf8_bytes("builtin:grass")) { world.entities[k].family.grass = world.entities[k].family.grass+1; }
+                    else if ak_text_equal(ref_,utf8_bytes("builtin:pine")) { world.entities[k].family.trees = world.entities[k].family.trees+1; }
+                    else { return false; }
+                }
                 world.entities[k].family.children = world.entities[k].family.children+1;
             }
             next[cast<USize>(child)] = first[cast<USize>(p.index)];

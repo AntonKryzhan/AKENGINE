@@ -22,7 +22,7 @@ native {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 if len(&session.frames) == 0 { return AkVkStatus(3,"CPU canvas"); }
             }
-            let scene: Bool = target.region.w > 0 && !target.stamp.game && (!app.play.active || app.colliders) &&
+            let scene: Bool = target.region.w > 0 && !target.stamp.game &&
                 (app.media.panel != 5 || app.fx.tab != 0);
             let mut selected: U32 = 0;
             if scene { selected = target.stamp.selected.index; }
@@ -50,7 +50,7 @@ native {
 
     fn ak_view_needs_id(target: &AkViewport, app: &AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
         if !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
-            app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.play.active || app.desk.game ||
+            app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.desk.game ||
             event[1] > 2147483647 || event[2] > 2147483647 || event[3] != 1 { return false; }
         if event[0] == 2 {
             if app.desk.hand || app.field_ != 0 || app.drag.button != 0 || ak_input_key(&app.input,0x1ffe9).down ||
@@ -95,6 +95,7 @@ native {
                 if app.land.open && y >= layout.viewport.y+70 && x >= layout.viewport.x+253 { return; }
             }
         }
+        app.terrain.focused = false;
         if ak_studio_press(app,layout,x,y,button) { return; }
         if app.desk.game && !app.play.active && ak_rect_hit(layout.viewport,x,y) { return; }
         if app.media.panel != 0 && ak_rect_hit(layout.viewport,x,y) {
@@ -108,7 +109,22 @@ native {
             return;
         }
         if ak_component_click(app,layout.viewport,x,y,button) { return; }
-        if app.play.active && button == 1 { return; }
+        if app.play.active {
+            if !app.desk.game && app.play.flow.mode == 0 && ak_rect_hit(layout.viewport,x,y) {
+                if button == 1 && ak_compass_press(app,layout.viewport,x,y) { return; }
+                ak_view_press(app,target,x-layout.viewport.x,y-layout.viewport.y,button);
+            } else if button == 1 && ak_rect_hit(layout.properties,x,y) {
+                let rows: AkPanelRows = ak_panel_rows(&*app);
+                let row: USize = cast<USize>((y-layout.properties.y)/29);
+                if row < ak_panel_capacity(layout.properties) && row+app.inspector < len(&rows.fields) {
+                    let f: USize = rows.fields[row+app.inspector];
+                    if (f >= 2 && f <= 10 && ak_editor_live_ready(&*app,app.doc.live.selected)) || f >= 900 {
+                        ak_inspect_press(app,layout,x,y,row,f);
+                    }
+                }
+            }
+            return;
+        }
         if ak_rect_hit(layout.viewport,x,y) {
             if button == 1 && ak_compass_press(app,layout.viewport,x,y) { return; }
             if ak_sky_click(app,layout.viewport,x,y,button) { return; }
@@ -120,7 +136,7 @@ native {
         }
         if button != 1 { return; }
         ak_editor_reset_message(app);
-        if ak_rect_hit(layout.path,x,y) { ak_editor_begin_text(app,35); return; }
+        if ak_rect_hit(layout.path,x,y) { ak_editor_command(app,38,utf8_bytes(""),true); return; }
         if ak_rect_hit(layout.search,x,y) { ak_editor_begin_text(app,34); return; }
         if ak_rect_hit(layout.scene,x,y) || ak_rect_hit(layout.files,x,y) {
             app.files = ak_rect_hit(layout.files,x,y);
@@ -169,7 +185,9 @@ native {
             if f >= 815 && f <= 816 && app.terrain.selected > 0 && app.terrain.selected <= len(&app.terrain.nodes) {
                 let kind: USize = app.terrain.nodes[app.terrain.selected-1].kind;
                 if (f == 815 && (kind <= 2 || kind == 12 || kind == 15 || kind == 18 || kind == 19 || (kind >= 5 && kind <= 7))) || (f == 816 && (kind <= 2 || ak_land_output(kind))) { step = 0.125; }
-                if kind == 14 && f == 816 { step = 2.0; }
+                if ak_land_integer(kind,f == 816) { step = 0.125; }
+                if (kind == 14 || kind == 53 || kind == 54) && f == 816 { step = 2.0; }
+                if (kind == 28 || kind == 29) && f == 815 { step = 0.5; }
             }
             if (mods & 2) != 0 { step = step*0.1; }
             if (mods & 1) != 0 { step = step*10.0; }
@@ -250,8 +268,8 @@ native {
             }
             return false;
         }
-        if app.play.active && event[0] == 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
-        if app.play.active && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
+        if app.play.active && app.desk.game && event[0] == 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
+        if app.play.active && app.desk.game && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
             let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
                 (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)));
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
@@ -260,7 +278,7 @@ native {
             if ak_ui_pointer(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,event[0],px,y-vp.y,event[3]) { return true; }
             if event[0] == 4 && app.ui.hud.dirty { return true; }
         }
-        if app.play.active && !app.play.paused && app.media.panel == 0 && ak_rect_hit(vp,x,y) &&
+        if app.play.active && app.desk.game && !app.play.paused && app.drag.button == 0 && app.media.panel == 0 && ak_rect_hit(vp,x,y) &&
             !(vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) ||
             (app.play.panel && ak_rect_hit(ak_component_box(vp),x,y)))) {
             if event[0] != 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
@@ -281,7 +299,7 @@ native {
             if app.drag.axis >= 6 && app.drag.axis <= 8 { ak_graph_drag(app,vp,x,y,event[0] == 3); return true; }
             if app.drag.axis == 5 { ak_mat_drag(app,vp,x,event[0] == 3); return true; }
             ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,dx,dy,cast<F32>(vp.h));
-            if event[0] == 3 { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
+            if event[0] == 3 { ak_editor_finish_drag(app); }
             return true;
         }
         if app.land.open && !app.play.active && !app.project_panel && !app.desk.game && !app.ui.open && app.media.panel == 0 &&

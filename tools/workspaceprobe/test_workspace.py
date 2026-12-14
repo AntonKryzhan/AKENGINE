@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-EDITOR, PLAYER = (Path(arg).resolve() for arg in sys.argv[1:])
+EDITOR, PLAYER = (Path(arg).resolve() for arg in sys.argv[1:3])
 SCENE = """AKSCENE 6
 name "Kit"
 entity 1 1 "Eye" 0 1 -4 0 0 0 1 1 1
@@ -160,6 +160,45 @@ def projects(work):
     run(PLAYER, "--project", root, reject=True)
 
 
+def terrain_import(work):
+    graph = work / "Карта 01.asset"
+    output = work / "Море 02.akgraph"
+    scene = work / "Уровень 03.akscene"
+    records = [
+        ("GraphSerializer200Beta+SerializedDataProt", ["generators", "linkInlets", "linkOutlets"], [(255, 1), (255, 2), (255, 3)]),
+        ("Generator[]", [], [(255, 4), (255, 5), (255, 6)]),
+        ("IInlet[]", [], [(255, 5), (255, 6)]),
+        ("IOutlet[]", [], [(255, 4), (255, 4)]),
+        ("Constant200", ["enabled", "value"], [(3, 1), (2, 1065353216)]),
+        ("HeightOutput200", ["enabled"], [(3, 1)]),
+        ("GrassOutput200", ["enabled", "density"], [(3, 1), (2, 1031798784)]),
+    ]
+    doc = ["%YAML 1.1", "MonoBehaviour:", "  serializer200beta:", "    serializedData:"]
+    for i, (kind, fields, values) in enumerate(records):
+        doc.extend((f"    - refId: {i}", f"      type: MapMagic.Nodes.{kind}, MapMagic", "      fields:"))
+        doc.extend("      - " + name for name in fields)
+        doc.append("      values:")
+        doc.extend(f"      - t: {tag}\n        v: {value}" for tag, value in values)
+        doc.append("      special: ")
+    data = "\n".join(doc) + "\n"
+    graph.write_bytes(data.replace("\n", "\r\n").encode())
+    source = ["--new-3d"]
+    create = "scene.new_terrain 32 16 6 42"
+    load = f"terrain.graph.open {graph}"
+    edit(source, create, load, f"terrain.graph.save {output}", "terrain.graph apply", save=scene)
+    assert graph.read_text(encoding="utf-8") == data and output.read_bytes().startswith(b"AKGRAPH 1 ")
+    assert rows(scene, "AKSCENE") == [["AKSCENE", "29"]]
+    plants = rows(scene, "plant")
+    assert len(plants) == 16 and all(r[3:] == ["3", "1", "2"] for r in plants)
+    run(PLAYER, scene, "--ticks", "1")
+    edit(source, create, f"terrain.graph.open {output}", "terrain.graph apply", "terrain.graph expand", save=scene)
+    assert len(rows(scene, "terrain")) == 9 and len(rows(scene, "plant")) == 9 * 16
+    for bad in (data.replace("v: 1065353216", "v: 2143289344"), data.replace("v: 4\n", "v: 9000\n"),
+                data.replace("refId: 5", "refId: 2"), data.replace("v: 4\n", "v: 5\n")):
+        graph.write_bytes(bad.encode())
+        edit(source, create, load, reject=True)
+
+
 def landscape(work):
     root = work / "Landscape"
     edit(["--new-project", root], "scene.new_terrain 32 16 0 42", "set position.y -1", "project.save")
@@ -235,9 +274,13 @@ def graphics(work):
 
 
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
+    if len(sys.argv) > 3:
+        for mode in ("--live", "--graphs", "--land"):
+            subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     hierarchy(Path(directory))
     depth_and_order(Path(directory))
     projects(Path(directory))
     landscape(Path(directory))
+    terrain_import(Path(directory))
     graphics(Path(directory))
 print("Hierarchy, prefabs, rollback, import, graphics profiles, painted terrain, AKPROJECT and multi-scene package passed")

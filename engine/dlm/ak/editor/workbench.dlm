@@ -24,6 +24,10 @@ native {
 
     fn ak_desk_name(id: U32) -> Utf8 {
         if id == 90 { return "project.settings"; }
+        if id == 91 { return "edit.select_all"; }
+        if id == 92 { return "edit.copy"; }
+        if id == 93 { return "edit.paste"; }
+        if id == 94 { return "edit.cut"; }
         let options: Array<Utf8,48> = array<Array<Utf8,48>>(
             "tools.hand","view.grid","view.gizmos","view.maximize",
             "view.scene","view.game","view.ui","view.audio",
@@ -42,6 +46,10 @@ native {
 
     fn ak_desk_title(id: U32) -> Utf8 {
         if id == 90 { return "Project Settings"; }
+        if id == 91 { return "Select all"; }
+        if id == 92 { return "Copy"; }
+        if id == 93 { return "Paste"; }
+        if id == 94 { return "Cut"; }
         let options: Array<Utf8,48> = array<Array<Utf8,48>>(
             "Pan view","Show grid","Show gizmos","Maximize view",
             "Scene","Game preview","UI Designer","Audio Mixer",
@@ -60,6 +68,10 @@ native {
 
     fn ak_desk_key(id: U32) -> Utf8 {
         if id == 90 { return "Ctrl+,"; }
+        if id == 91 { return "Ctrl+A"; }
+        if id == 92 { return "Ctrl+C"; }
+        if id == 93 { return "Ctrl+V"; }
+        if id == 94 { return "Ctrl+X"; }
         let options: Array<Utf8,48> = array<Array<Utf8,48>>(
             "Q","","","Shift+Space",
             "Ctrl+1","Ctrl+2","","",

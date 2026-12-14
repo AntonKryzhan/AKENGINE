@@ -248,7 +248,7 @@ native {
         let s: Buffer<U8> = ak_property_decimal(value,false);
         app.drag.changed = delta != 0.0 && ak_property_write(e,f,slice(&s,0,len(&s)));
         }
-        if finish { ak_drag_finish(&mut app.doc,&mut app.drag,true); }
+        if finish { ak_editor_finish_drag(app); }
     }
 
     fn ak_search_box(c: &mut AkCanvas, app: &AkEditor, r: AkRect, id: USize, value: &Buffer<U8>, hint: Utf8) -> Unit {
@@ -291,9 +291,10 @@ native {
                 let key: U32 = ak_tree_key(world,i);
                 let at: USize = cast<USize>(key)-1;
                 let family: AkFamily = world.entities[at].family;
+                if family.detail != 0 { continue; }
                 if !filtered && hidden != 0 && family.depth >= hidden { continue; }
                 hidden = 0;
-                if !filtered && family.children != 0 && ak_family_folded(app,key) { hidden = family.depth+1; }
+                if !filtered && ak_tree_children(family) != 0 && ak_family_folded(app,key) { hidden = family.depth+1; }
                 if filtered {
                     if app.field_ == 34 {
                         if !ak_tree_match(&world.entities[at],&app.text) { continue; }
@@ -469,7 +470,7 @@ native {
             } else {
                 let id: U32 = app.doc.live.scene.world.order[key];
                 let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id)-1];
-                if app.doc.live.selected.index == id {
+                if ak_selected(&app.selection,&app.doc.live,id) {
                     ak_rect(&mut canvas.frame,AkRect(r.x,y,r.w,28),0xff275589);
                     ak_rect(&mut canvas.frame,AkRect(r.x,y,3,28),0xff77bcff);
                     color = 0xfff3f8ff;
@@ -477,7 +478,7 @@ native {
                 let indent: I32 = ak_family_indent(e.family.depth,r.w);
                 name.x = r.x+41+indent; name.w = r.w-48-indent;
                 let icon: AkRect = AkRect(r.x+22+indent,y,18,28);
-                if e.family.children != 0 {
+                if ak_tree_children(e.family) != 0 {
                     let mut arrow: U32 = 93;
                     if ak_family_folded(app,id) { arrow = 111; }
                     ak_symbol(canvas,r.x+5+indent,y+6,arrow,0xffaec0d6);
@@ -837,7 +838,7 @@ native {
                 let src: USize = y*target.frame.width;
                 ak_view_copy_pixels(&mut canvas.frame.pixels,dst,slice(&target.frame.pixels,src,target.frame.width));
             }
-            if (app.play.active || app.desk.game) && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
+            if (app.desk.game || (app.play.active && app.play.flow.mode >= 2)) && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
                 if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
                 if app.play.flow.mode >= 2 { app.ui.hud.dirty = true; }
                 if app.play.flow.activated == 0 { ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library); }

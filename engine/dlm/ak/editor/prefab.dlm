@@ -168,6 +168,7 @@ native {
             }
             let p: AkEntityId = item.family.parent;
             item.family = zero<AkFamily>();
+            item.family.detail = src.world.entities[key-1].family.detail;
             if i != 0 { item.family.parent = ids[cast<USize>(p.index)]; }
             if mode != 0 { item.camera.primary = i == 0 && primary; }
             if i == 0 {

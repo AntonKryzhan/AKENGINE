@@ -321,16 +321,76 @@ native {
         return true;
     }
 
+    fn ak_edit_legacy_plant(p: &AkEntity) -> Bool {
+        if p.family.parent.index != 0 || p.family.children != 0 || (p.components & U32(51)) != p.components ||
+            !p.surface.enabled || p.surface.roughness != 0.84 || len(&p.behaviours) != 0 || len(&p.prefab) != 0 ||
+            p.script.kind != 0 || len(&p.keys) != 0 || len(&p.maps) != 0 || len(&p.shader) != 0 ||
+            !ak_edit_equal(&p.mesh.material,utf8_bytes("builtin:default")) { return false; }
+        let mut i: USize = 0;
+        if ak_edit_equal(&p.mesh.mesh,utf8_bytes("builtin:grass")) && len(&p.name) >= 9 &&
+            ak_text_equal(slice(&p.name,0,6),utf8_bytes("Grass_")) { i = 6; }
+        if ak_edit_equal(&p.mesh.mesh,utf8_bytes("builtin:pine")) && len(&p.name) >= 8 &&
+            ak_text_equal(slice(&p.name,0,5),utf8_bytes("Pine_")) { i = 5; }
+        if i == 0 { return false; }
+        for j in 0..2 {
+            let at: USize = i;
+            while i < len(&p.name) && p.name[i] >= 48 && p.name[i] <= 57 { i = i+1; }
+            if i == at { return false; }
+            if j == 0 {
+                if i == len(&p.name) || p.name[i] != 95 { return false; }
+                i = i+1;
+            }
+        }
+        return i == len(&p.name);
+    }
+
+    // Older scatter tools produced unparented meshes. Only adopt an unambiguous surface hit.
+    fn ak_edit_adopt_plants(scene: &mut AkScene) -> Bool {
+        let w: &mut AkWorld = &mut scene.world;
+        let mut tiles: Buffer<AkEntityId> = buffer<AkEntityId>(0);
+        for i in 0..len(&w.order) {
+            let id: AkEntityId = ak_ecs_id_at(&*w,i);
+            if w.entities[cast<USize>(id.index)-1].terrain.cells != 0 { push(&mut tiles,id); }
+        }
+        if len(&tiles) == 0 { return true; }
+        let mut changed: Bool = false;
+        for i in 0..len(&w.order) {
+            let slot: USize = cast<USize>(w.order[i])-1;
+            if !ak_edit_legacy_plant(&w.entities[slot]) ||
+                ak_physics_body_slot(&scene.physics,ak_ecs_id_at(&*w,i)) < len(&scene.physics.bodies) { continue; }
+            let point: AkWorldPosition = ak_ecs_position(&w.entities[slot]);
+            let mut owner: AkEntityId = zero<AkEntityId>();
+            for j in 0..len(&tiles) {
+                let ground: &AkEntity = &w.entities[cast<USize>(tiles[j].index)-1];
+                let t: AkEulerTransform = ground.transform.value;
+                if !ak_tree_valid_scale(t.scale) || ground.family.depth >= 256 { continue; }
+                let q: AkQuat = ak_transform_quat_from_euler(t.rotation);
+                let local: AkVec3 = ak_geo_rotate(AkQuat(-q.x,-q.y,-q.z,q.w),ak_world_relative(point,ak_ecs_position(ground),1024.0));
+                let hit: AkTerrainPoint = ak_terrain_sample(&ground.terrain,local.x/t.scale.x,local.z/t.scale.z);
+                if !hit.hit || abs(local.y-hit.p.y*t.scale.y) > 0.002 { continue; }
+                if owner.index != 0 { owner = zero<AkEntityId>(); break; }
+                owner = tiles[j];
+            }
+            if owner.index == 0 { continue; }
+            w.entities[slot].family.parent = owner;
+            w.entities[slot].family.detail = 1;
+            changed = true;
+        }
+        return !changed || (ak_tree_build(w) && ak_tree_sync(w) >= 0);
+    }
+
     fn ak_edit_reload(doc: &mut AkDocument) -> Bool {
         let file: OsRead = os_file_read(slice(&doc.path,0,len(&doc.path)),536870912);
         if file.status != 0 { return ak_edit_fail(doc,"Scene read failed",utf8_bytes(""),file.status); }
-        let parsed: AkSceneLoad = ak_scene_parse_mode(slice(&file.bytes,0,len(&file.bytes)),true);
+        let mut parsed: AkSceneLoad = ak_scene_parse_mode(slice(&file.bytes,0,len(&file.bytes)),true);
         if parsed.status != 0 {
             let mut location: Buffer<U8> = buffer<U8>(0);
             ak_text_unsigned(&mut location,cast<U64>(parsed.offset));
             return ak_edit_fail(doc,"Invalid scene at byte",slice(&location,0,len(&location)),parsed.status);
         }
-        let selected: AkEntityId = ak_ecs_id_at(&parsed.scene.world,0);
+        let header: AkSceneHeader = ak_scene_read_header(slice(&file.bytes,0,len(&file.bytes)));
+        if header.version < 29 && !ak_edit_adopt_plants(&mut parsed.scene) { return ak_edit_fail(doc,"Cannot bind terrain plants",utf8_bytes(""),0); }
+        let selected: AkEntityId = ak_tree_owner(&parsed.scene.world,ak_ecs_id_at(&parsed.scene.world,0));
         let next: AkEditState = AkEditState(move parsed.scene,selected,0,0);
         if doc.next == 0 {
             if !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
@@ -439,6 +499,41 @@ native {
         return ak_edit_apply(doc,move next,kind == 2 || kind == 5 || kind >= 7,false);
     }
 
+    // Retire handles and compact survivors once. ak_edit_apply rebuilds the tree, VFX, widget and body indices.
+    fn ak_edit_remove_group(w: &mut AkWorld, group: &Buffer<AkEntityId>) -> Unit {
+        let mut removed: Buffer<U8> = buffer<U8>(len(&w.entities)+1);
+        for i in 0..len(group) {
+            let id: AkEntityId = (*group)[len(group)-1-i];
+            let slot: USize = cast<USize>(id.index)-1;
+            removed[slot+1] = 1;
+            w.entities[slot] = zero<AkEntity>();
+            if id.generation == 4294967295 { w.slots[slot] = zero<AkEntitySlot>(); }
+            else {
+                w.slots[slot] = AkEntitySlot(id.generation+1,0,w.free_head);
+                w.free_head = id.index;
+            }
+        }
+        let mut kept: USize = 0;
+        for i in 0..len(&w.order) {
+            let key: U32 = w.order[i];
+            let slot: USize = cast<USize>(key)-1;
+            if removed[slot+1] != 0 { continue; }
+            w.order[kept] = key;
+            kept = kept+1;
+            w.slots[slot].row = cast<U32>(kept);
+            let e: &mut AkEntity = &mut w.entities[slot];
+            if e.goal.index != 0 && cast<USize>(e.goal.index) < len(&removed) && removed[cast<USize>(e.goal.index)] != 0 { e.goal = zero<AkEntityId>(); }
+            if e.receiver.index != 0 && cast<USize>(e.receiver.index) < len(&removed) && removed[cast<USize>(e.receiver.index)] != 0 { e.receiver = zero<AkEntityId>(); }
+            if e.shot.target.index != 0 && cast<USize>(e.shot.target.index) < len(&removed) && removed[cast<USize>(e.shot.target.index)] != 0 { e.shot.target = zero<AkEntityId>(); }
+            for j in 0..len(&e.behaviours) {
+                let k: USize = cast<USize>(e.behaviours[j].target.index);
+                if k < len(&removed) && removed[k] != 0 { e.behaviours[j].target = zero<AkEntityId>(); }
+            }
+        }
+        resize(&mut w.order,kept);
+        w.ui_revision = wrapping_add(w.ui_revision,U64(1));
+    }
+
     fn ak_edit_delete(doc: &mut AkDocument) -> Bool {
         let id: AkEntityId = doc.live.selected;
         let row: U32 = ak_ecs_row(&doc.live.scene.world,id);
@@ -447,7 +542,7 @@ native {
         if !ak_ecs_destroy(&mut next.scene.world,id) { return false; }
         let mut at: USize = cast<USize>(row)-1;
         if at != 0 && at == len(&next.scene.world.order) { at = at-1; }
-        next.selected = ak_ecs_id_at(&next.scene.world,at);
+        next.selected = ak_tree_owner(&next.scene.world,ak_ecs_id_at(&next.scene.world,at));
         return ak_edit_apply(doc,move next,true,false);
     }
 

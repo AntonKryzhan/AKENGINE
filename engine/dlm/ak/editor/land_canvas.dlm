@@ -171,7 +171,8 @@ native {
                 ak_ui_button(c,ak_land_row(vp,5,0,1),"Height from selected image",false,true);
                 let sides: Array<Utf8,4> = array<Array<Utf8,4>>("+ West","+ East","+ South","+ North");
                 for j in 0..4 { ak_ui_button(c,ak_land_row(vp,6+j/2,j%2,2),sides[j],false,true); }
-                ak_ui_button(c,ak_land_row(vp,8,0,1),"Rebuild from seed",false,true);
+                ak_ui_button(c,ak_land_row(vp,8,0,2),"Rebuild seed",false,true);
+                ak_ui_button(c,ak_land_row(vp,8,1,2),"Fill 3x3",false,len(&s.adjacent) < 8);
                 ak_ui_button(c,ak_land_row(vp,9,0,1),"Flatten to set height",false,true);
             } else { ak_label(c,ak_land_row(vp,6,0,1),"Select a terrain to edit it",0xffa8bbce); }
         } else if page == 2 {
@@ -323,7 +324,14 @@ native {
             for j in 0..4 {
                 if ak_rect_hit(ak_land_row(vp,6+j/2,j%2,2),x,y) { focus = ak_land_neighbor(&mut app.doc,j+1); }
             }
-            if ak_rect_hit(ak_land_row(vp,8,0,1),x,y) {
+            if ak_rect_hit(ak_land_row(vp,8,1,2),x,y) {
+                if ak_land_expand(&mut app.doc,&app.terrain) {
+                    ak_land_preset(&app.doc,&mut app.terrain);
+                    app.notice = ak_text_copy(utf8_bytes("Filled missing neighbors from the graph"));
+                }
+                return;
+            }
+            if ak_rect_hit(ak_land_row(vp,8,0,2),x,y) {
                 let t: AkTerrain = ak_terrain_generate(cells,span,gain,seed);
                 let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
                 if app.doc.live.scene.world.entities[slot].terrain.cells == cells && app.doc.live.scene.world.entities[slot].terrain.span == span {
@@ -374,7 +382,45 @@ native {
         }
         let mut page: USize = app.terrain.page;
         if !selected { page = 3; }
+        if page == 4 { app.terrain.focused = true; }
         if page == 4 && button == 1 && vp.w >= 530 {
+            if vp.w >= 970 && ak_rect_hit(ak_land_clip(vp,6),x,y) {
+                ak_land_valley(&mut app.terrain);
+                ak_land_fit(&mut app.terrain,vp);
+                app.notice = ak_text_copy(utf8_bytes("River valley preview. Apply creates the terrain, grass and forest"));
+                return true;
+            }
+            if vp.w >= 1056 && ak_rect_hit(ak_land_clip(vp,7),x,y) {
+                if ak_land_biome(&mut app.terrain) {
+                    ak_land_fit(&mut app.terrain,vp);
+                    app.notice = ak_text_copy(utf8_bytes("Blended the copied biome with the selected mask. Apply to write terrain"));
+                } else {
+                    app.notice = ak_text_copy(utf8_bytes("Copy a second graph with Height and select a mask. Maximum 96 nodes"));
+                }
+                return true;
+            }
+            for i in 2..6 {
+                if !ak_rect_hit(ak_land_clip(vp,i),x,y) { continue; }
+                if i >= 4 {
+                    if vp.w >= 880 { ak_land_history(&mut app.terrain,i == 5); }
+                    return true;
+                }
+                if app.native_window == 0 || vp.w < 706 { return true; }
+                let path: Buffer<U8> = ak_editor_pick_file(app,i == 3,true);
+                if len(&path) == 0 { return true; }
+                if !ak_land_graph_file(&mut app.terrain,slice(&path,0,len(&path)),i == 3) {
+                    ak_edit_fail(&mut app.doc,"Terrain graph file failed",slice(&path,0,len(&path)),0);
+                } else if i == 2 {
+                    ak_land_fit(&mut app.terrain,vp);
+                    if ak_asset_has_extension(slice(&path,0,len(&path)),utf8_bytes(".asset")) {
+                        app.notice = ak_text_copy(utf8_bytes("MapMagic approximation. Skipped nodes/layers "));
+                        ak_text_unsigned(&mut app.notice,cast<U64>(app.terrain.omitted));
+                        if app.terrain.preview.height == 0 { ak_text_append(&mut app.notice,utf8_bytes(". No Height. Populate plants or wire masks")); }
+                        else { ak_text_append(&mut app.notice,utf8_bytes(". Review before Apply")); }
+                    } else { app.notice = ak_text_copy(utf8_bytes("Graph loaded. Apply to write the terrain")); }
+                } else { app.notice = ak_text_copy(utf8_bytes("Terrain graph saved")); }
+                return true;
+            }
             if ak_rect_hit(ak_land_clip(vp,0),x,y) {
                 if len(&app.terrain.nodes) != 0 { ak_land_copy_graph(&mut app.terrain); }
                 return true;

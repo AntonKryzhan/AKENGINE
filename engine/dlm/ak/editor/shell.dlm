@@ -6,12 +6,12 @@ native {
         let map_: Array<U32,288> = array<Array<U32,288>>(
             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
             11,37,36,38,6,29,7,30,31,35,62,0,0,0,0,0,
-            10,9,10,11,17,5,69,70,68,88,90,0,0,0,0,0,
+            14,9,10,94,92,93,11,5,17,91,69,70,68,88,90,0,
             10,1,2,3,4,33,34,39,40,64,65,0,0,0,0,0,
             15,42,18,19,20,86,14,43,44,32,12,25,26,27,28,13,
             15,46,47,48,49,50,51,52,53,54,55,56,41,62,90,180,
             6,59,60,45,61,82,83,0,0,0,0,0,0,0,0,0,
-            11,12,17,11,64,65,69,70,68,5,1,2,0,0,0,0,
+            14,12,17,94,92,93,11,64,65,69,70,68,5,1,2,0,
             3,68,69,70,0,0,0,0,0,0,0,0,0,0,0,0,
             6,71,72,73,74,75,76,0,0,0,0,0,0,0,0,0,
             13,100,101,102,103,104,105,106,107,108,109,110,111,112,0,0,
@@ -28,7 +28,7 @@ native {
     fn ak_menu_count(menu: USize) -> USize { return cast<USize>(ak_menu_entry(menu,0)); }
 
     fn ak_menu_title(id: U32) -> Utf8 {
-        if id < 91 { return ak_palette_title(id); }
+        if id < 95 { return ak_palette_title(id); }
         if id < 120 { return ak_browser_label(id-100); }
         if id < 130 {
             let b: Array<Utf8,4> = array<Array<Utf8,4>>("none","static","kinematic","dynamic");
@@ -64,7 +64,7 @@ native {
         if id == 44 { return !app.desk.no_gizmos; }
         if id == 45 { return app.desk.dock.maximized; }
         if id == 46 || id == 47 {
-            let game: Bool = app.play.active || app.desk.game;
+            let game: Bool = app.desk.game;
             return app.media.panel == 0 && (!app.ui.open || app.play.active) && (game == (id == 47));
         }
         if id == 48 { return !app.play.active && app.ui.open; }
@@ -102,7 +102,7 @@ native {
         for i in 0..ak_menu_count(d.menu) {
             let id: U32 = ak_menu_entry(d.menu,i+1);
             let y: I32 = box_.y+5+cast<I32>(i)*step;
-            let enabled: Bool = (id < 91 && ak_desk_enabled(app,id)) ||
+            let enabled: Bool = (id < 95 && ak_desk_enabled(app,id)) ||
                 (id >= 100 && !app.play.active && (id < 185 || ak_mat_visible(app)));
             let mut color: U32 = 0xffe3e8f1; let mut key: U32 = 0xffa4afbf;
             if !enabled { color = 0xff7c8697; key = color; }
@@ -113,7 +113,7 @@ native {
             }
             if ak_menu_active(app,id) { ak_symbol(c,box_.x+9,y+(step-16)/2,104,0xff87c5ff); }
             ak_ink(c,AkRect(box_.x+32,y,box_.w-116,step),ak_menu_title(id),color);
-            if id < 91 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
+            if id < 95 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
         }
     }
 
@@ -153,7 +153,7 @@ native {
         if menu == 0 || app.desk.item >= ak_menu_count(menu) { app.desk.menu = 0; return; }
         let id: U32 = ak_menu_entry(menu,app.desk.item+1);
         app.desk.menu = 0; app.desk.hover = 0;
-        if id < 91 {
+        if id < 95 {
             if ak_desk_enabled(&*app,id) { ak_editor_command(app,id,utf8_bytes(""),true); }
             return;
         }
@@ -205,7 +205,7 @@ native {
             let id: USize = cast<USize>(current.index);
             let family: AkFamily = app.doc.live.scene.world.entities[id-1].family;
             let left: Bool = key == 0x1ff51;
-            if family.children != 0 && ak_family_folded(&*app,current.index) != left {
+            if ak_tree_children(family) != 0 && ak_family_folded(&*app,current.index) != left {
                 if id >= len(&app.folded) { resize(&mut app.folded,len(&app.doc.live.scene.world.entities)+1); }
                 if left { app.folded[id] = current; } else { app.folded[id] = zero<AkEntityId>(); }
                 return;
@@ -214,7 +214,7 @@ native {
                 if ak_ecs_row(&app.doc.live.scene.world,family.parent) != 0 { ak_editor_select(app,family.parent); }
                 return;
             }
-            if family.children == 0 || at+1 >= count { return; }
+            if ak_tree_children(family) == 0 || at+1 >= count { return; }
             at = at+1;
         }
         let next: AkEntityId = ak_ecs_id_at(&app.doc.live.scene.world,rows.entries[at]);
@@ -233,7 +233,7 @@ native {
             return true;
         }
         if app.desk.menu == 0 {
-            if event[0] == 10 && event[1] >= 0x1ff51 && event[1] <= 0x1ff54 && !app.play.active && !app.files &&
+            if event[0] == 10 && event[1] >= 0x1ff51 && event[1] <= 0x1ff54 && (!app.play.active || !app.desk.game) && !app.files &&
                 app.field_ == 0 && !app.project_panel && !app.perf.visible && !app.ui.open && app.media.panel == 0 &&
                 app.drag.button == 0 && app.drop.kind == 0 && app.pending == 0 && !app.input.unfocused && r.list.w > 0 &&
                 !ak_input_key(&app.input,0x1ffe9).down && !ak_input_key(&app.input,0x1ffea).down && ak_input_modifiers(&app.input) == 0 {
@@ -307,7 +307,8 @@ native {
             let rows: AkPanelRows = ak_panel_rows(&*app);
             if row+app.hierarchy < len(&rows.entries) && row < ak_panel_capacity(r.list) {
                 let id: AkEntityId = ak_ecs_id_at(&app.doc.live.scene.world,rows.entries[row+app.hierarchy]);
-                ak_editor_select(app,id); ak_menu_open(app,7,x,y);
+                if !ak_selected(&app.selection,&app.doc.live,id.index) { ak_editor_select(app,id); }
+                ak_menu_open(app,7,x,y);
             } else { ak_menu_open(app,15,x,y); }
             return true;
         }

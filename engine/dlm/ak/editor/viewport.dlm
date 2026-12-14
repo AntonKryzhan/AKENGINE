@@ -462,7 +462,7 @@ native {
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
         let world: &AkWorld = &app.doc.live.scene.world;
         target.renders = target.renders+1;
-        let game: Bool = (app.play.active && !app.colliders) || (!app.play.active && app.desk.game && app.media.panel == 0);
+        let game: Bool = app.desk.game && app.media.panel == 0;
         let mut camera: AkRasterCamera = ak_view_camera(app.view);
         target.pass_.orthographic = app.view.ortho;
         if game {
@@ -491,7 +491,7 @@ native {
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
             if p.visible { ak_view_marker(target,e,index,p,selected == index); }
         }
-        if !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].widget.kind == 0 {
+        if ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].widget.kind == 0 {
             if app.skeleton { ak_view_skeleton(&mut target.frame,&app.doc,camera,app.view.ortho); }
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
@@ -507,7 +507,7 @@ native {
             cast<USize>(x) >= target.frame.width || cast<USize>(y) >= target.frame.height { return; }
         ak_editor_reset_message(app);
         let width: I32 = cast<I32>(target.frame.width);
-        if button == 1 && width >= 310 && y >= cast<I32>(target.frame.height)-40 {
+        if !app.play.active && button == 1 && width >= 310 && y >= cast<I32>(target.frame.height)-40 {
             let info: AkPreview = ak_view_preview(&app.doc);
             if info.skeleton || info.span > 0.0 {
                 if x < 66 {
@@ -535,14 +535,17 @@ native {
             app.drag.axis = 11; return;
         }
         if button == 1 && app.desk.hand { app.drag.axis = 10; return; }
-        if button != 1 || (!app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
+        if button != 1 || ((!app.play.active || ak_editor_live_ready(&*app,app.doc.live.selected)) && !app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
         app.drag = zero<AkDrag>();
         let index: U32 = ak_view_index(target,x,y);
         let mut id: AkEntityId = zero<AkEntityId>();
         if index != 0 && cast<USize>(index) <= len(&app.doc.live.scene.world.slots) {
             id = AkEntityId(index,app.doc.live.scene.world.slots[cast<USize>(index)-1].generation);
         }
-        ak_editor_select(app,id);
+        let mods: U32 = ak_input_modifiers(&app.input);
+        id = ak_tree_owner(&app.doc.live.scene.world,id);
+        ak_editor_pick(app,id,mods);
+        if mods != 0 { return; }
         if app.view.ortho && app.view.tool == 18 && ak_ecs_row(&app.doc.live.scene.world,id) != 0 {
             let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id.index)-1];
             if (e.components & U32(64)) != 0 {

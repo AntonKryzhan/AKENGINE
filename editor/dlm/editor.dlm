@@ -121,6 +121,12 @@ native {
     fn ak_editor_window(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport) -> I32 {
         let window: Window = window_open("AK Engine   /   Scene Editor",canvas.frame.width,canvas.frame.height);
         window_key_events(&window);
+        if os_path_separator(U8(92)) {
+            unsafe {
+                let surface: Array<USize,5> = window_surface(&window);
+                app.native_window = surface[2];
+            }
+        }
         if target.mode == 1 || target.mode == 2 {
             unsafe { ak_view_attach(target,window_surface(&window)); }
         }
@@ -217,7 +223,7 @@ native {
                 }
                 // Orbit and pan use absolute positions relative to the initial press.
                 // Keep button, wheel and key boundaries in the original event order.
-                if kind == 4 && visible && !app.play.active && app.media.panel == 0 && ak_view_navigating(&*app) {
+                if kind == 4 && visible && !app.desk.game && app.media.panel == 0 && ak_view_navigating(&*app) {
                     motion = event; continue;
                 }
                 if motion[0] != 0 {

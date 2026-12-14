@@ -63,7 +63,7 @@ native {
             for j in 0..len(&old.order) {
                 let idx: USize = cast<USize>(old.order[j])-1;
                 let plant: &AkEntity = &old.entities[idx];
-                if (plant.components & U32(80)) != 16 { continue; }
+                if plant.family.detail == 0 || plant.family.parent.index != cast<U32>(slot+1) || (plant.components & U32(80)) != 16 { continue; }
                 let mesh: U32 = ak_mesh_kind(slice(&plant.mesh.mesh,0,len(&plant.mesh.mesh)));
                 if mesh != 8 && mesh != 9 { continue; }
                 let pos: AkWorldPosition = ak_ecs_position(plant);
@@ -92,12 +92,12 @@ native {
         let maps: AkLandMaps = zero<AkLandMaps>();
         let stamps: Buffer<AkVec3> = buffer<AkVec3>(0);
         let e: &AkEntity = &doc.live.scene.world.entities[terrain];
-        let placed: USize = ak_land_distribute(&mut next.scene.world,e,&e.terrain,doc.next+1,config,&maps,0,&stamps);
+        let placed: USize = ak_land_distribute(&mut next.scene.world,e,&e.terrain,doc.live.selected,doc.next+1,config,&maps,0,&stamps);
         if placed == 0 { return ak_edit_fail(doc,"No suitable terrain in elevation and slope range",utf8_bytes(""),0); }
         return ak_edit_apply(doc,move next,true,false);
     }
 
-    fn ak_land_distribute(world: &mut AkWorld, e: &AkEntity, t: &AkTerrain, serial: U64, config: AkPlantBand,
+    fn ak_land_distribute(world: &mut AkWorld, e: &AkEntity, t: &AkTerrain, owner: AkEntityId, serial: U64, config: AkPlantBand,
         maps: &AkLandMaps, mask: USize, stamps: &Buffer<AkVec3>) -> USize {
         if config.count == 0 || config.count > 4096 { return 0; }
         let mut placed: USize = 0;
@@ -112,6 +112,9 @@ native {
             let mut separation: F32 = 0.46*config.small;
             if config.trees { separation = 1.65*config.small; }
             let mut selected: Buffer<AkVec3> = buffer<AkVec3>(0);
+            let mut first: Buffer<USize> = buffer<USize>(dim*dim);
+            let mut links: Buffer<USize> = buffer<USize>(0);
+            let width: F32 = ak_geo_max_scalar(separation,step);
             let mut name: Utf8 = "Grass";
             let mut mesh: Utf8 = "builtin:grass";
             if config.trees { name = "Pine"; mesh = "builtin:pine"; }
@@ -131,7 +134,7 @@ native {
                         x = stamp.x+cos(phi)*radius; z = stamp.z+sin(phi)*radius;
                     }
                     if mask != 0 {
-                        if mask > 32 || !maps.ready[mask] || maps.side != t.cells+1 { return 0; }
+                        if mask > 96 || !maps.ready[mask] || maps.side != t.cells+1 { return 0; }
                         let px: USize = cast<USize>(floor(ak_math_saturate(x/t.span+0.5)*cast<F32>(t.cells)+0.5));
                         let pz: USize = cast<USize>(floor(ak_math_saturate(z/t.span+0.5)*cast<F32>(t.cells)+0.5));
                         let w: F32 = maps.data[mask*maps.side*maps.side+pz*maps.side+px];
@@ -144,13 +147,24 @@ native {
                     if normal.y < limit { continue; }
                     let p: AkVec3 = ak_geo_rotate(q,AkVec3(x*tx.scale.x,hit.p.y*tx.scale.y,z*tx.scale.z));
                     let mut clear: Bool = true;
-                    for k in 0..len(&selected) {
-                        let dx: F32 = p.x-selected[k].x;
-                        let dz: F32 = p.z-selected[k].z;
-                        if dx*dx+dz*dz < separation*separation { clear = false; break; }
+                    let bx: USize = cast<USize>(ak_math_clamp(floor(p.x/width+cast<F32>(dim)*0.5),0.0,cast<F32>(dim-1)));
+                    let bz: USize = cast<USize>(ak_math_clamp(floor(p.z/width+cast<F32>(dim)*0.5),0.0,cast<F32>(dim-1)));
+                    for bin in 0..9 {
+                        let ix: USize = bx+bin%3; let iz: USize = bz+bin/3;
+                        if ix == 0 || ix > dim || iz == 0 || iz > dim { continue; }
+                        let mut k: USize = first[(iz-1)*dim+(ix-1)];
+                        while k > 0 {
+                            let dx: F32 = p.x-selected[k-1].x;
+                            let dz: F32 = p.z-selected[k-1].z;
+                            if dx*dx+dz*dz < separation*separation { clear = false; break; }
+                            k = links[k-1];
+                        }
+                        if !clear { break; }
                     }
                     if !clear { continue; }
+                    push(&mut links,first[bz*dim+bx]);
                     push(&mut selected,p);
+                    first[bz*dim+bx] = len(&selected);
                     let mut label: Buffer<U8> = ak_text_copy(utf8_bytes(name));
                     push(&mut label,U8(95));
                     ak_text_unsigned(&mut label,serial);
@@ -168,6 +182,9 @@ native {
                     let mut pose: AkEulerTransform = plant.transform.value;
                     pose.rotation.y = angle;
                     ak_ecs_set_transform(plant,pose);
+                    plant.family.parent = owner;
+                    plant.family.detail = 1;
+                    if mask != 0 { plant.family.detail = 2; }
                     placed = placed+1;
                 }
             }
@@ -182,6 +199,7 @@ native {
         if s.owner.index == id.index && s.owner.generation == id.generation && s.revision == doc.live.revision { return; }
         let t: &AkTerrain = &doc.live.scene.world.entities[cast<USize>(id.index)-1].terrain;
         s.owner = id; s.revision = doc.live.revision;
+        resize(&mut s.history,0); s.cursor = 0; s.focused = false;
         let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(id.index)-1];
         resize(&mut s.adjacent,0);
         s.domain = zero<AkVec3>();
@@ -309,6 +327,11 @@ native {
     fn ak_land_submit(doc: &mut AkDocument, branch: AkEditState, changed: &Buffer<USize>) -> Bool {
         if len(changed) == 0 { return false; }
         let mut next: AkEditState = move branch;
+        let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,changed);
+        return ak_land_refresh(doc,move next,&touched);
+    }
+
+    fn ak_land_seams(doc: &AkDocument, next: &mut AkEditState, changed: &Buffer<USize>) -> Buffer<Bool> {
         let mut touched: Buffer<Bool> = buffer<Bool>(len(&doc.live.scene.world.entities));
         // Make shared samples identical, including the diagonally opposite tile at a four-way corner.
         for k in 0..len(changed) {
@@ -324,7 +347,7 @@ native {
                 touched[j] = true;
             }
         }
-        return ak_land_refresh(doc,move next,&touched);
+        return move touched;
     }
 
     fn ak_land_texture_changed(a: &AkTerrain, b: &AkTerrain) -> Bool {
@@ -492,6 +515,117 @@ native {
         return ak_edit_apply(doc,move next,true,false);
     }
 
+    // Retain only output masks across the seam pass, even on a 96-node graph.
+    fn ak_land_masks(s: &AkLandStudio, field: &AkLandMaps) -> AkLandMaps {
+        let mut masks: AkLandMaps = zero<AkLandMaps>();
+        masks.side = field.side;
+        let count: USize = field.side*field.side;
+        let mut n: USize = 0;
+        for i in 0..len(&s.nodes) {
+            let k: USize = s.nodes[i].kind;
+            if k != 14 && k != 53 && k != 54 { continue; }
+            n = n+1;
+        }
+        resize(&mut masks.data,(n+1)*count);
+        let mut id: USize = 0;
+        for i in 0..len(&s.nodes) {
+            let k: USize = s.nodes[i].kind;
+            if k != 14 && k != 53 && k != 54 { continue; }
+            id = id+1; masks.ready[id] = field.ready[i+1];
+            for j in 0..count { masks.data[id*count+j] = field.data[(i+1)*count+j]; }
+        }
+        return move masks;
+    }
+
+    fn ak_land_emit(world: &mut AkWorld, s: &AkLandStudio, e: &AkEntity, t: &AkTerrain, owner: AkEntityId,
+                    domain: AkVec3, masks: &AkLandMaps, serial: U64) -> USize {
+        let stamps: Buffer<AkVec3> = buffer<AkVec3>(0);
+        let mut total: USize = 0;
+        let mut id: USize = 0;
+        for i in 0..len(&s.nodes) {
+            let k: USize = s.nodes[i].kind;
+            if k != 14 && k != 53 && k != 54 { continue; }
+            id = id+1;
+            let mut band: AkPlantBand = ak_land_band(s,cast<USize>(s.nodes[i].detail));
+            if k != 14 { band.trees = k == 54; }
+            if k != 14 || domain.x != 0.0 || domain.z != 0.0 {
+                let v: U32 = band.seed ^ wrapping_mul(cast<U32>(i+1),U32(0x9e3779b9));
+                band.seed = cast<U32>(ak_shader_hash(cast<I32>(floor(domain.x+0.5)),cast<I32>(floor(domain.z+0.5)),v)*16777216.0);
+            }
+            total = total+ak_land_distribute(world,e,t,owner,serial,band,masks,id,&stamps);
+        }
+        return total;
+    }
+
+    // Fill only empty neighbors. Existing tiles, hand-painted terrain and
+    // vegetation are read-only sources for the new boundary samples.
+    fn ak_land_expand(doc: &mut AkDocument, s: &AkLandStudio) -> Bool {
+        if !ak_land_selected(&*doc) || s.revision != doc.live.revision || s.owner.index != doc.live.selected.index ||
+            s.owner.generation != doc.live.selected.generation || s.preview.height == 0 { return false; }
+        let mut occupied: Array<Bool,9> = zero<Array<Bool,9>>();
+        occupied[4] = true;
+        let slot: USize = cast<USize>(s.owner.index)-1;
+        let src: &AkEntity = &doc.live.scene.world.entities[slot];
+        let span: F32 = src.terrain.span;
+        let t: AkEulerTransform = src.transform.value;
+        if abs(t.scale.x) < 0.00001 || abs(t.scale.z) < 0.00001 { return false; }
+        for i in 0..len(&s.adjacent) {
+            let d: AkVec3 = s.adjacent[i].offset;
+            let x: USize = cast<USize>(floor(d.x/span+1.5));
+            let z: USize = cast<USize>(floor(d.z/span+1.5));
+            if x > 2 || z > 2 { return false; }
+            occupied[z*3+x] = true;
+        }
+        let mut budget: USize = 0;
+        let mut plants: Bool = false;
+        let mut layers: Bool = false;
+        for i in 0..len(&s.nodes) {
+            let k: USize = s.nodes[i].kind;
+            if !ak_land_output(k) { continue; }
+            if !s.preview.ready[i+1] { return ak_edit_fail(doc,"Connect all outputs before expanding",utf8_bytes(""),0); }
+            if k == 13 { layers = true; }
+            if k == 53 || k == 54 { plants = true; }
+            if k == 14 || k == 53 || k == 54 { budget = budget+cast<USize>(s.nodes[i].detail); }
+        }
+        if len(&s.adjacent) == 8 { return ak_edit_fail(doc,"All eight surrounding tiles exist",utf8_bytes(""),0); }
+        if plants && budget*(8-len(&s.adjacent)) > 32768 { return ak_edit_fail(doc,"Reduce vegetation before expanding",utf8_bytes(""),0); }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        for i in 0..9 {
+            if occupied[i] { continue; }
+            let x: F32 = cast<F32>(i%3)-1.0; let z: F32 = cast<F32>(i/3)-1.0;
+            let domain: AkVec3 = AkVec3(s.domain.x+x,0.0,s.domain.z+z);
+            let field: AkLandMaps = ak_land_evaluate(&s.nodes,src.terrain.cells,cast<U32>(s.values[14]),domain);
+            if field.height == 0 { return false; }
+            let delta: AkVec3 = AkVec3(span*t.scale.x*x,0.0,span*t.scale.z*z);
+            let point: AkWorldPosition = ak_world_add_offset(ak_ecs_position(src),ak_geo_rotate(ak_transform_quat_from_euler(t.rotation),delta),1024.0);
+            let mut tile: AkEntity = zero<AkEntity>();
+            ak_land_mesh(&mut tile,point,"builtin:plane",t.scale,src.surface.color);
+            let mut transform: AkEulerTransform = tile.transform.value;
+            transform.rotation = t.rotation; ak_ecs_set_transform(&mut tile,transform);
+            tile.surface = src.surface;
+            tile.terrain = ak_terrain_copy(&src.terrain);
+            ak_land_apply_maps(&mut tile.terrain,s,&field,layers);
+            for j in 0..len(&next.scene.world.order) {
+                let other: &AkEntity = &next.scene.world.entities[cast<USize>(next.scene.world.order[j])-1];
+                if other.terrain.cells == 0 { continue; }
+                let edge: USize = ak_land_edge(other,&tile);
+                if edge != 0 { ak_land_stitch(&mut tile.terrain,&other.terrain,edge); }
+            }
+            ak_land_bounds(&mut tile);
+            let name: Buffer<U8> = ak_edit_unique_name(&next.scene.world,utf8_bytes("Terrain"),doc.next+1);
+            let owner: AkEntityId = ak_ecs_create(&mut next.scene.world,move name);
+            if owner.index == 0 { return false; }
+            let at: USize = cast<USize>(owner.index)-1;
+            tile.name = ak_edit_copy(&next.scene.world.entities[at].name);
+            if plants {
+                let masks: AkLandMaps = ak_land_masks(s,&field);
+                ak_land_emit(&mut next.scene.world,s,&tile,&tile.terrain,owner,domain,&masks,doc.next+1);
+            }
+            next.scene.world.entities[at] = move tile;
+        }
+        return ak_edit_apply(doc,move next,true,false);
+    }
+
     fn ak_land_bake(doc: &mut AkDocument, s: &AkLandStudio, populate: Bool, grid: Bool) -> Bool {
         if !ak_land_selected(&*doc) || s.revision != doc.live.revision || s.owner.index != doc.live.selected.index ||
             s.owner.generation != doc.live.selected.generation { return false; }
@@ -499,29 +633,26 @@ native {
         let seed: U32 = cast<U32>(s.values[14]);
         let cells: USize = doc.live.scene.world.entities[slot].terrain.cells;
         let field: AkLandMaps = ak_land_evaluate(&s.nodes,cells,seed,s.domain);
-        if field.height == 0 { return ak_edit_fail(doc,"Connect a complete chain to Height",utf8_bytes(""),0); }
-        let mut scatter: USize = 0;
+        if field.height == 0 && !populate { return ak_edit_fail(doc,"Connect a complete chain to Height",utf8_bytes(""),0); }
+        let mut scatter: Bool = false;
+        let mut vegetation: Bool = false;
         let mut layers: Bool = false;
+        let mut budget: USize = 0;
         for i in 0..len(&s.nodes) {
-            if ak_land_output(s.nodes[i].kind) && !field.ready[i+1] { return ak_edit_fail(doc,"Connect or remove the unused output",utf8_bytes(""),0); }
-            if s.nodes[i].kind == 13 { layers = true; }
-            if s.nodes[i].kind == 14 { scatter = i+1; }
+            let k: USize = s.nodes[i].kind;
+            if ak_land_output(k) && !field.ready[i+1] { return ak_edit_fail(doc,"Connect or remove the unused output",utf8_bytes(""),0); }
+            if k == 13 { layers = true; }
+            if k == 14 { scatter = true; }
+            if k == 53 || k == 54 { vegetation = true; }
+            if k == 14 || k == 53 || k == 54 { budget = budget+cast<USize>(s.nodes[i].detail); }
         }
-        if populate {
-            if scatter == 0 { return ak_edit_fail(doc,"Connect a Scatter mask first",utf8_bytes(""),0); }
-            let band: AkPlantBand = ak_land_band(s,cast<USize>(s.nodes[scatter-1].detail));
-            let mut next: AkEditState = ak_edit_branch(&doc.live);
-            let stamps: Buffer<AkVec3> = buffer<AkVec3>(0);
-            let e: &AkEntity = &doc.live.scene.world.entities[slot];
-            if ak_land_distribute(&mut next.scene.world,e,&e.terrain,doc.next+1,band,&field,scatter,&stamps) == 0 {
-                return ak_edit_fail(doc,"No suitable points in Scatter mask",utf8_bytes(""),0);
-            }
-            return ak_edit_apply(doc,move next,true,false);
-        }
+        if populate && !scatter && !vegetation { return ak_edit_fail(doc,"Connect Grass, Trees or Scatter",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut changed: Buffer<USize> = buffer<USize>(1);
         changed[0] = slot;
-        ak_land_apply_maps(&mut next.scene.world.entities[slot].terrain,s,&field,layers);
+        let mut outputs: Buffer<AkLandMaps> = buffer<AkLandMaps>(0);
+        if !populate { ak_land_apply_maps(&mut next.scene.world.entities[slot].terrain,s,&field,layers); }
+        if vegetation || populate { push(&mut outputs,ak_land_masks(s,&field)); }
         if grid {
             let span: F32 = doc.live.scene.world.entities[slot].terrain.span;
             for i in 0..len(&s.adjacent) {
@@ -531,11 +662,42 @@ native {
                 let domain: AkVec3 = ak_geo_add(s.domain,ak_geo_scale(part.offset,1.0/span));
                 let maps: AkLandMaps = ak_land_evaluate(&s.nodes,cells,seed,domain);
                 if maps.height == 0 { return false; }
-                ak_land_apply_maps(&mut next.scene.world.entities[part.slot].terrain,s,&maps,layers);
+                if !populate { ak_land_apply_maps(&mut next.scene.world.entities[part.slot].terrain,s,&maps,layers); }
+                if vegetation || populate { push(&mut outputs,ak_land_masks(s,&maps)); }
                 push(&mut changed,part.slot);
             }
         }
-        return ak_land_submit(doc,move next,&changed);
+        if len(&outputs) != 0 && budget*len(&changed) > 32768 {
+            return ak_edit_fail(doc,"Reduce total vegetation count below 32769 per bake",utf8_bytes(""),0);
+        }
+        let mut replace: Buffer<Bool> = buffer<Bool>(len(&doc.live.scene.world.entities)+1);
+        for i in 0..len(&changed) { replace[changed[i]+1] = true; }
+        let mut old: Buffer<AkEntityId> = buffer<AkEntityId>(0);
+        if vegetation || populate || !scatter {
+            for i in 0..len(&doc.live.scene.world.order) {
+                let id: AkEntityId = ak_ecs_id_at(&doc.live.scene.world,i);
+                let f: AkFamily = doc.live.scene.world.entities[cast<USize>(id.index)-1].family;
+                if f.detail == 2 && replace[cast<USize>(f.parent.index)] { push(&mut old,id); }
+            }
+        }
+        if len(&outputs) == 0 && len(&old) == 0 { return ak_land_submit(doc,move next,&changed); }
+        if !populate {
+            let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,&changed);
+            for j in 0..len(&touched) { if touched[j] { ak_land_refit(&*doc,&mut next,j); } }
+        }
+        if len(&old) != 0 { ak_edit_remove_group(&mut next.scene.world,&old); }
+        let mut total: USize = 0;
+        for j in 0..len(&outputs) {
+            let index: USize = changed[j];
+            let owner: AkEntityId = AkEntityId(cast<U32>(index+1),doc.live.scene.world.slots[index].generation);
+            let e: &AkEntity = &doc.live.scene.world.entities[index];
+            let t: AkTerrain = ak_terrain_copy(&next.scene.world.entities[index].terrain);
+            let mut domain: AkVec3 = s.domain;
+            if j != 0 { domain = ak_geo_add(domain,ak_geo_scale(s.adjacent[j-1].offset,1.0/t.span)); }
+            total = total+ak_land_emit(&mut next.scene.world,s,e,&t,owner,domain,&outputs[j],doc.next+1);
+        }
+        if populate && total == 0 && len(&old) == 0 { return ak_edit_fail(doc,"No suitable points in vegetation masks",utf8_bytes(""),0); }
+        return ak_edit_apply(doc,move next,true,false);
     }
 
     fn ak_land_apply_maps(t: &mut AkTerrain, s: &AkLandStudio, field: &AkLandMaps, layers: Bool) -> Unit {
@@ -570,7 +732,7 @@ native {
             if count > limit { count = limit; }
             let mut band: AkPlantBand = ak_land_band(s,count);
             band.seed = band.seed ^ cast<U32>(doc.next%4294967295);
-            if ak_land_distribute(&mut next.scene.world,e,&e.terrain,doc.next+1,band,&maps,0,&s.stamps) == 0 { return false; }
+            if ak_land_distribute(&mut next.scene.world,e,&e.terrain,doc.live.selected,doc.next+1,band,&maps,0,&s.stamps) == 0 { return false; }
         } else {
             let tx: AkEulerTransform = e.transform.value;
             let q: AkQuat = ak_transform_quat_from_euler(tx.rotation);
@@ -583,11 +745,9 @@ native {
                 let p: &AkEntity = &doc.live.scene.world.entities[index];
                 let kind: U32 = ak_mesh_kind(slice(&p.mesh.mesh,0,len(&p.mesh.mesh)));
                 if (kind != 8 && kind != 9) || s.trees != (kind == 9) || p.family.children != 0 ||
-                    len(&p.behaviours) != 0 || len(&p.prefab) != 0 || p.family.parent.index != 0 { continue; }
+                    len(&p.behaviours) != 0 || len(&p.prefab) != 0 || p.family.detail == 0 || p.family.parent.index != doc.live.selected.index { continue; }
                 if (p.components & U32(51)) != p.components || p.script.kind != 0 || len(&p.keys) != 0 ||
                     len(&p.maps) != 0 || len(&p.shader) != 0 { continue; }
-                if kind == 8 && (len(&p.name) < 9 || !ak_text_equal(slice(&p.name,0,6),utf8_bytes("Grass_"))) { continue; }
-                if kind == 9 && (len(&p.name) < 8 || !ak_text_equal(slice(&p.name,0,5),utf8_bytes("Pine_"))) { continue; }
                 let local: AkVec3 = ak_geo_rotate(inv,ak_world_relative(ak_ecs_position(p),ak_ecs_position(e),1024.0));
                 let hit: AkTerrainPoint = ak_terrain_sample(&e.terrain,local.x/tx.scale.x,local.z/tx.scale.z);
                 if !hit.hit || abs(local.y-hit.p.y*tx.scale.y) > 0.002 { continue; }

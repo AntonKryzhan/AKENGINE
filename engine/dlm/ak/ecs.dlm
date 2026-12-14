@@ -82,6 +82,7 @@ native {
 
     record AkFamily repr(C) {
         parent: AkEntityId; local: AkVec3; rotation: AkQuat; scale: AkVec3;
+        detail: U32; grass: U32; trees: U32;
         own: U64; inherited: U64; depth: U32; children: U32; bound: Bool; moved: Bool;
     }
 

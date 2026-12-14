@@ -28,7 +28,7 @@ native {
         }
         if field_ == 0 && ak_asset_has_extension(path,utf8_bytes(".akscene")) {
             let file: Buffer<U8> = ak_asset_join(slice(&app.doc.root,0,len(&app.doc.root)),path);
-            if ak_edit_dirty(&app.doc) { return ak_edit_fail(&mut app.doc,"Save changes before opening a scene",path,0); }
+            if app.native_window == 0 && ak_edit_dirty(&app.doc) { return ak_edit_fail(&mut app.doc,"Save changes before opening a scene",path,0); }
             return ak_editor_command(app,38,slice(&file,0,len(&file)),true);
         }
         let mut dest: USize = field_;
@@ -67,13 +67,15 @@ native {
             let id: AkEntityId = ak_ecs_id_at(&app.doc.live.scene.world,key);
             let at: USize = cast<USize>(id.index);
             let family: AkFamily = app.doc.live.scene.world.entities[at-1].family;
-            if family.children != 0 && x < layout.list.x+24+ak_family_indent(family.depth,layout.list.w) {
+            if ak_tree_children(family) != 0 && x < layout.list.x+24+ak_family_indent(family.depth,layout.list.w) {
                 if at >= len(&app.folded) { resize(&mut app.folded,len(&app.doc.live.scene.world.entities)+1); }
                 if ak_family_folded(&*app,id.index) { app.folded[at] = zero<AkEntityId>(); }
                 else { app.folded[at] = id; }
                 return;
             }
-            ak_editor_select(app,id);
+            let mods: U32 = ak_input_modifiers(&app.input);
+            ak_editor_pick(app,id,mods);
+            if mods != 0 || app.play.active { return; }
             drag.kind = 2; drag.id = id;
         }
         app.drop = drag;
@@ -279,8 +281,9 @@ native {
             return true;
         }
         if ak_shell_press(app,layout,x,y,button) { return true; }
-        if app.play.active || button != 1 { return false; }
-        if ak_rect_hit(layout.list,x,y) { ak_studio_begin(app,layout,x,y); return true; }
+        if button != 1 { return false; }
+        if ak_rect_hit(layout.list,x,y) && (!app.play.active || !app.files) { ak_studio_begin(app,layout,x,y); return true; }
+        if app.play.active { return false; }
         for i in 0..3 {
             if ak_rect_hit(ak_studio_cell(layout.tools,i),x,y) {
                 ak_editor_reset_message(app);
@@ -388,7 +391,11 @@ native {
         if selected {
             let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
             let mut info: Buffer<U8> = ak_text_copy(utf8_bytes("Children  "));
-            ak_text_unsigned(&mut info,cast<U64>(e.family.children));
+            ak_text_unsigned(&mut info,cast<U64>(ak_tree_children(e.family)));
+            if e.terrain.cells != 0 {
+                info = ak_text_copy(utf8_bytes("Grass  ")); ak_text_unsigned(&mut info,cast<U64>(e.family.grass));
+                ak_text_append(&mut info,utf8_bytes("    Trees  ")); ak_text_unsigned(&mut info,cast<U64>(e.family.trees));
+            }
             if e.family.parent.index != 0 {
                 let parent: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(e.family.parent.index)-1];
                 ak_text_append(&mut info,utf8_bytes("    /    "));

@@ -1,18 +1,20 @@
 module ak.editor.land_graph
-import ak.editor.graph
+import ak.editor.land_import
 
 native {
     record AkLandTools repr(C) { open: Bool; brush: U32; radius: F32; strength: F32; }
-    record AkLandMaps repr(C) { side: USize; data: Buffer<F32>; ready: Array<Bool,33>; height: USize; }
+    record AkLandMaps repr(C) { side: USize; data: Buffer<F32>; ready: Array<Bool,97>; height: USize; }
     record AkLandNeighbor repr(C) { slot: USize; offset: AkVec3; stroke: AkTerrain; }
+    record AkLandSnapshot repr(C) { nodes: Buffer<AkLandNode>; selected: USize; seed: F32; }
     record AkLandStudio repr(C) {
+        omitted: USize; history: Buffer<AkLandSnapshot>; cursor: USize; focused: Bool; copied: AkLandNode; category: USize;
         initialized: Bool; page: USize; values: Array<F32,17>; layer: USize; square: Bool; trees: Bool;
         nodes: Buffer<AkLandNode>; selected: USize; wire: USize; preview: AkLandMaps;
         owner: AkEntityId; revision: U64; pan_x: I32; pan_y: I32; zoom: F32;
         drag: USize; button: U32; x: I32; y: I32; old_x: I32; old_y: I32;
         hover: AkTerrainPoint; last: AkTerrainPoint; stroke: AkTerrain; changed: Bool; erase: Bool;
         stamps: Buffer<AkVec3>; gap: F32;
-        domain: AkVec3; adjacent: Buffer<AkLandNeighbor>; biomes: Bool; exchange: Buffer<AkLandNode>;
+        domain: AkVec3; adjacent: Buffer<AkLandNeighbor>; exchange_seed: F32; exchange: Buffer<AkLandNode>;
     }
 
     fn ak_land_init(s: &mut AkLandStudio) -> Unit {
@@ -38,7 +40,7 @@ native {
             if s.selected == 0 || s.selected > len(&s.nodes) { return 0.0; }
             let k: USize = s.nodes[s.selected-1].kind;
             let v: F32 = ak_math_clamp(n,ak_land_node_limit(k,i == 16,false),ak_land_node_limit(k,i == 16,true));
-            if (i == 15 && k >= 5 && k <= 7) || (i == 16 && (k < 3 || k == 13 || k == 14)) { return floor(v+0.5); }
+            if ak_land_integer(k,i == 16) { return floor(v+0.5); }
             return v;
         }
         let low: Array<F32,15> = array<Array<F32,15>>(0.05,0.001,0.0,0.05,-32768.0,1.0,0.0,-32768.0,-32768.0,0.01,0.01,1.0,4.0,0.0,0.0);
@@ -72,6 +74,7 @@ native {
 
     // Keep an independent graph copy when changing tiles or trying a recipe.
     fn ak_land_copy_graph(s: &mut AkLandStudio) -> Unit {
+        s.exchange_seed = s.values[14];
         resize(&mut s.exchange,len(&s.nodes));
         for i in 0..len(&s.nodes) { s.exchange[i] = s.nodes[i]; }
     }
@@ -80,13 +83,98 @@ native {
         if len(&s.exchange) == 0 { return false; }
         let mut saved: Buffer<AkLandNode> = buffer<AkLandNode>(len(&s.exchange));
         for i in 0..len(&s.exchange) { saved[i] = s.exchange[i]; }
+        let seed: F32 = s.exchange_seed;
         ak_land_copy_graph(s);
-        s.nodes = move saved;
+        s.values[14] = seed; s.nodes = move saved;
         s.wire = 0;
         ak_land_select_node(s,1);
         ak_land_preview(s);
         let output: USize = s.preview.height;
         if output > 0 { ak_land_select_node(s,output); }
+        return true;
+    }
+
+    fn ak_land_valley(s: &mut AkLandStudio) -> Unit {
+        ak_land_copy_graph(s);
+        resize(&mut s.nodes,0);
+        push(&mut s.nodes,AkLandNode(1,0,0,2.4,5.0,0,0));
+        push(&mut s.nodes,AkLandNode(2,0,0,4.0,4.0,0,112));
+        push(&mut s.nodes,AkLandNode(3,1,2,0.37,0.05,135,0));
+        push(&mut s.nodes,AkLandNode(36,3,0,18.0,0.7,270,0));
+        push(&mut s.nodes,AkLandNode(47,4,0,0.34,0.62,405,112));
+        push(&mut s.nodes,AkLandNode(49,4,5,4.0,0.145,540,0));
+        push(&mut s.nodes,AkLandNode(12,6,0,16.0,0.0,675,0));
+        push(&mut s.nodes,AkLandNode(48,5,0,4.0,0.85,540,112));
+        push(&mut s.nodes,AkLandNode(13,8,0,1.0,2.0,675,112));
+        push(&mut s.nodes,AkLandNode(9,6,0,0.18,0.38,540,224));
+        push(&mut s.nodes,AkLandNode(13,10,0,1.0,1.0,675,224));
+        push(&mut s.nodes,AkLandNode(17,6,0,0.49,0.82,270,336));
+        push(&mut s.nodes,AkLandNode(24,12,10,1.0,0.0,405,336));
+        push(&mut s.nodes,AkLandNode(43,13,5,4.0,0.3,540,336));
+        push(&mut s.nodes,AkLandNode(53,14,0,0.19,400.0,675,336));
+        push(&mut s.nodes,AkLandNode(42,14,0,8.0,0.56,675,448));
+        push(&mut s.nodes,AkLandNode(54,16,0,0.3,80.0,810,448));
+        s.wire = 0;
+        ak_land_select_node(s,7);
+        ak_land_preview(s);
+    }
+
+    // Expand a copied biome into editable branches. Remap links without changing
+    // existing node numbers (the noise seed depends on their position).
+    fn ak_land_biome(s: &mut AkLandStudio) -> Bool {
+        let mask: USize = s.selected;
+        let size: USize = len(&s.nodes);
+        let other: USize = len(&s.exchange);
+        if other == 0 || size+other+3 > 96 || mask == 0 || mask > size || !s.preview.ready[mask] ||
+            !ak_land_compatible(4,s.nodes[mask-1].kind) || s.preview.height == 0 { return false; }
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
+        if !ak_land_order(&s.exchange,&mut order) { return false; }
+        let mut base: I32 = -8192;
+        let mut left: I32 = 8192;
+        let mut top: I32 = 8192;
+        let mut nodes: Buffer<AkLandNode> = buffer<AkLandNode>(size+other);
+        for i in 0..size {
+            nodes[i] = s.nodes[i];
+            if nodes[i].y > base { base = nodes[i].y; }
+        }
+        for i in 0..other {
+            if s.exchange[i].x < left { left = s.exchange[i].x; }
+            if s.exchange[i].y < top { top = s.exchange[i].y; }
+        }
+        let mut donor: USize = 0;
+        for i in 0..other {
+            let mut n: AkLandNode = s.exchange[i];
+            n.x = n.x-left; n.y = n.y-top+base+144;
+            if n.a != 0 { n.a = n.a+size; }
+            if n.b != 0 { n.b = n.b+size; }
+            if n.kind == 12 {
+                if n.a == 0 { return false; }
+                donor = size+i+1;
+                n.kind = 4; n.b = mask; n.amount = 1.0; n.detail = 0.0;
+            }
+            nodes[size+i] = n;
+        }
+        if donor == 0 { return false; }
+        let inverse: USize = size+other+1;
+        push(&mut nodes,AkLandNode(20,mask,0,1.0,0.0,s.nodes[mask-1].x+135,base+16));
+        for i in 0..size+other {
+            let n: AkLandNode = nodes[i];
+            if !ak_land_output(n.kind) || n.a == 0 { continue; }
+            let mut weight: USize = inverse;
+            if i >= size { weight = mask; }
+            push(&mut nodes,AkLandNode(4,n.a,weight,1.0,0.0,n.x,n.y));
+            if n.kind == 12 {
+                let multiplied: USize = len(&nodes);
+                push(&mut nodes,AkLandNode(31,multiplied,donor,1.0,0.0,n.x+135,n.y));
+                nodes[i].x = nodes[i].x+135;
+            }
+            let link: USize = len(&nodes);
+            nodes[i].a = link; nodes[i].x = nodes[i].x+135;
+        }
+        if !ak_land_order(&nodes,&mut order) { return false; }
+        let height: USize = s.preview.height;
+        s.nodes = move nodes; s.wire = 0;
+        ak_land_select_node(s,height); ak_land_preview(s);
         return true;
     }
 
@@ -128,20 +216,22 @@ native {
         if dest == 0 || dest > len(&s.nodes) || source > len(&s.nodes) || port >= ak_land_ports(s.nodes[dest-1].kind) { return false; }
         let old: AkLandNode = s.nodes[dest-1];
         if port == 0 { s.nodes[dest-1].a = source; } else { s.nodes[dest-1].b = source; }
-        let mut order: Array<USize,32> = zero<Array<USize,32>>();
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
         if !ak_land_order(&s.nodes,&mut order) { s.nodes[dest-1] = old; return false; }
         return true;
     }
 
     fn ak_land_add_node(s: &mut AkLandStudio, kind: USize, x: I32, y: I32) -> Bool {
-        if kind == 0 || kind > 26 || len(&s.nodes) >= 32 { return false; }
-        let defaults: Array<F32,27> = array<Array<F32,27>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
-            8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5);
-        let details: Array<F32,27> = array<Array<F32,27>>(0.0,5.0,4.0,0.0,0.0,0.15,0.035,0.75,0.0,0.35,0.0,0.6,0.0,1.0,120.0,
-            0.8,0.52,0.72,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.08,0.16);
+        if kind == 0 || kind > 54 || len(&s.nodes) >= 96 { return false; }
+        let defaults: Array<F32,55> = array<Array<F32,55>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
+            8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5,
+            0.5,0.0,45.0,0.0,0.6,0.8,1.0,0.48,0.52,12.0,12.0,22.0,3.0,3.0,0.6,6.0,4.0,12.0,0.02,0.5,0.45,5.0,3.0,0.15,0.7,3.0,0.25,0.45);
+        let details: Array<F32,55> = array<Array<F32,55>>(0.0,5.0,4.0,0.0,0.0,0.15,0.035,0.75,0.0,0.35,0.0,0.6,0.0,1.0,120.0,
+            0.8,0.52,0.72,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.08,0.16,
+            0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.12,0.12,0.65,0.65,0.45,1.0,1.0,0.5,0.6,0.3,0.8,0.1,1.0,0.55,0.8,0.035,0.2,0.7,0.6,320.0,64.0);
         let mut input: USize = 0;
-        if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && !ak_land_output(s.nodes[s.selected-1].kind) { input = s.selected; }
-        if kind == 12 || kind == 14 {
+        if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && ak_land_compatible(kind,s.nodes[s.selected-1].kind) { input = s.selected; }
+        if kind == 12 {
             for i in 0..len(&s.nodes) { if s.nodes[i].kind == kind { ak_land_select_node(s,i+1); return false; } }
         }
         push(&mut s.nodes,AkLandNode(kind,input,0,defaults[kind],details[kind],x,y));
@@ -214,9 +304,270 @@ native {
         return 1.0-ak_land_ramp((sqrt(next)-sqrt(near_))*2.7);
     }
 
+    // D8 drainage and conservative water/sediment transfer. Each pass reads the old
+    // surface, then commits the fluxes, so traversal order cannot steer the channels.
+    fn ak_land_water(m: &mut Buffer<F32>, off: USize, side: USize, n: AkLandNode) -> Unit {
+        let count: USize = side*side;
+        let mut water: Buffer<F32> = buffer<F32>(count);
+        let mut sediment: Buffer<F32> = buffer<F32>(count);
+        let mut flow: Buffer<F32> = buffer<F32>(count);
+        let mut carried: Buffer<F32> = buffer<F32>(count);
+        let mut change: Buffer<F32> = buffer<F32>(count);
+        let mut sum: Buffer<F32> = buffer<F32>(count);
+        let steps: USize = cast<USize>(n.amount);
+        for pass_ in 0..steps {
+            for i in 0..count {
+                water[i] = water[i]+0.003*(0.1+n.detail);
+                flow[i] = 0.0; carried[i] = 0.0; change[i] = 0.0;
+            }
+            for i in 0..count {
+                let x: USize = i%side;
+                let z: USize = i/side;
+                let h: F32 = m[off+i]+water[i];
+                let mut dest: USize = i;
+                let mut drop: F32 = 0.0;
+                for k in 0..9 {
+                    let u: USize = x+k%3;
+                    let v: USize = z+k/3;
+                    if u == 0 || u > side || v == 0 || v > side || k == 4 { continue; }
+                    let j: USize = (v-1)*side+(u-1);
+                    let mut slope: F32 = h-m[off+j]-water[j];
+                    if k%2 == 0 { slope = slope*0.7071068; }
+                    if slope > drop { drop = slope; dest = j; }
+                }
+                let flux: F32 = ak_geo_min_scalar(water[i]*0.85,drop*0.5);
+                let capacity: F32 = ak_geo_min_scalar(0.012,flux*drop*14.0);
+                let mut delta: F32 = (sediment[i]-capacity)*0.45;
+                delta = ak_math_clamp(delta,-ak_geo_min_scalar(m[off+i],drop*0.2),1.0-m[off+i]);
+                change[i] = delta;
+                let particles: F32 = sediment[i]-delta;
+                let moved: F32 = particles*flux/water[i];
+                flow[dest] = flow[dest]+flux;
+                flow[i] = flow[i]+water[i]-flux;
+                carried[dest] = carried[dest]+moved;
+                carried[i] = carried[i]+particles-moved;
+                if n.kind == 38 { sum[i] = sum[i]+flux; }
+                else if n.kind == 37 { sum[i] = sum[i]+ak_geo_max_scalar(0.0,delta); }
+            }
+            for i in 0..count {
+                water[i] = flow[i]*0.78;
+                sediment[i] = ak_geo_max_scalar(0.0,carried[i]);
+                m[off+i] = ak_math_saturate(m[off+i]+change[i]);
+            }
+        }
+        for i in 0..count {
+            if n.kind == 36 { m[off+i] = ak_math_saturate(m[off+i]+sediment[i]); }
+            if n.kind == 37 { m[off+i] = ak_math_saturate((sum[i]+sediment[i])*80.0); }
+            if n.kind == 38 { m[off+i] = ak_math_saturate(sum[i]*(20.0+120.0*n.detail)/n.amount); }
+        }
+    }
+
+    fn ak_land_grow(m: &mut Buffer<F32>, off: USize, a: USize, side: USize, n: AkLandNode,
+                    scratch: &mut Buffer<F32>, seed: U32) -> Unit {
+        let count: USize = side*side;
+        if n.kind == 42 {
+            for i in 0..count {
+                let r: F32 = ak_shader_hash(cast<I32>(i%side),cast<I32>(i/side),seed);
+                m[off+i] = 0.0;
+                if r < 0.055*m[a+i] { m[off+i] = 1.0; }
+            }
+        }
+        for step in 0..cast<USize>(n.amount) {
+            for i in 0..count {
+                let mut v: F32 = m[off+i];
+                for j in 0..9 {
+                    let x: USize = i%side+j%3;
+                    let z: USize = i/side+j/3;
+                    if x == 0 || x > side || z == 0 || z > side { continue; }
+                    let val: F32 = m[off+(z-1)*side+(x-1)];
+                    if n.kind == 40 { v = ak_geo_min_scalar(v,val); }
+                    else { v = ak_geo_max_scalar(v,val); }
+                }
+                if n.kind == 42 {
+                    let chance: F32 = v*n.detail*m[a+i];
+                    let r: F32 = ak_shader_hash(cast<I32>(i%side),cast<I32>(i/side),seed ^ cast<U32>(1+step*79));
+                    v = m[off+i];
+                    if r < chance { v = ak_geo_max_scalar(v,m[a+i]); }
+                }
+                scratch[i] = v;
+            }
+            for i in 0..count { m[off+i] = scratch[i]; }
+        }
+        if n.kind != 42 {
+            for i in 0..count { m[off+i] = ak_math_lerp(m[a+i],m[off+i],n.detail); }
+        }
+    }
+
+    // Least-cost traversal across the tile. The end constraints remain exact even at opposite corners.
+    fn ak_land_route(m: &mut Buffer<F32>, off: USize, a: USize, side: USize, n: AkLandNode) -> Unit {
+        let edge: USize = side-1;
+        let src: USize = cast<USize>(floor(n.amount*cast<F32>(edge)+0.5));
+        let end: USize = cast<USize>(floor(n.detail*cast<F32>(edge)+0.5));
+        let mut cost: Buffer<F32> = buffer<F32>(side*side);
+        let mut previous: Buffer<USize> = buffer<USize>(side*side);
+        for z in 0..side { cost[z*side] = 1.0e20; }
+        cost[src*side] = 0.0;
+        for x in 1..side {
+            for z in 0..side {
+                let i: USize = z*side+x;
+                cost[i] = 1.0e20;
+                for dz in 0..3 {
+                    if z+dz == 0 || z+dz > side { continue; }
+                    let j: USize = (z+dz-1)*side+x-1;
+                    let d: F32 = abs(m[a+i]-m[a+j]);
+                    let mut price: F32 = cost[j]+1.0+120.0*d+500.0*d*d;
+                    if dz != 1 { price = price+0.4142; }
+                    if price < cost[i] { cost[i] = price; previous[i] = j; }
+                }
+            }
+        }
+        let mut point: USize = end*side+edge;
+        for i in 0..side*side { m[off+i] = 0.0; }
+        for x in 0..side { m[off+point] = 1.0; point = previous[point]; }
+    }
+
+    fn ak_land_catmull(a: F32, b: F32, c: F32, d: F32, t: F32) -> F32 {
+        return ak_math_saturate(b+0.5*t*((c-a)+t*((2.0*a-5.0*b+4.0*c-d)+t*(3.0*(b-c)+d-a))));
+    }
+
+    fn ak_land_spline(m: &mut Buffer<F32>, off: USize, side: USize, nodes: &Buffer<AkLandNode>, id: USize) -> Unit {
+        let mut points: Buffer<AkLandNode> = buffer<AkLandNode>(0);
+        let mut j: USize = id;
+        while j > 0 && len(&points) < len(nodes) {
+            let item: AkLandNode = nodes[j-1];
+            push(&mut points,item); j = item.a;
+        }
+        let edge: F32 = cast<F32>(side-1);
+        let steps: USize = side*3;
+        for k in 0..len(&points) {
+            let b: AkLandNode = points[k];
+            let mut a: AkLandNode = b; let mut c: AkLandNode = b;
+            if k > 0 { a = points[k-1]; }
+            if k+1 < len(&points) { c = points[k+1]; } else { a = b; }
+            let mut d: AkLandNode = c;
+            if k+2 < len(&points) { d = points[k+2]; }
+            for i in 0..steps+1 {
+                let t: F32 = cast<F32>(i)/cast<F32>(steps);
+                let x: USize = cast<USize>(floor(ak_land_catmull(a.amount,b.amount,c.amount,d.amount,t)*edge+0.5));
+                let z: USize = cast<USize>(floor(ak_land_catmull(a.detail,b.detail,c.detail,d.detail,t)*edge+0.5));
+                m[off+z*side+x] = 1.0;
+                if k+1 == len(&points) { break; }
+            }
+        }
+    }
+
+    // Two chamfer scans keep the nearest centreline sample as well as its distance.
+    fn ak_land_distance(m: &mut Buffer<F32>, off: USize, a: USize, b: USize, side: USize, n: AkLandNode,
+                        distance: &mut Buffer<F32>) -> Unit {
+        let count: USize = side*side;
+        let mut nearest: Buffer<USize> = buffer<USize>(count);
+        let mut source: USize = a;
+        let mut threshold: F32 = 0.5;
+        if n.kind == 43 || n.kind == 49 { source = b; }
+        if n.kind == 43 { threshold = n.detail; }
+        for i in 0..count {
+            distance[i] = 100000.0;
+            if m[source+i] >= threshold { distance[i] = 0.0; }
+            nearest[i] = i;
+        }
+        for k in 0..2 {
+            for at in 0..count {
+                let mut i: USize = at;
+                if k == 1 { i = count-1-at; }
+                if distance[i] == 0.0 { continue; }
+                for j in 0..4 {
+                    let mut dir: USize = j;
+                    if k == 1 { dir = 8-j; }
+                    let x: USize = i%side+dir%3;
+                    let z: USize = i/side+dir/3;
+                    if x == 0 || x > side || z == 0 || z > side { continue; }
+                    let from_: USize = (z-1)*side+(x-1);
+                    let mut d: F32 = distance[from_]+1.0;
+                    if dir%2 == 0 { d = distance[from_]+1.414214; }
+                    if d < distance[i] { nearest[i] = nearest[from_]; distance[i] = d; }
+                }
+            }
+        }
+        for i in 0..count {
+            let d: F32 = distance[i]/n.amount;
+            if n.kind == 43 { m[off+i] = m[a+i]*ak_land_ramp(d); }
+            else if n.kind == 49 {
+                let target: F32 = m[a+nearest[i]]-n.detail;
+                m[off+i] = ak_math_saturate(ak_math_lerp(m[a+i],target,ak_land_ramp((1.0-d)*1.5)));
+            } else { m[off+i] = ak_land_ramp((1.0-d)/n.detail); }
+        }
+    }
+
+    fn ak_land_extended(m: &mut Buffer<F32>, off: USize, side: USize, nodes: &Buffer<AkLandNode>, id: USize,
+                        domain: AkVec3, salt: U32, tmp: &mut Buffer<F32>) -> Unit {
+        let n: AkLandNode = nodes[id-1];
+        let k: USize = n.kind;
+        let count: USize = side*side;
+        let a: USize = n.a*count; let b: USize = n.b*count;
+        if k == 47 { ak_land_route(m,off,a,side,n); return; }
+        if k == 50 || k == 51 { ak_land_spline(m,off,side,nodes,id); return; }
+        if k == 43 || k == 48 || k == 49 || k == 52 { ak_land_distance(m,off,a,b,side,n,tmp); return; }
+        let mut lo: F32 = 1.0; let mut hi: F32 = 0.0;
+        if k == 30 {
+            for i in 0..count { lo = ak_geo_min_scalar(lo,m[a+i]); hi = ak_geo_max_scalar(hi,m[a+i]); }
+        }
+        let scale: F32 = cast<F32>(side-1);
+        let dx: F32 = cos(n.amount*0.01745329252);
+        let dz: F32 = sin(n.amount*0.01745329252);
+        for i in 0..count {
+            let x: USize = i%side; let z: USize = i/side;
+            let u: F32 = cast<F32>(x)/scale; let v: F32 = cast<F32>(z)/scale;
+            let h: F32 = m[a+i]; let g: F32 = m[b+i];
+            let mut value: F32 = h;
+            if k == 27 { value = n.amount+n.detail*(ak_shader_noise((u+domain.x)*scale,(v+domain.z)*scale,salt)-0.5); }
+            if k == 28 { value = 0.5+n.detail+(u+domain.x-0.5)*dx+(v+domain.z-0.5)*dz; }
+            if k == 29 {
+                let mut sx: F32 = 0.0; let mut sz: F32 = 0.0;
+                if x > 0 { sx = m[a+i-1]-h; } if x+1 < side { sx = sx+h-m[a+i+1]; }
+                if z > 0 { sz = m[a+i-side]-h; } if z+1 < side { sz = sz+h-m[a+i+side]; }
+                value = (sx*dx+sz*dz)*n.detail*scale*0.5;
+            }
+            if k == 30 { value = ak_math_lerp(n.amount,n.detail,(h-lo)/ak_geo_max_scalar(hi-lo,0.000001)); }
+            if k == 31 { value = h+g*n.amount+n.detail; }
+            if k == 32 {
+                let mut mixed: F32 = 2.0*h*g;
+                if h > 0.5 { mixed = 1.0-2.0*(1.0-h)*(1.0-g); }
+                value = ak_math_lerp(h,mixed,n.amount)+n.detail;
+            }
+            if k == 33 { value = abs(h-g)*n.amount+n.detail; }
+            if k == 34 { value = ak_math_lerp(n.amount,h,ak_land_ramp(abs(h-n.amount)/n.detail)); }
+            if k == 35 { value = h+n.detail*ak_land_ramp(0.5+(h-n.amount)/0.025); }
+            if k == 41 {
+                let t: F32 = (h-n.amount)*3.2; let rain: F32 = (g-n.detail)*3.2;
+                value = exp(-t*t-rain*rain);
+            }
+            if k == 44 {
+                let px: F32 = (u+domain.x)*n.amount; let pz: F32 = (v+domain.z)*n.amount;
+                let gx: I32 = cast<I32>(floor(px)); let gz: I32 = cast<I32>(floor(pz));
+                let mut d: F32 = 1.0;
+                for q in 0..9 {
+                    let ix: I32 = gx+cast<I32>(q%3)-1; let iz: I32 = gz+cast<I32>(q/3)-1;
+                    let rx: F32 = cast<F32>(ix)+0.5+n.detail*(ak_shader_hash(ix,iz,salt)-0.5)-px;
+                    let rz: F32 = cast<F32>(iz)+0.5+n.detail*(ak_shader_hash(iz,ix,salt ^ U32(129))-0.5)-pz;
+                    d = ak_geo_min_scalar(d,rx*rx+rz*rz);
+                }
+                value = ak_land_ramp(1.0-sqrt(d)*2.8);
+            }
+            if k == 45 {
+                let margin: F32 = ak_geo_min_scalar(ak_geo_min_scalar(u,1.0-u),ak_geo_min_scalar(v,1.0-v));
+                value = h*ak_land_ramp((margin-n.amount)/n.detail);
+            }
+            if k == 46 { value = ak_math_lerp(h,n.amount,g*n.detail); }
+            if k == 53 || k == 54 { value = (h-n.amount)/ak_geo_max_scalar(0.001,1.0-n.amount); }
+            m[off+i] = ak_math_saturate(value);
+        }
+        if k >= 36 && k <= 38 { ak_land_water(m,off,side,n); }
+        if k == 39 || k == 40 || k == 42 { ak_land_grow(m,off,a,side,n,tmp,salt); }
+    }
+
     fn ak_land_evaluate(nodes: &Buffer<AkLandNode>, cells: USize, seed: U32, domain: AkVec3) -> AkLandMaps {
         let mut result: AkLandMaps = zero<AkLandMaps>();
-        let mut order: Array<USize,32> = zero<Array<USize,32>>();
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
         if cells < 4 || cells > 256 || !ak_land_order(nodes,&mut order) { return move result; }
         let side: USize = cells+1;
         let count: USize = side*side;
@@ -232,6 +583,11 @@ native {
             let a: USize = n.a*count;
             let b: USize = n.b*count;
             let salt: U32 = seed ^ wrapping_mul(cast<U32>(id),U32(0x9e3779b9));
+            if k >= 27 {
+                ak_land_extended(&mut result.data,off,side,nodes,id,domain,salt,&mut tmp);
+                result.ready[id] = true;
+                continue;
+            }
             for i in 0..count {
                 let x: USize = i%side;
                 let z: USize = i/side;
@@ -308,7 +664,169 @@ native {
         return move result;
     }
 
+    fn ak_land_snapshot(s: &AkLandStudio) -> AkLandSnapshot {
+        let mut nodes: Buffer<AkLandNode> = buffer<AkLandNode>(len(&s.nodes));
+        for i in 0..len(&nodes) { nodes[i] = s.nodes[i]; }
+        return AkLandSnapshot(move nodes,s.selected,s.values[14]);
+    }
+
+    fn ak_land_take_snapshot(item: &mut AkLandSnapshot) -> AkLandSnapshot { return move *item; }
+
+    fn ak_land_checkpoint(s: &mut AkLandStudio) -> Unit {
+        if s.cursor != 0 {
+            let item: &AkLandSnapshot = &s.history[s.cursor-1];
+            let mut same: Bool = item.seed == s.values[14] && len(&item.nodes) == len(&s.nodes);
+            if same {
+                for i in 0..len(&s.nodes) {
+                    let a: AkLandNode = item.nodes[i]; let b: AkLandNode = s.nodes[i];
+                    if a.kind != b.kind || a.a != b.a || a.b != b.b || a.x != b.x || a.y != b.y ||
+                        a.amount != b.amount || a.detail != b.detail { same = false; break; }
+                }
+            }
+            if same { return; }
+        }
+        resize(&mut s.history,s.cursor);
+        if s.cursor == 64 {
+            for i in 1..64 { let item_: AkLandSnapshot = ak_land_take_snapshot(&mut s.history[i]); s.history[i-1] = move item_; }
+            resize(&mut s.history,63);
+        }
+        let copy_: AkLandSnapshot = ak_land_snapshot(&*s);
+        push(&mut s.history,move copy_); s.cursor = len(&s.history);
+    }
+
+    fn ak_land_history(s: &mut AkLandStudio, redo: Bool) -> Bool {
+        if redo {
+            if s.cursor >= len(&s.history) { return false; }
+            s.cursor = s.cursor+1;
+        } else {
+            if s.cursor <= 1 { return false; }
+            s.cursor = s.cursor-1;
+        }
+        let item: &AkLandSnapshot = &s.history[s.cursor-1];
+        let selected: USize = item.selected;
+        s.wire = 0;
+        s.values[14] = item.seed;
+        resize(&mut s.nodes,len(&item.nodes));
+        for i in 0..len(&s.nodes) { s.nodes[i] = item.nodes[i]; }
+        ak_land_select_node(s,selected);
+        ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_land_graph_key(s: &mut AkLandStudio, key: U64, ctrl: Bool, shift: Bool) -> Bool {
+        if !s.focused || s.page != 4 || s.drag != 0 { return false; }
+        if ctrl && (key == ak_input_ascii("z") || key == ak_input_ascii("y")) {
+            ak_land_history(s,shift || key == ak_input_ascii("y")); return true;
+        }
+        if !ctrl && key == 0x1ffff {
+            ak_land_remove_node(s); ak_land_preview(s); return true;
+        }
+        if !ctrl { return false; }
+        let copy: Bool = key == ak_input_ascii("c") || key == ak_input_ascii("x") || key == ak_input_ascii("d");
+        if copy && !shift {
+            if s.selected == 0 || s.selected > len(&s.nodes) { return true; }
+            s.copied = s.nodes[s.selected-1];
+            if key == ak_input_ascii("x") { ak_land_remove_node(s); ak_land_preview(s); }
+            if key != ak_input_ascii("d") { return true; }
+        } else if key != ak_input_ascii("v") { return false; }
+        if s.copied.kind == 0 || len(&s.nodes) >= 96 { return true; }
+        let mut n: AkLandNode = s.copied;
+        if key != ak_input_ascii("d") { n.a = 0; n.b = 0; }
+        if n.x < 8162 { n.x = n.x+30; }
+        if n.y < 8150 { n.y = n.y+42; }
+        push(&mut s.nodes,n);
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
+        if !ak_land_order(&s.nodes,&mut order) {
+            let old: USize = len(&s.nodes)-1;
+            resize(&mut s.nodes,old);
+            return true;
+        }
+        let index: USize = len(&s.nodes);
+        s.copied = n;
+        ak_land_select_node(s,index); ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_land_encode(s: &AkLandStudio) -> Buffer<U8> {
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
+        if len(&s.nodes) == 0 || !ak_land_order(&s.nodes,&mut order) ||
+            !(s.values[14] >= 0.0 && s.values[14] <= 16777215.0) { return buffer<U8>(0); }
+        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKGRAPH 1"));
+        ak_scene_emit_signed(&mut out,cast<I64>(floor(s.values[14])));
+        ak_scene_emit_signed(&mut out,cast<I64>(len(&s.nodes)));
+        for i in 0..len(&s.nodes) {
+            let n: AkLandNode = s.nodes[i];
+            push(&mut out,U8(10));
+            ak_scene_emit_signed(&mut out,cast<I64>(n.kind));
+            ak_scene_emit_signed(&mut out,cast<I64>(n.a)); ak_scene_emit_signed(&mut out,cast<I64>(n.b));
+            if !ak_scene_emit_real(&mut out,cast<F64>(n.amount)) || !ak_scene_emit_real(&mut out,cast<F64>(n.detail)) { return buffer<U8>(0); }
+            ak_scene_emit_signed(&mut out,cast<I64>(n.x)); ak_scene_emit_signed(&mut out,cast<I64>(n.y));
+        }
+        push(&mut out,U8(10));
+        return move out;
+    }
+
+    fn ak_land_decode(s: &mut AkLandStudio, input: Slice<U8>) -> Bool {
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let magic: AkSceneSpan = ak_scene_word(input,&mut cursor);
+        if !ak_scene_equals(input,magic,utf8_bytes("AKGRAPH")) || ak_scene_u32(input,&mut cursor) != 1 { return false; }
+        let seed: U32 = ak_scene_u32(input,&mut cursor);
+        let size: USize = cast<USize>(ak_scene_u32(input,&mut cursor));
+        if !cursor.valid || seed > 16777215 || size == 0 || size > 96 { return false; }
+        let mut nodes: Buffer<AkLandNode> = buffer<AkLandNode>(size);
+        for i in 0..size {
+            let kind: USize = cast<USize>(ak_scene_u32(input,&mut cursor));
+            let a: USize = cast<USize>(ak_scene_u32(input,&mut cursor));
+            let b: USize = cast<USize>(ak_scene_u32(input,&mut cursor));
+            let amount: F32 = ak_scene_f32(input,&mut cursor);
+            let detail: F32 = ak_scene_f32(input,&mut cursor);
+            let x: I64 = ak_scene_i64(input,&mut cursor);
+            let y: I64 = ak_scene_i64(input,&mut cursor);
+            if !cursor.valid || x < -8192 || x > 8192 || y < -8192 || y > 8192 { return false; }
+            nodes[i] = AkLandNode(kind,a,b,amount,detail,cast<I32>(x),cast<I32>(y));
+        }
+        ak_scene_skip_space(input,&mut cursor);
+        let mut order: Array<USize,96> = zero<Array<USize,96>>();
+        if cursor.next != len(input) || !ak_land_order(&nodes,&mut order) { return false; }
+        ak_land_copy_graph(s);
+        s.nodes = move nodes; s.values[14] = cast<F32>(seed); s.wire = 0;
+        ak_land_select_node(s,1); ak_land_preview(s);
+        let id: USize = s.preview.height;
+        if id != 0 { ak_land_select_node(s,id); }
+        return true;
+    }
+
+    fn ak_land_graph_file(s: &mut AkLandStudio, path: Slice<U8>, save: Bool) -> Bool {
+        if !save && ak_asset_has_extension(path,utf8_bytes(".asset")) {
+            let source: OsRead = os_file_read(path,8388608);
+            if source.status != 0 { return false; }
+            let mut height: F32 = s.values[13];
+            if height == 0.0 { height = 16.0; }
+            let mut g: AkMapGraph = ak_map_import(slice(&source.bytes,0,len(&source.bytes)),height);
+            if g.failed { return false; }
+            let test: AkLandMaps = ak_land_evaluate(&g.nodes,31,cast<U32>(s.values[14]),s.domain);
+            let mut selection: USize = test.height;
+            for i in 0..len(&g.nodes) {
+                if ak_land_output(g.nodes[i].kind) && !test.ready[i+1] { return false; }
+                if test.height == 0 && test.ready[i+1] { selection = i+1; }
+            }
+            if selection == 0 { return false; }
+            ak_land_copy_graph(s);
+            s.nodes = move g.nodes; s.wire = 0; s.omitted = g.skipped;
+            ak_land_select_node(s,selection); s.preview = move test; ak_land_checkpoint(s);
+            return true;
+        }
+        if !ak_asset_has_extension(path,utf8_bytes(".akgraph")) { return false; }
+        if save {
+            let bytes: Buffer<U8> = ak_land_encode(&*s);
+            return len(&bytes) != 0 && os_file_write_atomic(path,slice(&bytes,0,len(&bytes))) == 0;
+        }
+        let file: OsRead = os_file_read(path,1048576);
+        return file.status == 0 && ak_land_decode(s,slice(&file.bytes,0,len(&file.bytes)));
+    }
+
     fn ak_land_preview(s: &mut AkLandStudio) -> Unit {
+        ak_land_checkpoint(s);
         s.preview = ak_land_evaluate(&s.nodes,31,cast<U32>(s.values[14]),s.domain);
     }
 
