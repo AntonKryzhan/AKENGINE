@@ -121,6 +121,12 @@ with tempfile.TemporaryDirectory() as work:
         compare(gpu, frame(package, modes[2])[0])
         for preset in ("Fire", "Smoke", "Sparks", "Magic"):
             edit(scene, "select FX", "vfx.preset " + preset, save=copy)
+            if preset == "Fire":
+                flame = copy.read_text()
+                assert flame.startswith("AKSCENE 28\n") and "vfx 2 1 6 " in flame
+                invalid.write_text(flame.replace("AKSCENE 28", "AKSCENE 27"))
+                edit(invalid, reject=True)
+                run(PLAYER, invalid, "--ticks", "1", reject=True)
             edit(copy, "select FX", "vfx.set Backend CPU", save=invalid)
             compare(frame(copy, modes[1], 40)[0], frame(invalid, modes[1], 40)[0])
         edit(scene, "select FX", "vfx.preset Sparks", "set fx.rate 4096", "vfx.set Blend Alpha", save=copy)

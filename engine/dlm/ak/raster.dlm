@@ -889,7 +889,7 @@ native {
     }
 
     record AkBillboard repr(C) {
-        id: U32; material: USize; center: AkVec3; half: F32; angle: F32; color: AkVec3; alpha: F32; additive: Bool;
+        id: U32; material: USize; center: AkVec3; half: F32; angle: F32; color: AkVec3; alpha: F32; additive: Bool; flame: Bool;
     }
 
     fn ak_billboard_sort_pass(items: &Buffer<AkBillboard>, scratch: &mut Buffer<AkBillboard>, width: USize) -> Unit {
@@ -964,7 +964,7 @@ native {
                     color = ak_geo_add(ak_raster_product(color,surface.diffuse),surface.surface.emission);
                     alpha = alpha*surface.surface.opacity;
                 }
-                if alpha >= 0.00196 { push(&mut items,AkBillboard(id,material,center,half,p.angle,color,alpha,entity.vfx.blend != 0)); }
+                if alpha >= 0.00196 { push(&mut items,AkBillboard(id,material,center,half,p.angle,color,alpha,entity.vfx.blend != 0,entity.vfx.shape == 6)); }
             }
             if len(&items) >= 65536 { break; }
         }
@@ -1046,7 +1046,12 @@ native {
                 let mut alpha: F32 = b.alpha;
                 let mut color: AkVec3 = b.color;
                 if map.index == 0 {
-                    let falloff: F32 = 1.0-dx*dx-dy*dy;
+                    let mut falloff: F32 = 1.0-dx*dx-dy*dy;
+                    if b.flame {
+                        let h: F32 = dy*c+dx*s;
+                        let w: F32 = (dx*c-dy*s+0.105*sin(h*5.0+b.center.y*3.0))*(1.85-0.65*h);
+                        falloff = 1.0-h*h-w*w;
+                    }
                     if falloff <= 0.0 { continue; }
                     alpha = alpha*falloff*falloff;
                 } else {
@@ -1273,6 +1278,7 @@ native {
                 let luma: F32 = ak_geo_dot(bottom,AkVec3(0.2126,0.7152,0.0722));
                 bottom = ak_geo_scale(bottom,1.0/ak_geo_max_scalar(1.0-luma,0.04));
                 if len(hdr) != 0 { bottom = hdr[source]; }
+                bottom = ak_geo_scale(bottom,ak_water_focus(sky,ak_geo_add(sky.eye,ak_geo_scale(ray,dist))));
             }
             rgb = ak_water_color(sky,ray,wave,dist-water,bottom);
             let mut depth: F32 = (camera.near*size/water-ratio)/(1.0-ratio);

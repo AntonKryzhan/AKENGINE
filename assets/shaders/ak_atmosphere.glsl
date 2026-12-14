@@ -35,6 +35,27 @@ float akMie(float mu,float g) {
     return (1.0-g*g)/(12.5663706*d*sqrt(d));
 }
 
+uint akFogStart() {
+    uint groups=akWord(6330u);
+    return akWord(6329u)+18432u*(groups+(groups+31u)/32u);
+}
+
+uint akOceanStart() { return akFogStart()+24576u*akWord(6332u); }
+uint akCloudStart(AkAtmosphere f) { return akOceanStart()+((f.water && f.waves>0.0) ? 327680u : 0u); }
+
+vec4 akField4(uint at) {
+    return vec4(unpackHalf2x16(akWord(at)),unpackHalf2x16(akWord(at+1u)));
+}
+
+vec4 akCloudLight(AkAtmosphere f,vec3 ray) {
+    vec2 p=clamp(160.0*(1.0+ray.xz/(1.0+ray.y))-.5,vec2(0),vec2(318.999));
+    uvec2 cell=uvec2(p);
+    uint at=akCloudStart(f)+2u*(cell.x+320u*cell.y);
+    vec2 k=fract(p);
+    return mix(mix(akField4(at),akField4(at+2u),k.x),
+        mix(akField4(at+640u),akField4(at+642u),k.x),k.y);
+}
+
 vec3 akSky(AkAtmosphere f,vec3 ray,bool cloudLayer) {
     float mu=clamp(dot(f.sun,ray),-1.0,1.0);
     float h=max(0.0,ray.y);
@@ -50,17 +71,13 @@ vec3 akSky(AkAtmosphere f,vec3 ray,bool cloudLayer) {
         float stars=akHash(ivec2(floor(ray.xz*710.0)),728u);
         rgb+=max(stars-0.9988,0.0)*740.0*(1.0-f.day)*h;
         if (f.clouds>0.0) {
-            vec2 uv=ray.xz*2.15/(h+0.04)+f.eye.xz*0.001+vec2(f.seconds*f.wind*0.012,0.0);
-            float noise=0.0;
-            float weight=1.0;
-            for (uint j=0u;j<5u;j++) {
-                noise+=weight*akNoise(uv,921u^j);
-                weight*=0.5;
-                uv*=2.0;
+            vec4 field=akCloudLight(f,ray);
+            if (field.a>.015 && field.a<.99) {
+                vec2 uv=ray.xz*(890.0/max(.05,h))+f.eye.xz-f.seconds*f.wind*vec2(4,1.3);
+                float edge=akNoise(uv*.019,99u)+.38*akNoise(uv*.043,17u)-.69;
+                field*=1.0+edge*.53*(1.0-field.a)*smoothstep(.06,.3,h);
             }
-            noise/=1.9375;
-            float cover=smoothstep(0.78,1.02,noise+0.68*f.clouds)*smoothstep(0.0,0.14,h);
-            rgb=mix(rgb,vec3(0.009,0.014,0.022)+f.tint*((1.9-noise)*f.day),cover);
+            rgb=rgb*(1.0-field.a)+field.rgb;
         }
     }
     return rgb*mix(0.17,1.0,smoothstep(-0.2,0.025,ray.y));
@@ -79,11 +96,6 @@ float akOpticalDepth(AkAtmosphere f,vec3 ray,float distance_) {
 
 // The volume follows the last cluster plane in GPU-only storage.
 // RGB stores accumulated direct scattering, A stores accumulated extinction.
-uint akFogStart() {
-    uint groups=akWord(6330u);
-    return akWord(6329u)+18432u*(groups+(groups+31u)/32u);
-}
-
 float akFogRange() { return min(600.0,akFloat(7u)); }
 
 #ifndef AK_FROXEL
@@ -127,37 +139,111 @@ vec3 akVolume(AkAtmosphere f,vec3 viewDir,vec3 ray,float distance_,vec3 rgb) {
 }
 #endif
 
-vec3 akWaves(AkAtmosphere f,vec2 p) {
-    float time=f.seconds*(0.6+0.24*f.wind);
-    vec3 phi=vec3(1.13,0.72,3.61)*p.x+vec3(0.45,-1.96,2.52)*p.y-vec3(1.87,2.31,3.52)*time;
-    vec3 slope=cos(phi);
-    return f.waves*vec3(dot(slope,vec3(1.13,0.3456,0.6859)),dot(sin(phi),vec3(1.0,0.48,0.19)),
-        dot(slope,vec3(0.45,-0.9408,0.4788)));
+// Periodic two-band height, slope X/Z and spectral curvature.
+vec4 akBand(uint band,vec2 world) {
+    vec2 uv=world*(band==0u ? 2.0 : 16.0);
+    uvec2 p=uvec2(ivec2(floor(uv)))&127u;
+    uvec2 q=(p+1u)&127u;
+    vec2 k=fract(uv);
+    uint base=akOceanStart()+band*32768u;
+    uint a=base+p.y*256u, b=base+q.y*256u;
+    return mix(mix(akField4(a+p.x*2u),akField4(a+q.x*2u),k.x),
+               mix(akField4(b+p.x*2u),akField4(b+q.x*2u),k.x),k.y);
+}
+
+vec4 akWaves(AkAtmosphere f,vec2 p,float distance_) {
+    if (f.waves<=0.0) return vec4(0);
+    float lod=1.0-smoothstep(52.0,215.0,distance_);
+    if (lod<=0.0) return vec4(0);
+    vec4 wave=akBand(0u,p)*(f.waves*lod);
+    float fine=1.0-smoothstep(8.0,45.0,distance_);
+    if (fine>0.0) wave+=akBand(1u,p)*(fine*min(f.waves,.24)*.56);
+    return wave;
 }
 
 float akWaterDistance(AkAtmosphere f,vec3 ray,float limit) {
-    if (!f.water || abs(ray.y)<1e-4) return limit;
+    if (!f.water || abs(ray.y)<1e-5) return limit;
     float plane=f.level-f.eye.y;
-    float t=plane/ray.y;
-    if (t<=0.0 || t>limit+2.0*f.waves/abs(ray.y)) return limit;
-    float b=1.7*f.waves/abs(ray.y);
-    for (int i=0;i<4;i++) {
-        vec3 wave=akWaves(f,f.eye.xz+t*ray.xz);
+    float planeT=plane/ray.y;
+    float span=3.0*f.waves/abs(ray.y);
+    if (planeT+span<=0.0 || planeT-span>=limit) return limit;
+    if (f.waves==0.0 || planeT-span>=215.0) return min(planeT,limit);
+    // Maintain a bracket when a grazing wave makes the Newton step singular.
+    float lo=max(.0001,planeT-span), hi=planeT+span;
+    float side=sign(ray.y);
+    if (abs(plane)<3.0*f.waves) {
+        float surface=plane+akWaves(f,f.eye.xz,0.0).y;
+        if (surface*side<=0.0) return limit;
+    }
+    float t=clamp(planeT,lo,hi);
+    for (int i=0;i<5;i++) {
+        vec3 wave=akWaves(f,f.eye.xz+t*ray.xz,t).xyz;
+        float delta=ray.y*t-plane-wave.y;
+        if (abs(delta)<.0008) break;
+        if (delta*side<0.0) lo=t;
+        else hi=t;
         float slope=ray.y-dot(ray.xz,wave.xz);
-        if (abs(slope)<1e-4) break;
-        t=clamp(t-(ray.y*t-plane-wave.y)/slope,plane/ray.y-b,plane/ray.y+b);
+        float next=t-delta/(side*max(side*slope,.001));
+        t=next>lo && next<hi ? next : (lo+hi)*.5;
     }
     return t>0.0 && t<limit ? t : limit;
 }
 
-vec3 akWater(AkAtmosphere f,vec3 ray,vec3 wave,float thickness,vec3 bottom,vec4 shore) {
+vec2 akSunSlope(vec3 sun,vec2 slope) {
+    vec3 beam=refract(-sun,normalize(vec3(-slope.x,1.0,-slope.y)),.75019);
+    return beam.xz/max(-beam.y,.12);
+}
+
+// Jacobian of the refracted patch on a horizontal receiver. Trace back
+// from the bottom and bound the focusing gain near a fold.
+vec3 akCaustic(AkAtmosphere f,vec3 bottom) {
+    float depth=f.level-bottom.y;
+    if (f.waves<=0.0 || depth<=0.0 || depth>12.0 || f.sun.y<=0.0) return vec3(1);
+    vec2 origin=bottom.xz-akSunSlope(f.sun,vec2(0))*depth;
+    vec2 scale=vec2(min(.24,f.waves)*.56,min(.48,f.waves));
+    vec2 coarse=akBand(0u,origin).xz*scale.y;
+    vec2 p=bottom.xz-akSunSlope(f.sun,coarse)*depth;
+    vec2 slope=coarse+akBand(1u,p).xz*scale.x;
+    vec2 beam=akSunSlope(f.sun,slope);
+    vec2 dx=akSunSlope(f.sun,coarse+akBand(1u,p+vec2(.085,0)).xz*scale.x)-beam;
+    vec2 dz=akSunSlope(f.sun,coarse+akBand(1u,p+vec2(0,.085)).xz*scale.x)-beam;
+    vec3 dist=vec3(.986,1.0,1.014)*depth/.085;
+    vec3 area=1.0+(dx.x+dz.y)*dist+dist*dist*(dx.x*dz.y-dx.y*dz.x);
+    vec3 gain=clamp(inversesqrt(area*area+vec3(.038)),.64,2.45);
+    return 1.0+(gain-1.0)*(.52*smoothstep(.03,.46,depth)*smoothstep(.0,.32,f.sun.y)*
+        exp(-depth*(.13+.5*f.absorption))*(1.0-smoothstep(8.0,12.0,depth)));
+}
+
+vec3 akWater(AkAtmosphere f,vec3 ray,vec4 wave,vec3 p,float thickness,vec3 bottom,vec4 shore) {
+    float footprint=smoothstep(.71,.985,1.0-abs(ray.y));
+    wave.xz*=1.0-.54*footprint;
     vec3 n=normalize(vec3(-wave.x,1.0,-wave.z));
     if (ray.y>0.0) n=-n;
     float angle=clamp(-dot(ray,n),0.0,1.0);
-    vec3 reflected=mix(akSky(f,reflect(ray,n),false),shore.rgb,shore.a);
-    float fresnel=0.0204+0.9796*pow(1.0-angle,5.0);
-    vec3 trans=exp(-vec3(1.6,0.52,0.30)*thickness*f.absorption);
-    vec3 refraction=mix(vec3(0.012,0.145,0.185)*(0.06+f.day),bottom,trans);
-    float foam=1.0-smoothstep(0.0,0.11+abs(wave.y),thickness);
-    return mix(refraction,reflected,fresnel)+foam*(0.045+0.65*f.day);
+    vec3 bounce=reflect(ray,n);
+    vec3 sky=akSky(f,bounce,true);
+    sky=mix(sky,vec3(.46,.61,.8)*(.045+f.day),.35*footprint);
+    vec3 reflected=mix(sky,shore.rgb,shore.a);
+    float fresnel=.0204+.9796*pow(1.0-angle,5.0);
+    if (ray.y>0.0 && angle<.661) fresnel=1.0;
+    vec3 trans=exp(-vec3(1.65,.53,.27)*thickness*f.absorption);
+    float scatter=pow(max(0.0,dot(ray,f.sun)),4.0)*max(0.0,wave.y);
+    vec3 deep=mix(vec3(.006,.085,.133),vec3(.023,.32,.31),clamp(.19+scatter*4.0,0.0,1.0));
+    vec3 refraction=mix(deep*(.045+f.day),bottom,trans);
+    vec3 halfway=akUnit(f.sun-ray,n);
+    float nh=max(dot(n,halfway),0.0);
+    float rough=mix(.002,.026,clamp(f.waves*1.3,0.0,1.0));
+    float lobe=1.0+nh*nh*(rough-1.0);
+    float spec=rough/(3.141593*lobe*lobe);
+    float occ=f.clouds>0.0 && f.sun.y>0.0 ? 1.0-akCloudLight(f,f.sun).a : 1.0;
+    vec3 glint=f.tint*(f.intensity*occ*spec*fresnel*max(0.0,dot(n,f.sun))*.23);
+    float edge=1.0-smoothstep(.012,.14+min(f.waves,.45),thickness*max(.35,angle));
+    float crest=smoothstep(.23,.71,wave.w)*smoothstep(-.04,.05,wave.y);
+    float foam=max(edge,crest);
+    if (foam>0.0) {
+        vec2 drift=p.xz-f.seconds*f.wind*vec2(.12,.04);
+        float bubbles=.62*akNoise(drift*3.1,332u)+.38*akNoise(drift*12.7,105u);
+        foam*=smoothstep(.30,.73,bubbles+.22*foam);
+    }
+    return mix(mix(refraction,reflected,fresnel)+glint,vec3(.78,.89,.92)*(.035+f.day),foam);
 }

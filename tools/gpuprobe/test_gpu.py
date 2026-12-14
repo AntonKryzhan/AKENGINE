@@ -142,6 +142,29 @@ def instances(root, player):
     print("Sparse 2117-instance LOD lists match whole-mesh fallback")
 
 
+def pine_impostors(root, player):
+    pines = [("builtin:pine", x, -2, 39, 1, 1, 1) for x in range(-24, 25, 6)]
+    path = scene(root, "pines", pines)
+    lines = path.read_text().splitlines()
+    for i in range(len(pines)):
+        lines[4+i*2] = lines[4+i*2].replace("39 0 0 0", f"39 0 {31*i} 0")
+    path.write_text("\n".join(lines)+"\n")
+    full, near = capture(player, path, "--lod-error-px", "0")
+    far, atlas = capture(player, path, "--lod-error-px", "8")
+    _, single = capture(player, path, "--lod-error-px", "8", "--no-mdi")
+    assert full["lod0"] == far["lod2"] == len(pines)
+    assert full["visibleTriangles"] == 700*len(pines) and far["visibleTriangles"] == 2*len(pines)
+    assert far["batches"] == far["nonemptyDraws"] == 1 and single == atlas
+    def area(bmp):
+        blank = bmp[54:57]
+        return sum(bmp[p:p+3] != blank for p in range(54+1280*270*4, 54+1280*440*4, 4))
+    assert 4000 < area(near) and .7 < area(atlas)/area(near) < 1.3
+    path = scene(root, "stretched", [("builtin:pine", 0, -2, 39, 1, 1, .7)])
+    fallback, _ = capture(player, path, "--lod-error-px", "8")
+    assert fallback["lod2"] == 0 and fallback["visibleTriangles"] > 2
+    print("Nine pines, 6300 -> 18 GBuffer triangles, one draw, coverage and mesh fallback OK")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
@@ -159,6 +182,7 @@ def main():
         if args.vulkan:
             visibility(root, args.player, args.editor)
             detail(root, args.player, args.editor)
+            pine_impostors(root, args.player)
             clusters(root, args.player)
             instances(root, args.player)
 

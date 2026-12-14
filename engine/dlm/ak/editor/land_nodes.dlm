@@ -3,8 +3,9 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_land_name(k: USize) -> Utf8 {
-        let names: Array<Utf8,15> = array<Array<Utf8,15>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
-            "Levels","Slope","Power","Warp","Height","Layer","Scatter");
+        let names: Array<Utf8,27> = array<Array<Utf8,27>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
+            "Levels","Slope","Power","Warp","Height","Layer","Scatter",
+            "Voronoi","Island","Range","Cavity","Convexity","Invert","Curve","Max","Min","Subtract","Contour","Mask");
         return names[k];
     }
 
@@ -14,10 +15,12 @@ native {
         if i < 15 { return names[i]; }
         if s.selected == 0 || s.selected > len(&s.nodes) { return ""; }
         let k: USize = s.nodes[s.selected-1].kind;
-        let a: Array<Utf8,15> = array<Array<Utf8,15>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
-            "Threshold","Exponent","Warp X","Relief (m)","Opacity","Threshold");
-        let b: Array<Utf8,15> = array<Array<Utf8,15>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
-            "Transition","Bias","Warp Z","Offset (m)","Layer 0-3","Max count");
+        let a: Array<Utf8,27> = array<Array<Utf8,27>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
+            "Threshold","Exponent","Warp X","Relief (m)","Opacity","Threshold",
+            "Frequency","Radius","Minimum","Gain","Gain","Mix","Contrast","Mix","Mix","Strength","Level","Threshold");
+        let b: Array<Utf8,27> = array<Array<Utf8,27>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
+            "Transition","Bias","Warp Z","Offset (m)","Layer 0-3","Max count",
+            "Jitter","Falloff","Maximum","Threshold","Threshold","Bias","Bias","Bias","Bias","Bias","Width","Softness");
         if i == 15 { return a[k]; }
         return b[k];
     }
@@ -41,8 +44,14 @@ native {
     }
 
     fn ak_land_board(vp: AkRect) -> AkRect { return AkRect(vp.x+186,vp.y+73,vp.w-194,vp.h-81); }
+    fn ak_land_category(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+75,82,22);
+    }
+    fn ak_land_clip(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+348+cast<I32>(i)*88,vp.y+39,85,27);
+    }
     fn ak_land_palette(vp: AkRect, i: USize) -> AkRect {
-        return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+77+cast<I32>(i/2)*25,82,23);
+        return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+99+cast<I32>(i/2)*22,82,20);
     }
     fn ak_land_action(vp: AkRect, i: USize) -> AkRect {
         return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+255+cast<I32>(i/2)*26,82,24);
@@ -87,10 +96,22 @@ native {
         for row in 0..cast<USize>(board.h/24) {
             ak_rect(&mut c.frame,AkRect(board.x,board.y+cast<I32>(row)*24+(s.pan_y%24+24)%24,board.w,1),0xff202935);
         }
+        ak_ui_button(c,ak_land_category(vp,0),"Terrain",!s.biomes,true);
+        ak_ui_button(c,ak_land_category(vp,1),"Biomes",s.biomes,true);
+        if vp.w >= 530 {
+            ak_ui_button(c,ak_land_clip(vp,0),"Copy",false,len(&s.nodes) != 0);
+            ak_ui_button(c,ak_land_clip(vp,1),"Swap",false,len(&s.exchange) != 0);
+        }
         for i in 0..14 {
             let r: AkRect = ak_land_palette(vp,i);
-            ak_ui_button(c,r,ak_land_name(i+1),false,len(&s.nodes) < 32);
-            if i >= 11 { ak_rect(&mut c.frame,AkRect(r.x,r.y,3,r.h),0xff60d2b3); }
+            let mut k: USize = i+1;
+            if s.biomes {
+                if i == 12 { ak_ui_button(c,r,"+ Coast",true,true); continue; }
+                if i == 13 { ak_ui_button(c,r,"+ Alpine",true,true); continue; }
+                k = k+14;
+            }
+            ak_ui_button(c,r,ak_land_name(k),false,len(&s.nodes) < 32);
+            if ak_land_output(k) { ak_rect(&mut c.frame,AkRect(r.x,r.y,3,r.h),0xff60d2b3); }
         }
         let actions: Array<Utf8,4> = array<Array<Utf8,4>>("Apply","Populate","Remove","Fit");
         for i in 0..4 { ak_ui_button(c,ak_land_action(vp,i),actions[i],i == 0,i != 2 || s.selected != 0); }
@@ -120,7 +141,7 @@ native {
             let r: AkRect = ak_land_node_box(s,board,n);
             if r.w == 0 { continue; }
             let mut color: U32 = 0xff45566b;
-            if n.kind >= 12 { color = 0xff2a695a; }
+            if ak_land_output(n.kind) { color = 0xff2a695a; }
             if !s.preview.ready[i+1] { color = 0xff924e39; }
             if i+1 == s.selected { color = 0xff346fb0; }
             ak_rect(&mut c.frame,r,color);
@@ -129,7 +150,7 @@ native {
             let size: I32 = r.h-27;
             ak_land_thumbnail(c,&s.preview,i+1,r.x+(r.w-size)/2,r.y+23,size);
             for j in 0..3 {
-                if (j < 2 && j >= ak_land_ports(n.kind)) || (j == 2 && n.kind >= 12) { continue; }
+                if (j < 2 && j >= ak_land_ports(n.kind)) || (j == 2 && ak_land_output(n.kind)) { continue; }
                 let pin: AkRect = ak_land_port(r,j);
                 let mut tint: U32 = 0xff84cdf3;
                 if j == 2 { tint = 0xff6ae4b8; if s.wire == i+1 { tint = 0xffffc369; } }
@@ -195,12 +216,29 @@ native {
         let board: AkRect = ak_land_board(vp);
         if !ak_rect_hit(board,x,y) {
             if button != 1 { return; }
+            for i in 0..2 {
+                if ak_rect_hit(ak_land_category(vp,i),x,y) {
+                    app.terrain.biomes = i == 1;
+                    app.terrain.wire = 0;
+                    return;
+                }
+            }
             for i in 0..14 {
                 if !ak_rect_hit(ak_land_palette(vp,i),x,y) { continue; }
+                let mut k: USize = i+1;
+                if app.terrain.biomes {
+                    if i >= 12 {
+                        ak_land_recipe(&mut app.terrain,i == 12);
+                        ak_land_fit(&mut app.terrain,vp);
+                        app.notice = ak_text_copy(utf8_bytes("Preview ready. Apply to write terrain or Swap to restore the previous graph."));
+                        return;
+                    }
+                    k = k+14;
+                }
                 let shift: I32 = cast<I32>(len(&app.terrain.nodes)%5)*15;
                 let px: I32 = cast<I32>(floor(ak_math_clamp(cast<F32>(board.w/2-app.terrain.pan_x+shift)/app.terrain.zoom-90.0,-8192.0,8192.0)));
                 let py: I32 = cast<I32>(floor(ak_math_clamp(cast<F32>(board.h/2-app.terrain.pan_y+shift)/app.terrain.zoom-85.0,-8192.0,8192.0)));
-                if ak_land_add_node(&mut app.terrain,i+1,px,py) { ak_land_preview(&mut app.terrain); }
+                if ak_land_add_node(&mut app.terrain,k,px,py) { ak_land_preview(&mut app.terrain); }
                 return;
             }
             if vp.h >= 392 && ak_rect_hit(ak_land_grid_box(vp),x,y) && len(&app.terrain.adjacent) > 0 {
@@ -235,7 +273,7 @@ native {
             let r: AkRect = ak_land_node_box(&app.terrain,board,n);
             if button != 1 || r.w == 0 || !ak_rect_hit(r,x,y) { continue; }
             ak_land_select_node(&mut app.terrain,id);
-            if n.kind < 12 && ak_rect_hit(ak_land_port(r,2),x,y) {
+            if !ak_land_output(n.kind) && ak_rect_hit(ak_land_port(r,2),x,y) {
                 app.terrain.wire = id; app.terrain.drag = 4;
             } else {
                 app.terrain.wire = 0; app.terrain.drag = 2;

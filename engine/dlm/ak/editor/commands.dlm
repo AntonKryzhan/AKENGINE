@@ -1174,6 +1174,15 @@ native {
             return ak_land_line(&mut app.doc,point,arg,true);
         }
         if ak_scene_equals(input,command,utf8_bytes("foliage")) { return ak_land_foliage(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("terrain.graph")) {
+            if !ak_land_selected(&app.doc) { return false; }
+            ak_land_preset(&app.doc,&mut app.terrain);
+            let coast: Bool = ak_text_equal(arg,utf8_bytes("coast"));
+            if coast || ak_text_equal(arg,utf8_bytes("alpine")) { ak_land_recipe(&mut app.terrain,coast); }
+            else if ak_text_equal(arg,utf8_bytes("populate")) { return ak_land_bake(&mut app.doc,&app.terrain,true,false); }
+            else if !ak_text_equal(arg,utf8_bytes("apply")) && !ak_text_equal(arg,utf8_bytes("grid")) { return false; }
+            return ak_land_bake(&mut app.doc,&app.terrain,false,ak_text_equal(arg,utf8_bytes("grid")));
+        }
         if ak_scene_equals(input,command,utf8_bytes("terrain")) {
             let point: AkWorldPosition = app.view.focus;
             return ak_land_line(&mut app.doc,point,arg,false);

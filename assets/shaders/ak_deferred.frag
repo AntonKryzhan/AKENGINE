@@ -9,6 +9,8 @@
 #endif
 #define AK_LIGHT_SET 0
 #define AK_CONTACT
+#define AK_RECEIVER_PLANE
+vec3 akReceiverPlane;
 layout(set = 0, binding = 3) uniform sampler2D depthMap;
 #include "ak_pbr.glsl"
 #include "ak_noise.glsl"
@@ -116,6 +118,9 @@ void main() {
     vec4 emission = texelFetch(emissiveMap, pixel, 0);
     vec3 direction = akViewDir(gl_FragCoord.xy);
     float z = emission.a == 0.0 ? camera.dimensions.z : akViewZ(pixel);
+    // Take derivatives in uniform control flow, before water remaps the hit.
+    vec3 geometric=cross(dFdx(direction*z),dFdy(direction*z));
+    geometric*=inversesqrt(max(dot(geometric,geometric),1.e-25));
 #ifdef AK_AKARI
     int mode=int(option(7));
     if (mode==11 || mode==12 || mode==17) {
@@ -138,7 +143,8 @@ void main() {
     vec3 viewDir = normalize(direction);
     float dist = length(point);
     AkAtmosphere f;
-    vec3 ray, wave;
+    vec3 ray;
+    vec4 wave;
     float water = dist;
     vec4 shore = vec4(0);
     ivec2 reflectedPixel = ivec2(0);
@@ -149,14 +155,25 @@ void main() {
         water=akWaterDistance(f,ray,dist);
         submerged=water<dist;
         if (submerged) {
-            wave=akWaves(f,f.eye.xz+water*ray.xz);
-            vec2 shift=wave.xz*min(1.0,(dist-water)*0.45)*16.0;
-            ivec2 q=clamp(ivec2(gl_FragCoord.xy+shift),ivec2(0),textureSize(depthMap,0)-1);
-            vec3 bottom=akViewDir(vec2(q)+0.5)*akViewZ(q);
-            if (length(bottom)>=water) { pixel=q; point=bottom; }
+            wave=akWaves(f,f.eye.xz+water*ray.xz,water);
+            vec3 normal=normalize(vec3(-wave.x,1.0,-wave.z));
+            vec3 start=viewDir*water;
+            vec3 bent=refract(ray,ray.y>0.0 ? -normal : normal,ray.y>0.0 ? 1.333 : .75019);
+            vec3 through=akWorldRay(vec4(-f.rotation.xyz,f.rotation.w),bent);
+            vec3 probe=start+through*min(4.0,dist-water);
+            vec2 uv=.5+.5*probe.xy*camera.projection.xy*vec2(1,-1)/max(probe.z,.001);
+            if (probe.z>0.0 && all(greaterThan(uv,vec2(0))) && all(lessThan(uv,vec2(1)))) {
+                ivec2 q=ivec2(uv*vec2(textureSize(depthMap,0)));
+                vec3 receiver=akViewDir(vec2(q)+.5)*akViewZ(q);
+                vec3 offset=akWorldRay(f.rotation,receiver-start);
+                if (receiver.z>start.z && offset.y*ray.y>0.0 && texelFetch(emissiveMap,q,0).a!=0.0) {
+                    pixel=q;
+                    point=receiver;
+                }
+            }
             surface=texelFetch(emissiveMap,pixel,0).a!=0.0;
-            light=vec3(0);
-            shore.a=akReflectScene(f,viewDir*water,ray,wave,reflectedPixel,reflectedPoint);
+            light=ray.y>0.0 ? akSky(f,bent,true) : vec3(0);
+            shore.a=akReflectScene(f,start,ray,wave.xyz,reflectedPixel,reflectedPoint);
         } else if (!surface) {
             light=akSky(f,ray,true);
             dist=min(dist,600.0);
@@ -165,15 +182,26 @@ void main() {
     // One call site for the BRDF, virtual shadows and GI. Reflections
     // require a second evaluation only when a valid hit was found.
     for (int i=surface ? 0 : 1; i<(shore.a>0.0 ? 2 : 1); ++i) {
+        akReceiverPlane=i==0 && !submerged ? geometric : vec3(0);
         vec3 color=akOpaque(i==0 ? pixel : reflectedPixel,i==0 ? point : reflectedPoint);
         if (i==0) light=color;
         else shore.rgb=color;
     }
     if (submerged) {
-        light=akWater(f,ray,wave,dist-water,light,shore);
+        vec3 hit=f.eye+water*ray;
+        float thickness=surface ? length(point-viewDir*water) : 1000.0;
+        if (ray.y>0.0) thickness=0.0;
+        else if (surface) light*=akCaustic(f,f.eye+akWorldRay(f.rotation,point));
+        light=akWater(f,ray,wave,hit,thickness,light,shore);
         dist=water;
     }
-    if (atmosphere) light=akVolume(f,viewDir,ray,dist,light);
+    if (atmosphere) {
+        if (f.water && f.eye.y<f.level && (!submerged || ray.y>0.0)) {
+            if (surface && !submerged) light*=akCaustic(f,f.eye+ray*dist);
+            vec3 trans=exp(-vec3(1.65,.53,.27)*dist*f.absorption);
+            light=mix(vec3(.006,.085,.133)*(.045+f.day),light,trans);
+        } else light=akVolume(f,viewDir,ray,dist,light);
+    }
 #ifdef AK_RAY
     radiance=vec4(light,submerged || debugView ? 1.0 : akConfidence);
 #else

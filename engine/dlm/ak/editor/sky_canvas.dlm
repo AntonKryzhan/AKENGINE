@@ -146,6 +146,10 @@ native {
         return true;
     }
 
+    fn ak_sea_button(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+14+cast<I32>(i)*87,vp.y+408,83,27);
+    }
+
     fn ak_sky_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
         if app.play.active || vp.w < 395 || vp.h < 418 { return; }
         ak_ui_button(canvas,ak_sky_button(vp),"Sky",app.sky_panel && app.sky_page == 0,true);
@@ -159,6 +163,10 @@ native {
         ak_rect(&mut canvas.frame,AkRect(x,y,269,368),0xff101b26);
         ak_ui_button(canvas,AkRect(x+6,y+6,135,28),"Atmosphere",w.enabled,true);
         ak_ui_button(canvas,AkRect(x+147,y+6,116,28),"Water",w.enabled && w.water,true);
+        if vp.h >= 440 {
+            let names: Array<Utf8,3> = array<Array<Utf8,3>>("Calm","Swell","Gale");
+            for i in 0..3 { ak_ui_button(canvas,ak_sea_button(vp,i),names[i],false,true); }
+        }
         let labels: Array<Utf8,11> = array<Array<Utf8,11>>("Hour","Day (s)","Haze","Clouds","Wind","Fog density",
             "Falloff","Fog base","Sea level","Waves","Absorption");
         for i in 0..11 {
@@ -185,6 +193,14 @@ native {
             return true;
         }
         if app.sky_panel && app.sky_page != 0 { return ak_post_click(app,vp,x,y); }
+        if app.sky_panel && vp.h >= 440 {
+            for i in 0..3 {
+                if ak_rect_hit(ak_sea_button(vp,i),x,y) {
+                    ak_weather_sea(&mut app.doc,i);
+                    return true;
+                }
+            }
+        }
         if !app.sky_panel || !ak_rect_hit(AkRect(vp.x+8,vp.y+39,269,368),x,y) { return false; }
         let mut w: AkWeather = app.doc.live.scene.world.weather;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }

@@ -79,11 +79,15 @@ native {
                 if stars > 0.9988 { rgb = ak_geo_add(rgb,ak_shader_splat((stars-0.9988)*740.0*(1.0-f.day)*h)); }
             }
             if f.settings.clouds > 0.0 {
-                let x: F32 = (ray.x*2.15)/(h+0.04)+f.seconds*f.settings.wind*0.012+f.eye.x*0.001;
-                let z: F32 = (ray.z*2.15)/(h+0.04)+f.eye.z*0.001;
-                let noise: F32 = ak_shader_fbm(x,z,921,5);
-                let cover: F32 = ak_sky_fade(0.78,1.02,noise+0.68*f.settings.clouds)*ak_sky_fade(0.0,0.14,h);
-                let shade: AkVec3 = ak_geo_add(AkVec3(0.009,0.014,0.022),ak_geo_scale(f.tint,(1.9-noise)*f.day));
+                let reach: F32 = ak_geo_max_scalar(0.0,925.0-f.eye.y)/ak_geo_max_scalar(0.03,h);
+                let travel: F32 = f.seconds*f.settings.wind;
+                let x: F32 = (f.eye.x+ray.x*reach-travel*4.0)*0.00162;
+                let z: F32 = (f.eye.z+ray.z*reach-travel*1.3)*0.00162;
+                let noise: F32 = ak_shader_fbm(x,z,921,4);
+                let edge: F32 = ak_shader_noise(x+0.18*f.sun.x,z+0.18*f.sun.z,921);
+                let cover: F32 = ak_sky_fade(0.72,0.93,noise+0.66*f.settings.clouds)*ak_sky_fade(0.01,0.15,h);
+                let rim: F32 = ak_math_saturate(0.65+noise-edge)*ak_phase_mie(mu,0.65);
+                let shade: AkVec3 = ak_geo_add(AkVec3(0.009,0.014,0.022),ak_geo_scale(f.tint,(1.6-edge+rim)*f.day));
                 rgb = ak_geo_add(ak_geo_scale(rgb,1.0-cover),ak_geo_scale(shade,cover));
             }
         }
@@ -113,14 +117,33 @@ native {
     }
 
     fn ak_water_wave(f: AkSkyFrame, p: AkVec3) -> AkVec3 {
-        let t: F32 = f.seconds*(0.6+0.24*f.settings.wind);
-        let a: F32 = 1.13*p.x+0.45*p.z-1.87*t;
-        let b: F32 = 0.72*p.x-1.96*p.z-2.31*t;
-        let c: F32 = 3.61*p.x+2.52*p.z-3.52*t;
-        let h: F32 = sin(a)+0.48*sin(b)+0.19*sin(c);
-        let dx: F32 = 1.13*cos(a)+0.3456*cos(b)+0.6859*cos(c);
-        let dz: F32 = 0.45*cos(a)-0.9408*cos(b)+0.4788*cos(c);
+        if f.settings.waves == 0.0 { return zero<AkVec3>(); }
+        let t: F32 = f.seconds*(0.82+0.06*f.settings.wind);
+        let a: F32 = 0.64*p.x+0.27*p.z-2.61*t;
+        let b: F32 = 0.76*p.x-0.85*p.z-3.35*t;
+        let c: F32 = 1.87*p.x+0.89*p.z-4.51*t;
+        let d: F32 = 3.8*p.x-2.62*p.z-6.73*t;
+        let e: F32 = 7.65*p.x+4.14*p.z-9.24*t;
+        let dx: F32 = 0.64*cos(a)+0.3572*cos(b)+0.4114*cos(c)+0.342*cos(d)+0.26775*cos(e);
+        let dz: F32 = 0.27*cos(a)-0.3995*cos(b)+0.1958*cos(c)-0.2358*cos(d)+0.1449*cos(e);
+        let h: F32 = sin(a)+0.47*sin(b)+0.22*sin(c)+0.09*sin(d)+0.035*sin(e);
         return ak_geo_scale(AkVec3(dx,h,dz),f.settings.waves);
+    }
+
+    fn ak_water_focus(f: AkSkyFrame, p: AkVec3) -> F32 {
+        let w: AkWeather = f.settings;
+        let depth: F32 = w.level-p.y;
+        if depth <= 0.0 || depth >= 12.0 || f.sun.y <= 0.0 || w.waves <= 0.0 { return 1.0; }
+        let k: F32 = depth*0.75/sqrt(0.4375+0.5625*f.sun.y*f.sun.y);
+        let x: F32 = p.x+f.sun.x*k;
+        let z: F32 = p.z+f.sun.z*k;
+        let t: F32 = f.seconds*(0.82+0.06*w.wind);
+        let a: F32 = sin(3.8*x-2.62*z-6.73*t);
+        let b: F32 = sin(7.65*x+4.14*z-9.24*t);
+        let area: F32 = 1.0-depth*w.waves*(0.48*a+0.66*b);
+        let gain: F32 = ak_math_clamp(1.0/sqrt(0.038+area*area),0.64,2.45);
+        return 1.0+(gain-1.0)*0.52*ak_sky_fade(0.0,0.32,f.sun.y)*exp(-depth*(0.13+w.absorption*0.5))*
+            (1.0-ak_sky_fade(8.0,12.0,depth));
     }
 
     fn ak_water_distance(f: AkSkyFrame, ray: AkVec3, limit: F32) -> F32 {
@@ -133,7 +156,7 @@ native {
             let slope: F32 = ray.y-ray.x*wave.x-ray.z*wave.z;
             if abs(slope) < 0.0001 { break; }
             let adjust: F32 = (ray.y*t-plane-wave.y)/slope;
-            let bound: F32 = 1.7*f.settings.waves/abs(ray.y);
+            let bound: F32 = 1.82*f.settings.waves/abs(ray.y);
             t = ak_math_clamp(t-adjust,plane/ray.y-bound,plane/ray.y+bound);
         }
         if t > 0.0 && t < limit { return t; }
@@ -147,12 +170,13 @@ native {
         let out: AkVec3 = ak_geo_add(ray,ak_geo_scale(n,2.0*angle));
         let grazing: F32 = 1.0-angle;
         let fresnel: F32 = 0.0204+0.9796*grazing*grazing*grazing*grazing*grazing;
-        let reflection: AkVec3 = ak_sky_color(f,out,false);
+        let reflection: AkVec3 = ak_sky_color(f,out,true);
         let water: AkVec3 = ak_geo_scale(AkVec3(0.012,0.145,0.185),0.06+f.day);
         let d: F32 = thickness*f.settings.absorption;
         let refraction: AkVec3 = AkVec3(water.x+(bottom.x-water.x)*exp(-1.6*d),
             water.y+(bottom.y-water.y)*exp(-0.52*d),water.z+(bottom.z-water.z)*exp(-0.30*d));
-        let foam: F32 = 1.0-ak_sky_fade(0.0,0.11+abs(wave.y),thickness);
+        let foam: F32 = ak_geo_max_scalar(1.0-ak_sky_fade(0.0,0.11+abs(wave.y),thickness),
+            ak_sky_fade(0.26,0.82,wave.y)*ak_sky_fade(0.04,0.22,wave.x*wave.x+wave.z*wave.z));
         return ak_geo_add(ak_geo_add(ak_geo_scale(refraction,1.0-fresnel),ak_geo_scale(reflection,fresnel)),
             ak_shader_splat(foam*(0.045+0.65*f.day)));
     }

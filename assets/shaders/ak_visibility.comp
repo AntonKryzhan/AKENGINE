@@ -130,7 +130,7 @@ uint classify(uint at, uint meta, vec2 tangent) {
     vec3 scale = abs(vector3(at+8));
     vec3 e = vec3(r);
     if (word(meta+6)==1u) e = worldExtent(vec4(vector3(at),scalar(at+3)),vector3(meta+8)*scale);
-    else if (word(meta+6)==2u) e += vec3(length(scale)*0.21);
+    else if (word(meta+6)>=2u) e += vec3(length(scale)*0.21);
     uint rejected = rejectBox(p,e,tangent);
     if (rejected!=0u) return rejected;
     uint levels = word(meta+2);
@@ -138,7 +138,14 @@ uint classify(uint at, uint meta, vec2 tangent) {
     float offAxis = (length(p.xy)+r)/(p.z-r);
     float px = 0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(scale.x,max(scale.y,scale.z))/(tangent.y*(p.z-r));
     float budget = scalar(3113);
-    if (levels==3u && scalar(meta+5)>0.0 && scalar(meta+5)*px<=budget) return 2u;
+    if (levels==3u && scalar(meta+5)>0.0 && scalar(meta+5)*px<=budget) {
+        if (word(meta+6)!=3u) return 2u;
+        // A cylindrical impostor has no view from above. Keep the mesh
+        // for overhead shots, mirrored instances and non-uniform scales.
+        vec3 up=rotate(vec4(vector3(at),scalar(at+3)),vec3(0,1,0));
+        if (all(greaterThan(vector3(at+8),vec3(.0001))) &&
+            abs(scale.x-scale.z)<.01*scale.x && abs(dot(up,p))<.48*length(p)) return 2u;
+    }
     return scalar(meta+4)>0.0 && scalar(meta+4)*px<=budget ? 1u : 0u;
 }
 

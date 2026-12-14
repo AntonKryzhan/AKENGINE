@@ -25,7 +25,8 @@ native {
         mesh: &AkMesh, index: USize, levels: USize, mode: U32) -> USize {
         let e: AkVec3 = ak_geo_extents(mesh.bounds);
         let low: F32 = ak_gpu_lod_error(mesh,index,1);
-        let high: F32 = ak_gpu_lod_error(mesh,index,2);
+        let mut high: F32 = ak_gpu_lod_error(mesh,index,2);
+        if mode == 3 { high = 0.34; }
         let tiles: USize = (count+63)/64;
         for i in 0..tiles {
             let at: USize = 6352+(group+i)*16;

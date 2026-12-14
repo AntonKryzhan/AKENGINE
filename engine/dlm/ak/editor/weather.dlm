@@ -223,9 +223,29 @@ native {
         return ak_edit_apply(doc,move next,false,false);
     }
 
+    fn ak_weather_sea(doc: &mut AkDocument, preset: USize) -> Bool {
+        let mut w: AkWeather = doc.live.scene.world.weather;
+        if preset > 2 { return false; }
+        if !ak_weather_valid(w) { w = ak_weather_default(); }
+        w.enabled = true; w.water = true;
+        if preset == 0 {
+            w.waves = 0.045; w.wind = 0.9; w.clouds = 0.23; w.absorption = 0.21; w.haze = 0.65; w.fog = 0.0015;
+        } else if preset == 1 {
+            w.waves = 0.16; w.wind = 4.2; w.clouds = 0.43; w.absorption = 0.38; w.haze = 1.1; w.fog = 0.003;
+        } else {
+            w.waves = 0.53; w.wind = 12.5; w.clouds = 0.77; w.absorption = 0.61; w.haze = 2.4; w.fog = 0.009;
+        }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.weather = w;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
     fn ak_weather_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
         let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
         let cmd: AkSceneSpan = ak_scene_word(input,&mut cursor);
+        if ak_text_equal(input,utf8_bytes("sea calm")) { return ak_weather_sea(doc,0); }
+        if ak_text_equal(input,utf8_bytes("sea swell")) { return ak_weather_sea(doc,1); }
+        if ak_text_equal(input,utf8_bytes("sea gale")) { return ak_weather_sea(doc,2); }
         let names: Array<Utf8,13> = array<Array<Utf8,13>>("hour","cycle","haze","clouds","wind","fog","falloff","floor",
             "level","waves","absorption","sky","water");
         let value: F32 = ak_scene_f32(input,&mut cursor);

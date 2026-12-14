@@ -168,7 +168,7 @@ native {
             let mut step: F64 = ak_number_step(f);
             if f >= 815 && f <= 816 && app.terrain.selected > 0 && app.terrain.selected <= len(&app.terrain.nodes) {
                 let kind: USize = app.terrain.nodes[app.terrain.selected-1].kind;
-                if (f == 815 && (kind <= 2 || kind == 12 || (kind >= 5 && kind <= 7))) || (f == 816 && (kind <= 2 || kind >= 12)) { step = 0.125; }
+                if (f == 815 && (kind <= 2 || kind == 12 || kind == 15 || kind == 18 || kind == 19 || (kind >= 5 && kind <= 7))) || (f == 816 && (kind <= 2 || ak_land_output(kind))) { step = 0.125; }
                 if kind == 14 && f == 816 { step = 2.0; }
             }
             if (mods & 2) != 0 { step = step*0.1; }

@@ -10,8 +10,7 @@ layout(local_size_x=8,local_size_y=8) in;
 
 // Each invocation integrates one column front to back. Interpolation in
 // the resolve stops at each opaque, water or transparent surface's own Z.
-void main() {
-    uvec2 cell=gl_GlobalInvocationID.xy;
+void akColumn(uvec2 cell) {
     vec2 uv=(vec2(cell)+.5)/vec2(64,48)-1.0;
     vec3 slope=vec3(uv*vec2(akFloat(4u),akFloat(5u)),1.0);
     vec3 dir=normalize(slope);
@@ -60,4 +59,166 @@ void main() {
         start=endZ;
         base+=24576u;
     }
+}
+
+layout(push_constant) uniform WeatherWork { uint phase; } work;
+shared vec4 spectrum[128];
+shared vec4 gradient[128];
+
+vec4 akRotatePair(vec4 x,vec2 w) {
+    return x*w.x+x.yxwz*vec4(-1,1,-1,1)*w.y;
+}
+
+// The real part of a sum of independent travelling modes. Differentiating
+// in frequency space gives slopes and crest curvature without a stencil.
+void akMode(AkAtmosphere f,ivec2 bin,uint band,out vec4 hc,out vec4 dxz) {
+    vec2 k=vec2(bin)*(band==0u ? .09817477 : .78539816);
+    float m=length(k);
+    hc=vec4(0);
+    dxz=vec4(0);
+    if (m<.001 || m> (band==0u ? 5.9 : 47.0)) return;
+    float wind=smoothstep(0.0,12.0,abs(f.wind));
+    float peak=mix(.98,.42,wind);
+    float spread=dot(k,normalize(vec2(.95,.31)))/m;
+    if (f.wind<0.0) spread=-spread;
+    float direction=.16+.84*spread*spread;
+    if (spread<0.0) direction*=.26;
+    float ratio=peak/m;
+    float power=exp(-1.25*ratio*ratio);
+    float crest=(sqrt(m/peak)-1.0)*9.0;
+    power*=1.0+1.6*exp(-.5*crest*crest);
+    float window=band==0u ? 1.0-smoothstep(3.0,5.9,m) :
+        smoothstep(3.0,5.9,m)*(1.0-smoothstep(24.0,47.0,m));
+    float weight=(band==0u ? .09817477 : .78539816)*peak/(m*m);
+    float radius=sqrt(-2.0*log(max(akHash(bin,821u+band),1.e-7)));
+    float a=6.2831853*akHash(bin,6107u+band);
+    // Quantize only to the 65536 s engine clock wrap, independent of frame rate.
+    float omega=sqrt(9.81*m+.000074*m*m);
+    a-=6.2831853*fract(round(omega*10430.37835)*(f.seconds/65536.0));
+    vec2 h=vec2(cos(a),sin(a))*(radius*weight*sqrt(power*direction*window)*.72);
+    hc=vec4(h,h*m);
+    dxz=vec4(-h.y,h.x,-h.y,h.x)*k.xxyy;
+}
+
+void akTransform(AkAtmosphere f,uint row,bool columns) {
+    uint band=row>>7;
+    uint y=row&127u;
+    uint lane=gl_LocalInvocationIndex;
+    uint dst=lightHeader.y-4u+akOceanStart();
+    uint scratch=dst+65536u;
+    for (uint i=lane;i<128u;i+=64u) {
+        uint j=bitfieldReverse(i)>>25;
+        if (columns) {
+            uint at=scratch+8u*((band*128u+i)*128u+y);
+            spectrum[j]=akRead4(at);
+            gradient[j]=akRead4(at+4u);
+        } else {
+            ivec2 bin=ivec2(i,y);
+            bin=((bin+64)&127)-64;
+            akMode(f,bin,band,spectrum[j],gradient[j]);
+        }
+    }
+    barrier();
+    for (uint stride=1u;stride<128u;stride<<=1) {
+        uint k=lane&(stride-1u);
+        uint left=2u*lane-k, right=left+stride;
+        float a=3.14159265*float(k)/float(stride);
+        vec2 w=vec2(cos(a),sin(a));
+        vec4 u=spectrum[left], v=akRotatePair(spectrum[right],w);
+        vec4 g=gradient[left], d=akRotatePair(gradient[right],w);
+        spectrum[left]=u+v;
+        spectrum[right]=u-v;
+        gradient[left]=g+d;
+        gradient[right]=g-d;
+        barrier();
+    }
+    for (uint i=lane;i<128u;i+=64u) {
+        vec4 a=spectrum[i], b=gradient[i];
+        if (columns) {
+            uint at=dst+2u*((band*128u+i)*128u+y);
+            sceneWords[at]=packHalf2x16(vec2(b.x,a.x));
+            sceneWords[at+1u]=packHalf2x16(vec2(b.z,a.z));
+        } else {
+            uint at=scratch+8u*(row*128u+i);
+            for (int j=0;j<4;j++) {
+                sceneWords[at+j]=floatBitsToUint(a[j]);
+                sceneWords[at+4u+j]=floatBitsToUint(b[j]);
+            }
+        }
+    }
+}
+
+float akCloudNoise(vec3 p) {
+    uint layer=uint(int(floor(p.y)))*92821u;
+    return mix(akNoise(p.xz,layer),akNoise(p.xz,layer+92821u),smoothstep(0.0,1.0,fract(p.y)));
+}
+
+float akCloudDensity(vec3 p,float cover,bool detail) {
+    float h=(p.y-730.0)/540.0;
+    if (h<=0.0 || h>=1.0) return 0.0;
+    vec3 q=p*vec3(.00162,.00265,.00162);
+    float weather=akNoise(q.xz*.38,387u);
+    float billows=.60*akCloudNoise(q)+.28*akCloudNoise(q*2.35+9.3);
+    float profile=smoothstep(.0,.18,h)*(1.0-smoothstep(.44,1.0,h));
+    float fill=billows+.24*weather+.66*cover+.24*profile-1.026;
+    if (detail && fill>-.08) fill+=.18*(akCloudNoise(q*6.4-18.0)-.5);
+    return clamp(fill*4.8,0.0,1.0)*profile;
+}
+
+// A stereographic hemisphere shared by the sky and all water reflections.
+// RGB is integrated in-scattering, A is opacity, so the sun stays sharp.
+void akDeck(AkAtmosphere f,uvec2 cell) {
+    vec2 uv=(vec2(cell)+.5)/160.0-1.0;
+    float r=dot(uv,uv);
+    vec3 ray=vec3(2.0*uv.x,1.0-r,2.0*uv.y)/(1.0+r);
+    float trans=1.0;
+    vec3 sum=vec3(0);
+    if (ray.y>.008 && f.eye.y<1270.0) {
+        vec3 eye=f.eye;
+        eye.xz-=f.seconds*f.wind*vec2(4.0,1.3);
+        float start=max(730.0-eye.y,0.0)/ray.y;
+        float ds=((1270.0-eye.y)/ray.y-start)/16.0;
+        float mu=dot(f.sun,ray);
+        float phase=.42+akMie(mu,.69)*1.8+akMie(mu,-.3)*.65;
+        for (int i=0;i<16 && trans>.012;i++) {
+            vec3 p=eye+ray*(start+(float(i)+.5)*ds);
+            float d=akCloudDensity(p,f.clouds,true);
+            if (d<=.001) continue;
+            float sunD=akCloudDensity(p+f.sun*46.0,f.clouds,false)*.85+
+                akCloudDensity(p+f.sun*154.0,f.clouds,false)*1.8+
+                akCloudDensity(p+f.sun*330.0,f.clouds,false)*3.2;
+            float absorb=1.0-exp(-.015*d*ds);
+            float powder=1.0-.52*exp(-d*3.0);
+            float height=clamp((p.y-730.0)/540.0,0.0,1.0);
+            vec3 ambient=mix(vec3(.25,.32,.45),vec3(.74,.87,1.04),height);
+            vec3 direct=f.tint*(phase*exp(-sunD)+.4/(1.0+sunD))*powder;
+            sum+=(ambient*(.027+f.day)+direct*(f.intensity*.45))*(trans*absorb);
+            trans*=1.0-absorb;
+        }
+    }
+    float fade=smoothstep(.008,.15,ray.y);
+    vec4 result=vec4(sum,1.0-trans)*fade;
+    uint at=lightHeader.y-4u+akCloudStart(f)+2u*(cell.y*320u+cell.x);
+    sceneWords[at]=packHalf2x16(result.xy);
+    sceneWords[at+1u]=packHalf2x16(result.zw);
+}
+
+void main() {
+    AkAtmosphere f=akWeather();
+    uint group=gl_WorkGroupID.x;
+    if (f.water && f.waves>0.0) {
+        if (group<256u) {
+            akTransform(f,group,work.phase==5u);
+            return;
+        }
+        group-=256u;
+    }
+    if (akWord(6332u)!=0u) {
+        if (group<192u) {
+            akColumn(8u*uvec2(group%16u,group/16u)+gl_LocalInvocationID.xy);
+            return;
+        }
+        group-=192u;
+    }
+    if (group<1600u && f.clouds>0.0) akDeck(f,8u*uvec2(group%40u,group/40u)+gl_LocalInvocationID.xy);
 }

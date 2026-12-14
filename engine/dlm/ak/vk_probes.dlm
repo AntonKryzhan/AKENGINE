@@ -5,7 +5,7 @@ import ak.vk_probe_shader
 
 native {
     unsafe fn ak_probe_pipeline(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,13365> = ak_vk_probes_shader();
+        let code: Array<U32,14030> = ak_vk_probes_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 

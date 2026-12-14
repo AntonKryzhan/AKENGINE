@@ -503,7 +503,7 @@ native {
         let mut scatter: USize = 0;
         let mut layers: Bool = false;
         for i in 0..len(&s.nodes) {
-            if s.nodes[i].kind >= 12 && !field.ready[i+1] { return ak_edit_fail(doc,"Connect or remove the unused output",utf8_bytes(""),0); }
+            if ak_land_output(s.nodes[i].kind) && !field.ready[i+1] { return ak_edit_fail(doc,"Connect or remove the unused output",utf8_bytes(""),0); }
             if s.nodes[i].kind == 13 { layers = true; }
             if s.nodes[i].kind == 14 { scatter = i+1; }
         }

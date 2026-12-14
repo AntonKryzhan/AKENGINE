@@ -223,7 +223,7 @@ native {
     // DLM resize grows to the requested length. Reserve the complete static
     // packet before filling it so every indirect group keeps its original offsets.
     fn ak_vk_packet_words(collector: &AkGpuCollector, lib: &AkMeshLibrary) -> USize {
-        let mut words: USize = 6352+collector.groups*16;
+        let mut words: USize = 6352+collector.groups*16+len(&lib.pine_atlas);
         let mut remaining: USize = 2097152;
         for i in 0..len(&collector.buckets) {
             let bucket: &AkGpuBucket = &collector.buckets[i];
@@ -260,6 +260,24 @@ native {
         if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
+        let mut pine: AkGpuRange = zero<AkGpuRange>();
+        if len(&library.pine_atlas) == 7680 {
+            for i in 0..len(&collector.buckets) {
+                if collector.buckets[i].binding.mesh != 9 { continue; }
+                // Place the shared table immediately after visibility metadata.
+                let at: USize = len(&scene.gpu.words);
+                resize(&mut scene.gpu.words,at+7680);
+                for k in 0..7680 { scene.gpu.words[at+k] = library.pine_atlas[k]; }
+                pine = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
+                for k in 0..4 {
+                    let u: F32 = cast<F32>(k%2); let v: F32 = cast<F32>(k/2);
+                    push(&mut scene.vertices,AkVkVertex(AkVec3(3.2*u-1.6,5.44*v-0.28,0.0),AkVec3(0.0,1.0,0.0),u+2.0,v));
+                }
+                let ids: Array<U32,6> = array<Array<U32,6>>(0,2,1,1,2,3);
+                for k in 0..6 { push(&mut scene.indices,ids[k]); }
+                break;
+            }
+        }
         if !library.policy.no_shadows { ak_vk_sun(scene,collector,camera,lights); }
         let mut group: USize = 0;
         let mut stream: AkGpuStream = zero<AkGpuStream>();
@@ -311,6 +329,11 @@ native {
             else if library.materials[material].effect != 0 { mode = 2; }
             else if sections {
                 for j in 0..parts { if library.materials[mesh.ranges[j].material].effect != 0 { mode = 2; } }
+            }
+            if index == 9 && pine.count == 6 && !sections && library.materials[material].effect == 2 &&
+                library.materials[material].texture.index == 0 && library.materials[material].shader == 0 {
+                geometry.ranges[2] = pine;
+                mode = 3;
             }
             let seed: Bool = !library.policy.no_hiz && mode == 1 && geometry.levels == 1 && parts == 1;
             let mut first: USize = 0;
@@ -372,6 +395,7 @@ native {
         let x: F32 = u*2.0-1.0;
         let y: F32 = 1.0-v*2.0;
         let point: AkVec3 = AkVec3(b.center.x+c*x-s*y,b.center.y+s*x+c*y,b.center.z);
+        if b.flame { return AkVkVertex(point,b.color,u+2.0,opacity+v); }
         return AkVkVertex(point,b.color,u,opacity+v);
     }
 

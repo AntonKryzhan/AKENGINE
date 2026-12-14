@@ -22,7 +22,7 @@ native {
         return trail[f-650];
     }
     fn ak_fx_choice(f: USize, n: U32) -> Utf8 {
-        let shapes: Array<Utf8,6> = array<Array<Utf8,6>>("Legacy","Cone","Box","Sphere","Ring","Disk");
+        let shapes: Array<Utf8,7> = array<Array<Utf8,7>>("Legacy","Cone","Box","Sphere","Ring","Disk","Flame");
         let kinds: Array<Utf8,5> = array<Array<Utf8,5>>("Off","Box","Disc","Ring","Image");
         if f == 600 { return shapes[cast<USize>(n)]; }
         if f == 630 { return kinds[cast<USize>(n)]; }
@@ -110,7 +110,7 @@ native {
             (f >= 650 && e.trail.kind == 0) { return false; }
         if f == 600 || f == 601 || f == 602 || f == 630 || f == 650 {
             let mut first: USize = 0; let mut end: USize = 2;
-            if f == 600 { end = 6; }
+            if f == 600 { end = 7; }
             if f == 630 { first = 1; end = 4; }
             for i in first..end {
                 let k: U32 = cast<U32>(i);
@@ -184,11 +184,11 @@ native {
         let mut f: AkVfx = ak_vfx_default();
         f.cpu = e.vfx.cpu; a.seed = seed;
         if index == 0 {
-            a.rate = 120.0; a.lifetime = 1.15; a.speed = 2.4; a.spread = 14.0; a.drag = 0.9;
-            a.size = 0.52; a.end_size = 0.16; a.acceleration.y = 0.5; a.opacity = 0.65;
-            a.color = AkVec3(3.0,1.15,0.15); a.end_color = AkVec3(0.65,0.035,0.0);
-            f.shape = 5; f.extent = AkVec3(0.32,0.0,0.32); f.noise = 0.074; f.frequency = 1.35; f.blend = 1;
-            f.curves = array<Array<F32,12>>(0.55,1.2,0.87,0.0,0.6,1.0,0.7,0.0,1.5,0.85,0.35,0.1);
+            a.rate = 168.0; a.lifetime = 1.48; a.speed = 2.25; a.spread = 12.0; a.drag = 1.15;
+            a.size = 0.66; a.end_size = 0.46; a.acceleration.y = 0.64; a.opacity = 0.61; a.spin = 12.0;
+            a.color = AkVec3(3.2,1.52,0.28); a.end_color = AkVec3(1.6,0.11,0.015);
+            f.shape = 6; f.extent = AkVec3(0.37,0.0,0.37); f.noise = 0.071; f.frequency = 1.12; f.blend = 1;
+            f.curves = array<Array<F32,12>>(0.53,1.22,0.88,1.26,0.75,1.0,1.0,0.0,1.3,1.0,0.78,0.32);
         } else if index == 1 {
             a.rate = 32.0; a.lifetime = 3.5; a.speed = 0.95; a.spread = 28.0; a.drag = 0.45;
             a.size = 0.38; a.end_size = 2.3; a.spin = 48.0; a.acceleration.y = 0.45; a.opacity = 0.4;

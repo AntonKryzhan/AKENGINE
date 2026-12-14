@@ -28,7 +28,7 @@ native {
         return AkTrail(1,AkVec3(0.25,1.5,3.0),AkVec3(0.45,0.03,1.0),0.35,0.01,1.0,0.05,8.0,0.95);
     }
     fn ak_vfx_valid(f: AkVfx) -> Bool {
-        if f.shape == 0 || f.shape > 5 || f.blend > 1 || f.cpu > 1 || !ak_effect_rgb(f.extent,10000.0) ||
+        if f.shape == 0 || f.shape > 6 || f.blend > 1 || f.cpu > 1 || !ak_effect_rgb(f.extent,10000.0) ||
             !ak_geo_vec_finite(f.wind) || ak_geo_length_squared(f.wind) > 1.0e8 ||
             !(f.noise >= 0.0 && f.noise <= 1000.0 && f.frequency >= 0.0 && f.frequency <= 100.0) { return false; }
         for i in 0..12 {
@@ -54,6 +54,41 @@ native {
         return a+(f.curves[lane*4+i+1]-a)*(q-cast<F32>(i));
     }
 
+    // Lagrangian fuel parcel. Replay from birth in normalized time so a seek,
+    // a dropped frame and a GPU/CPU switch agree without a history buffer.
+    fn ak_flame(p: &mut AkParticle, t: F32, edge: F32, seed: F32) -> Unit {
+        let dt: F32 = t*0.1;
+        let mut fuel: F32 = 1.0;
+        let mut oxygen: F32 = 0.06+0.19*edge;
+        let mut heat: F32 = 0.37;
+        let mut soot: F32 = 0.0;
+        let mut rate: F32 = 0.0;
+        for i in 0..10 {
+            let time: F32 = (cast<F32>(i)+0.5)*dt;
+            let mixing: F32 = (1.3+1.6*edge+1.1*seed)*(1.0+time);
+            oxygen = oxygen+(1.0-oxygen)*dt*mixing;
+            rate = ak_geo_min_scalar(fuel,oxygen)*(4.0+5.0*heat);
+            let burn: F32 = dt*rate;
+            fuel = fuel-burn;
+            oxygen = oxygen-burn;
+            soot = soot+burn*ak_math_saturate((time-0.018)*18.0)*(1.0-oxygen);
+            soot = soot/(1.0+dt*(0.6+7.0*oxygen*heat));
+            heat = (heat+2.25*burn)/(1.0+dt*(2.2+1.7*heat*heat));
+        }
+        let hot: F32 = ak_math_saturate((heat-0.24)*1.32);
+        let glow: F32 = hot*hot*(0.55+soot*3.1);
+        let blue: F32 = rate*ak_math_saturate(1.0-t*7.0)*0.32;
+        let smoke: F32 = soot*(1.0-hot);
+        p.color = AkVec3(p.color.x*glow+blue*0.08+smoke*0.13,
+            p.color.y*glow*hot+blue*0.36+smoke*0.14,p.color.z*glow*hot*hot+blue+smoke*0.16);
+        p.alpha = p.alpha*ak_math_saturate(0.18+glow+blue+smoke);
+        p.size = p.size*(0.88+soot*0.62);
+        p.offset.y = p.offset.y+t*t*(0.36+seed*0.32);
+        let curl: F32 = 0.31*t*sin(12.0*t+seed*6.2831853);
+        p.offset.x = p.offset.x*(1.0-t*0.56)+curl;
+        p.angle = p.angle-curl*1.6;
+    }
+
     fn ak_vfx_sample(e: AkEmitter, f: AkVfx, span: AkParticleSpan, index: USize, flat: Bool) -> AkParticle {
         let mut p: AkParticle = ak_particle_sample(e,span,index,flat);
         if f.shape == 0 { return p; }
@@ -71,7 +106,7 @@ native {
             spawn = ak_geo_scale(AkVec3(r*cos(phase),y,r*sin(phase)),exp(log(ak_geo_max_scalar(c,1.0e-24))*0.333333333));
         } else if f.shape >= 4 {
             let mut radius: F32 = 1.0;
-            if f.shape == 5 { radius = sqrt(b); }
+            if f.shape >= 5 { radius = sqrt(b); }
             spawn = AkVec3(radius*cos(phase),0.0,radius*sin(phase));
             if flat { spawn.y = spawn.z; spawn.z = 0.0; }
         }
@@ -87,6 +122,7 @@ native {
         p.size = p.size*ak_vfx_curve(f,0,t);
         p.alpha = ak_math_saturate(p.alpha*ak_vfx_curve(f,1,t));
         p.color = ak_geo_scale(p.color,ak_vfx_curve(f,2,t));
+        if f.shape == 6 { ak_flame(&mut p,t,b,c); }
         return p;
     }
 

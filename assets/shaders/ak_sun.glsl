@@ -93,6 +93,18 @@ float akSunVisibility(vec3 position, vec3 n, vec3 direction) {
     uint p = lightHeader.y-4u;
     vec4 x = akRead4(p+8u), y = akRead4(p+12u);
     vec3 loc = vec3(dot(x.xyz,position),dot(y.xyz,position),dot(akRead4(p+16u),vec4(position,1.0)));
+    float curvature=0.0;
+#ifdef AK_RECEIVER_PLANE
+    // Fit the shadow filter to the triangle. Only trust derivatives near
+    // the shading normal and cover the mismatch at shared edges.
+    float alignment=dot(akReceiverPlane,n);
+    vec3 plane=akReceiverPlane*sign(alignment);
+    if (abs(alignment)>.8 && dot(plane,direction)>.04) {
+        curvature=min(1.25,2.4*length(n-plane)/max(cosine,.25));
+        n=plane;
+        cosine=dot(n,direction);
+    }
+#endif
     vec2 slope = vec2(dot(n,x.xyz),dot(n,y.xyz))/max(cosine,.14);
     float lit = 0.0, weight = 1.0;
     if (loc.z>0.0 && loc.z<1.0) {
@@ -113,7 +125,8 @@ float akSunVisibility(vec3 position, vec3 n, vec3 direction) {
                 ivec2 pixel=ivec2(slot&15u,slot>>4u)*128+ivec2(fract(tile)*112.0+8.0);
                 visibility=step(loc.z-.001*akFloat(20u),texelFetch(shadowAtlas,pixel,0).r);
 #else
-                visibility = akTileFilter(address-1u,fract(tile),loc.z,slope,grid.z,(flags&1u)!=0u,int(akWord(table+18u)));
+                float receiver=loc.z-curvature*(grid.z/112.0)*akFloat(20u);
+                visibility = akTileFilter(address-1u,fract(tile),receiver,slope,grid.z,(flags&1u)!=0u,int(akWord(table+18u)));
 #endif
             }
             float blend = smoothstep(.08,1.15,edge);

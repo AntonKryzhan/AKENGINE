@@ -11,6 +11,8 @@
 #include "ak_pbr.glsl"
 #include "ak_shader_graph.glsl"
 #include "ak_decal.glsl"
+#include "ak_pine.glsl"
+layout(location=4) flat in vec2 pineFrame;
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -33,7 +35,14 @@ void main() {
 
     vec3 base = akBaseColor(texel);
     float alpha = texel.a;
-    akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
+    if (pineFrame.x>=0.0) {
+        vec3 sample_=akPineResolve(texcoord,pineFrame);
+        vec3 up=normalize(viewNormal);
+        vec3 right=normalize(cross(-viewPosition,up));
+        vec3 front=cross(up,right);
+        s.n=normalize(right*sample_.x+up*sample_.y+front*sqrt(max(.001,1.0-dot(sample_.xy,sample_.xy))));
+        base=sample_.z<.002 ? vec3(.19,.085,.039) : base*(.46+.54*sample_.z);
+    } else akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     akDecals(viewPosition,s,base);
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);

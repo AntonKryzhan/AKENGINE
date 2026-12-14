@@ -574,6 +574,35 @@ native {
 
     // Exercise the same Game profile and draft edits as the Graphics panel.
     // Use resource and upload invariants instead of machine-dependent timings.
+    fn probe_pine() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default();
+        app.view.aspect = 256.0/144.0;
+        app.view.distance = 13.0; app.view.pitch = 0.0;
+        app.view.focus = ak_world_make(0.0,2.4,0.0,1024.0);
+        app.desk.no_gizmos = true;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:pine")) { return 240; }
+        app.doc.library.policy.lod_override = true;
+        app.doc.library.policy.error_px = 8.0;
+        let tree: U32 = app.doc.live.selected.index;
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        for i in 0..16 {
+            app.view.yaw = cast<F32>(i)*22.5;
+            if !probe_view(&mut target,&app,256) || target.pass_.ids[72*256+128] != tree { return 241; }
+            if target.pass_.ids[51*256+115] != 0 || target.pass_.ids[51*256+141] != 0 { return 242; }
+            let mut covered: USize = 0;
+            for j in 0..len(&target.pass_.ids) { if target.pass_.ids[j] == tree { covered = covered+1; } }
+            if covered < 380 || covered > 1220 { return 243; }
+        }
+        app.doc.live.selected = zero<AkEntityId>();
+        ak_view_press(&mut app,&target,128,72,1);
+        if app.doc.live.selected.index != tree || target.gpu.builds != 1 { return 244; }
+        os_console(utf8_bytes("Pine picking, coverage and empty corners at 16 azimuths passed\n"),false);
+        return 0;
+    }
+
     fn probe_foliage() -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.scanned = true; app.desk.game = true;
@@ -819,19 +848,40 @@ native {
             app.doc.live.scene.world.entities[other].terrain.heights[4161] != offset { return 232; }
         let mut graph: AkLandStudio = zero<AkLandStudio>();
         ak_land_init(&mut graph);
-        for i in 1..15 {
+        for i in 1..27 {
             if !ak_land_add_node(&mut graph,i,0,0) { return 218; }
             if ak_land_ports(i) != 0 && !ak_land_link(&mut graph,1,i,0) { return 219; }
             if ak_land_ports(i) == 2 && !ak_land_link(&mut graph,2,i,1) { return 220; }
         }
         ak_land_preview(&mut graph);
-        for i in 1..15 { if !graph.preview.ready[i] { return 221; } }
+        for i in 1..27 { if !graph.preview.ready[i] { return 221; } }
         for i in 0..len(&graph.preview.data) {
             if !(graph.preview.data[i] >= 0.0 && graph.preview.data[i] <= 1.0) { return 222; }
         }
+        let west: AkLandMaps = ak_land_evaluate(&graph.nodes,31,17,AkVec3(-1.0,0.0,0.0));
+        for z in 0..32 {
+            if west.data[15*1024+z*32+31] != graph.preview.data[15*1024+z*32] { return 233; }
+        }
+        if ak_land_link(&mut graph,14,26,1) || ak_land_link(&mut graph,26,26,0) { return 234; }
         graph.nodes[0].detail = 1.5;
         ak_land_preview(&mut graph);
         if graph.preview.side != 0 { return 223; }
+        ak_land_preset(&app.doc,&mut app.terrain);
+        app.terrain.page = 4;
+        let old_nodes: USize = len(&app.terrain.nodes);
+        desk_click(&mut app,r,ak_land_category(vp,1));
+        desk_click(&mut app,r,ak_land_palette(vp,12));
+        if !app.terrain.biomes || app.terrain.preview.height != 7 || !app.terrain.preview.ready[14] ||
+            app.terrain.nodes[3].kind != 16 || len(&app.terrain.exchange) != old_nodes { return 235; }
+        desk_click(&mut app,r,ak_land_clip(vp,1));
+        if len(&app.terrain.nodes) != old_nodes { return 236; }
+        desk_click(&mut app,r,ak_land_palette(vp,13));
+        if app.terrain.nodes[3].kind != 15 || !ak_land_bake(&mut app.doc,&app.terrain,false,true) { return 237; }
+        let mut scene28: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut scene28) != 0 || len(&scene28) < 11 ||
+            scene28[9] != U8(56) { return 238; }
+        let fresh: AkSceneLoad = ak_scene_parse_mode(slice(&scene28,0,len(&scene28)),true);
+        if fresh.status != 0 || len(&fresh.scene.world.entities[slot].terrain.nodes) != 14 { return 239; }
         os_console(utf8_bytes("Terrain strokes, layers, graph, serialization, LODs, seams and vegetation passed\n"),false);
         return 0;
     }
@@ -848,6 +898,7 @@ native {
             }
             if ak_edit_equal(&mode,utf8_bytes("--land-vulkan")) { return probe_land(2); }
             if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
+            if ak_edit_equal(&mode,utf8_bytes("--pine")) { return probe_pine(); }
             if ak_edit_equal(&mode,utf8_bytes("--foliage")) { return probe_foliage(); }
             if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }

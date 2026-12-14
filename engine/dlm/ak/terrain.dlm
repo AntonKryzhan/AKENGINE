@@ -75,14 +75,32 @@ native {
         return AkTerrainPoint(AkVec3(x,h,z),normal,true);
     }
 
+    fn ak_land_output(k: USize) -> Bool { return k >= 12 && k <= 14; }
+
     fn ak_land_ports(kind: USize) -> USize {
-        if kind <= 2 { return 0; }
-        if kind == 3 || kind == 4 || kind == 11 { return 2; }
+        if kind <= 2 || kind == 15 || kind == 16 { return 0; }
+        if kind == 3 || kind == 4 || kind == 11 || (kind >= 22 && kind <= 24) || kind == 26 { return 2; }
         return 1;
     }
 
     fn ak_land_node_limit(kind: USize, detail: Bool, high: Bool) -> F32 {
-        if kind > 14 { return 0.0; }
+        if kind > 26 { return 0.0; }
+        if kind >= 15 {
+            if detail {
+                if high { return 1.0; }
+                if kind >= 20 && kind <= 24 { return -1.0; }
+                return 0.0;
+            }
+            if high {
+                if kind == 15 { return 128.0; }
+                if kind == 16 { return 16.0; }
+                if kind == 18 || kind == 19 { return 64.0; }
+                if kind == 21 { return 8.0; }
+                return 1.0;
+            }
+            if kind == 15 || kind == 16 || kind == 21 { return 0.01; }
+            return 0.0;
+        }
         if detail {
             let top: Array<F32,15> = array<Array<F32,15>>(0.0,8.0,8.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,8192.0,3.0,4096.0);
             if high { return top[kind]; }
@@ -113,16 +131,16 @@ native {
                 if done[i+1] { continue; }
                 let n: AkLandNode = nodes[i];
                 let k: USize = n.kind;
-                if k < 1 || k > 14 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                if k < 1 || k > 26 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
                     !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
                     !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
                 if (k >= 5 && k <= 7 && n.amount != floor(n.amount)) ||
-                    ((k <= 2 || k >= 13) && n.detail != floor(n.detail)) { return false; }
-                if (n.a != 0 && (ak_land_ports(k) == 0 || nodes[n.a-1].kind >= 12)) ||
-                    (n.b != 0 && (ak_land_ports(k) != 2 || nodes[n.b-1].kind >= 12)) { return false; }
+                    ((k <= 2 || k == 13 || k == 14) && n.detail != floor(n.detail)) { return false; }
+                if (n.a != 0 && (ak_land_ports(k) == 0 || ak_land_output(nodes[n.a-1].kind))) ||
+                    (n.b != 0 && (ak_land_ports(k) != 2 || ak_land_output(nodes[n.b-1].kind))) { return false; }
                 if !done[n.a] || !done[n.b] { continue; }
                 if (k == 12 || k == 14) && output[k] { return false; }
-                output[k] = true;
+                if ak_land_output(k) { output[k] = true; }
                 order[at] = i; at = at+1; done[i+1] = true;
             }
             if start == at { return false; }

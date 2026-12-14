@@ -86,7 +86,7 @@ native {
         let at: USize = cast<USize>(doc.live.selected.index)-1;
         let f: AkVfx = doc.live.scene.world.entities[at].vfx;
         let mut n: U32 = 0;
-        if field_ == 600 { n = f.shape%5+1; }
+        if field_ == 600 { n = f.shape%6+1; }
         else if field_ == 601 { n = 1-f.blend; }
         else if field_ == 602 { n = 1-f.cpu; }
         else if field_ == 630 { n = doc.live.scene.world.entities[at].decal.kind%3+1; }

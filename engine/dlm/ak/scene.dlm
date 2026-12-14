@@ -227,7 +227,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 27 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 28 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -238,7 +238,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 27 { return result; }
+        if start > count || version < 1 || version > 28 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -495,6 +495,7 @@ native {
                     let x: I64 = ak_scene_i64(input,cursor);
                     let y: I64 = ak_scene_i64(input,cursor);
                     if !cursor.valid || x < -8192 || x > 8192 || y < -8192 || y > 8192 { return false; }
+                    if version < 28 && kind_ > 14 { return false; }
                     nodes[i] = AkLandNode(kind_,a,b,amount,detail,cast<I32>(x),cast<I32>(y));
                 }
                 let mut order: Array<USize,32> = zero<Array<USize,32>>();
@@ -736,7 +737,7 @@ native {
         return cursor.valid && ak_physics_add_distance(physics,joint);
     }
 
-    fn ak_scene_fx(world: &mut AkWorld, input: Slice<U8>, cursor: &mut AkSceneCursor, map: &AkSceneMap, kind: U32) -> Bool {
+    fn ak_scene_fx(world: &mut AkWorld, input: Slice<U8>, cursor: &mut AkSceneCursor, map: &AkSceneMap, kind: U32, extended: Bool) -> Bool {
         let id: AkEntityId = ak_scene_read_id(input,cursor,map);
         if !cursor.valid || id.index == 0 { return false; }
         let e: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
@@ -747,7 +748,7 @@ native {
             f.extent = ak_scene_read_vec3(input,cursor); f.wind = ak_scene_read_vec3(input,cursor);
             f.noise = ak_scene_f32(input,cursor); f.frequency = ak_scene_f32(input,cursor);
             for i in 0..12 { f.curves[i] = ak_scene_f32(input,cursor); }
-            if !cursor.valid || !ak_vfx_valid(f) { return false; }
+            if !cursor.valid || (!extended && f.shape > 5) || !ak_vfx_valid(f) { return false; }
             e.vfx = f;
         } else if kind == 44 {
             if e.decal.kind != 0 { return false; }
@@ -946,7 +947,7 @@ native {
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
                 if kind >= 43 {
-                    if !ak_scene_fx(&mut scene.world,input,&mut cursor,&map,kind) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    if !ak_scene_fx(&mut scene.world,input,&mut cursor,&map,kind,header.version >= 28) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 } else if kind >= 39 {
                     if !ak_scene_ai(&mut scene.world,input,&mut cursor,&map,kind) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 } else if kind >= 35 && kind <= 38 {
@@ -1497,8 +1498,12 @@ native {
             if e.surface_nav.kind != 0 || e.agent.mode != 0 || len(&e.tasks) != 0 { version = 25; }
         }
         for i in 0..len(&scene.world.order) {
-            let t: &AkTerrain = &scene.world.entities[cast<USize>(scene.world.order[i])-1].terrain;
-            if len(&t.paint) != 0 || len(&t.nodes) != 0 || len(&t.layers) != 0 { version = 27; break; }
+            let entity: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
+            if entity.vfx.shape == 6 { version = 28; break; }
+            let t: &AkTerrain = &entity.terrain;
+            if len(&t.paint) != 0 || len(&t.nodes) != 0 || len(&t.layers) != 0 { version = 27; }
+            for j in 0..len(&t.nodes) { if t.nodes[j].kind > 14 { version = 28; break; } }
+            if version == 28 { break; }
         }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));

@@ -436,6 +436,13 @@ native {
         }
         // Generated on the device, between the upload and particle storage.
         stats.bytes = cast<U64>(18432*(groups+(groups+31)/32)+24576*stats.slices)*4;
+        if scene.gpu.words[6290] != 0 {
+            stats.ocean = scene.gpu.words[6291] != 0 && from_bits<F32>(scene.gpu.words[6315]) > 0.0;
+            stats.clouds = from_bits<F32>(scene.gpu.words[6309]) > 0.0;
+            // Two 128² spectra, eight scratch words and two resolved words per texel.
+            if stats.ocean { stats.bytes = stats.bytes+2*128*128*40; }
+            if stats.clouds { stats.bytes = stats.bytes+320*320*8; }
+        }
         plan.lights_bytes = plan.lights_bytes+stats.bytes;
         c.stats.lighting = stats;
         if stats.faces == 0 { resize(&mut c.face_keys,0); return ak_vk_ok(); }

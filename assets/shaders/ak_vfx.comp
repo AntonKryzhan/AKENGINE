@@ -49,19 +49,48 @@ float simulate(uint job, uint i, uint dst) {
         r=sqrt(max(0.0,1.0-y*y));
         spawn=vec3(r*cos(phase),y,r*sin(phase))*pow(max(rnd.z,1e-24),1.0/3.0);
     } else if (shape>=4u) {
-        spawn=vec3(cos(phase),0.0,sin(phase))*(shape==5u ? sqrt(rnd.y) : 1.0);
+        spawn=vec3(cos(phase),0.0,sin(phase))*(shape>=5u ? sqrt(rnd.y) : 1.0);
     }
     vec3 drift=age*read4(job+32).xyz;
     if (endTint.w>0.0) {
         float s=age*extent.w*tau, angle=rnd.z*tau;
         drift+=endTint.w*vec3(sin(s+phase)-sin(phase),0.35*(sin(s*1.7+angle)-sin(angle)),cos(s+phase)-cos(phase));
     }
-    vec3 p=(dir*(speed*travel)+accel.xyz*fall+drift+spawn*extent.xyz)*read4(job+40).xyz;
-    p+=2.0*cross(q.xyz,cross(q.xyz,p)+q.w*p)+origin.xyz;
+    vec3 p=dir*(speed*travel)+accel.xyz*fall+drift+spawn*extent.xyz;
     float size=mix(accel.w,tint.w,u)*(0.8+0.4*random01(k^0x85ebca6bu))*curve(read4(job+56),u)*origin.w*0.5;
-    float alpha=clamp(physics.w*(1.0-smoothstep(0.0,1.0,u))*curve(read4(job+60),u),0.0,1.0)*read4(job+48).w;
-    vec3 color=mix(tint.rgb,endTint.rgb,u)*curve(read4(job+64),u)*read4(job+48).rgb+read4(job+52).rgb;
+    float alpha=clamp(physics.w*(1.0-smoothstep(0.0,1.0,u))*curve(read4(job+60),u),0.0,1.0);
+    vec3 color=mix(tint.rgb,endTint.rgb,u)*curve(read4(job+64),u);
     float angle=radians(physics.z*age)*(2.0*b-1.0);
+    if (shape==6u) {
+        float dt=u*.1, fuel=1.0, oxygen=.06+.19*rnd.y, heat=.37, soot=0., rate=0.;
+        for (int j=0;j<10;j++) {
+            float time=(float(j)+.5)*dt;
+            float mixing=(1.3+1.6*rnd.y+1.1*rnd.z)*(1.0+time);
+            oxygen+=(1.0-oxygen)*dt*mixing;
+            rate=min(fuel,oxygen)*(4.0+5.0*heat);
+            float burn=dt*rate;
+            fuel-=burn;
+            oxygen-=burn;
+            soot+=burn*clamp((time-.018)*18.0,0.,1.)*(1.0-oxygen);
+            soot/=1.0+dt*(.6+7.0*oxygen*heat);
+            heat=(heat+2.25*burn)/(1.0+dt*(2.2+1.7*heat*heat));
+        }
+        float hot=clamp((heat-.24)*1.32,0.,1.);
+        float glow=hot*hot*(.55+soot*3.1);
+        float blue=rate*max(1.0-u*7.0,0.)*.32;
+        float smoke=soot*(1.0-hot);
+        color=color*glow*vec3(1.,hot,hot*hot)+blue*vec3(.08,.36,1.)+smoke*vec3(.13,.14,.16);
+        alpha*=clamp(.18+glow+blue+smoke,0.,1.);
+        size*=.88+soot*.62;
+        p.y+=u*u*(.36+rnd.z*.32);
+        float curl=.31*u*sin(12.0*u+rnd.z*tau);
+        p.x=p.x*(1.0-u*.56)+curl;
+        angle-=curl*1.6;
+    }
+    p*=read4(job+40).xyz;
+    p+=2.0*cross(q.xyz,cross(q.xyz,p)+q.w*p)+origin.xyz;
+    color=color*read4(job+48).rgb+read4(job+52).rgb;
+    alpha*=read4(job+48).w;
     if (alpha<0.00196 || size<=0.000001 || p.z<=0.0) size=0.0;
     write4(dst,vec4(p,size));
     write4(dst+4,vec4(color,alpha));

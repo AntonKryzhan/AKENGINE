@@ -374,6 +374,16 @@ native {
         }
         let mut page: USize = app.terrain.page;
         if !selected { page = 3; }
+        if page == 4 && button == 1 && vp.w >= 530 {
+            if ak_rect_hit(ak_land_clip(vp,0),x,y) {
+                if len(&app.terrain.nodes) != 0 { ak_land_copy_graph(&mut app.terrain); }
+                return true;
+            }
+            if ak_rect_hit(ak_land_clip(vp,1),x,y) {
+                if ak_land_swap_graph(&mut app.terrain) { ak_land_fit(&mut app.terrain,vp); }
+                return true;
+            }
+        }
         if page == 4 && y >= vp.y+70 { ak_land_nodes_press(app,vp,x,y,button); return true; }
         if button != 1 { return false; }
         if ak_rect_hit(AkRect(vp.x+8,vp.y+70,243,290),x,y) {

@@ -42,7 +42,7 @@ native {
         workers: AkFrameWorkers;
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
         overrides: Buffer<AkMeshBinding>;
-        programs: Buffer<U32>;
+        programs: Buffer<U32>; pine_atlas: Buffer<U32>; pine_default: USize;
     }
 
     fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {
@@ -380,6 +380,31 @@ native {
                 }
             }
         }
+        // Whorls of tapering boughs break up the silhouette. The coarser
+        // geometry keeps the closed crown underneath, including its wind UVs.
+        for i in 0..63 {
+            let layer: F32 = cast<F32>(i/9+1)/8.0;
+            let turn: F32 = cast<F32>(i)*2.39996323;
+            let length_: F32 = (1.22*(1.0-layer)+0.16)*(0.94+0.29*ak_shader_hash(cast<I32>(i),3,17));
+            let y: F32 = 0.32+layer*4.05+0.18*ak_shader_hash(cast<I32>(i),2,8);
+            let dir: AkVec3 = AkVec3(cos(turn),0.0,sin(turn));
+            let side: AkVec3 = AkVec3(-dir.z,0.0,dir.x);
+            let n: AkVec3 = ak_geo_normalize(AkVec3(dir.x,0.85,dir.z),dir);
+            let base: U32 = cast<U32>(len(&mesh.vertices));
+            let trunk: AkVec3 = AkVec3(0.0,y,0.0);
+            let ridge: AkVec3 = ak_geo_add(ak_geo_add(trunk,ak_geo_scale(dir,length_*0.67)),AkVec3(0.0,0.28,0.0));
+            let edge: AkVec3 = ak_geo_add(trunk,ak_geo_scale(dir,length_*0.74));
+            let width: AkVec3 = ak_geo_scale(side,length_*0.3);
+            ak_mesh_vertex(mesh,ak_geo_add(trunk,AkVec3(0.0,0.81,0.0)),n,0.5,0.75);
+            ak_mesh_vertex(mesh,ak_geo_subtract(edge,width),ak_geo_normalize(ak_geo_subtract(n,side),n),0.0,0.16);
+            ak_mesh_vertex(mesh,ridge,n,0.5,0.57);
+            ak_mesh_vertex(mesh,ak_geo_add(edge,width),ak_geo_normalize(ak_geo_add(n,side),n),1.0,0.21);
+            ak_mesh_vertex(mesh,ak_geo_add(trunk,ak_geo_scale(dir,length_)),n,0.5,0.38);
+            ak_mesh_triangle(mesh,base,base+2,base+1);
+            ak_mesh_triangle(mesh,base,base+3,base+2);
+            ak_mesh_triangle(mesh,base+1,base+2,base+4);
+            ak_mesh_triangle(mesh,base+2,base+3,base+4);
+        }
         mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(-1.6,0.0,-1.6));
         mesh.bounds = ak_geo_expand(mesh.bounds,AkVec3(1.6,0.0,1.6));
         // Keep the trunk and crown wind weights. Both proxies reuse the full mesh's vertex stream.
@@ -401,6 +426,56 @@ native {
             push(&mut lod.ranges,AkMeshRange(0,len(&lod.indices),0));
             push(&mut mesh.levels,move lod);
         }
+    }
+
+    // Eight 24 x 40 orthographic views. Each texel stores tangent normal,
+    // height tint (zero for bark), and nearest depth (zero for no coverage).
+    fn ak_pine_atlas(mesh: &AkMesh) -> Buffer<U32> {
+        let mut pixels: Buffer<U32> = buffer<U32>(7680);
+        let mut points: Buffer<AkVec3> = buffer<AkVec3>(len(&mesh.vertices));
+        for view in 0..8 {
+            let angle: F32 = cast<F32>(view)*0.7853981634;
+            let right: AkVec3 = AkVec3(cos(angle),0.0,sin(angle));
+            let toward: AkVec3 = AkVec3(right.z,0.0,-right.x);
+            for j in 0..len(&mesh.vertices) {
+                let v: AkVec3 = mesh.vertices[j].position;
+                points[j] = AkVec3(12.0+ak_geo_dot(v,right)*7.5,(v.y+0.28)*7.35294118,ak_geo_dot(v,toward));
+            }
+            for i in 0..len(&mesh.indices)/3 {
+                let ia: USize = cast<USize>(mesh.indices[3*i]);
+                let ib: USize = cast<USize>(mesh.indices[3*i+1]);
+                let ic: USize = cast<USize>(mesh.indices[3*i+2]);
+                let a: AkVec3 = points[ia]; let b: AkVec3 = points[ib]; let c: AkVec3 = points[ic];
+                let u: AkVec3 = ak_geo_subtract(b,a); let v: AkVec3 = ak_geo_subtract(c,a);
+                let det: F32 = u.x*v.y-u.y*v.x;
+                if abs(det) < 0.00001 { continue; }
+                let x0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.x,ak_geo_min_scalar(b.x,c.x))),0.0,24.0));
+                let x1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.x,ak_geo_max_scalar(b.x,c.x))),0.0,24.0));
+                let y0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.y,ak_geo_min_scalar(b.y,c.y))),0.0,40.0));
+                let y1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.y,ak_geo_max_scalar(b.y,c.y))),0.0,40.0));
+                let va: AkMeshVertex = mesh.vertices[ia];
+                let vb: AkMeshVertex = mesh.vertices[ib];
+                let vc: AkMeshVertex = mesh.vertices[ic];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let dx: F32 = cast<F32>(x)+0.5-a.x; let dy: F32 = cast<F32>(y)+0.5-a.y;
+                        let j: F32 = (dx*v.y-dy*v.x)/det; let k: F32 = (u.x*dy-u.y*dx)/det;
+                        let h: F32 = 1.0-j-k;
+                        if h < -0.00001 || j < -0.00001 || k < -0.00001 { continue; }
+                        let depth: U32 = cast<U32>(floor(ak_math_clamp(128.5+79.0*(a.z+u.z*j+v.z*k),1.0,255.0)));
+                        let at: USize = view*960+y*24+x;
+                        if depth <= (pixels[at] >> 24) { continue; }
+                        let n: AkVec3 = ak_geo_normalize(ak_geo_add(ak_geo_scale(va.normal,h),
+                            ak_geo_add(ak_geo_scale(vb.normal,j),ak_geo_scale(vc.normal,k))),toward);
+                        let nx: U32 = cast<U32>(floor(F32(127.5)+F32(127.0)*ak_geo_dot(n,right)));
+                        let ny: U32 = cast<U32>(floor(F32(127.5)+F32(127.0)*n.y));
+                        let tint: U32 = cast<U32>(floor(ak_math_clamp(1.0+254.0*(va.v*h+vb.v*j+vc.v*k),0.0,255.0)));
+                        pixels[at] = nx | (ny << 8) | (tint << 16) | (depth << 24);
+                    }
+                }
+            }
+        }
+        return move pixels;
     }
 
     fn ak_plant_wind(v: AkMeshVertex, mode: U32, size: F32, seconds: F64) -> AkMeshVertex {
@@ -504,7 +579,11 @@ native {
         if emitter.mode != 0 { library.animated = true; library.particles = true; }
         let mut mode: U32 = 0;
         if mesh == 8 || mesh == 9 { mode = cast<U32>(mesh-7); library.animated = true; }
+        if mesh == 9 && len(&library.pine_atlas) == 0 { library.pine_atlas = ak_pine_atlas(&library.meshes[9]); }
         if !edit.enabled && mode == 0 { return AkMeshBinding(mesh,material); }
+        let standard: Bool = mesh == 9 && !edit.enabled && material == 0 &&
+            (images[0] | images[1] | images[2] | images[3] | images[4]) == 0;
+        if standard && library.pine_default != 0 { return AkMeshBinding(mesh,library.pine_default); }
         let mut source: USize = material;
         if source == 0 && len(&library.meshes[mesh].ranges) != 0 { source = library.meshes[mesh].ranges[0].material; }
         if len(&library.overrides) == 0 { resize(&mut library.overrides,512); }
@@ -534,6 +613,7 @@ native {
         if !edit.enabled {
             let fallback: USize = len(&library.materials);
             push(&mut library.materials,m);
+            if standard { library.pine_default = fallback; }
             return AkMeshBinding(mesh,fallback);
         }
         m.maps.normal_scale = edit.normal_scale;

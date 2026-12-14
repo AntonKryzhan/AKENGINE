@@ -132,27 +132,27 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut state.field),state.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,17618> = ak_vk_akari_prepare_shader();
+            let code: Array<U32,17681> = ak_vk_akari_prepare_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,12329> = ak_vk_akari_trace_shader();
+            let code: Array<U32,12488> = ak_vk_akari_trace_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,3807> = ak_vk_akari_denoise_shader();
+            let code: Array<U32,3974> = ak_vk_akari_denoise_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,4645> = ak_vk_akari_atlas_shader();
+            let code: Array<U32,4812> = ak_vk_akari_atlas_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,5208> = ak_vk_akari_temporal_shader();
+            let code: Array<U32,5363> = ak_vk_akari_temporal_shader();
             return ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
         }
     }

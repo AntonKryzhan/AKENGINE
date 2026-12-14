@@ -39,6 +39,7 @@ native {
         forward_plus: Bool; visible: USize; culled: USize; grid: USize; slices: USize; bytes: U64;
         shadowed: USize; faces: USize; reused: USize; draws: USize;
         links: U32; maximum: U32; measured: Bool;
+        ocean: Bool; clouds: Bool;
     }
     record AkPerfShadows repr(C) {
         lighting: AkPerfLighting;

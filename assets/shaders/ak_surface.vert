@@ -13,6 +13,9 @@ layout(location = 2) out vec3 viewPosition;
 #include "ak_surface.glsl"
 #ifndef AK_FORWARD
 #include "ak_instance.glsl"
+#define AK_PINE_VERTEX
+#include "ak_pine.glsl"
+layout(location=4) flat out vec2 pineFrame;
 layout(location = 3) flat out float motionKey;
 #else
 layout(std430,set=1,binding=4) readonly buffer ParticleTable { uint data[]; };
@@ -25,8 +28,10 @@ void main() {
 #ifndef AK_FORWARD
     uint list = floatBitsToUint(surface.baseColor.w);
     motionKey=-1.0;
+    pineFrame=vec2(-1,0);
     if (list != 0) {
         uint at=data[1]+data[data[1]+list+gl_InstanceIndex];
+        if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p);
         instanceTransform(at,p,n);
         uint key=data[at+11]>>8;
         // Exact integers in the existing FP16 coverage lane. Deforming surfaces
@@ -44,6 +49,7 @@ void main() {
         p=particleVector(at);
         p.xy+=mat2(cs,vec2(-cs.y,cs.x))*d;
         n=particleVector(at+4u);
+        if (data[data[1]+list+6u]==6u) texcoord.x+=2.0;
         texcoord.y+=2.0*floor(255.0*uintBitsToFloat(data[at+7u])+0.5);
     }
 #endif

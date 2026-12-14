@@ -71,7 +71,7 @@ native {
         let id: AkEntityId = app.doc.live.selected;
         if id.index < 2 { return 21; }
         let slot: USize = cast<USize>(id.index)-1;
-        if app.doc.live.scene.world.entities[slot].vfx.shape != 5 { return 22; }
+        if app.doc.live.scene.world.entities[slot].vfx.shape != 6 { return 22; }
         fx_button(app,vp,9);
         if app.doc.live.scene.world.entities[slot].vfx.shape != 4 || app.doc.live.scene.world.entities[slot].emitter.rate != 200.0 { return 23; }
         let graph: AkRect = ak_fx_graph(vp);
