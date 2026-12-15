@@ -19,7 +19,13 @@ import ak.editor.graphics
 native {
     record AkPalette repr(C) { ids: Array<U32,95>; count: USize; selected: USize; }
 
+    record AkNodeMenu repr(C) {
+        mode: USize; x: I32; y: I32; source: USize; dest: USize; pin: USize;
+        query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
+    }
+
     record AkEditor repr(C) {
+        nodes_menu: AkNodeMenu; node_overview: Bool;
         selection: AkSelection; clipboard: AkEditState; text_clip: Buffer<U8>; native_window: USize;
         desk: AkDesk;
         graphics: AkGraphicsPanel;
@@ -1351,6 +1357,18 @@ native {
             return ak_land_line(&mut app.doc,point,arg,true);
         }
         if ak_scene_equals(input,command,utf8_bytes("foliage")) { return ak_land_foliage(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("terrain.graph.stamp")) {
+            if !ak_land_selected(&app.doc) { return false; }
+            let mut pos: AkSceneCursor = AkSceneCursor(0,true);
+            let x: F32 = ak_scene_f32(arg,&mut pos);
+            let z: F32 = ak_scene_f32(arg,&mut pos);
+            let radius: F32 = ak_scene_f32(arg,&mut pos);
+            let strength: F32 = ak_scene_f32(arg,&mut pos);
+            ak_scene_skip_space(arg,&mut pos);
+            if !pos.valid || pos.next != len(arg) { return false; }
+            ak_land_preset(&app.doc,&mut app.terrain);
+            return ak_land_commit_stamp(&mut app.doc,&mut app.terrain,x,z,radius,strength);
+        }
         if ak_scene_equals(input,command,utf8_bytes("terrain.graph.open")) || ak_scene_equals(input,command,utf8_bytes("terrain.graph.save")) {
             if !ak_land_selected(&app.doc) { return false; }
             ak_land_preset(&app.doc,&mut app.terrain);
@@ -1587,6 +1605,9 @@ native {
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
+        if app.land.open && (app.land.brush == 9 || app.land.brush == 10) && app.field_ == 0 && event[0] == 10 && event[1] == 0x1ff1b {
+            app.land.brush = 0; return true;
+        }
         if app.terrain.drag != 0 && (event[0] == 10 || event[0] == 12 || event[0] == 13) {
             if event[0] != 10 || event[1] == 0x1ff1b { ak_editor_cancel_drag(app); }
             if event[0] == 10 { return true; }

@@ -174,12 +174,12 @@ def interface_color(node, override):
 def convert(path, font, assets=None, *, library=False):
     # Reserve node IDs before resolving cross-graph links, including forward references.
     nodes=[]
-    source=None
+    sources=[]
+    bound={}
     routes={}
     assets=assets or Assets(path.parent)
 
     def visit(file, stack, bindings, overrides, shift):
-        nonlocal source
         if file in stack or len(stack)>=16:
             raise ValueError(f'Cyclic or too deeply nested subgraph {file}')
         s=file.read_text(encoding='utf-8-sig')
@@ -216,9 +216,9 @@ def convert(path, font, assets=None, *, library=False):
             attrs[35]+=shift
             if k==11 and 'guid:' in node.get('textureInput',''):
                 image=assets.lookup(node['textureInput'],{'.png','.jpg','.jpeg','.bmp','.tga','.tif','.tiff','.webp'})
-                if library or (source and source!=image):
-                    raise ValueError('Embedded images require a standalone .aktex with one source image')
-                source=image
+                if library: raise ValueError('Embedded images require a standalone .aktex')
+                if image not in sources: sources.append(image)
+                bound[base+i]=sources.index(image)+1
             elif k==52 and 'guid:' in node.get('subgraphRecipe',''):
                 child=assets.lookup(node['subgraphRecipe'],{'.asset'})
                 args={}
@@ -256,25 +256,32 @@ def convert(path, font, assets=None, *, library=False):
 
     seed=int(h['seed'])
     if not -(2**31)<=seed<2**31: raise ValueError(f'Invalid seed {seed} in {path}')
-    lines=['AKTEX 1 '+str(seed)+' '+line([len(nodes)]+list(map(link,outputs))+
+    tint=vector(h['defaultEmissionTint'])[:3] if outputs[5] and 'defaultEmissionTint' in h else [1,1,1]
+    if len(tint)!=3 or not all(0<=c<=65536 for c in tint): raise ValueError(f'Invalid emission tint in {path}')
+    multi=tint!=[1,1,1] or len(sources)>1 or (bool(sources) and len(bound)!=sum(k==11 for k,*_ in nodes))
+    lines=[('AKTEX 2 ' if multi else 'AKTEX 1 ')+str(seed)+' '+line([len(nodes)]+list(map(link,outputs))+
         [float(h.get(k,0)) for k in ('defaultMetallic','defaultRoughness','defaultAo')])]
+    if multi: lines[0]+=' 0 '+line(tint)
     parents=[]
-    for k,inputs,attrs,extra in nodes:
+    for i,(k,inputs,attrs,extra) in enumerate(nodes):
         pins=list(map(link,inputs))
         parents.append({(r-1)//8 for r in pins if r})
-        lines.append(line([k,len(pins)]+pins+attrs+[len(extra)]+extra))
+        lines.append(line([k,len(pins)]+pins+([bound.get(i,0)] if multi else [])+attrs+[len(extra)]+extra))
     done=set()
     while len(done)<len(nodes):
         ready={i for i,p in enumerate(parents) if p<=done}-done
         if not ready: raise ValueError(f'Cyclic TEXGEN connection in {path}')
         done.update(ready)
     data=('\n'.join(lines)+'\n').encode()
-    if source:
+    total=0
+    for source in sources:
         from PIL import Image
         with Image.open(source) as image:
             w,h=image.size
-            if max(w,h)>16384 or w*h>16777216: raise ValueError(f'Oversized texture {source}')
+            total+=w*h
+            if max(w,h)>16384 or total>16777216: raise ValueError(f'Oversized texture {source}')
             data+=image.convert('RGBA').tobytes()+struct.pack('<II4s',w,h,b'AKTI')
+    if multi and sources: data+=struct.pack('<I4s',len(sources),b'AKTM')
     return data
 
 

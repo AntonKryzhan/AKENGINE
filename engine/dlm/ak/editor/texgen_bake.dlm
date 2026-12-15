@@ -60,16 +60,27 @@ native {
             final_.inputs[0] = ak_tex_visit(&mut plan,g,link);
             plan.final_ = ak_tex_push(&mut plan,final_);
         }
+        ak_tex_slots(&mut plan,g);
+        return move plan;
+    }
+
+    fn ak_tex_slots(plan: &mut AkTexPlan, g: &AkTexGraph) -> Unit {
         // No dispatch can overwrite a texture still needed by another port or branch.
+        for i in 0..len(&plan.passes) {
+            if plan.passes[i].kind == 11 {
+                let id: USize = g.nodes[plan.passes[i].node].source;
+                plan.passes[i].texture = ak_tex_image_id(&mut plan.sources,id);
+            }
+        }
+        let reserved: USize = 1+len(&plan.sources);
         let mut until: Buffer<USize> = buffer<USize>(0);
         for i in 0..len(&plan.passes) {
             let mut k: USize = 0;
             while k < len(&until) && until[k] > i { k = k+1; }
             if k == len(&until) { push(&mut until,USize(0)); }
-            until[k] = plan.passes[i].last; plan.passes[i].slot = k+2;
+            until[k] = plan.passes[i].last; plan.passes[i].slot = k+reserved;
         }
-        plan.slots = len(&until)+2;
-        return move plan;
+        plan.slots = len(&until)+reserved;
     }
 
     fn ak_tex_limit(x: F32, low: F32, high: F32) -> F32 {
@@ -78,13 +89,14 @@ native {
         return x;
     }
 
-    unsafe fn ak_tex_parameters(words: &mut ForeignBuffer<U32>, g: &AkTexGraph, src: &AkImage, channel: USize, preview: Bool, plan: &AkTexPlan, size: USize, first: USize) -> Unit {
+    unsafe fn ak_tex_parameters(words: &mut ForeignBuffer<U32>, g: &AkTexGraph, images: &Buffer<AkImage>, channel: USize, preview: Bool, plan: &AkTexPlan, size: USize, first: USize) -> Unit {
         let pixels: USize = size*size;
         for j in 0..pixels { (*words)[first+j] = 0; }
-        if src.valid {
+        for k in 0..len(&plan.sources) {
+            let src: &AkImage = &(*images)[plan.sources[k]-1];
             for y in 0..size {
                 for x in 0..size {
-                    (*words)[first+pixels+y*size+x] = src.pixels[(y*src.height/size)*src.width+x*src.width/size];
+                    (*words)[first+(k+1)*pixels+y*size+x] = src.pixels[(y*src.height/size)*src.width+x*src.width/size];
                 }
             }
         }
@@ -98,7 +110,7 @@ native {
             for j in 0..6 {
                 let mut slot: USize = 0;
                 if step.inputs[j] != 0 { slot = plan.passes[step.inputs[j]-1].slot; }
-                if step.kind == 11 && j == 0 && src.valid { slot = 1; }
+                if step.kind == 11 && j == 0 && step.texture != 0 { slot = step.texture; }
                 (*words)[at+j] = cast<U32>(first+slot*pixels);
                 let mut flag: F32 = 0.0;
                 if slot != 0 { flag = 1.0; }
@@ -118,6 +130,8 @@ native {
             (*words)[at+85] = bits(F32(3.0));
             for j in 0..3 { (*words)[at+88+j] = bits(g.defaults[j]); }
             (*words)[at+91] = bits(F32(0.5));
+            for j in 0..4 { (*words)[at+96+j] = bits(F32(1.0)); }
+            if g.tinted { for j in 0..3 { (*words)[at+96+j] = bits(g.tint[j]); } }
             if step.kind == 7 && step.inputs[0] != 0 && i+1 == plan.final_ && !preview {
                 (*words)[at+27] = bits(F32(3.0)); (*words)[at+44] = 0;
             }
@@ -138,6 +152,10 @@ native {
     }
 
     unsafe fn ak_tex_run(t: &mut AkTexGen, plan: &AkTexPlan, size: USize) -> AkVkStatus {
+        for i in 0..len(&plan.sources) {
+            let id: USize = plan.sources[i];
+            if id == 0 || id > len(&t.images) || !t.images[id-1].valid { return AkVkStatus(-1,"Missing TextureInput"); }
+        }
         let first: USize = len(&plan.passes)*552;
         let count: USize = first+plan.slots*size*size;
         if count > 33554432 { return AkVkStatus(-1,"TEXGEN exceeds 128 MiB scratch budget"); }
@@ -172,7 +190,7 @@ native {
         status = ak_vk_map(api,resource_get_mut(&mut mapping));
         if status.result != 0 { return status; }
         let mut words: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&mapping).address_),count);
-        ak_tex_parameters(&mut words,&t.graph,&t.source,t.channel,t.preview_node,plan,size,first);
+        ak_tex_parameters(&mut words,&t.graph,&t.images,t.channel,t.preview_node,plan,size,first);
         status = ak_vk_mapped_sync(api,mem,false);
         if status.result != 0 { return status; }
         ak_vk_ssbo_descriptor(api,dev.logical,sets[0],0,mem.buffer_,bytes);
@@ -196,11 +214,49 @@ native {
         if status.result != 0 { return status; }
         status = ak_vk_mapped_sync(api,mem,true);
         if status.result != 0 { return status; }
+        if plan.tiles {
+            resize(&mut t.thumbs,len(&t.graph.nodes)*size*size);
+            for j in 0..len(&t.graph.nodes) {
+                let mut id: USize = j*8+1;
+                if j == t.selected { id = id+t.port; }
+                let index: USize = plan.seen[id];
+                if index == 0 { return AkVkStatus(-1,"Missing TEXGEN thumbnail"); }
+                let offset: USize = first+plan.passes[index-1].slot*size*size;
+                for i in 0..size*size { t.thumbs[j*size*size+i] = words[offset+i]; }
+            }
+            return ak_vk_ok();
+        }
         let base: USize = first+plan.passes[plan.final_-1].slot*size*size;
         resize(&mut t.image,size*size);
         for i in 0..size*size { t.image[i] = words[base+i]; }
         t.width = size;
         return ak_vk_ok();
+    }
+
+    // All previews share one dispatch list and one readback. Pin final slots until the fence.
+    fn ak_tex_thumbnails(t: &mut AkTexGen) -> Unit {
+        let mut active: USize = 0;
+        if t.selected < len(&t.graph.nodes) && t.port > 0 {
+            if t.port >= ak_tex_ports(t.graph.nodes[t.selected].kind) { return; }
+            active = t.selected*8+t.port;
+        }
+        if t.thumb_channel == t.channel+1 && t.thumb_port == active { return; }
+        t.thumb_channel = t.channel+1; t.thumb_port = active;
+        resize(&mut t.thumbs,0);
+        if !ak_tex_valid(&t.graph) { return; }
+        let mut plan: AkTexPlan = zero<AkTexPlan>();
+        plan.tiles = true;
+        for i in 0..len(&t.graph.nodes) {
+            let mut id: USize = i*8+1;
+            if i == t.selected { id = id+t.port; }
+            ak_tex_visit(&mut plan,&t.graph,id);
+        }
+        for j in 0..len(&plan.passes) { plan.passes[j].last = len(&plan.passes); }
+        ak_tex_slots(&mut plan,&t.graph);
+        unsafe {
+            let result: AkVkStatus = ak_tex_run(t,&plan,48);
+            if result.result != 0 { resize(&mut t.thumbs,0); }
+        }
     }
 
     fn ak_tex_render(t: &mut AkTexGen, size: USize) -> Bool {

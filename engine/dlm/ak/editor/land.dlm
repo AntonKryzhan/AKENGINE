@@ -42,6 +42,81 @@ native {
         return ak_edit_apply(doc,move next,true,false);
     }
 
+    fn ak_land_normal(e: &AkEntity, normal: AkVec3) -> AkVec3 {
+        let tr: AkEulerTransform = e.transform.value;
+        if tr.scale.x <= 0.0 || tr.scale.y <= 0.0 || tr.scale.z <= 0.0 { return zero<AkVec3>(); }
+        let local: AkVec3 = AkVec3(normal.x/tr.scale.x,normal.y/tr.scale.y,normal.z/tr.scale.z);
+        return ak_geo_normalize(ak_geo_rotate(ak_transform_quat_from_euler(tr.rotation),local),zero<AkVec3>());
+    }
+
+    fn ak_land_player(doc: &mut AkDocument, x: F32, z: F32) -> Bool {
+        if !ak_land_selected(&*doc) { return false; }
+        let mut point: AkWorldPosition = zero<AkWorldPosition>();
+        let mut normal: AkVec3 = zero<AkVec3>();
+        {
+            let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1];
+            let hit: AkTerrainPoint = ak_terrain_sample(&e.terrain,x,z);
+            if !hit.hit { return ak_edit_fail(doc,"Choose a point on the selected tile",utf8_bytes(""),0); }
+            let tr: AkEulerTransform = e.transform.value;
+            let delta: AkVec3 = ak_geo_rotate(ak_transform_quat_from_euler(tr.rotation),ak_raster_product(hit.p,tr.scale));
+            normal = ak_land_normal(e,hit.n);
+            point = ak_world_add_offset(ak_ecs_position(e),delta,1024.0);
+        }
+        let body: USize = ak_character_controlled(&doc.live.scene.characters,&doc.live.scene.physics);
+        let create: Bool = body == len(&doc.live.scene.physics.bodies);
+        let mut slope: F32 = 48.0; let mut radius: F32 = 0.45; let mut half: F32 = 0.45;
+        let mut skin: F32 = 0.02; let mut offset: AkVec3 = zero<AkVec3>();
+        if !create {
+            let index: USize = ak_body_controller(&doc.live.scene,body);
+            let player: AkCharacterController = doc.live.scene.characters.controllers[index];
+            let collider: AkPhysicsCollider = doc.live.scene.physics.colliders[player.collider];
+            offset = ak_geo_rotate(doc.live.scene.physics.bodies[body].rotation,collider.center);
+            slope = player.config.slope_degrees; radius = collider.radius; half = collider.half_height; skin = player.config.skin;
+        }
+        if normal.y < cos(slope*0.01745329252) { return ak_edit_fail(doc,"Slope too steep for player",utf8_bytes(""),0); }
+        let rise: F32 = half+(radius+skin)/normal.y+0.002;
+        point = ak_world_add_offset(point,ak_geo_subtract(AkVec3(0.0,rise,0.0),offset),1024.0);
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if !create {
+            let actor: AkEntityId = doc.live.scene.physics.bodies[body].entity;
+            ak_edit_position(&mut next.scene.world.entities[cast<USize>(actor.index)-1],point);
+            return ak_edit_apply(doc,move next,false,false);
+        }
+        let name: Buffer<U8> = ak_edit_unique_name(&next.scene.world,utf8_bytes("Player"),doc.next+1);
+        let actor: AkEntityId = ak_ecs_create(&mut next.scene.world,move name);
+        if actor.index == 0 { return false; }
+        {
+            let e: &mut AkEntity = &mut next.scene.world.entities[cast<USize>(actor.index)-1];
+            ak_land_mesh(e,point,"builtin:capsule",AkVec3(0.9,0.9,0.9),AkVec3(0.12,0.55,0.82));
+            ak_ecs_set_bounds(e,AkVec3(-0.5,-1.0,-0.5),AkVec3(0.5,1.0,0.5));
+        }
+        let camera_name: Buffer<U8> = ak_edit_unique_name(&next.scene.world,utf8_bytes("FollowCamera"),doc.next+1);
+        let eye: AkEntityId = ak_ecs_create(&mut next.scene.world,move camera_name);
+        if eye.index == 0 { return false; }
+        for i in 0..len(&next.scene.world.order) {
+            let k: USize = cast<USize>(next.scene.world.order[i])-1;
+            if (next.scene.world.entities[k].components & 4) != 0 { next.scene.world.entities[k].camera.primary = false; }
+        }
+        {
+            let camera: &mut AkEntity = &mut next.scene.world.entities[cast<USize>(eye.index)-1];
+            ak_ecs_set_transform(camera,AkEulerTransform(zero<AkVec3>(),AkVec3(19.0,0.0,0.0),AkVec3(1.0,1.0,1.0)));
+            ak_edit_position(camera,ak_world_add_offset(point,AkVec3(0.0,2.1,-5.5),1024.0));
+            ak_ecs_set_camera(camera,AkEntityCamera(60.0,0.05,1000.0,true));
+            ak_ecs_set_bounds(camera,AkVec3(-0.25,-0.18,-0.35),AkVec3(0.25,0.18,0.35));
+            camera.family.parent = actor;
+        }
+        if !ak_tree_build(&mut next.scene.world) || ak_tree_sync(&mut next.scene.world) < 0 { return false; }
+        let mut setup: AkDocument = zero<AkDocument>();
+        setup.live = move next; setup.live.selected = actor;
+        let mut change: AkBodyChange = zero<AkBodyChange>();
+        if !ak_body_change(&setup,132,utf8_bytes("player"),&mut change) { return false; }
+        if !ak_edit_rebuild_physics(&mut setup.live.scene,&doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>(),change) {
+            return ak_edit_fail(doc,"Could not create player controller",utf8_bytes(""),0);
+        }
+        setup.live.selected = doc.live.selected;
+        return ak_edit_commit(doc,move setup.live,true);
+    }
+
     fn ak_land_sculpt(doc: &mut AkDocument, kind: U32, x: F32, z: F32, radius: F32, amount: F32) -> Bool {
         if !ak_land_selected(&*doc) { return false; }
         let slot: USize = cast<USize>(doc.live.selected.index)-1;
@@ -192,13 +267,36 @@ native {
         return placed;
     }
 
+    fn ak_land_read_base(s: &mut AkLandStudio, t: &AkTerrain) -> Unit {
+        s.base.cells = t.cells; s.base.span = t.span;
+        resize(&mut s.base.heights,len(&t.heights)); resize(&mut s.base.paint,len(&t.paint));
+        for j in 0..len(&t.heights) { s.base.heights[j] = t.heights[j]; }
+        for j in 0..len(&t.paint) { s.base.paint[j] = t.paint[j]; }
+    }
+
+    fn ak_land_rebase(doc: &AkDocument, s: &mut AkLandStudio) -> Unit {
+        if !ak_land_selected(doc) || doc.live.selected.index != s.owner.index || doc.live.selected.generation != s.owner.generation { return; }
+        s.revision = doc.live.revision;
+        let slot: USize = cast<USize>(s.owner.index)-1;
+        ak_land_read_base(s,&doc.live.scene.world.entities[slot].terrain);
+        for i in 0..len(&s.nodes) {
+            if s.nodes[i].kind == 69 || s.nodes[i].kind == 70 { ak_land_preview(s); break; }
+        }
+    }
+
     fn ak_land_preset(doc: &AkDocument, s: &mut AkLandStudio) -> Unit {
         ak_land_init(s);
         if !ak_land_selected(doc) { return; }
         let id: AkEntityId = doc.live.selected;
         if s.owner.index == id.index && s.owner.generation == id.generation && s.revision == doc.live.revision { return; }
+        if s.owner.index == id.index && s.owner.generation == id.generation && s.stamp_last != 0 &&
+            doc.live.revision >= s.stamp_first && doc.live.revision <= s.stamp_last {
+            ak_land_rebase(doc,s); return;
+        }
+        s.stamp_first = 0; s.stamp_last = 0;
         let t: &AkTerrain = &doc.live.scene.world.entities[cast<USize>(id.index)-1].terrain;
         s.owner = id; s.revision = doc.live.revision;
+        ak_land_read_base(s,t);
         resize(&mut s.history,0); s.cursor = 0; s.focused = false;
         let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(id.index)-1];
         resize(&mut s.adjacent,0);
@@ -271,6 +369,10 @@ native {
     }
 
     fn ak_land_stitch(t: &mut AkTerrain, src: &AkTerrain, edge: USize) -> Unit {
+        ak_land_stitch_channels(t,src,edge,true);
+    }
+
+    fn ak_land_stitch_channels(t: &mut AkTerrain, src: &AkTerrain, edge: USize, height: Bool) -> Unit {
         let n: USize = src.cells;
         let side: USize = n+1;
         if len(&t.paint) == 0 && len(&src.paint) != 0 { resize(&mut t.paint,side*side); }
@@ -285,7 +387,7 @@ native {
                 if edge >= 7 { a = a+n*side; }
                 b = side*side-1-a;
             }
-            t.heights[b] = src.heights[a];
+            if height { t.heights[b] = src.heights[a]; }
             if len(&t.paint) != 0 {
                 t.paint[b] = 0;
                 if len(&src.paint) != 0 { t.paint[b] = src.paint[a]; }
@@ -327,11 +429,11 @@ native {
     fn ak_land_submit(doc: &mut AkDocument, branch: AkEditState, changed: &Buffer<USize>) -> Bool {
         if len(changed) == 0 { return false; }
         let mut next: AkEditState = move branch;
-        let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,changed);
+        let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,changed,true);
         return ak_land_refresh(doc,move next,&touched);
     }
 
-    fn ak_land_seams(doc: &AkDocument, next: &mut AkEditState, changed: &Buffer<USize>) -> Buffer<Bool> {
+    fn ak_land_seams(doc: &AkDocument, next: &mut AkEditState, changed: &Buffer<USize>, height: Bool) -> Buffer<Bool> {
         let mut touched: Buffer<Bool> = buffer<Bool>(len(&doc.live.scene.world.entities));
         // Make shared samples identical, including the diagonally opposite tile at a four-way corner.
         for k in 0..len(changed) {
@@ -343,7 +445,7 @@ native {
                 if j == slot || doc.live.scene.world.entities[j].terrain.cells == 0 { continue; }
                 let edge: USize = ak_land_edge(&doc.live.scene.world.entities[slot],&doc.live.scene.world.entities[j]);
                 if edge == 0 { continue; }
-                ak_land_stitch(&mut next.scene.world.entities[j].terrain,&tile,edge);
+                ak_land_stitch_channels(&mut next.scene.world.entities[j].terrain,&tile,edge,height);
                 touched[j] = true;
             }
         }
@@ -594,7 +696,7 @@ native {
             if occupied[i] { continue; }
             let x: F32 = cast<F32>(i%3)-1.0; let z: F32 = cast<F32>(i/3)-1.0;
             let domain: AkVec3 = AkVec3(s.domain.x+x,0.0,s.domain.z+z);
-            let field: AkLandMaps = ak_land_evaluate(&s.nodes,src.terrain.cells,cast<U32>(s.values[14]),domain);
+            let field: AkLandMaps = ak_land_sample_graph(&s.nodes,src.terrain.cells,cast<U32>(s.values[14]),domain,&src.terrain);
             if field.height == 0 { return false; }
             let delta: AkVec3 = AkVec3(span*t.scale.x*x,0.0,span*t.scale.z*z);
             let point: AkWorldPosition = ak_world_add_offset(ak_ecs_position(src),ak_geo_rotate(ak_transform_quat_from_euler(t.rotation),delta),1024.0);
@@ -632,8 +734,7 @@ native {
         let slot: USize = cast<USize>(doc.live.selected.index)-1;
         let seed: U32 = cast<U32>(s.values[14]);
         let cells: USize = doc.live.scene.world.entities[slot].terrain.cells;
-        let field: AkLandMaps = ak_land_evaluate(&s.nodes,cells,seed,s.domain);
-        if field.height == 0 && !populate { return ak_edit_fail(doc,"Connect a complete chain to Height",utf8_bytes(""),0); }
+        let field: AkLandMaps = ak_land_sample_graph(&s.nodes,cells,seed,s.domain,&doc.live.scene.world.entities[slot].terrain);
         let mut scatter: Bool = false;
         let mut vegetation: Bool = false;
         let mut layers: Bool = false;
@@ -646,6 +747,7 @@ native {
             if k == 53 || k == 54 { vegetation = true; }
             if k == 14 || k == 53 || k == 54 { budget = budget+cast<USize>(s.nodes[i].detail); }
         }
+        if !populate && field.height == 0 && !layers { return ak_edit_fail(doc,"Connect Height or Layer before Apply",utf8_bytes(""),0); }
         if populate && !scatter && !vegetation { return ak_edit_fail(doc,"Connect Grass, Trees or Scatter",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut changed: Buffer<USize> = buffer<USize>(1);
@@ -660,8 +762,10 @@ native {
                 if part.slot >= len(&doc.live.scene.world.entities) ||
                     ak_land_edge(&doc.live.scene.world.entities[slot],&doc.live.scene.world.entities[part.slot]) == 0 { return false; }
                 let domain: AkVec3 = ak_geo_add(s.domain,ak_geo_scale(part.offset,1.0/span));
-                let maps: AkLandMaps = ak_land_evaluate(&s.nodes,cells,seed,domain);
-                if maps.height == 0 { return false; }
+                let maps: AkLandMaps = ak_land_sample_graph(&s.nodes,cells,seed,domain,&doc.live.scene.world.entities[part.slot].terrain);
+                for j in 0..len(&s.nodes) {
+                    if ak_land_output(s.nodes[j].kind) && !maps.ready[j+1] { return false; }
+                }
                 if !populate { ak_land_apply_maps(&mut next.scene.world.entities[part.slot].terrain,s,&maps,layers); }
                 if vegetation || populate { push(&mut outputs,ak_land_masks(s,&maps)); }
                 push(&mut changed,part.slot);
@@ -673,17 +777,19 @@ native {
         let mut replace: Buffer<Bool> = buffer<Bool>(len(&doc.live.scene.world.entities)+1);
         for i in 0..len(&changed) { replace[changed[i]+1] = true; }
         let mut old: Buffer<AkEntityId> = buffer<AkEntityId>(0);
-        if vegetation || populate || !scatter {
+        if vegetation || populate || (!scatter && field.height != 0) {
             for i in 0..len(&doc.live.scene.world.order) {
                 let id: AkEntityId = ak_ecs_id_at(&doc.live.scene.world,i);
                 let f: AkFamily = doc.live.scene.world.entities[cast<USize>(id.index)-1].family;
                 if f.detail == 2 && replace[cast<USize>(f.parent.index)] { push(&mut old,id); }
             }
         }
-        if len(&outputs) == 0 && len(&old) == 0 { return ak_land_submit(doc,move next,&changed); }
         if !populate {
-            let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,&changed);
-            for j in 0..len(&touched) { if touched[j] { ak_land_refit(&*doc,&mut next,j); } }
+            let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,&changed,field.height != 0);
+            if len(&outputs) == 0 && len(&old) == 0 { return ak_land_refresh(doc,move next,&touched); }
+            if field.height != 0 {
+                for j in 0..len(&touched) { if touched[j] { ak_land_refit(&*doc,&mut next,j); } }
+            }
         }
         if len(&old) != 0 { ak_edit_remove_group(&mut next.scene.world,&old); }
         let mut total: USize = 0;
@@ -700,22 +806,166 @@ native {
         return ak_edit_apply(doc,move next,true,false);
     }
 
+    fn ak_land_height_input(s: &AkLandStudio, output: USize) -> USize {
+        let height: AkLandNode = s.nodes[output-1];
+        let mut order: Array<USize,192> = zero<Array<USize,192>>();
+        if !ak_land_order(&s.nodes,&mut order) { return 0; }
+        let mut used: Array<Bool,193> = zero<Array<Bool,193>>();
+        used[output] = true;
+        for i in 0..len(&s.nodes) {
+            let j: USize = order[len(&s.nodes)-1-i];
+            if !used[j+1] { continue; }
+            let n: AkLandNode = s.nodes[j];
+            if n.kind == 69 && n.amount == height.amount && n.detail == height.detail { return j+1; }
+            used[n.a] = true; used[n.b] = true;
+        }
+        return 0;
+    }
+
     fn ak_land_apply_maps(t: &mut AkTerrain, s: &AkLandStudio, field: &AkLandMaps, layers: Bool) -> Unit {
         let count: USize = field.side*field.side;
         t.seed = cast<U32>(s.values[14]);
-        let height: AkLandNode = s.nodes[field.height-1];
-        for i in 0..count {
-            t.heights[i] = (field.data[field.height*count+i]-0.5)*height.amount+height.detail;
+        if field.height != 0 {
+            let height: AkLandNode = s.nodes[field.height-1];
+            let read_height: USize = ak_land_height_input(s,field.height);
+            for i in 0..count {
+                let value: F32 = field.data[field.height*count+i];
+                // Preserve the original precision and out-of-range elevations where a brush is transparent.
+                if read_height != 0 && abs(value-field.data[read_height*count+i]) <= 0.0000001 { continue; }
+                t.heights[i] = (value-0.5)*height.amount+height.detail;
+            }
         }
         resize(&mut t.nodes,len(&s.nodes));
-        if layers { resize(&mut t.paint,0); resize(&mut t.paint,count); }
+        let mut read: Bool = false;
+        let mut outputs: Array<USize,4> = zero<Array<USize,4>>();
+        let mut unique: Bool = true;
         for i in 0..len(&s.nodes) {
             t.nodes[i] = s.nodes[i];
+            if s.nodes[i].kind == 70 { read = true; }
+            if s.nodes[i].kind == 13 {
+                let channel: USize = cast<USize>(s.nodes[i].detail);
+                if outputs[channel] != 0 { unique = false; }
+                outputs[channel] = (i+1)*count;
+            }
+        }
+        if !layers { return; }
+        resize(&mut t.paint,0); resize(&mut t.paint,count);
+        // Matrix sets already contain weights. Applying tint a second time fades untouched layers.
+        if read && unique && outputs[0] == 0 && outputs[1] > 0 && outputs[2] > 0 && outputs[3] > 0 {
+            for j in 0..count {
+                let a: F32 = field.data[outputs[1]+j];
+                let b: F32 = field.data[outputs[2]+j];
+                let c: F32 = field.data[outputs[3]+j];
+                let mul: F32 = 255.0/ak_geo_max_scalar(1.0,a+b+c);
+                let r: U32 = cast<U32>(floor(mul*a+0.5));
+                let rg: U32 = cast<U32>(floor(mul*(a+b)+0.5));
+                let rgb: U32 = cast<U32>(floor(mul*(a+b+c)+0.5));
+                t.paint[j] = r | ((rg-r)<<8) | ((rgb-rg)<<16);
+            }
+            return;
+        }
+        for i in 0..len(&s.nodes) {
             if s.nodes[i].kind != 13 { continue; }
             for j in 0..count {
                 t.paint[j] = ak_terrain_tint(t.paint[j],cast<USize>(s.nodes[i].detail),field.data[(i+1)*count+j]);
             }
         }
+    }
+
+    fn ak_land_mix_paint(a: U32, b: U32, weight: F32) -> U32 {
+        let mut packed: U32 = 0;
+        let mut sum: U32 = 0;
+        let mut blended: F32 = 0.0;
+        for i in 0..3 {
+            let shift: U32 = cast<U32>(i*8);
+            blended = blended+ak_math_lerp(cast<F32>((a>>shift)&255),cast<F32>((b>>shift)&255),weight);
+            let total: U32 = cast<U32>(floor(blended+0.5));
+            packed = packed | ((total-sum)<<shift); sum = total;
+        }
+        return packed;
+    }
+
+    fn ak_land_commit_stamp(doc: &mut AkDocument, s: &mut AkLandStudio, x: F32, z: F32, radius: F32, strength: F32) -> Bool {
+        let before: U64 = doc.live.revision;
+        if !ak_land_stamp_graph(doc,&*s,x,z,radius,strength) { return false; }
+        if s.stamp_last == 0 || before < s.stamp_first || before > s.stamp_last { s.stamp_first = before; }
+        s.stamp_last = doc.live.revision;
+        ak_land_rebase(&*doc,s);
+        return true;
+    }
+
+    // Sample all affected tiles against the same pre-click scene, then commit a single undo entry.
+    fn ak_land_stamp_graph(doc: &mut AkDocument, s: &AkLandStudio, x: F32, z: F32, radius: F32, strength: F32) -> Bool {
+        if !ak_land_selected(&*doc) || s.revision != doc.live.revision || s.owner.index != doc.live.selected.index ||
+            s.owner.generation != doc.live.selected.generation || !is_finite(x) || !is_finite(z) ||
+            !(radius > 0.0 && radius <= 8192.0) || !(strength > 0.0 && strength <= 1.0) { return false; }
+        let slot: USize = cast<USize>(s.owner.index)-1;
+        let span: F32 = doc.live.scene.world.entities[slot].terrain.span;
+        let mut height: Bool = false; let mut layers: Bool = false;
+        let mut spot: Bool = false; let mut inside: Bool = false;
+        for i in 0..len(&s.nodes) {
+            let n: AkLandNode = s.nodes[i];
+            if n.kind == 12 { height = true; }
+            if n.kind == 13 { layers = true; }
+            if ak_land_spot(&s.nodes,n) { spot = true; }
+        }
+        if !height && !layers { return ak_edit_fail(doc,"Connect Height or Layer to stamp a graph",utf8_bytes(""),0); }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut changed: Buffer<USize> = buffer<USize>(0);
+        for k in 0..len(&s.adjacent)+1 {
+            let mut j: USize = slot;
+            let mut offset: AkVec3 = zero<AkVec3>();
+            if k > 0 {
+                j = s.adjacent[k-1].slot; offset = s.adjacent[k-1].offset;
+                if j >= len(&doc.live.scene.world.entities) ||
+                    ak_land_edge(&doc.live.scene.world.entities[slot],&doc.live.scene.world.entities[j]) == 0 { return false; }
+            }
+            let u: F32 = x-offset.x; let v: F32 = z-offset.z;
+            if abs(u) <= span*0.5 && abs(v) <= span*0.5 { inside = true; }
+            if abs(u) >= span*0.5+radius || abs(v) >= span*0.5+radius { continue; }
+            let src: &AkTerrain = &doc.live.scene.world.entities[j].terrain;
+            let scale: F32 = cast<F32>(src.cells)/span;
+            let stamp: AkVec3 = AkVec3((u+span*0.5)*scale,radius*scale,(v+span*0.5)*scale);
+            let domain: AkVec3 = ak_geo_add(s.domain,ak_geo_scale(offset,1.0/span));
+            let field: AkLandMaps = ak_land_sample_stamp(&s.nodes,src.cells,cast<U32>(s.values[14]),domain,src,stamp,s.values[2],s.square);
+            for i in 0..len(&s.nodes) {
+                if (s.nodes[i].kind == 12 || s.nodes[i].kind == 13) && !field.ready[i+1] {
+                    return ak_edit_fail(doc,"Connect Height and Layer outputs before stamping",utf8_bytes(""),0);
+                }
+            }
+            let mut result: AkTerrain = zero<AkTerrain>();
+            resize(&mut result.heights,len(&src.heights));
+            if height { for i in 0..len(&src.heights) { result.heights[i] = src.heights[i]; } }
+            ak_land_apply_maps(&mut result,s,&field,layers);
+            let dst: &mut AkTerrain = &mut next.scene.world.entities[j].terrain;
+            let mut dirty: Bool = false;
+            for i in 0..len(&src.heights) {
+                let dx: F32 = cast<F32>(i%field.side)-stamp.x;
+                let dz: F32 = cast<F32>(i/field.side)-stamp.z;
+                let distance: F32 = ak_land_stamp_distance(dx,dz,s.square)/stamp.y;
+                if distance >= 1.0 { continue; }
+                let mut weight: F32 = strength;
+                if !spot { weight = weight*ak_land_falloff(distance,s.values[2]); }
+                if height {
+                    let value: F32 = ak_math_lerp(src.heights[i],result.heights[i],weight);
+                    if abs(value-src.heights[i]) > 0.000001 { dst.heights[i] = value; dirty = true; }
+                }
+                if layers {
+                    let mut old: U32 = 0;
+                    if len(&src.paint) != 0 { old = src.paint[i]; }
+                    let value: U32 = ak_land_mix_paint(old,result.paint[i],weight);
+                    if value != old {
+                        if len(&dst.paint) == 0 { resize(&mut dst.paint,len(&src.heights)); }
+                        dst.paint[i] = value; dirty = true;
+                    }
+                }
+            }
+            if dirty { push(&mut changed,j); }
+        }
+        if !inside { return ak_edit_fail(doc,"Click the selected tile or a neighbor",utf8_bytes(""),0); }
+        if len(&changed) == 0 { return ak_edit_fail(doc,"No change here. Check the mask or increase radius",utf8_bytes(""),0); }
+        let touched: Buffer<Bool> = ak_land_seams(&*doc,&mut next,&changed,height);
+        return ak_land_refresh(doc,move next,&touched);
     }
 
     fn ak_land_vegetation(doc: &mut AkDocument, s: &AkLandStudio) -> Bool {
@@ -800,6 +1050,10 @@ native {
         if ak_scene_equals(input,cmd,utf8_bytes("smooth")) { kind = 3; }
         let x: F32 = ak_scene_f32(input,&mut cursor);
         let z: F32 = ak_scene_f32(input,&mut cursor);
+        if ak_scene_equals(input,cmd,utf8_bytes("player")) {
+            ak_scene_skip_space(input,&mut cursor);
+            return cursor.valid && cursor.next == len(input) && ak_land_player(doc,x,z);
+        }
         let radius: F32 = ak_scene_f32(input,&mut cursor);
         let amount: F32 = ak_scene_f32(input,&mut cursor);
         ak_scene_skip_space(input,&mut cursor);

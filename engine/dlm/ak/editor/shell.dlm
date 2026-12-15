@@ -231,6 +231,8 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
+        if app.tex.open && ak_tex_number_key(&mut app.tex,event) { return true; }
+        if ak_nodes_key(app,r.viewport,event) { return true; }
         if app.tex.open && !app.play.active && !app.graphics.open && !app.project_panel && app.field_ == 0 && app.desk.menu == 0 {
             if event[0] == 13 || (event[0] == 12 && event[1] == 0) { app.tex.drag = 0; app.tex.grip = 0; }
             if event[0] == 10 && event[2] == 0 {

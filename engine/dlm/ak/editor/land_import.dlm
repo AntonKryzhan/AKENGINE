@@ -5,10 +5,10 @@ native {
     // Read only the flat record table emitted by GraphSerializer200Beta.
     // Only local graph GUIDs are resolved. No scripts, YAML tags or path fields are executed.
     record AkMapValue repr(C) { target: USize; number: F32; }
-    record AkMapRecord repr(C) { guid: AkAssetGuid; kind: AkSceneSpan; fields: Buffer<AkSceneSpan>; values: Buffer<AkMapValue>; }
-    record AkMapData repr(C) { items: Buffer<AkMapRecord>; incoming: Buffer<USize>; }
+    record AkMapRecord repr(C) { guid: AkAssetGuid; label: AkSceneSpan; set_: Bool; kind: AkSceneSpan; fields: Buffer<AkSceneSpan>; values: Buffer<AkMapValue>; }
+    record AkMapData repr(C) { base: USize; items: Buffer<AkMapRecord>; incoming: Buffer<USize>; missing: Bool; }
     record AkMapBranch repr(C) { guid: AkAssetGuid; weight: USize; }
-    record AkMapGraph repr(C) { branches: Buffer<AkMapBranch>; nodes: Buffer<AkLandNode>; links: Buffer<USize>; skipped: USize; failed: Bool; }
+    record AkMapGraph repr(C) { layers: Array<AkAssetGuid,3>; branches: Buffer<AkMapBranch>; nodes: Buffer<AkLandNode>; links: Buffer<USize>; skipped: USize; failed: Bool; }
 
     fn ak_map_guid(input: Slice<U8>) -> AkAssetGuid {
         if len(input) < 38 { return zero<AkAssetGuid>(); }
@@ -59,12 +59,20 @@ native {
                 continue;
             }
             if count == 0 { continue; }
-            if ak_scene_equals(input,first,utf8_bytes("uniObj:")) && ak_scene_equals(input,db.items[count-1].kind,utf8_bytes("Graph")) {
+            if ak_scene_equals(input,first,utf8_bytes("uniObj:")) {
                 db.items[count-1].guid = ak_map_guid(slice(&input,begin,end-begin));
             }
-            if ak_scene_equals(input,first,utf8_bytes("type:")) {
+            let alternate: Bool = ak_scene_equals(input,first,utf8_bytes("altType:")) && db.items[count-1].kind.count == 0;
+            if alternate || ak_scene_equals(input,first,utf8_bytes("type:")) {
+                while cursor.next < end && ak_scene_space(input[cursor.next]) { cursor.next = cursor.next+1; }
+                if cursor.next == end { continue; }
                 let name: AkSceneSpan = ak_scene_word(input,&mut cursor);
                 if !cursor.valid || cursor.next > end { return false; }
+                if alternate {
+                    if !ak_scene_equals(input,name,utf8_bytes("MapMagic.Nodes.Placeholders+InletOutletPlaceholder,")) { return false; }
+                    db.missing = true;
+                }
+                db.items[count-1].set_ = ak_text_contains(slice(&input,name.start,name.count),utf8_bytes("MatrixSetsGenerators."));
                 let mut start: USize = name.start;
                 let mut at: USize = start;
                 while at < name.start+name.count && input[at] != 44 {
@@ -74,7 +82,16 @@ native {
                 db.items[count-1].kind = AkSceneSpan(start,at-start,at-start,false);
             } else if ak_scene_equals(input,first,utf8_bytes("fields:")) { state = 1; }
             else if ak_scene_equals(input,first,utf8_bytes("values:")) { state = 2; }
-            else if ak_scene_equals(input,first,utf8_bytes("special:")) { state = 0; }
+            else if ak_scene_equals(input,first,utf8_bytes("special:")) {
+                state = 0;
+                let mut left: USize = cursor.next; let mut right: USize = end;
+                while left < right && ak_scene_space(input[left]) { left = left+1; }
+                while right > left && ak_scene_space(input[right-1]) { right = right-1; }
+                if right >= left+2 && (input[left] == 34 || input[left] == 39) && input[left] == input[right-1] {
+                    left = left+1; right = right-1;
+                }
+                db.items[count-1].label = AkSceneSpan(left,right-left,right-left,false);
+            }
             else if state == 3 && ak_scene_equals(input,first,utf8_bytes("v:")) {
                 let word: AkSceneSpan = ak_scene_word(input,&mut cursor);
                 let n: AkSceneInteger = ak_scene_integer(input,word);
@@ -100,7 +117,7 @@ native {
         if count < 4 || !ak_scene_equals(input,db.items[0].kind,utf8_bytes("GraphSerializer200Beta+SerializedDataProt")) { return false; }
         for j in 0..count {
             let rec: &AkMapRecord = &db.items[j];
-            if len(&rec.fields) > len(&rec.values) { return false; }
+            if rec.kind.count == 0 || len(&rec.fields) > len(&rec.values) { return false; }
             for k in 0..len(&rec.values) { if rec.values[k].target >= count { return false; } }
         }
         let a: USize = ak_map_get(input,&*db,0,"linkInlets").target;
@@ -152,7 +169,7 @@ native {
                 if db.incoming[layer] != 0 { mask = 192+db.incoming[layer]; }
                 else if i == 0 { mask = ak_map_add(g,27,0,0,1.0,0.0,x-136,row); }
                 if mask == 0 { continue; }
-                g.links[layer] = mask;
+                g.links[db.base+layer] = mask;
                 if i < 4 { ak_map_add(g,13,mask,0,1.0,cast<F32>(i),x,row); }
                 else { g.skipped = g.skipped+1; }
             } else {
@@ -238,7 +255,18 @@ native {
             let size: F32 = ak_geo_max_scalar(1.0,ak_map_get(input,db,id,"cellSize").number);
             return ak_map_add(g,15,0,0,1000.0/size,1.0-ak_map_get(input,db,id,"uniformity").number,x,y);
         }
+        if ak_scene_equals(input,title,utf8_bytes("BrushReadHeight206")) { return ak_map_add(g,69,0,0,relief,0.0,x,y); }
+        if ak_scene_equals(input,title,utf8_bytes("BrushWriteHeight206")) {
+            if db.missing && a == 0 { g.skipped = g.skipped+1; return 0; }
+            return ak_map_add(g,12,a,0,relief,0.0,x,y);
+        }
+        if ak_scene_equals(input,title,utf8_bytes("Placeholders+InletOutletPlaceholder")) { g.skipped = g.skipped+1; return 0; }
         if ak_scene_equals(input,title,utf8_bytes("Constant200")) {
+            for j in 0..len(&db.items[id].fields) {
+                if ak_scene_equals(input,db.items[id].fields[j],utf8_bytes("level")) {
+                    return ak_map_add(g,27,0,0,db.items[id].values[j].number,0.0,x,y);
+                }
+            }
             return ak_map_add(g,27,0,0,ak_map_get(input,db,id,"value").number,0.0,x,y);
         }
         if ak_scene_equals(input,title,utf8_bytes("Blend200")) { return ak_map_blend(input,db,g,id,x,y,false); }
@@ -257,7 +285,9 @@ native {
         if ak_scene_equals(input,title,utf8_bytes("TreesOutput")) { return ak_map_add(g,54,a,0,0.04,96.0,x,y); }
         if ak_scene_equals(input,title,utf8_bytes("MatrixPortalEnter")) || ak_scene_equals(input,title,utf8_bytes("ObjectsPortalEnter")) { return a; }
         if ak_scene_equals(input,title,utf8_bytes("MatrixPortalExit")) || ak_scene_equals(input,title,utf8_bytes("ObjectsPortalExit")) {
-            return ak_map_input(input,db,id,"enter");
+            let enter: USize = ak_map_get(input,db,id,"enter").target;
+            if enter != 0 { return 192+db.base+enter; }
+            return 0;
         }
         if ak_scene_equals(input,title,utf8_bytes("Erosion200")) {
             return ak_map_add(g,36,a,0,ak_map_get(input,db,id,"iterations").number,ak_map_get(input,db,id,"erosionAmount").number,x,y);
@@ -306,7 +336,7 @@ native {
             let sand: USize = ak_map_get(input,db,id,"sandMaskOut").target;
             if sand != 0 {
                 let edge: USize = ak_map_add(g,25,a,0,level,width,x,y+108);
-                g.links[sand] = edge;
+                g.links[db.base+sand] = edge;
             }
             return ak_map_add(g,34,a,0,level,width,x,y);
         }
@@ -346,11 +376,11 @@ native {
             let sand: USize = ak_map_get(input,db,id,"sedimentOut").target;
             if cliff != 0 {
                 let delta: USize = ak_map_add(g,24,orig,eroded,1.0,0.0,x,y);
-                g.links[cliff] = ak_map_gain(g,delta,ak_map_get(input,db,id,"cliffIntensity").number,x+136,y);
+                g.links[db.base+cliff] = ak_map_gain(g,delta,ak_map_get(input,db,id,"cliffIntensity").number,x+136,y);
             }
             if sand != 0 {
                 let delta: USize = ak_map_add(g,24,eroded,orig,1.0,0.0,x,y+108);
-                g.links[sand] = ak_map_gain(g,delta,ak_map_get(input,db,id,"sedimentIntensity").number,x+136,y+108);
+                g.links[db.base+sand] = ak_map_gain(g,delta,ak_map_get(input,db,id,"sedimentIntensity").number,x+136,y+108);
             }
             return eroded;
         }
@@ -463,7 +493,7 @@ native {
                 else { raw = ak_map_gain(g,192+weight,opacity,x,row); }
                 masks = raw;
                 if remain != 0 { masks = ak_map_add(g,4,raw,remain,1.0,0.0,x+136,row); }
-                g.links[key] = masks;
+                g.links[db.base+key] = masks;
                 let child: USize = ak_map_get(input,db,key,"graph").target;
                 if child > 0 { push(&mut g.branches,AkMapBranch(db.items[child].guid,masks)); }
                 if j+1 != count {
@@ -503,19 +533,122 @@ native {
         return a;
     }
 
+    // One link table per call site. Three extra material channels are addressed by lane.
+    fn ak_map_lane(db: &AkMapData, src: USize, lane: USize) -> USize {
+        if src == 0 { return 0; }
+        return 192+src+lane*len(&db.items);
+    }
+
+    fn ak_map_set(input: Slice<U8>, db: &AkMapData, g: &mut AkMapGraph, id: USize) -> Bool {
+        let title: AkSceneSpan = db.items[id].kind;
+        let read: Bool = ak_scene_equals(input,title,utf8_bytes("BrushReadTextureSet"));
+        let write: Bool = ak_scene_equals(input,title,utf8_bytes("BrushWriteTextureSet"));
+        let add: Bool = db.items[id].set_ && ak_scene_equals(input,title,utf8_bytes("Add210"));
+        let mask: Bool = db.items[id].set_ && ak_scene_equals(input,title,utf8_bytes("Mask200"));
+        if !read && !write && !add && !mask { return false; }
+        let gui: USize = ak_map_get(input,db,id,"guiPosition").target;
+        let x: I32 = cast<I32>(floor(ak_math_clamp(ak_map_get(input,db,gui,"x").number,-6000.0,6000.0)));
+        let y: I32 = cast<I32>(floor(ak_math_clamp(ak_map_get(input,db,gui,"y").number,-6000.0,6000.0)));
+        let enabled: Bool = ak_map_get(input,db,id,"enabled").number != 0.0;
+        let mut channel: USize = 3;
+        let mut weight: USize = 0;
+        let mut inverse: USize = 0;
+        let mut mode: F32 = 0.0;
+        if add && enabled {
+            let resource_: USize = ak_map_get(input,db,id,"terrainLayer").target;
+            let guid: AkAssetGuid = db.items[resource_].guid;
+            if guid.low != 0 || guid.high != 0 {
+                for j in 0..3 {
+                    if ak_asset_same_guid(g.layers[j],guid) || (g.layers[j].low == 0 && g.layers[j].high == 0) {
+                        channel = j; g.layers[j] = guid; break;
+                    }
+                }
+            }
+            weight = ak_map_input(input,db,id,"addIn");
+            if channel == 3 || weight == 0 { g.skipped = g.skipped+1; weight = 0; }
+            else {
+                let algorithm: USize = ak_map_get(input,db,id,"mode").target;
+                mode = ak_map_get(input,db,algorithm,"value__").number;
+                weight = ak_map_gain(g,weight,ak_map_get(input,db,id,"opacity").number,x-272,y);
+                if mode == 2.0 { inverse = ak_map_add(g,20,weight,0,1.0,0.0,x-136,y); }
+            }
+        }
+        if mask && enabled {
+            weight = ak_map_input(input,db,id,"maskIn");
+            if weight != 0 { inverse = ak_map_add(g,20,weight,0,1.0,0.0,x-136,y); }
+        }
+        for j in 0..3 {
+            let row: I32 = y+cast<I32>(j)*136;
+            let mut a: USize = ak_map_lane(db,db.incoming[id],j);
+            if read { a = ak_map_add(g,70,0,0,1.0,cast<F32>(j+1),x,row); }
+            if write && enabled && a != 0 { a = ak_map_add(g,13,a,0,1.0,cast<F32>(j+1),x,row); }
+            if add && weight != 0 {
+                if inverse != 0 && a != 0 { a = ak_map_add(g,4,a,inverse,1.0,0.0,x,row); }
+                if j == channel {
+                    if mode == 0.0 || a == 0 { a = weight; }
+                    else { a = ak_map_add(g,31,a,weight,1.0,0.0,x+136,row); }
+                }
+            }
+            if mask {
+                a = ak_map_lane(db,db.incoming[ak_map_get(input,db,id,"aIn").target],j);
+                let mut b: USize = ak_map_lane(db,db.incoming[ak_map_get(input,db,id,"bIn").target],j);
+                if ak_map_get(input,db,id,"invert").number > 0.0 { let temp: USize = a; a = b; b = temp; }
+                if weight != 0 {
+                    if a != 0 { a = ak_map_add(g,4,a,inverse,1.0,0.0,x,row); }
+                    if b != 0 {
+                        b = ak_map_add(g,4,b,weight,1.0,0.0,x+136,row);
+                        if a == 0 { a = b; } else { a = ak_map_add(g,31,a,b,1.0,0.0,x+272,row); }
+                    }
+                }
+            }
+            g.links[db.base+id+j*len(&db.items)] = a;
+        }
+        return true;
+    }
+
+    fn ak_map_portal(input: Slice<U8>, title: AkSceneSpan) -> USize {
+        if ak_scene_equals(input,title,utf8_bytes("MatrixFnEnter")) || ak_scene_equals(input,title,utf8_bytes("ObjectsFnEnter")) ||
+            ak_scene_equals(input,title,utf8_bytes("SplineFunctionInput")) || ak_scene_equals(input,title,utf8_bytes("BrushReadHeight206")) ||
+            ak_scene_equals(input,title,utf8_bytes("BrushReadTextureSet")) { return 1; }
+        if ak_scene_equals(input,title,utf8_bytes("MatrixFnExit")) || ak_scene_equals(input,title,utf8_bytes("ObjectsFnExit")) ||
+            ak_scene_equals(input,title,utf8_bytes("SplineFunctionOutput")) || ak_scene_equals(input,title,utf8_bytes("BrushWriteHeight206")) ||
+            ak_scene_equals(input,title,utf8_bytes("BrushWriteTextureSet")) { return 2; }
+        return 0;
+    }
+
+    fn ak_map_append(input: Slice<U8>, db: &mut AkMapData, g: &mut AkMapGraph, relief: F32, nested: Bool) -> Bool {
+        if !ak_map_parse(input,db) { return false; }
+        db.base = len(&g.links);
+        resize(&mut g.links,db.base+3*len(&db.items));
+        for i in 0..len(&db.incoming) { if db.incoming[i] != 0 { db.incoming[i] = db.incoming[i]+db.base; } }
+        let list: USize = ak_map_get(input,&*db,0,"generators").target;
+        if list == 0 || len(&db.items[list].values) > 192 { return false; }
+        for i in 0..len(&db.items[list].values) {
+            let id: USize = db.items[list].values[i].target;
+            if id == 0 || g.failed { return false; }
+            let title: AkSceneSpan = db.items[id].kind;
+            if ak_scene_equals(input,title,utf8_bytes("Function210")) || (nested && ak_map_portal(input,title) != 0) { continue; }
+            if ak_map_set(input,&*db,g,id) { continue; }
+            let key: USize = ak_map_node(input,&*db,g,id,relief);
+            g.links[db.base+id] = key;
+        }
+        return !g.failed;
+    }
+
     fn ak_map_import(input: Slice<U8>, relief: F32) -> AkMapGraph {
         let mut db: AkMapData = zero<AkMapData>();
         let mut g: AkMapGraph = zero<AkMapGraph>();
-        if !ak_map_parse(input,&mut db) { g.failed = true; return move g; }
-        resize(&mut g.links,len(&db.items));
+        if !ak_map_append(input,&mut db,&mut g,relief,false) { g.failed = true; return move g; }
         let list: USize = ak_map_get(input,&db,0,"generators").target;
-        if list == 0 || len(&db.items[list].values) > 192 { g.failed = true; return move g; }
         for i in 0..len(&db.items[list].values) {
             let id: USize = db.items[list].values[i].target;
-            if id == 0 || g.failed { g.failed = true; return move g; }
-            let key: USize = ak_map_node(input,&db,&mut g,id,relief);
-            g.links[id] = key;
+            if ak_scene_equals(input,db.items[id].kind,utf8_bytes("Function210")) { g.failed = true; return move g; }
         }
+        return ak_map_finish(&mut g);
+    }
+
+    fn ak_map_finish(graph: &mut AkMapGraph) -> AkMapGraph {
+        let mut g: AkMapGraph = move *graph;
         let mut order: Array<USize,192> = zero<Array<USize,192>>();
         for i in 0..len(&g.nodes) {
             let a: USize = ak_map_ref(&g,g.nodes[i].a);

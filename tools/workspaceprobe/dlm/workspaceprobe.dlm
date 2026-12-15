@@ -1341,6 +1341,190 @@ native {
         return 0;
     }
 
+    fn desk_query(app: &mut AkEditor, r: AkWorkspace, label: Utf8) -> Unit {
+        let bytes: Slice<U8> = utf8_bytes(label);
+        for i in 0..len(bytes) { desk_key(app,r,cast<U64>(bytes[i])); }
+    }
+
+    fn desk_preview(app: &mut AkEditor, r: AkWorkspace, index: USize) -> Bool {
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        if !ak_frame_resize(&mut canvas.frame,cast<USize>(r.width),cast<USize>(r.height)) ||
+            !ak_studio_draw(&mut canvas,&mut target,app,r) { return false; }
+        if os_arg_count() <= index { return true; }
+        let name: Buffer<U8> = os_arg(index);
+        return ak_raster_save(&canvas.frame,slice(&name,0,len(&name))) == 0;
+    }
+
+    fn probe_player_start() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        let r: AkWorkspace = ak_workspace(1600,960);
+        a.view = ak_view_default(); a.bindings = ak_input_defaults(); a.scanned = true;
+        if !ak_edit_new(&mut a.doc,false) { return 121; }
+        desk_click(&mut a,r,ak_land_button(r.viewport,0));
+        desk_click(&mut a,r,ak_land_row(r.viewport,4,1,2));
+        desk_click(&mut a,r,ak_land_tab(r.viewport,0));
+        let before: U64 = a.doc.live.revision;
+        if !ak_land_decode(&mut a.terrain,utf8_bytes("AKGRAPH 1 77 2 27 0 0 0.75 0 0 0 12 1 0 8 0 180 0")) { return 140; }
+        desk_click(&mut a,r,ak_land_row(r.viewport,8,0,2));
+        if a.land.brush != 10 { return 141; }
+        desk_click(&mut a,r,AkRect(r.viewport.x+r.viewport.w/2,r.viewport.y+r.viewport.h/2,1,1));
+        if a.doc.live.revision == before || a.terrain.base.heights[0] != 0.0 { return 142; }
+        let mut raised: USize = 0;
+        for i in 0..len(&a.terrain.base.heights) { if a.terrain.base.heights[i] > 0.0 { raised = raised+1; } }
+        if raised == 0 || raised > 36 || !ak_edit_history(&mut a.doc,false) { return 143; }
+        ak_land_preset(&a.doc,&mut a.terrain);
+        if a.doc.live.revision != before || len(&a.terrain.nodes) != 2 || a.terrain.values[14] != 77.0 { return 144; }
+        for i in 0..len(&a.terrain.base.heights) { if a.terrain.base.heights[i] != 0.0 { return 145; } }
+        desk_key(&mut a,r,0x1ff1b);
+        if a.land.brush != 0 { return 146; }
+        os_console(utf8_bytes("Local graph stamp, preview refresh, undo, brush retention and cancel passed\n"),false);
+        let button: AkRect = ak_land_row(r.viewport,9,0,1);
+        desk_click(&mut a,r,button);
+        if a.land.brush != 9 { return 122; }
+        desk_key(&mut a,r,0x1ff1b);
+        if a.land.brush != 0 { return 123; }
+        let rev: U64 = a.doc.live.revision;
+        if ak_land_player(&mut a.doc,1000.0,0.0) || a.doc.live.revision != rev { return 124; }
+        desk_click(&mut a,r,button);
+        let x: I32 = r.viewport.x+r.viewport.w/2; let y: I32 = r.viewport.y+r.viewport.h/2;
+        desk_click(&mut a,r,AkRect(x,y,1,1));
+        if a.land.brush != 0 || len(&a.doc.live.scene.world.order) != 5 || len(&a.doc.live.scene.characters.controllers) != 1 ||
+            a.doc.live.scene.world.entities[0].camera.primary || !a.doc.live.scene.world.entities[4].camera.primary ||
+            a.doc.live.scene.world.entities[4].family.parent.index != 4 { return 125; }
+        if !ak_land_player(&mut a.doc,2.0,3.0) || len(&a.doc.live.scene.world.order) != 5 ||
+            a.doc.live.scene.world.entities[3].transform.value.position.x != 2.0 || !ak_edit_history(&mut a.doc,false) ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.revision != rev || !a.doc.live.scene.world.entities[0].camera.primary ||
+            len(&a.doc.live.scene.characters.controllers) != 0 || !ak_edit_history(&mut a.doc,true) || !ak_edit_history(&mut a.doc,true) { return 126; }
+        if !ak_play_start(&mut a.play,&mut a.doc) { return 127; }
+        let mut max_y: F32 = 0.0;
+        for i in 0..110 {
+            let input: AkCharacterInput = AkCharacterInput(AkVec3(1.0,0.0,0.0),i == 9,i < 50);
+            if !ak_play_advance(&mut a.play,&mut a.doc,input) { return 128; }
+            let pos: AkVec3 = a.doc.live.scene.world.entities[3].transform.value.position;
+            let eye: AkVec3 = a.doc.live.scene.world.entities[4].transform.value.position;
+            if abs(eye.x-pos.x) > 0.001 || abs(eye.z-pos.z+5.5) > 0.001 || abs(eye.y-pos.y-2.1) > 0.001 { return 129; }
+            max_y = ak_geo_max_scalar(max_y,pos.y);
+        }
+        let finish: AkVec3 = a.doc.live.scene.world.entities[3].transform.value.position;
+        if max_y < 1.5 || finish.x <= 3.0 || abs(finish.y-0.92) > 0.01 { return 130; }
+        if !ak_play_stop(&mut a.play,&mut a.doc,false) || a.doc.live.scene.world.entities[3].transform.value.position.x != 2.0 { return 131; }
+        os_console(utf8_bytes("Terrain placement, camera follow, motion, jump, landing and Play rollback passed\n"),false);
+        return 0;
+    }
+
+    fn probe_node_ui() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        let r: AkWorkspace = ak_workspace(1740,960);
+        let vp: AkRect = r.viewport;
+        a.view = ak_view_default(); a.bindings = ak_input_defaults(); a.scanned = true;
+        if !ak_edit_new(&mut a.doc,false) { return 100; }
+        a.tex.open = true; a.tex.board = true; a.tex.size = 512;
+        if !ak_tex_add(&mut a.tex,ak_tex_node(21)) { return 101; }
+        let b: AkRect = ak_tex_board(vp);
+        let p: AkRect = ak_tex_tile(&a.tex,b,0);
+        let x: I32 = p.x+p.w-4; let y: I32 = ak_tex_socket(p,0,1);
+        desk_pointer(&mut a,r,2,x,y,1);
+        desk_pointer(&mut a,r,4,x+195,y,1);
+        if a.tex.grip != 300 || a.tex.wire != 1 { return 102; }
+        desk_pointer(&mut a,r,3,x+195,y,1);
+        if a.nodes_menu.mode != 1 || a.nodes_menu.source != 1 { return 103; }
+        desk_query(&mut a,r,"blur");
+        if len(&a.nodes_menu.results) < 3 || a.nodes_menu.results[0] != 6 || !desk_preview(&mut a,r,1) { return 104; }
+        desk_key(&mut a,r,0x1ff54); desk_key(&mut a,r,0x1ff52);
+        desk_key(&mut a,r,0x1ff0d);
+        if a.nodes_menu.mode != 0 || a.tex.cursor != 2 || len(&a.tex.graph.nodes) != 2 ||
+            a.tex.graph.nodes[1].kind != 6 || a.tex.graph.nodes[1].pins[0] != 1 { return 105; }
+        let end: AkRect = ak_tex_tile(&a.tex,b,1);
+        let mx: I32 = (p.x+p.w+end.x)/2;
+        let my: I32 = (y+ak_tex_socket(end,0,3))/2;
+        desk_pointer(&mut a,r,2,mx,my,3);
+        if a.nodes_menu.dest != 2 || a.nodes_menu.source != 1 || a.nodes_menu.pin != 0 { return 106; }
+        desk_query(&mut a,r,"one minus"); desk_key(&mut a,r,0x1ff0d);
+        if a.tex.cursor != 3 || a.tex.graph.nodes[1].pins[0] != 17 || a.tex.graph.nodes[2].kind != 37 ||
+            a.tex.graph.nodes[2].pins[0] != 1 || !ak_tex_restore(&mut a.tex,false) ||
+            a.tex.graph.nodes[1].pins[0] != 1 || len(&a.tex.graph.nodes) != 2 { return 107; }
+        desk_key(&mut a,r,32); desk_query(&mut a,r,"notanode"); desk_key(&mut a,r,0x1ff0d);
+        if a.nodes_menu.mode == 0 || len(&a.nodes_menu.results) != 0 { return 108; }
+        desk_key(&mut a,r,0x1ff1b);
+        if a.nodes_menu.mode != 0 || a.tex.cursor != 2 || !a.tex.open { return 109; }
+        ak_nodes_arrange(&mut a,vp,1);
+        let origin: AkRect = ak_tex_tile(&a.tex,b,0);
+        let dest: AkRect = ak_tex_tile(&a.tex,b,1);
+        if origin.x+origin.w >= dest.x || a.tex.graph.nodes[1].pins[0] != 1 { return 110; }
+        desk_pointer(&mut a,r,2,origin.x+origin.w-4,ak_tex_socket(origin,0,1),1);
+        desk_pointer(&mut a,r,3,dest.x+5,ak_tex_socket(dest,1,3),1);
+        if a.tex.graph.nodes[1].pins[1] != 1 || !ak_tex_valid(&a.tex.graph) { return 111; }
+        let field_: AkRect = AkRect(vp.x+vp.w-77,vp.y+158,38,22);
+        let j: USize = ak_tex_field_index(a.tex.graph.nodes[a.tex.selected].kind,0);
+        let old: F32 = a.tex.graph.nodes[a.tex.selected].p[j];
+        desk_click(&mut a,r,field_);
+        if a.tex.editing != j+1 { return 132; }
+        desk_query(&mut a,r,"2,75"); desk_key(&mut a,r,0x1ff0d);
+        if a.tex.editing != 0 || a.tex.graph.nodes[a.tex.selected].p[j] != 2.75 { return 133; }
+        desk_click(&mut a,r,field_); desk_query(&mut a,r,"1e"); desk_key(&mut a,r,0x1ff0d);
+        if !a.tex.invalid || a.tex.editing == 0 { return 134; }
+        desk_key(&mut a,r,0x1ff1b);
+        if a.tex.editing != 0 || a.tex.graph.nodes[a.tex.selected].p[j] != 2.75 || !a.tex.open { return 135; }
+        desk_pointer(&mut a,r,2,field_.x,field_.y+4,3);
+        if a.tex.graph.nodes[a.tex.selected].p[j] != old { return 136; }
+        for kind in 0..92 {
+            let mut used: Array<Bool,68> = zero<Array<Bool,68>>();
+            for row in 0..54 {
+                let idx: USize = ak_tex_field_index(kind,row);
+                if idx >= 68 || used[idx] { return 137; }
+                used[idx] = true;
+            }
+        }
+        desk_key(&mut a,r,ak_input_ascii("m"));
+        let mini: AkRect = ak_nodes_overview(b);
+        let pan: I32 = a.tex.pan_x;
+        desk_click(&mut a,r,AkRect(mini.x+6,mini.y+12,1,1));
+        if !a.node_overview || pan == a.tex.pan_x { return 138; }
+        desk_key(&mut a,r,0x1ff50);
+        if !desk_preview(&mut a,r,3) { return 139; }
+        desk_key(&mut a,r,ak_input_ascii("m"));
+        a.tex.open = false;
+        desk_click(&mut a,r,ak_land_button(vp,0));
+        desk_click(&mut a,r,ak_land_row(vp,4,1,2));
+        if !a.land.open || !ak_land_selected(&a.doc) || a.terrain.preview.height != 5 { return 112; }
+        desk_click(&mut a,r,ak_land_tab(vp,4));
+        let board: AkRect = ak_land_board(vp);
+        let src: AkRect = ak_land_port(ak_land_node_box(&a.terrain,board,a.terrain.nodes[0]),2);
+        desk_pointer(&mut a,r,2,src.x+7,src.y+8,1);
+        desk_pointer(&mut a,r,4,board.x+292,board.y+308,1);
+        desk_pointer(&mut a,r,3,board.x+292,board.y+308,1);
+        if a.nodes_menu.mode != 2 || a.nodes_menu.source != 1 || a.terrain.drag != 0 { return 113; }
+        for i in 0..len(&a.nodes_menu.results) {
+            let k: USize = a.nodes_menu.results[i];
+            if k == 12 || k == 51 || k == 52 || ak_land_ports(k) == 0 { return 114; }
+        }
+        desk_query(&mut a,r,"smooth");
+        if !desk_preview(&mut a,r,2) { return 115; }
+        desk_key(&mut a,r,0x1ff0d);
+        if len(&a.terrain.nodes) != 8 || a.terrain.nodes[7].kind != 7 || a.terrain.nodes[7].a != 1 ||
+            !a.terrain.preview.ready[8] || !ak_land_history(&mut a.terrain,false) || len(&a.terrain.nodes) != 7 { return 116; }
+        let src_: AkRect = ak_land_port(ak_land_node_box(&a.terrain,board,a.terrain.nodes[2]),2);
+        let dst_: AkRect = ak_land_port(ak_land_node_box(&a.terrain,board,a.terrain.nodes[3]),0);
+        desk_pointer(&mut a,r,2,(src_.x+dst_.x)/2+7,(src_.y+dst_.y)/2+8,3);
+        if a.nodes_menu.source != 3 || a.nodes_menu.dest != 4 { return 117; }
+        desk_query(&mut a,r,"invert"); desk_key(&mut a,r,0x1ff0d);
+        if len(&a.terrain.nodes) != 8 || a.terrain.nodes[3].a != 8 || a.terrain.nodes[7].a != 3 || a.terrain.nodes[7].kind != 20 ||
+            !ak_land_history(&mut a.terrain,false) || a.terrain.nodes[3].a != 3 { return 118; }
+        desk_key(&mut a,r,32); desk_query(&mut a,r,"read height"); desk_key(&mut a,r,0x1ff0d);
+        if len(&a.terrain.nodes) != 8 || a.terrain.nodes[7].kind != 69 || !a.terrain.preview.ready[8] { return 119; }
+        let slot: USize = cast<USize>(a.doc.live.selected.index)-1;
+        let base: &AkTerrain = &a.doc.live.scene.world.entities[slot].terrain;
+        let field: AkLandMaps = ak_land_sample_graph(&a.terrain.nodes,base.cells,17,a.terrain.domain,base);
+        let count: USize = (base.cells+1)*(base.cells+1);
+        for pixel in 0..count {
+            let expected: F32 = ak_math_saturate(0.5+base.heights[pixel]/10.0);
+            if abs(field.data[8*count+pixel]-expected) > 0.00001 { return 120; }
+        }
+        os_console(utf8_bytes("Node menus, filtered search, drag, insertion, cancel, undo and terrain input passed\n"),false);
+        return 0;
+    }
+
     fn probe_texgen(gpu: Bool) -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let layout: AkWorkspace = ak_workspace(1740,960);
@@ -1373,6 +1557,18 @@ native {
             }
             if gpu && (!ak_tex_render(&mut a.tex,64) || len(&a.tex.image) != 4096) { return 209; }
         }
+        if gpu {
+            ak_tex_thumbnails(&mut a.tex);
+            if len(&a.tex.thumbs) != len(&a.tex.graph.nodes)*2304 { return 214; }
+            a.tex.preview_node = true;
+            for k in 0..len(&a.tex.graph.nodes) {
+                a.tex.selected = k;
+                if !ak_tex_render(&mut a.tex,48) { return 215; }
+                for j in 0..2304 {
+                    if a.tex.thumbs[k*2304+j] != a.tex.image[j] { return 216; }
+                }
+            }
+        }
         let mut t: AkTexGen = zero<AkTexGen>();
         for i in 0..92 {
             let item: AkTexNode = ak_tex_node(i);
@@ -1395,6 +1591,11 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--node-ui")) {
+                let result: I32 = probe_node_ui();
+                if result != 0 { return result; }
+                return probe_player_start();
+            }
             if ak_edit_equal(&mode,utf8_bytes("--texgen")) { return probe_texgen(false); }
             if ak_edit_equal(&mode,utf8_bytes("--texgen-vulkan")) { return probe_texgen(true); }
             if ak_edit_equal(&mode,utf8_bytes("--graphs")) { return probe_graphs(); }

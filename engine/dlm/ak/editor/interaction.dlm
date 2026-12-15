@@ -258,6 +258,10 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.tex.open && app.tex.editing != 0 && (event[0] == 2 || event[0] == 8) {
+            if !ak_tex_accept_value(&mut app.tex) { return true; }
+        }
+        if ak_nodes_pointer(app,vp,x,y,event[0],event[3]) { return true; }
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
             if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
                 if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }

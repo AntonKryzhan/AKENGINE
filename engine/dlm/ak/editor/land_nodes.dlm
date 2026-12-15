@@ -3,11 +3,11 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_land_name(k: USize) -> Utf8 {
-        let names: Array<Utf8,69> = array<Array<Utf8,69>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
+        let names: Array<Utf8,71> = array<Array<Utf8,71>>("","Noise","Ridged","Blend","Multiply","Terrace","Erosion","Smooth",
             "Levels","Slope","Power","Warp","Height","Layer","Scatter",
             "Voronoi","Island","Range","Cavity","Convexity","Invert","Curve","Max","Min","Subtract","Contour","Mask",
             "Constant","Gradient","Direction","Normalize","Add","Overlay","Difference","Beach","Ledge","Hydraulic","Sediment","Runoff","Expand","Shrink","Climate","Forest","Avoid","Spots","Borders","Flatten","Route","Spread","Grade","Point","Knot","Stroke","Grass","Trees",
-            "Position","Rarefy","Slide","Adjust","Interlink","Pathfind","Relax","Optimize","Spot","Move","Divide","Normalize","Curve key","Scatter");
+            "Position","Rarefy","Slide","Adjust","Interlink","Pathfind","Relax","Optimize","Spot","Move","Divide","Normalize","Curve key","Scatter","Read height","Read layer");
         return names[k];
     }
 
@@ -17,16 +17,16 @@ native {
         if i < 15 { return names[i]; }
         if s.selected == 0 || s.selected > len(&s.nodes) { return ""; }
         let k: USize = s.nodes[s.selected-1].kind;
-        let a: Array<Utf8,69> = array<Array<Utf8,69>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
+        let a: Array<Utf8,71> = array<Array<Utf8,71>>("","Frequency","Frequency","Balance","Mix","Steps","Iterations","Passes","Gain",
             "Threshold","Exponent","Warp X","Relief (m)","Opacity","Threshold",
             "Frequency","Radius","Minimum","Gain","Gain","Mix","Contrast","Mix","Mix","Strength","Level","Threshold",
             "Value","Angle","Azimuth","Black","Gain","Mix","Gain","Level","Level","Steps","Steps","Steps","Radius","Radius","Heat","Years","Distance","Frequency","Margin","Elevation","Start Z","Radius","Width","X","X","Radius","Threshold","Threshold",
-            "X","Distance","Steps","Scale min","Neighbors","Elevation","Passes","Stride","Radius","Offset X","Mix","Gain A","Input","Count");
-        let b: Array<Utf8,69> = array<Array<Utf8,69>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
+            "X","Distance","Steps","Scale min","Neighbors","Elevation","Passes","Stride","Radius","Offset X","Mix","Gain A","Input","Count","Relief (m)","Gain");
+        let b: Array<Utf8,71> = array<Array<Utf8,71>>("","Octaves","Octaves","Bias","Bias","Softness","Talus","Amount","Offset",
             "Transition","Bias","Warp Z","Offset (m)","Layer 0-3","Max count",
             "Jitter","Falloff","Maximum","Threshold","Threshold","Bias","Bias","Bias","Bias","Bias","Width","Softness",
             "Variation","Offset","Gain","White","Bias","Bias","Bias","Width","Rise","Rain","Rain","Gain","Strength","Strength","Moisture","Spread","Threshold","Jitter","Falloff","Strength","End Z","Falloff","Depth","Z","Z","Falloff","Max count","Max count",
-            "Z","Threshold","Min drop","Scale max","Max span","Straighten","Blur","Tolerance","Hardness","Offset Z","Bias","Gain B","Output","Jitter");
+            "Z","Threshold","Min drop","Scale max","Max span","Straighten","Blur","Tolerance","Hardness","Offset Z","Bias","Gain B","Output","Jitter","Offset (m)","Layer 0-3");
         if i == 15 { return a[k]; }
         return b[k];
     }
@@ -70,12 +70,16 @@ native {
     fn ak_land_node_box(s: &AkLandStudio, board: AkRect, n: AkLandNode) -> AkRect {
         let x: I32 = board.x+s.pan_x+cast<I32>(floor(cast<F32>(n.x)*s.zoom));
         let y: I32 = board.y+s.pan_y+cast<I32>(floor(cast<F32>(n.y)*s.zoom));
-        let w: I32 = cast<I32>(floor(s.zoom*118.0));
-        let h: I32 = cast<I32>(floor(s.zoom*94.0));
+        let w: I32 = cast<I32>(floor(ak_geo_max_scalar(2.0,s.zoom*118.0)));
+        let h: I32 = cast<I32>(floor(ak_geo_max_scalar(2.0,s.zoom*94.0)));
         if x < board.x || y < board.y || x+w > board.x+board.w || y+h > board.y+board.h { return zero<AkRect>(); }
         return AkRect(x,y,w,h);
     }
     fn ak_land_port(r: AkRect, port: USize) -> AkRect {
+        if r.h < 45 {
+            if port == 2 { return AkRect(r.x+r.w-7,r.y+r.h/2-8,14,16); }
+            return AkRect(r.x-7,r.y+r.h/2-8,14,16);
+        }
         if port == 2 { return AkRect(r.x+r.w-14,r.y+r.h/2-5,14,16); }
         return AkRect(r.x,r.y+r.h/2-6+cast<I32>(port)*r.h/4,14,16);
     }
@@ -162,6 +166,10 @@ native {
             if !s.preview.ready[i+1] { color = 0xff924e39; }
             if i+1 == s.selected { color = 0xff346fb0; }
             ak_rect(&mut c.frame,r,color);
+            if r.h < 45 {
+                if r.w > 40 { ak_ink_center(c,r,utf8_bytes(ak_land_name(n.kind)),11,0xffdbecff); }
+                continue;
+            }
             ak_rect(&mut c.frame,AkRect(r.x+2,r.y+21,r.w-4,r.h-23),0xff26303f);
             ak_ui_text(c,AkRect(r.x+5,r.y,r.w-8,20),utf8_bytes(ak_land_name(n.kind)),13,0xfff0f7ff);
             let size: I32 = r.h-27;
@@ -179,7 +187,7 @@ native {
         }
         if vp.h > 545 { ak_ui_text(c,AkRect(vp.x+14,vp.y+519,166,19),utf8_bytes("0 Base  1 Rock  2 Sand  3 Snow"),12,0xffbfcee0); }
         if board.w > 440 && board.h > 290 {
-            ak_ui_text(c,AkRect(board.x+6,board.y+board.h-22,board.w-12,20),utf8_bytes("Drag output to input   /   Right click to unlink   /   Pan canvas   /   Wheel to zoom"),13,0xff99acc0);
+            ak_ui_text(c,AkRect(board.x+6,board.y+board.h-22,board.w-12,20),utf8_bytes("RMB  Add or insert on wire     F  Focus     Home  Fit     M  Map     Ctrl+L  Arrange"),13,0xff99acc0);
         }
     }
 
@@ -194,14 +202,14 @@ native {
             l = ak_geo_min_scalar(l,x); a = ak_geo_min_scalar(a,y);
             r = ak_geo_max_scalar(r,x+118.0); b = ak_geo_max_scalar(b,y+94.0);
         }
-        s.zoom = ak_math_clamp(ak_geo_min_scalar(cast<F32>(board.w-24)/(r-l),cast<F32>(board.h-40)/(b-a)),0.5,1.25);
+        s.zoom = ak_math_clamp(ak_geo_min_scalar(cast<F32>(board.w-24)/(r-l),cast<F32>(board.h-40)/(b-a)),0.005,1.25);
         s.pan_x = 12-cast<I32>(floor(l*s.zoom)); s.pan_y = 12-cast<I32>(floor(a*s.zoom));
     }
 
     fn ak_land_zoom(s: &mut AkLandStudio, board: AkRect, x: I32, y: I32, up: Bool) -> Unit {
         let mut zoom: F32 = s.zoom/1.125;
         if up { zoom = s.zoom*1.125; }
-        zoom = ak_math_clamp(zoom,0.5,1.5);
+        zoom = ak_math_clamp(zoom,0.005,1.5);
         let ratio: F32 = zoom/s.zoom;
         s.pan_x = x-board.x-cast<I32>(floor(cast<F32>(x-board.x-s.pan_x)*ratio));
         s.pan_y = y-board.y-cast<I32>(floor(cast<F32>(y-board.y-s.pan_y)*ratio));
@@ -214,7 +222,7 @@ native {
             let id: USize = count-k;
             let n: AkLandNode = app.terrain.nodes[id-1];
             let r: AkRect = ak_land_node_box(&app.terrain,board,n);
-            if r.w == 0 { continue; }
+            if r.w == 0 || r.h < 45 { continue; }
             for port in 0..ak_land_ports(n.kind) {
                 if !ak_rect_hit(ak_land_port(r,port),x,y) { continue; }
                 let mut source: USize = app.terrain.wire;
@@ -262,7 +270,7 @@ native {
             if vp.h >= 392 && ak_rect_hit(ak_land_grid_box(vp),x,y) && len(&app.terrain.adjacent) > 0 {
                 ak_editor_reset_message(app);
                 if ak_land_bake(&mut app.doc,&app.terrain,false,true) {
-                    app.terrain.revision = app.doc.live.revision; app.terrain.focused = false;
+                    ak_land_rebase(&app.doc,&mut app.terrain); app.terrain.focused = false;
                     app.notice = ak_text_copy(utf8_bytes("Updated terrain and adjacent tiles"));
                 }
                 return;
@@ -272,7 +280,7 @@ native {
                 if ak_rect_hit(ak_land_action(vp,i),x,y) {
                     ak_editor_reset_message(app);
                     if ak_land_bake(&mut app.doc,&app.terrain,i == 1,false) {
-                        app.terrain.revision = app.doc.live.revision; app.terrain.focused = false;
+                        ak_land_rebase(&app.doc,&mut app.terrain); app.terrain.focused = false;
                         app.notice = ak_text_copy(utf8_bytes("Terrain updated"));
                     }
                     return;
@@ -291,6 +299,10 @@ native {
             let r: AkRect = ak_land_node_box(&app.terrain,board,n);
             if button != 1 || r.w == 0 || !ak_rect_hit(r,x,y) { continue; }
             ak_land_select_node(&mut app.terrain,id);
+            if r.h < 45 {
+                app.terrain.zoom = 1.0; app.terrain.pan_x = board.w/2-59-n.x; app.terrain.pan_y = board.h/2-47-n.y;
+                app.terrain.wire = 0; return;
+            }
             if !ak_land_output(n.kind) && ak_rect_hit(ak_land_port(r,2),x,y) {
                 app.terrain.wire = id; app.terrain.drag = 4;
             } else {

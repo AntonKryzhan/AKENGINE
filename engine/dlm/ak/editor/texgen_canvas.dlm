@@ -74,6 +74,38 @@ native {
         return j+14;
     }
 
+    // Put the controls used most often by this operation first, retaining every field.
+    fn ak_tex_field_index(k: USize, row: USize) -> USize {
+        if row >= 54 { return ak_tex_attr_index(row); }
+        let mut first: Array<USize,6> = array<Array<USize,6>>(0,1,2,3,4,5);
+        if k == 2 || k == 3 || (k >= 17 && k <= 23) || (k >= 53 && k <= 62) || k == 80 || k == 85 || k == 91 {
+            first = array<Array<USize,6>>(14,15,34,35,19,24);
+        } else if k == 6 || k == 7 || k == 31 || k == 33 || k == 34 || (k >= 43 && k <= 49) || (k >= 67 && k <= 70) || k == 89 {
+            first = array<Array<USize,6>>(26,19,18,27,33,25);
+        } else if k == 9 || k == 27 || k == 40 {
+            first = array<Array<USize,6>>(20,21,22,23,19,27);
+        } else if k == 8 || k == 32 || k == 71 || k == 82 {
+            first = array<Array<USize,6>>(27,32,24,25,19,20);
+        } else if k == 11 || k == 15 || k == 16 || (k >= 63 && k <= 66) {
+            first = array<Array<USize,6>>(12,13,14,15,18,33);
+        } else if k == 28 || k == 29 || k == 72 {
+            first = array<Array<USize,6>>(24,25,36,19,20,27);
+        } else if k == 24 || k == 25 || k == 26 {
+            first = array<Array<USize,6>>(44,40,41,42,43,27);
+        } else { return ak_tex_attr_index(row); }
+        if row < 6 { return first[row]; }
+        let mut pos: USize = 6;
+        for i in 0..54 {
+            let j: USize = ak_tex_attr_index(i);
+            let mut used: Bool = false;
+            for k_ in 0..6 { if first[k_] == j { used = true; break; } }
+            if used { continue; }
+            if pos == row { return j; }
+            pos = pos+1;
+        }
+        return ak_tex_attr_index(row);
+    }
+
     fn ak_tex_preview(c: &mut AkCanvas, t: &AkTexGen, r: AkRect) -> Unit {
         let s: USize = cast<USize>(r.w);
         if t.width == 0 || len(&t.image) != t.width*t.width { return; }
@@ -124,7 +156,7 @@ native {
         let mut y: I32 = cast<I32>(i/4)*112;
         if n.p[31] > 0.0 { x = cast<I32>(floor(n.p[29])); y = cast<I32>(floor(n.p[30])); }
         let scale: I32 = 100+t.zoom;
-        return AkRect(board.x+10+t.pan_x+x*scale/100,board.y+8+t.pan_y+y*scale/100,134*scale/100,77*scale/100);
+        return AkRect(board.x+10+t.pan_x+x*scale/100,board.y+8+t.pan_y+y*scale/100,ak_desk_clamp(134*scale/100,2,228),ak_desk_clamp(77*scale/100,2,131));
     }
 
     fn ak_tex_socket(r: AkRect, index: USize, count: USize) -> I32 {
@@ -168,11 +200,34 @@ native {
             let mut color: U32 = 0xff384759;
             if t.selected == i { color = 0xff326eac; }
             ak_rect(&mut c.frame,r,color);
+            if r.h < 38 {
+                if r.w > 40 { ak_ink_center(c,r,utf8_bytes(ak_tex_name(k)),11,0xffdbecff); }
+                continue;
+            }
             ak_rect(&mut c.frame,AkRect(r.x+1,r.y+r.h/3,r.w-2,r.h-r.h/3-1),0xff25303e);
             ak_ink_center(c,AkRect(r.x+3,r.y,r.w-6,r.h/3),utf8_bytes(ak_tex_name(k)),12,0xffebeff6);
             let mut id: Buffer<U8> = ak_text_copy(utf8_bytes("#"));
             ak_text_unsigned(&mut id,cast<U64>(i+1));
-            ak_ink_center(c,AkRect(r.x+11,r.y+r.h/3,r.w-22,r.h-r.h/3),slice(&id,0,len(&id)),13,0xffb3c5d8);
+            if k == 11 {
+                let key: USize = t.graph.nodes[i].source;
+                if key != 0 && key <= len(&t.images) {
+                    ak_text_append(&mut id,utf8_bytes("  "));
+                    ak_text_unsigned(&mut id,cast<U64>(t.images[key-1].width)); push(&mut id,U8(120));
+                    ak_text_unsigned(&mut id,cast<U64>(t.images[key-1].height));
+                } else { ak_text_append(&mut id,utf8_bytes("  + Image")); }
+            }
+            let top: I32 = r.y+r.h/3;
+            let size: I32 = r.h-r.h/3-6;
+            if t.thumb_channel != 0 && len(&t.thumbs) >= (i+1)*2304 {
+                for py in 0..cast<USize>(size) {
+                    for px in 0..cast<USize>(size) {
+                        let at: USize = i*2304+(47-py*48/cast<USize>(size))*48+px*48/cast<USize>(size);
+                        let rgb: U32 = t.thumbs[at];
+                        ak_pixel(&mut c.frame,r.x+12+cast<I32>(px),top+3+cast<I32>(py),U32(0xff000000)|((rgb&255)<<16)|(rgb&65280)|((rgb>>16)&255));
+                    }
+                }
+                ak_ink_center(c,AkRect(r.x+14+size,top,r.w-25-size,r.h-r.h/3),slice(&id,0,len(&id)),11,0xffb3c5d8);
+            } else { ak_ink_center(c,AkRect(r.x+11,top,r.w-22,r.h-r.h/3),slice(&id,0,len(&id)),13,0xffb3c5d8); }
             for j in 0..pins {
                 let mut ink: U32 = 0xff8193a6;
                 if t.graph.nodes[i].pins[j] != 0 { ink = 0xff71dfce; }
@@ -191,6 +246,11 @@ native {
         if t.grip != 0 {
             let dx: I32 = ak_desk_clamp(x,0,65535)-t.mouse_x;
             let dy: I32 = ak_desk_clamp(y,0,65535)-t.mouse_y;
+            if t.grip == 300 {
+                t.old_x = x; t.old_y = y;
+                if type_ == 3 { t.grip = 0; }
+                return true;
+            }
             if t.grip == 1 {
                 t.pan_x = ak_desk_clamp(t.old_x+dx,-32768,32768);
                 t.pan_y = ak_desk_clamp(t.old_y+dy,-32768,32768);
@@ -205,8 +265,8 @@ native {
         }
         if type_ == 8 {
             let old: I32 = t.zoom;
-            if button == 1 { t.zoom = ak_desk_clamp(old+10,-40,70); }
-            else { t.zoom = ak_desk_clamp(old-10,-40,70); }
+            if button == 1 { t.zoom = ak_desk_clamp(old+10,-99,70); }
+            else { t.zoom = ak_desk_clamp(old-10,-99,70); }
             t.pan_x = ak_desk_clamp(t.pan_x+(x-board.x-10-t.pan_x)*(old-t.zoom)/(100+old),-32768,32768);
             t.pan_y = ak_desk_clamp(t.pan_y+(y-board.y-8-t.pan_y)*(old-t.zoom)/(100+old),-32768,32768);
             return true;
@@ -222,10 +282,18 @@ native {
             let link: USize = t.wire; t.wire = 0;
             ak_tex_pick(t,i);
             t.scroll = i-i%7;
+            if r.h < 38 {
+                t.zoom = 0;
+                let origin: AkRect = ak_tex_tile(&*t,board,i);
+                t.pan_x = t.pan_x+board.x+board.w/2-67-origin.x;
+                t.pan_y = t.pan_y+board.y+board.h/2-38-origin.y;
+                return true;
+            }
             let rel: I32 = ak_desk_clamp(y-r.y-r.h/3,0,r.h-r.h/3-1);
             if x >= r.x+r.w-16 {
                 t.port = cast<USize>(rel)*ak_tex_ports(k)/cast<USize>(r.h-r.h/3);
                 t.wire = 1+i*8+t.port;
+                if button == 1 { t.grip = 300; t.old_x = x; t.old_y = y; }
                 if t.preview_node { t.width = 0; }
             } else if x < r.x+16 || link != 0 {
                 t.pin = cast<USize>(rel)*ak_tex_pins(k)/cast<USize>(r.h-r.h/3);
@@ -313,7 +381,7 @@ native {
         ak_ui_button(c,AkRect(x+side/2+2,y+61,side/2-6,25),"Assign",true,true);
         let fields: USize = cast<USize>((v.h-195)/25);
         for i in 0..fields {
-            let j: USize = ak_tex_attr_index(t.offset+i);
+            let j: USize = ak_tex_field_index(n.kind,t.offset+i);
             if j >= 68+n.count { break; }
             let r: AkRect = AkRect(x+6,y+93+cast<I32>(i)*25,side-12,23);
             let mut key: Buffer<U8> = ak_text_copy(utf8_bytes(ak_tex_attr(j)));
@@ -323,6 +391,15 @@ native {
             let field_: AkRect = AkRect(r.x+r.w/2,r.y,r.w/2,r.h);
             let mut col: U32 = 0xff121923;
             if j+1 == t.drag { col = 0xff305585; }
+            if t.editing == j+1 {
+                col = 0xff254979;
+                if t.invalid { col = 0xff8a3439; }
+                ak_rect(&mut c.frame,field_,col);
+                let mut input_text: Buffer<U8> = ak_text_copy(slice(&t.typed,0,len(&t.typed)));
+                if !t.replace { push(&mut input_text,U8(124)); }
+                ak_ui_text(c,AkRect(field_.x+5,r.y,field_.w-6,r.h),slice(&input_text,0,len(&input_text)),13,0xffeffaff);
+                continue;
+            }
             ak_rect(&mut c.frame,field_,col);
             ak_ui_text(c,AkRect(field_.x+5,r.y,field_.w-6,r.h),slice(&value,0,len(&value)),13,0xff9adadb);
         }
@@ -331,7 +408,11 @@ native {
         let cx: I32 = v.x+side+14;
         let w: I32 = v.w-2*side-28;
         ak_ui_button(c,AkRect(cx,y+3,80,26),"Nodes",t.board,true);
-        if t.tab != 0 {
+        if t.board && w >= 278 {
+            ak_ui_button(c,AkRect(cx+83,y+3,68,26),"+ Node",false,len(&t.graph.nodes)<256);
+            ak_ui_button(c,AkRect(cx+154,y+3,44,26),"Fit",false,true);
+            ak_ui_button(c,AkRect(cx+201,y+3,w-201,26),"Arrange",false,true);
+        } else if t.tab != 0 {
             let mut query: Buffer<U8> = ak_text_copy(utf8_bytes("Type to filter"));
             if len(&t.query) > 0 { query = ak_text_copy(slice(&t.query,0,len(&t.query))); }
             ak_ink_center(c,AkRect(cx+83,y+3,w-83,28),slice(&query,0,len(&query)),13,0xff85c4ff);
@@ -349,14 +430,20 @@ native {
         ak_rect(&mut c.frame,AkRect(cx,v.y+v.h-87,w/2-3,26),0xff343b46);
         ak_ink_center(c,AkRect(cx,v.y+v.h-87,w/2-3,26),slice(&resolution,0,len(&resolution)),14,0xffecf1fa);
         ak_ui_button(c,AkRect(cx+w/2,v.y+v.h-87,w/2,26),"Node preview",t.preview_node,true);
-        if t.board && t.wire == 0 {
-            ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes("Drag to pan   /   Wheel to zoom"),13,0xff81bce6);
-            ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Output to input   /   RMB unlinks"),13,0xffa4b7ce);
+        if t.editing != 0 || t.drag != 0 {
+            let mut hint: Utf8 = "Enter   Apply     Esc   Cancel";
+            if t.editing == 0 { hint = "Shift   Fine     Esc   Cancel"; }
+            else if t.invalid { hint = "Invalid number or outside range"; }
+            ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes(hint),13,0xfffbc47a);
+            ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Click to type    /    RMB resets"),13,0xffa4b7ce);
+        } else if t.board && t.wire == 0 {
+            ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes("RMB   Add or insert on wire"),13,0xff81bce6);
+            ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Home  Fit    F  Focus    M  Map    Ctrl+L  Arrange"),13,0xffa4b7ce);
         } else if t.wire == 0 {
             ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes("Click an output dot, then a target node"),13,0xff81bce6);
             ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Click input to cycle   /   RMB to unlink"),13,0xffa4b7ce);
         } else {
-            ak_ink_center(c,AkRect(cx,v.y+v.h-51,w,25),utf8_bytes("Choose target   /   RMB cancels"),14,0xff77e4b5);
+            ak_ink_center(c,AkRect(cx,v.y+v.h-51,w,25),utf8_bytes("Drop on input or empty space"),14,0xff77e4b5);
         }
     }
 
@@ -364,6 +451,7 @@ native {
         ak_rect(&mut c.frame,v,0xff141922);
         if v.w < 630 || v.h < 340 { ak_ink_center(c,v,utf8_bytes("Enlarge the viewport for TEXGEN"),14,0xffb7ccdc); return; }
         if len(&app.tex.graph.nodes) == 0 { ak_tex_begin(&mut app.tex); }
+        if app.tex.board && app.tex.zoom >= -50 && app.tex.drag == 0 && app.tex.grip == 0 { ak_tex_thumbnails(&mut app.tex); }
         if !app.tex.board && app.tex.width == 0 && app.tex.drag == 0 {
             if !ak_tex_render(&mut app.tex,256) { app.tex.width = 1; resize(&mut app.tex.image,0); }
         }
@@ -385,34 +473,94 @@ native {
         return true;
     }
 
-    fn ak_tex_drag(t: &mut AkTexGen, x: I32, release: Bool) -> Unit {
+    fn ak_tex_discrete(j: USize) -> Bool {
+        return (j >= 32 && j <= 38 && j != 35) || (j >= 44 && j <= 47) || (j >= 52 && j <= 54) || (j >= 64 && j < 68);
+    }
+
+    fn ak_tex_limit_field(k: USize, j: USize, value: F32) -> F32 {
+        if j <= 11 || j == 27 { return ak_tex_limit(value,0.0,1.0); }
+        if j == 23 || j == 25 { return ak_tex_limit(value,0.001,32.0); }
+        if j == 26 { return ak_tex_limit(value,0.0,32.0); }
+        if ak_tex_discrete(j) {
+            let mut hi: F32 = 64.0;
+            if j >= 36 && j <= 38 { hi = 1.0; }
+            if j == 64 && (k == 78 || k == 79) { hi = 16.0; }
+            return floor(ak_tex_limit(value+0.5,0.0,hi));
+        }
+        if j >= 68 { return ak_tex_limit(value,-65536.0,65536.0); }
+        return ak_tex_limit(value,-16777216.0,16777216.0);
+    }
+
+    fn ak_tex_write_value(t: &mut AkTexGen, j: USize, v: F32) -> Unit {
+        let n: &mut AkTexNode = &mut t.graph.nodes[t.selected];
+        n.p[j] = v;
+        if j == 64 && (n.kind == 87 || n.kind == 88) {
+            let mut stride: USize = 4;
+            if n.kind == 88 { stride = 7; }
+            let count: USize = cast<USize>(floor(ak_tex_limit(v,0.0,64.0)))*stride;
+            if count > n.count { n.count = count; }
+        }
+    }
+
+    fn ak_tex_cancel_value(t: &mut AkTexGen) -> Unit {
+        if t.drag != 0 && t.selected < len(&t.graph.nodes) {
+            t.graph.nodes[t.selected].p[t.drag-1] = t.value;
+            t.graph.nodes[t.selected].count = t.before_count;
+        }
+        t.drag = 0; t.editing = 0; t.invalid = false;
+    }
+
+    fn ak_tex_accept_value(t: &mut AkTexGen) -> Bool {
+        if t.editing == 0 || t.selected >= len(&t.graph.nodes) { return false; }
+        if t.replace { t.editing = 0; return true; }
+        let j: USize = t.editing-1;
+        let mut number: F64 = 0.0;
+        t.invalid = true;
+        if !ak_number_parse(&mut t.typed,&mut number) || abs(number) > 16777216.0 { return false; }
+        let v: F32 = cast<F32>(number);
+        if ak_tex_limit_field(t.graph.nodes[t.selected].kind,j,v) != v { return false; }
+        t.invalid = false; t.editing = 0;
+        if t.graph.nodes[t.selected].p[j] != v { ak_tex_write_value(t,j,v); ak_tex_changed(t); }
+        return true;
+    }
+
+    fn ak_tex_number_key(t: &mut AkTexGen, event: &Array<U64,4>) -> Bool {
+        if event[0] == 13 || (event[0] == 12 && event[1] == 0) { ak_tex_cancel_value(t); return false; }
+        if event[0] != 10 || (t.drag == 0 && t.editing == 0) { return false; }
+        let key: U64 = event[1];
+        if key == 0x1ff1b { ak_tex_cancel_value(t); return true; }
+        if t.drag != 0 { return true; }
+        if key == 0x1ff0d { ak_tex_accept_value(t); return true; }
+        let erase: Bool = key == 0x1ff08 || key == 0x1ffff;
+        if !erase && !((key >= 48 && key <= 57) || key == 43 || key == 44 || key == 45 || key == 46 || key == 101) { return true; }
+        if t.replace { resize(&mut t.typed,0); t.replace = false; }
+        t.invalid = false;
+        let count: USize = len(&t.typed);
+        if erase { if count > 0 { resize(&mut t.typed,count-1); } }
+        else if count < 24 { push(&mut t.typed,cast<U8>(key)); }
+        return true;
+    }
+
+    fn ak_tex_drag(t: &mut AkTexGen, x: I32, release: Bool, fine: Bool) -> Unit {
         if t.drag == 0 || t.selected >= len(&t.graph.nodes) { return; }
         let j: USize = t.drag-1;
         let dx: F32 = cast<F32>(x-t.origin);
         let mut step: F32 = 0.01;
         if j == 14 || j == 15 || j == 26 { step = 0.1; }
         if j == 18 || j == 35 { step = 1.0; }
-        let mut v: F32 = ak_tex_limit(t.value+dx*step,-4096.0,4096.0);
-        if j <= 11 || j == 27 { v = ak_tex_limit(v,0.0,1.0); }
-        if j == 23 || j == 25 { v = ak_tex_limit(v,0.001,32.0); }
-        if j == 26 { v = ak_tex_limit(v,0.0,32.0); }
-        if (j >= 32 && j <= 38 && j != 35) || (j >= 44 && j <= 47) || (j >= 52 && j <= 54) || (j >= 64 && j < 68) {
-            v = floor(ak_tex_limit(t.value+dx*0.125+0.5,0.0,64.0));
-            if j >= 36 && j <= 38 { v = ak_tex_limit(v,0.0,1.0); }
-        }
+        if ak_tex_discrete(j) { step = 0.125; }
+        if fine { step = step*0.1; }
+        let mut v: F32 = ak_tex_limit_field(t.graph.nodes[t.selected].kind,j,t.value+dx*step);
         if dx == 0.0 { v = t.value; }
-        let k: USize = t.graph.nodes[t.selected].kind;
-        if j == 64 && (k == 78 || k == 79) { v = ak_tex_limit(v,0.0,16.0); }
-        if j == 64 && (k == 87 || k == 88) {
-            let mut stride: USize = 4;
-            if k == 88 { stride = 7; }
-            let count: USize = cast<USize>(floor(ak_tex_limit(v,0.0,64.0)))*stride;
-            if count > t.graph.nodes[t.selected].count { t.graph.nodes[t.selected].count = count; }
-        }
-        t.graph.nodes[t.selected].p[j] = v;
+        t.graph.nodes[t.selected].count = t.before_count;
+        ak_tex_write_value(t,j,v);
         if release {
             t.drag = 0;
             if v != t.value { ak_tex_changed(t); }
+            else if dx == 0.0 {
+                t.editing = j+1; t.invalid = false; t.replace = true;
+                t.typed = ak_property_decimal(cast<F64>(v),true);
+            }
         }
     }
 
@@ -421,7 +569,7 @@ native {
             return ak_tex_board_pointer(&mut app.tex,v,x,y,type_,button);
         }
         if app.tex.drag != 0 {
-            if type_ == 4 || type_ == 3 { ak_tex_drag(&mut app.tex,x,type_ == 3); }
+            if type_ == 4 || type_ == 3 { ak_tex_drag(&mut app.tex,x,type_ == 3,(ak_input_modifiers(&app.input)&2)!=0); }
             return true;
         }
         if v.w < 630 || v.h < 340 || (type_ != 2 && type_ != 8) { return false; }
@@ -438,7 +586,14 @@ native {
         } else if type_ == 2 && py < 64 {
             for i in 0..10 {
                 if !ak_rect_hit(ak_tex_row(v,i,10,5),x,y) { continue; }
-                if i < 5 { ok = ak_tex_dialog(&mut app.tex,app.native_window,i); }
+                if i < 5 {
+                    if i == 3 && app.tex.selected < len(&app.tex.graph.nodes) && app.tex.graph.nodes[app.tex.selected].kind != 11 {
+                        let mut inputs: USize = 0;
+                        for j in 0..len(&app.tex.graph.nodes) { if app.tex.graph.nodes[j].kind == 11 { inputs = inputs+1; } }
+                        if inputs > 1 { app.notice = ak_text_copy(utf8_bytes("Select a TextureInput before replacing its image")); return true; }
+                    }
+                    ok = ak_tex_dialog(&mut app.tex,app.native_window,i);
+                }
                 else if i <= 6 { ok = ak_tex_restore(&mut app.tex,i == 6); }
                 else if i == 7 { app.tex.tiled = !app.tex.tiled; }
                 else if i == 8 {
@@ -473,6 +628,13 @@ native {
             } else if button != 1 {
                 if t.wire != 0 { t.wire = 0; }
                 else if right && py >= 97 && py < 122 { ok = ak_tex_connect(t,0); }
+                else if right && button == 3 && py >= 158 && py < 158+cast<I32>(fields)*25 {
+                    let j: USize = ak_tex_field_index(k,t.offset+cast<USize>((py-158)/25));
+                    if j < 68+t.graph.nodes[t.selected].count {
+                        let defaults: AkTexNode = ak_tex_node(k);
+                        if defaults.p[j] != t.graph.nodes[t.selected].p[j] { ak_tex_write_value(t,j,defaults.p[j]); ak_tex_changed(t); }
+                    }
+                }
             } else if px < side {
                 if py < 95 {
                     t.tab = cast<USize>(ak_desk_clamp((px-3)/(side/3),0,2)); t.scroll = 0; t.wire = 0;
@@ -507,10 +669,10 @@ native {
                 else if py >= 126 && py < 151 {
                     if px < v.w-side/2 { t.port = (t.port+1)%ak_tex_ports(k); t.width = 0; }
                     else { ak_tex_assign(t); }
-                } else if py >= 158 {
-                    let j: USize = ak_tex_attr_index(t.offset+cast<USize>((py-158)/25));
+                } else if py >= 158 && py < 158+cast<I32>(fields)*25 {
+                    let j: USize = ak_tex_field_index(k,t.offset+cast<USize>((py-158)/25));
                     if j < 68+t.graph.nodes[t.selected].count {
-                        t.value = t.graph.nodes[t.selected].p[j]; t.drag = j+1; t.origin = x;
+                        t.value = t.graph.nodes[t.selected].p[j]; t.drag = j+1; t.origin = x; t.before_count = t.graph.nodes[t.selected].count;
                     }
                 }
             } else if py >= v.h-87 && py < v.h-61 {

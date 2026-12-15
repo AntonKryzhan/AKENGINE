@@ -183,6 +183,18 @@ def projects(work):
 
 
 def terrain_import(work):
+    level, moved, package = work / "walk.akscene", work / "move.akscene", work / "walk.akpak"
+    create = "scene.new_terrain 32 32 0 42"
+    edit(["--new-3d"], create, "terrain player 3 2", save=level)
+    edit([level], "select Terrain_2", "terrain player 4 5", save=moved)
+    assert len(rows(moved, "character")) == 1 and len(rows(moved, "entity")) == 5
+    assert [r[-1] for r in rows(moved, "camera")] == ["0", "1"]
+    assert rows(moved, "parent") == [["parent", "5", "1", "4", "1"]]
+    assert [float(row[4]) for row in rows(moved, "entity")[3:]] == [4.0, 4.0]
+    run(EDITOR, moved, "--export", package)
+    run(PLAYER, package, "--ticks", "90")
+    edit(["--new-3d"], create, "terrain player 99 0", reject=True)
+
     graph = work / "Карта 01.asset"
     output = work / "Море 02.akgraph"
     scene = work / "Уровень 03.akscene"
@@ -343,7 +355,7 @@ def graphics(work):
 
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
-        for mode in ("--live", "--graphs", "--land", "--texgen"):
+        for mode in ("--live", "--graphs", "--land", "--texgen", "--node-ui"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))

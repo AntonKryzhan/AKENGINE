@@ -98,12 +98,22 @@ native {
         let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
         let camera: AkRasterCamera = ak_view_camera(app.view);
         let mut color: U32 = 0xff6bf2ce;
+        if app.land.brush == 9 {
+            if ak_land_normal(e,s.hover.n).y < 0.66913 || abs(s.hover.p.x) > e.terrain.span*0.5 || abs(s.hover.p.z) > e.terrain.span*0.5 { color = 0xffff816c; }
+            let bottom: AkViewPoint = ak_land_project(e,camera,app.view.ortho,vp,s.hover.p);
+            let top: AkViewPoint = ak_land_project(e,camera,app.view.ortho,vp,ak_geo_add(s.hover.p,AkVec3(0.0,1.8,0.0)));
+            if bottom.visible && top.visible {
+                ak_line(&mut c.frame,bottom.x,bottom.y,top.x,top.y,color);
+                ak_line(&mut c.frame,top.x-6.0,top.y,top.x+6.0,top.y,color);
+            }
+        }
         if s.erase || app.land.brush == 2 { color = 0xffffb16e; }
         let mut prev: AkViewPoint = zero<AkViewPoint>();
         for i in 0..65 {
             let angle: F32 = cast<F32>(i)*0.09817477042;
             let mut radius: F32 = s.values[0];
-            if s.square && s.page < 2 { radius = radius/ak_geo_max_scalar(abs(cos(angle)),abs(sin(angle))); }
+            if app.land.brush == 9 { radius = 0.45; }
+            else if s.square && s.page < 2 { radius = radius/ak_geo_max_scalar(abs(cos(angle)),abs(sin(angle))); }
             let x: F32 = s.hover.p.x+cos(angle)*radius;
             let z: F32 = s.hover.p.z+sin(angle)*radius;
             let point: AkTerrainPoint = ak_land_cursor_sample(app,&e.terrain,x,z);
@@ -212,10 +222,18 @@ native {
             }
             ak_ui_button(c,ak_land_row(vp,7,0,2),"Round",!s.square,true);
             ak_ui_button(c,ak_land_row(vp,7,1,2),"Square",s.square,true);
+            let mut action: Utf8 = "Stamp graph";
+            if app.land.brush == 10 { action = "Esc to exit"; }
+            ak_ui_button(c,ak_land_row(vp,8,0,2),action,app.land.brush == 10,true);
+            if app.land.brush == 10 { ak_label(c,ak_land_row(vp,8,1,2),"Click to stamp",0xff6bf2ce); }
+            else if page == 0 { ak_label(c,ak_land_row(vp,8,1,2),"Shift  Reverse",0xffa9bacd); }
+            else { ak_label(c,ak_land_row(vp,8,1,2),"Shift  Erase",0xffa9bacd); }
             if page == 0 {
-                ak_label(c,ak_land_row(vp,8,0,1),"Shift   Reverse / sample height",0xffa9bacd);
-                ak_label(c,ak_land_row(vp,9,0,1),"Esc   Cancel stroke",0xffa9bacd);
-            } else { ak_label(c,ak_land_row(vp,8,0,1),"Drop image on layer   Shift  Erase",0xffa9bacd); }
+                let mut label: Utf8 = "Place player + camera";
+                if ak_character_controlled(&app.doc.live.scene.characters,&app.doc.live.scene.physics) < len(&app.doc.live.scene.physics.bodies) { label = "Move player start"; }
+                if app.land.brush == 9 { label = "Click terrain    /    Esc cancel"; }
+                ak_ui_button(c,ak_land_row(vp,9,0,1),label,app.land.brush == 9,true);
+            }
         }
         if page == 2 && vp.h >= 390 { ak_ui_button(c,ak_land_row(vp,10,0,1),"Shift + drag   Erase",false,false); }
     }
@@ -280,7 +298,7 @@ native {
         if app.terrain.changed {
             if app.terrain.page == 2 { ak_land_vegetation(&mut app.doc,&app.terrain); }
             else { ak_land_finish_stroke(&mut app.doc,&app.terrain); }
-            app.terrain.revision = app.doc.live.revision;
+            ak_land_rebase(&app.doc,&mut app.terrain);
         }
         ak_land_abort(&mut app.terrain); app.terrain.hover = hit;
     }
@@ -413,9 +431,15 @@ native {
                 } else if i == 2 {
                     ak_land_fit(&mut app.terrain,vp);
                     if ak_asset_has_extension(slice(&path,0,len(&path)),utf8_bytes(".asset")) {
-                        app.notice = ak_text_copy(utf8_bytes("MapMagic approximation. Skipped nodes/layers "));
+                        app.notice = ak_text_copy(utf8_bytes("MapMagic approximation. Skipped nodes/layers/overrides "));
                         ak_text_unsigned(&mut app.notice,cast<U64>(app.terrain.omitted));
-                        if app.terrain.preview.height == 0 { ak_text_append(&mut app.notice,utf8_bytes(". No Height. Populate plants or wire masks")); }
+                        let mut layers: Bool = false; let mut spot: Bool = false;
+                        for k in 0..len(&app.terrain.nodes) {
+                            if app.terrain.nodes[k].kind == 13 { layers = true; }
+                            if ak_land_spot(&app.terrain.nodes,app.terrain.nodes[k]) { spot = true; }
+                        }
+                        if app.terrain.preview.height == 0 && !layers { ak_text_append(&mut app.notice,utf8_bytes(". Populate plants or reconnect missing outputs")); }
+                        else if spot { ak_text_append(&mut app.notice,utf8_bytes(". Sculpt or Paint > Stamp graph to place the brush")); }
                         else { ak_text_append(&mut app.notice,utf8_bytes(". Review before Apply")); }
                     } else { app.notice = ak_text_copy(utf8_bytes("Graph loaded. Apply to write the terrain")); }
                 } else { app.notice = ak_text_copy(utf8_bytes("Terrain graph saved")); }
@@ -452,7 +476,19 @@ native {
                 }
                 return true;
             }
+            if ak_rect_hit(ak_land_row(vp,8,0,2),x,y) {
+                if app.land.brush == 10 { app.land.brush = 0; }
+                else {
+                    app.land.brush = 10;
+                    app.notice = ak_text_copy(utf8_bytes("Click to stamp graph height and layers. Adjust radius, strength and hardness. Esc to exit."));
+                }
+                app.terrain.hover = zero<AkTerrainPoint>(); return true;
+            }
             if page == 0 {
+                if ak_rect_hit(ak_land_row(vp,9,0,1),x,y) {
+                    if app.land.brush == 9 { app.land.brush = 0; } else { app.land.brush = 9; }
+                    app.terrain.hover = zero<AkTerrainPoint>(); return true;
+                }
                 for i in 0..6 {
                     if ak_rect_hit(ak_land_row(vp,i/3,i%3,3),x,y) {
                         if app.land.brush == cast<U32>(i+1) { app.land.brush = 0; } else { app.land.brush = cast<U32>(i+1); }
@@ -482,6 +518,21 @@ native {
         let hit: AkTerrainPoint = ak_land_hit(&*app,vp,x,y);
         if !hit.hit { return true; }
         let shift: Bool = (ak_input_modifiers(&app.input) & 2) != 0;
+        if app.land.brush == 10 {
+            ak_editor_reset_message(app);
+            let radius: F32 = app.terrain.values[0]; let strength: F32 = ak_math_saturate(app.terrain.values[1]);
+            if ak_land_commit_stamp(&mut app.doc,&mut app.terrain,hit.p.x,hit.p.z,radius,strength) {
+                app.notice = ak_text_copy(utf8_bytes("Graph stamped. Click again or press Esc. Ctrl+Z undoes one stamp."));
+            }
+            return true;
+        }
+        if app.land.brush == 9 {
+            if ak_land_player(&mut app.doc,hit.p.x,hit.p.z) {
+                app.land.brush = 0; app.terrain.revision = app.doc.live.revision;
+                app.notice = ak_text_copy(utf8_bytes("Player start set. Play to test movement and jump."));
+            }
+            return true;
+        }
         if app.land.brush == 6 || (app.land.brush == 3 && shift) {
             app.terrain.values[4] = hit.p.y; app.land.brush = 3; return true;
         }

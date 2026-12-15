@@ -78,6 +78,7 @@ native {
     fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54; }
 
     fn ak_land_ports(kind: USize) -> USize {
+        if kind == 69 || kind == 70 { return 0; }
         if kind >= 55 && kind <= 68 {
             let extra: Array<USize,14> = array<Array<USize,14>>(0,1,2,1,1,2,1,1,1,1,2,2,2,0);
             return extra[kind-55];
@@ -92,7 +93,15 @@ native {
     }
 
     fn ak_land_node_limit(kind: USize, detail: Bool, high: Bool) -> F32 {
-        if kind > 68 { return 0.0; }
+        if kind == 69 {
+            if detail { if high { return 32768.0; } return -32768.0; }
+            if high { return 8192.0; } return 0.001;
+        }
+        if kind == 70 {
+            if !high { return 0.0; }
+            if detail { return 3.0; } return 1.0;
+        }
+        if kind > 70 { return 0.0; }
         if kind >= 55 {
             let lo: Array<F32,14> = array<Array<F32,14>>(0.0,1.0,1.0,0.0,1.0,0.0,1.0,1.0,0.001,-1.0,0.0,0.0,0.0,1.0);
             let hi: Array<F32,14> = array<Array<F32,14>>(1.0,32.0,128.0,8.0,6.0,64.0,16.0,16.0,1.0,1.0,1.0,4.0,1.0,4096.0);
@@ -143,7 +152,7 @@ native {
     }
 
     fn ak_land_integer(k: USize, detail: Bool) -> Bool {
-        if detail { return k <= 2 || k == 13 || k == 14 || k == 53 || k == 54; }
+        if detail { return k <= 2 || k == 13 || k == 14 || k == 53 || k == 54 || k == 70; }
         return (k >= 5 && k <= 7) || (k >= 36 && k <= 40) || k == 42 || k == 43 || k == 57 || k == 59 || k == 61 || k == 62 || k == 68;
     }
 
@@ -168,7 +177,7 @@ native {
                 if done[i+1] { continue; }
                 let n: AkLandNode = nodes[i];
                 let k: USize = n.kind;
-                if k < 1 || k > 68 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                if k < 1 || k > 70 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
                     !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
                     !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
                 if (ak_land_integer(k,false) && n.amount != floor(n.amount)) ||

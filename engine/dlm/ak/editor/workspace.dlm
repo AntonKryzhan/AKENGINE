@@ -1,5 +1,5 @@
 module ak.editor.workspace
-import ak.editor.texgen_canvas
+import ak.editor.node_menu
 
 native {
     record AkPanelRows repr(C) { entries: Buffer<USize>; fields: Buffer<USize>; }
@@ -908,6 +908,7 @@ native {
             ak_panel_inspector(canvas,app,layout,&rows);
         }
         ak_workspace_status(canvas,app,layout);
+        ak_nodes_overlay(canvas,&*app,vp);
 
         return true;
     }

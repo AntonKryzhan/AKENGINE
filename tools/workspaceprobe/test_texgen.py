@@ -112,6 +112,53 @@ def check_import(root, editor):
         assert subprocess.run(cmd, capture_output=True, timeout=30).returncode != 0
         assert doc.read_bytes() == raw
 
+    second = root / "second.png"
+    second.with_suffix(".png.meta").write_text("guid: " + "d" * 32 + "\n")
+    blue = (9, 41, 207, 255)
+    Image.new("RGBA", (3, 5), blue).save(second)
+    graph.write_text(data.replace("  connections:", node("second", 11, "textureInput: {guid: " + "d" * 32 + "}") +
+                                  "  connections:") +
+                     "  - output: 5\n    sourceNodeGuid: second\n    sourcePort: Out\n"
+                     "  - output: 4\n    sourceNodeGuid: tex\n    sourcePort: Out\n"
+                     "  - output: 3\n    sourceNodeGuid: second\n    sourcePort: Out\n")
+    subprocess.run(cmd, check=True, timeout=30)
+    raw = doc.read_bytes()
+    assert raw.startswith(b"AKTEX 2 ") and raw.endswith(b"AKTM")
+    source.unlink()
+    second.unlink()
+    emission = root / "emission.tga"
+    merged = root / "merge.aktex"
+
+    def run_graph(*steps, reject=False):
+        args = [editor, "--new-3d", "--headless"]
+        for step in steps:
+            args.extend(("--edit", "texgen." + step))
+        run(*args, reject=reject)
+
+    for _ in range(2):
+        run_graph(f"open {doc}", "size 64", f"export {tga}", "channel 5", f"export {emission}", f"save {doc}")
+        for path, expected in [(tga, rgba), (emission, blue)]:
+            with Image.open(path) as baked:
+                assert baked.getcolors() == [(4096, expected)], (path, baked.getcolors())
+    # Both TextureInput images must be live in the same compute submission.
+    packed = root / "both.tga"
+    run_graph(f"open {doc}", "size 64", "channel 7", f"export {packed}")
+    with Image.open(packed) as baked:
+        def luma(color):
+            return round(sum(c * w for c, w in zip(color, (0.2126, 0.7152, 0.0722))))
+        assert baked.getcolors() == [(4096, (luma(rgba), luma(blue), 0, 128))], baked.getcolors()
+    run_graph(f"open {doc}", f"merge {doc}", f"save {merged}")
+    run_graph(f"open {merged}", "size 64", "channel 5", f"export {emission}")
+    with Image.open(emission) as baked:
+        assert baked.getcolors() == [(4096, blue)]
+    run_graph(f"open {doc}", "select 1", f"source {emission}", "size 64", f"export {tga}")
+    assert tga.read_bytes() == emission.read_bytes()
+    for broken in (raw[:-8], raw[:-8]+struct.pack("<I4s", 257, b"AKTM"), raw[:-21]+raw[-20:],
+                   raw.replace(b"AKTEX 2", b"AKTEX 1"), raw.replace(b"11 3 0 0 0 1 ", b"11 3 0 0 0 9 ", 1)):
+        assert broken != raw
+        doc.write_bytes(broken)
+        run_graph(f"open {doc}", reject=True)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ak-texgen-") as directory:

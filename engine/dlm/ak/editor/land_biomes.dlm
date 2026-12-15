@@ -80,13 +80,125 @@ native {
         return height;
     }
 
+    fn ak_map_label(bytes: Slice<U8>, db: &AkMapData, id: USize) -> Buffer<U8> {
+        let title: AkSceneSpan = db.items[id].kind;
+        if ak_scene_equals(bytes,title,utf8_bytes("BrushReadHeight206")) || ak_scene_equals(bytes,title,utf8_bytes("BrushWriteHeight206")) {
+            return ak_text_copy(utf8_bytes("Height"));
+        }
+        if ak_scene_equals(bytes,title,utf8_bytes("BrushReadTextureSet")) || ak_scene_equals(bytes,title,utf8_bytes("BrushWriteTextureSet")) {
+            return ak_text_copy(utf8_bytes("Maps Set"));
+        }
+        let name: USize = ak_map_get(bytes,db,id,"name").target;
+        let span: AkSceneSpan = db.items[name].label;
+        return ak_text_copy(slice(&bytes,span.start,span.count));
+    }
+
+    fn ak_map_bind_ports(input: Slice<U8>, db: &AkMapData, call: USize, child: Slice<U8>, sub: &AkMapData, graph: &mut AkMapGraph) -> Bool {
+        let list: USize = ak_map_get(child,sub,0,"generators").target;
+        let mut matched: Buffer<Bool> = buffer<Bool>(len(&sub.items));
+        for direction in 1..3 {
+            let mut ports: USize = ak_map_get(input,db,call,"inlets").target;
+            if direction == 2 { ports = ak_map_get(input,db,call,"outlets").target; }
+            if ports == 0 { continue; }
+            if len(&db.items[ports].values) > 192 { return false; }
+            for j in 0..len(&db.items[ports].values) {
+                let key: USize = db.items[ports].values[j].target;
+                if key == 0 || ak_map_get(input,db,key,"gen").target != call { return false; }
+                let text_: Buffer<U8> = ak_map_label(input,db,key);
+                let name: Slice<U8> = slice(&text_,0,len(&text_));
+                if len(name) == 0 || len(name) > 1024 { return false; }
+                let mut target: USize = 0;
+                for k in 0..len(&sub.items[list].values) {
+                    let at: USize = sub.items[list].values[k].target;
+                    if ak_map_portal(child,sub.items[at].kind) != direction { continue; }
+                    let label: Buffer<U8> = ak_map_label(child,sub,at);
+                    if !ak_text_equal(name,slice(&label,0,len(&label))) { continue; }
+                    if target != 0 || matched[at] { return false; }
+                    target = at;
+                }
+                if target == 0 { return false; }
+                matched[target] = true;
+                for lane in 0..3 {
+                    if direction == 1 {
+                        graph.links[sub.base+target+lane*len(&sub.items)] = ak_map_lane(db,db.incoming[key],lane);
+                    } else {
+                        let source: USize = ak_map_lane(sub,sub.incoming[target],lane);
+                        graph.links[db.base+key+lane*len(&db.items)] = source;
+                        if j == 0 { graph.links[db.base+call+lane*len(&db.items)] = source; }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    fn ak_map_calls(input: Slice<U8>, db: &AkMapData, g: &mut AkMapGraph, path: Slice<U8>, relief: F32, tree: &mut AkMapTree, depth: USize) -> Bool {
+        let list: USize = ak_map_get(input,db,0,"generators").target;
+        for i in 0..len(&db.items[list].values) {
+            let id: USize = db.items[list].values[i].target;
+            if !ak_scene_equals(input,db.items[id].kind,utf8_bytes("Function210")) { continue; }
+            if ak_map_get(input,db,id,"enabled").number == 0.0 {
+                let a: USize = ak_map_get(input,db,id,"inlets").target;
+                let b: USize = ak_map_get(input,db,id,"outlets").target;
+                if a == 0 || b == 0 || len(&db.items[b].values) > 192 { return false; }
+                for j in 0..len(&db.items[b].values) {
+                    if j >= len(&db.items[a].values) { break; }
+                    let src: USize = db.items[a].values[j].target;
+                    let dst: USize = db.items[b].values[j].target;
+                    if src == 0 || dst == 0 { return false; }
+                    for lane in 0..3 { g.links[db.base+dst+lane*len(&db.items)] = ak_map_lane(db,db.incoming[src],lane); }
+                }
+                continue;
+            }
+            if depth >= 7 || tree.count >= 32 || (!tree.scanned && !ak_map_index(tree,path)) { return false; }
+            let params: USize = ak_map_get(input,db,id,"ovd").target;
+            if params != 0 && ak_map_get(input,db,params,"serializedDict").target != 0 { g.skipped = g.skipped+1; }
+            let ref_: USize = ak_map_get(input,db,id,"subGraph").target;
+            let guid: AkAssetGuid = db.items[ref_].guid;
+            if guid.low == 0 && guid.high == 0 { return false; }
+            let mut at: USize = len(&tree.files);
+            for j in 0..len(&tree.files) {
+                if !ak_asset_same_guid(tree.files[j].id,guid) { continue; }
+                if tree.files[j].active || at < len(&tree.files) { return false; }
+                at = j;
+            }
+            if at == len(&tree.files) { return false; }
+            let file: OsRead = os_file_read(slice(&tree.files[at].name,0,len(&tree.files[at].name)),8388608);
+            if file.status != 0 || tree.total+len(&file.bytes) > 33554432 { return false; }
+            tree.total = tree.total+len(&file.bytes); tree.count = tree.count+1;
+            let child: Slice<U8> = slice(&file.bytes,0,len(&file.bytes));
+            let mut sub: AkMapData = zero<AkMapData>();
+            let first: USize = len(&g.nodes);
+            if !ak_map_append(child,&mut sub,g,relief,true) || !ak_map_bind_ports(input,db,id,child,&sub,g) { return false; }
+            let band: I32 = cast<I32>(tree.count-2);
+            let mut left: I32 = 8192; let mut top: I32 = 8192;
+            for k in first..len(&g.nodes) {
+                if g.nodes[k].x < left { left = g.nodes[k].x; }
+                if g.nodes[k].y < top { top = g.nodes[k].y; }
+            }
+            for k in first..len(&g.nodes) {
+                g.nodes[k].x = ak_desk_clamp(g.nodes[k].x-left-7400+(band%5)*3050,-8192,8192);
+                g.nodes[k].y = ak_desk_clamp(g.nodes[k].y-top-7400+(band/5)*2360,-8192,8192);
+            }
+            tree.files[at].active = true;
+            let valid: Bool = ak_map_calls(child,&sub,g,path,relief,tree,depth+1);
+            tree.files[at].active = false;
+            if !valid { return false; }
+        }
+        return true;
+    }
+
     fn ak_map_file(path: Slice<U8>, relief: F32, tree: &mut AkMapTree, depth: USize) -> AkMapGraph {
         let mut error: AkMapGraph = zero<AkMapGraph>(); error.failed = true;
         if depth >= 8 || tree.count >= 32 { return move error; }
         let source: OsRead = os_file_read(path,8388608);
         if source.status != 0 || tree.total+len(&source.bytes) > 33554432 { return move error; }
         tree.total = tree.total+len(&source.bytes); tree.count = tree.count+1;
-        let mut g: AkMapGraph = ak_map_import(slice(&source.bytes,0,len(&source.bytes)),relief);
+        let input: Slice<U8> = slice(&source.bytes,0,len(&source.bytes));
+        let mut db: AkMapData = zero<AkMapData>();
+        let mut staging: AkMapGraph = zero<AkMapGraph>();
+        if !ak_map_append(input,&mut db,&mut staging,relief,false) || !ak_map_calls(input,&db,&mut staging,path,relief,tree,depth) { return move error; }
+        let mut g: AkMapGraph = ak_map_finish(&mut staging);
         if g.failed || len(&g.branches) == 0 { return move g; }
         if !tree.scanned && !ak_map_index(tree,path) { return move error; }
         let mut height: USize = 0;

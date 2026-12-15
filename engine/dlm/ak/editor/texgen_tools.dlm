@@ -51,7 +51,7 @@ native {
             next = next-1;
         }
         if !ak_tex_decode(&mut t.graph,slice(&t.history[next-1],0,len(&t.history[next-1]))) { return false; }
-        t.cursor = next; t.width = 0; t.dirty = true; t.index = 0;
+        t.cursor = next; t.thumb_channel = 0; t.editing = 0; t.width = 0; t.dirty = true; t.index = 0;
         t.grip = 0; t.drag = 0; t.pin = 0; t.port = 0; t.scroll = 0; t.selected = 0; t.wire = 0; t.offset = 0;
         return true;
     }
@@ -81,6 +81,10 @@ native {
         let i: USize = len(&t.graph.nodes);
         if i >= 256 { return false; }
         push(&mut t.graph.nodes,node); t.selected = i;
+        if node.kind == 11 && t.graph.fallback != 0 {
+            if node.source == 0 { t.graph.nodes[i].source = t.graph.fallback; }
+            t.graph.fallback = 0;
+        }
         t.scroll = i-i%7; t.pin = 0; t.port = 0; t.offset = 0; t.wire = 0;
         t.preview_node = true; ak_tex_changed(t); return true;
     }
@@ -115,7 +119,17 @@ native {
         else if ak_asset_has_extension(path,utf8_bytes(".bmp")) { image = ak_image_bmp(bytes); }
         else if ak_asset_has_extension(path,utf8_bytes(".tga")) { image = ak_image_tga(bytes); }
         if !image.valid { return false; }
-        t.source = move image; t.width = 0; t.dirty = true; return true;
+        let single: Bool = t.selected < len(&t.graph.nodes) && t.graph.nodes[t.selected].kind == 11;
+        if single && ak_tex_pixels(&*t,t.selected)+len(&image.pixels) > 16777216 { return false; }
+        ak_tex_reserve_images(t,len(&image.pixels));
+        let id: USize = ak_tex_store(t,&mut image);
+        t.graph.fallback = id;
+        for i in 0..len(&t.graph.nodes) {
+            if t.graph.nodes[i].kind == 11 && (!single || t.selected == i) {
+                t.graph.nodes[i].source = id; t.graph.fallback = 0;
+            }
+        }
+        ak_tex_changed(t); return true;
     }
 
     fn ak_tex_merge(t: &mut AkTexGen, path: Slice<U8>) -> Bool {
@@ -124,12 +138,13 @@ native {
         let n: USize = len(&t.graph.nodes);
         let out: USize = part.graph.outputs[t.channel];
         if out == 0 || n+len(&part.graph.nodes)+1 > 256 { return false; }
-        if part.source.valid {
-            if t.source.valid { return false; }
-            t.source = move part.source;
-        }
+        if ak_tex_pixels(&*t,257)+ak_tex_pixels(&part,257) > 16777216 { return false; }
+        ak_tex_reserve_images(t,ak_tex_pixels(&part,257));
+        let mut remap: Array<USize,257> = zero<Array<USize,257>>();
+        for i in 0..len(&part.images) { remap[i+1] = ak_tex_store(t,&mut part.images[i]); }
         for i in 0..len(&part.graph.nodes) {
             let mut node: AkTexNode = part.graph.nodes[i];
+            if node.kind == 11 { node.source = remap[node.source]; t.graph.fallback = 0; }
             for j in 0..13 { if node.pins[j] > 0 { node.pins[j] = node.pins[j]+8*n; } }
             if node.kind == 74 && n != 0 { node.pins[0] = t.selected*8+t.port+1; }
             push(&mut t.graph.nodes,node);
@@ -146,7 +161,22 @@ native {
         if len(&file.path) == 0 { return file.error == 0; }
         let path: Slice<U8> = slice(&file.path,0,len(&file.path));
         if action == 4 { return ak_tex_merge(t,path); }
-        if action == 3 { return ak_tex_source(t,path); }
+        if action == 3 {
+            if t.selected < len(&t.graph.nodes) && t.graph.nodes[t.selected].kind == 11 { return ak_tex_source(t,path); }
+            let mut count: USize = 0;
+            for i in 0..len(&t.graph.nodes) {
+                if t.graph.nodes[i].kind == 11 { count = count+1; }
+            }
+            if count > 1 { return false; }
+            if count == 1 { return ak_tex_source(t,path); }
+            if len(&t.graph.nodes) >= 256 { return false; }
+            let prev: USize = t.selected;
+            t.selected = len(&t.graph.nodes);
+            push(&mut t.graph.nodes,ak_tex_node(11));
+            if !ak_tex_source(t,path) { resize(&mut t.graph.nodes,t.selected); t.selected = prev; return false; }
+            t.scroll = t.selected-t.selected%7; t.pin = 0; t.port = 0; t.offset = 0; t.wire = 0;
+            t.preview_node = true; t.tab = 0; return true;
+        }
         if action == 2 { return ak_tex_export(t,path); }
         return ak_tex_file(t,path,action == 1);
     }
@@ -196,6 +226,9 @@ native {
         let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
         let id: USize = cast<USize>(ak_scene_u32(arg,&mut cursor));
         if !cursor.valid || cursor.next != len(arg) { return false; }
+        if ak_text_equal(action,utf8_bytes("select")) && id < len(&t.graph.nodes) {
+            t.selected = id; t.scroll = id-id%7; t.pin = 0; t.port = 0; t.offset = 0; t.width = 0; return true;
+        }
         if ak_text_equal(action,utf8_bytes("recipe")) { return ak_tex_select(t,id); }
         if ak_text_equal(action,utf8_bytes("channel")) && id < 9 { t.channel = id; t.preview_node = false; t.width = 0; return true; }
         if ak_text_equal(action,utf8_bytes("size")) && id >= 32 && id <= 2048 && (id & (id-1)) == 0 { t.size = id; return true; }

@@ -15,7 +15,8 @@ native {
         drag: USize; button: U32; x: I32; y: I32; old_x: I32; old_y: I32;
         hover: AkTerrainPoint; last: AkTerrainPoint; stroke: AkTerrain; changed: Bool; erase: Bool;
         stamps: Buffer<AkVec3>; gap: F32;
-        domain: AkVec3; adjacent: Buffer<AkLandNeighbor>; exchange_seed: F32; exchange: Buffer<AkLandNode>;
+        base: AkTerrain; domain: AkVec3; adjacent: Buffer<AkLandNeighbor>; exchange_seed: F32; exchange: Buffer<AkLandNode>;
+        stamp_first: U64; stamp_last: U64;
     }
 
     fn ak_land_init(s: &mut AkLandStudio) -> Unit {
@@ -223,15 +224,15 @@ native {
     }
 
     fn ak_land_add_node(s: &mut AkLandStudio, kind: USize, x: I32, y: I32) -> Bool {
-        if kind == 0 || kind > 68 || len(&s.nodes) >= 192 { return false; }
-        let defaults: Array<F32,69> = array<Array<F32,69>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
+        if kind == 0 || kind > 70 || len(&s.nodes) >= 192 { return false; }
+        let defaults: Array<F32,71> = array<Array<F32,71>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
             8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5,
             0.5,0.0,45.0,0.0,0.6,0.8,1.0,0.48,0.52,12.0,12.0,22.0,3.0,3.0,0.6,6.0,4.0,12.0,0.02,0.5,0.45,5.0,3.0,0.15,0.7,3.0,0.25,0.45,
-            0.5,3.0,12.0,0.8,2.0,4.0,2.0,3.0,0.15,0.05,1.0,1.0,0.5,60.0);
-        let details: Array<F32,69> = array<Array<F32,69>>(0.0,5.0,4.0,0.0,0.0,0.15,0.035,0.75,0.0,0.35,0.0,0.6,0.0,1.0,120.0,
+            0.5,3.0,12.0,0.8,2.0,4.0,2.0,3.0,0.15,0.05,1.0,1.0,0.5,60.0,10.0,1.0);
+        let details: Array<F32,71> = array<Array<F32,71>>(0.0,5.0,4.0,0.0,0.0,0.15,0.035,0.75,0.0,0.35,0.0,0.6,0.0,1.0,120.0,
             0.8,0.52,0.72,0.01,0.01,0.0,0.0,0.0,0.0,0.0,0.08,0.16,
             0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.12,0.12,0.65,0.65,0.45,1.0,1.0,0.5,0.6,0.3,0.8,0.1,1.0,0.55,0.8,0.035,0.2,0.7,0.6,320.0,64.0,
-            0.5,0.01,0.01,1.2,1.5,0.55,0.45,0.5,0.3,0.0,0.0,1.0,0.7,0.8);
+            0.5,0.01,0.01,1.2,1.5,0.55,0.45,0.5,0.3,0.0,0.0,1.0,0.7,0.8,0.0,1.0);
         let mut input: USize = 0;
         if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && ak_land_compatible(kind,s.nodes[s.selected-1].kind) { input = s.selected; }
         if kind == 12 {
@@ -614,6 +615,39 @@ native {
     }
 
     fn ak_land_evaluate(nodes: &Buffer<AkLandNode>, cells: USize, seed: U32, domain: AkVec3) -> AkLandMaps {
+        let empty: AkTerrain = zero<AkTerrain>();
+        return ak_land_sample_graph(nodes,cells,seed,domain,&empty);
+    }
+
+    fn ak_land_base_value(t: &AkTerrain, n: AkLandNode, at: USize) -> F32 {
+        if n.kind == 69 { return ak_math_saturate(0.5+(t.heights[at]-n.detail)/n.amount); }
+        let mut rgb: U32 = 0;
+        if at < len(&t.paint) { rgb = t.paint[at]; }
+        let layer: USize = cast<USize>(n.detail);
+        if layer == 0 { return n.amount*ak_math_saturate(1.0-cast<F32>((rgb&255)+((rgb>>8)&255)+((rgb>>16)&255))/255.0); }
+        return n.amount*cast<F32>((rgb >> cast<U32>(8*(layer-1)))&255)/255.0;
+    }
+
+    fn ak_land_sample_graph(nodes: &Buffer<AkLandNode>, cells: USize, seed: U32, domain: AkVec3, base: &AkTerrain) -> AkLandMaps {
+        return ak_land_sample_stamp(nodes,cells,seed,domain,base,zero<AkVec3>(),0.0,false);
+    }
+
+    fn ak_land_spot(nodes: &Buffer<AkLandNode>, n: AkLandNode) -> Bool {
+        return n.kind == 63 && n.a > 0 && n.a <= len(nodes) && nodes[n.a-1].kind == 55;
+    }
+
+    fn ak_land_stamp_distance(dx: F32, dz: F32, square: Bool) -> F32 {
+        if square { return ak_geo_max_scalar(abs(dx),abs(dz)); }
+        return sqrt(dx*dx+dz*dz);
+    }
+
+    fn ak_land_falloff(distance: F32, hardness: F32) -> F32 {
+        if distance >= 1.0 { return 0.0; }
+        return ak_land_ramp((1.0-distance)/ak_geo_max_scalar(0.00001,1.0-hardness));
+    }
+
+    fn ak_land_sample_stamp(nodes: &Buffer<AkLandNode>, cells: USize, seed: U32, domain: AkVec3, base: &AkTerrain,
+        stamp: AkVec3, hardness: F32, square: Bool) -> AkLandMaps {
         let mut result: AkLandMaps = zero<AkLandMaps>();
         let mut order: Array<USize,192> = zero<Array<USize,192>>();
         if cells < 4 || cells > 256 || !ak_land_order(nodes,&mut order) { return move result; }
@@ -631,6 +665,30 @@ native {
             let a: USize = n.a*count;
             let b: USize = n.b*count;
             let salt: U32 = seed ^ wrapping_mul(cast<U32>(id),U32(0x9e3779b9));
+            if stamp.y > 0.0 && ak_land_spot(nodes,n) {
+                for i in 0..count {
+                    let dx: F32 = cast<F32>(i%side)-stamp.x;
+                    let dz: F32 = cast<F32>(i/side)-stamp.z;
+                    result.data[off+i] = ak_land_falloff(ak_land_stamp_distance(dx,dz,square)/stamp.y,hardness);
+                }
+                result.ready[id] = true; continue;
+            }
+            if k == 69 || k == 70 {
+                if !ak_terrain_valid(base.cells,base.span) || len(&base.heights) != (base.cells+1)*(base.cells+1) { continue; }
+                let stride: USize = base.cells+1;
+                for i in 0..count {
+                    let x: USize = (i%side)*base.cells; let z: USize = (i/side)*base.cells;
+                    let j: USize = (z/cells)*stride+x/cells;
+                    let mut right: USize = 1; let mut down: USize = stride;
+                    if x%cells == 0 { right = 0; } if z%cells == 0 { down = 0; }
+                    let u: F32 = cast<F32>(x%cells)/cast<F32>(cells);
+                    let v: F32 = cast<F32>(z%cells)/cast<F32>(cells);
+                    let top: F32 = ak_math_lerp(ak_land_base_value(base,n,j),ak_land_base_value(base,n,j+right),u);
+                    let low: F32 = ak_math_lerp(ak_land_base_value(base,n,j+down),ak_land_base_value(base,n,j+right+down),u);
+                    result.data[off+i] = ak_math_lerp(top,low,v);
+                }
+                result.ready[id] = true; continue;
+            }
             if k >= 27 {
                 ak_land_extended(&mut result.data,off,side,nodes,id,domain,salt,&mut tmp);
                 result.ready[id] = true;
@@ -851,7 +909,7 @@ native {
             let mut tree: AkMapTree = zero<AkMapTree>();
             let mut g: AkMapGraph = ak_map_file(path,height,&mut tree,0);
             if g.failed { return false; }
-            let test: AkLandMaps = ak_land_evaluate(&g.nodes,31,cast<U32>(s.values[14]),s.domain);
+            let test: AkLandMaps = ak_land_sample_graph(&g.nodes,31,cast<U32>(s.values[14]),s.domain,&s.base);
             let mut selection: USize = test.height;
             for i in 0..len(&g.nodes) {
                 if ak_land_output(g.nodes[i].kind) && !test.ready[i+1] { return false; }
@@ -874,7 +932,7 @@ native {
 
     fn ak_land_preview(s: &mut AkLandStudio) -> Unit {
         ak_land_checkpoint(s);
-        s.preview = ak_land_evaluate(&s.nodes,31,cast<U32>(s.values[14]),s.domain);
+        s.preview = ak_land_sample_graph(&s.nodes,31,cast<U32>(s.values[14]),s.domain,&s.base);
     }
 
     fn ak_land_parameter(s: &mut AkLandStudio, tools: &mut AkLandTools, i: USize, n: F32) -> Bool {
