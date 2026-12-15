@@ -611,6 +611,108 @@ native {
         return 0;
     }
 
+    fn probe_pipeline(limit: U32) -> I32 {
+        if ak_view_deadline(0,40,16) != 56 || ak_view_deadline(56,58,16) != 72 ||
+            ak_view_deadline(72,150,16) != 166 || ak_view_deadline(166,170,0) != 0 ||
+            ak_view_delay(33000001,32000000) != 2 || ak_view_delay(123,456) != 0 { return 180; }
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.graphics.limit = limit;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 181; }
+        ak_editor_frame_scene(&mut app);
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        let surface: Array<USize,5> = array<Array<USize,5>>(3,0,0,1280,800);
+        ak_view_attach(&mut target,surface);
+        let r: AkWorkspace = ak_workspace(1280,800);
+        if !ak_frame_resize(&mut canvas.frame,1280,800) { return 182; }
+        let full: U64 = 1280*800*4;
+        let mut submitted: U64 = 0;
+        target.gpu.defer_present = true;
+        for i in 0..11 {
+            for j in 0..cast<USize>(limit) {
+                if j != 0 {
+                    // Retire only the scene, leaving the first composite in the FIFO.
+                    unsafe {
+                        let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
+                        let host: &AkVkWindow = resource_get(&session.host[0]);
+                        let frame: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
+                        if ak_vk_deferred_wait(&host.loader.api,frame,10000000000).result != 0 { return 183; }
+                    }
+                }
+                app.view.yaw = app.view.yaw+0.9;
+                if i == 1 { target.resize_at = 1; } else { target.resize_at = 0; }
+                if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || canvas.frame.paint.active == (i == 1) { return 184; }
+                let start: U64 = os_monotonic_ns();
+                while true {
+                    let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+                    if result.result == 0 || result.result == 1000001003 { break; }
+                    if (result.result != 1 && result.result != 2) || os_monotonic_ns()-start > 10000000000 { return 185; }
+                }
+                submitted = submitted+1;
+                if i == 1 {
+                    if target.gpu.ui_bytes != full || target.gpu.ui_quads != 0 { return 186; }
+                } else if target.gpu.ui_bytes >= full/4 || target.gpu.ui_quads == 0 { return 187; }
+            }
+            if ak_view_present(&mut target,&mut app,&canvas.frame).result != 2 ||
+                ak_view_request_id(&mut target,r.viewport.w/2,r.viewport.h/2).result == 0 { return 188; }
+            if !probe_retire(&mut target,&mut app) || target.gpu.presents != submitted || target.gpu.builds != 1 { return 189; }
+        }
+        let mut capacity: U64 = 0;
+        unsafe {
+            let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+            let screen: &AkEditorScreen = &session.screens[0];
+            if len(&screen.ring) != cast<USize>(limit) || screen.count != 0 || len(&session.frames) != 1 { return 190; }
+            for i in 0..len(&screen.ring) { capacity = capacity+resource_get(&screen.ring[i].ui).bytes; }
+            if capacity >= full { return 191; }
+        }
+        let point: AkViewPoint = ak_view_project(ak_view_camera(app.view),false,cast<F32>(r.viewport.w),cast<F32>(r.viewport.h),origin);
+        if !point.visible || ak_view_request_id(&mut target,cast<I32>(floor(point.x)),cast<I32>(floor(point.y))).result != 0 { return 192; }
+        if !probe_retire(&mut target,&mut app) || !ak_view_resolve_id(&mut target) ||
+            target.hit.id != app.doc.live.selected.index { return 193; }
+        if limit == 2 {
+            unsafe {
+                let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
+                let host: &AkVkWindow = resource_get(&session.host[0]);
+                let device: &AkVkDevice = resource_get(&host.device);
+                let api: &AkVkApi = &host.loader.api;
+                let frame: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
+                let policy: AkGpuPolicy = zero<AkGpuPolicy>();
+                let base_: U32 = ak_shadow_rows(policy);
+                if ak_vk_local_atlas(api,device,frame,policy,6).result != 0 || frame.sun.extent.height != base_+256 { return 194; }
+                let small: U64 = resource_get(&frame.images.shadow).bytes;
+                if ak_vk_local_atlas(api,device,frame,policy,32).result != 0 || frame.sun.extent.height != base_+1024 { return 195; }
+                let large: U64 = resource_get(&frame.images.shadow).bytes;
+                for i in 0..119 {
+                    if ak_vk_local_atlas(api,device,frame,policy,1).result != 0 || frame.sun.extent.height != base_+1024 { return 196; }
+                }
+                if ak_vk_local_atlas(api,device,frame,policy,1).result != 0 || frame.sun.extent.height != base_+256 ||
+                    resource_get(&frame.images.shadow).bytes != small { return 197; }
+                let mut sizes: Buffer<U8> = ak_text_copy(utf8_bytes("Shadow atlas bytes 32 faces="));
+                ak_text_unsigned(&mut sizes,large);
+                ak_text_append(&mut sizes,utf8_bytes(" 6 faces=")); ak_text_unsigned(&mut sizes,small);
+                push(&mut sizes,U8(10)); os_console(slice(&sizes,0,len(&sizes)),false);
+            }
+        }
+        let last: U64 = target.gpu.ui_bytes;
+        for i in 0..cast<USize>(limit) {
+            let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+            if (result.result != 0 && result.result != 1000001003) || !probe_retire(&mut target,&mut app) { return 198; }
+        }
+        if target.gpu.ui_bytes != 0 { return 199; }
+        let mut message: Buffer<U8> = ak_text_copy(utf8_bytes("Vulkan UI slots="));
+        ak_text_unsigned(&mut message,cast<U64>(limit));
+        ak_text_append(&mut message,utf8_bytes(" presents=")); ak_text_unsigned(&mut message,target.gpu.presents);
+        ak_text_append(&mut message,utf8_bytes(" quads=")); ak_text_unsigned(&mut message,cast<U64>(target.gpu.ui_quads));
+        ak_text_append(&mut message,utf8_bytes(" upload=")); ak_text_unsigned(&mut message,last);
+        ak_text_append(&mut message,utf8_bytes(" repeated=")); ak_text_unsigned(&mut message,target.gpu.ui_bytes);
+        ak_text_append(&mut message,utf8_bytes(" reserved=")); ak_text_unsigned(&mut message,capacity);
+        push(&mut message,U8(10)); os_console(slice(&message,0,len(&message)),false);
+        ak_view_attach(&mut target,zero<Array<USize,5>>());
+        return 0;
+    }
+
     fn probe_present() -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.desk.no_gizmos = true; app.scanned = true;
@@ -1313,6 +1415,11 @@ native {
                 if failed != 0 { return failed; }
                 os_console(utf8_bytes("Async startup, live edit, resize, picking and failed WSI fallback passed\n"),false);
                 return 0;
+            }
+            if ak_edit_equal(&mode,utf8_bytes("--pipeline")) {
+                let single: I32 = probe_pipeline(1);
+                if single != 0 { return single; }
+                return probe_pipeline(2);
             }
             if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
             if ak_edit_equal(&mode,utf8_bytes("--pine")) { return probe_pine(); }

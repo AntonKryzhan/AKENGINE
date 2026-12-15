@@ -351,9 +351,13 @@ native {
         } else {
             let mut left: I32 = 8;
             if app.browser.preview.width == 64 && app.browser.preview.height == 64 {
-                for j in 0..64 {
-                    for i in 0..64 {
-                        ak_pixel(&mut canvas.frame,r.x+1+cast<I32>(i),r.y+1+cast<I32>(j),app.browser.preview.pixels[j*64+i]);
+                if canvas.frame.paint.active {
+                    ak_paint_image(&mut canvas.frame.paint,cast<USize>(r.x+1),cast<USize>(r.y+1),64,64,&app.browser.preview.pixels,0,64);
+                } else {
+                    for j in 0..64 {
+                        for i in 0..64 {
+                            ak_pixel(&mut canvas.frame,r.x+1+cast<I32>(i),r.y+1+cast<I32>(j),app.browser.preview.pixels[j*64+i]);
+                        }
                     }
                 }
                 left = 73;

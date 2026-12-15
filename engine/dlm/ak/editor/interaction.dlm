@@ -2,6 +2,22 @@ module ak.editor.interaction
 import ak.editor.studio
 
 native {
+    // Keep the cadence independent of render time and the OS timer quantum.
+    // Rebase after a missed interval instead of issuing catch-up frames.
+    fn ak_view_deadline(previous: U64, now: U64, period: U64) -> U64 {
+        if period == 0 { return 0; }
+        if previous == 0 || previous > now || now-previous >= period {
+            return saturating_add(now,period);
+        }
+        return saturating_add(previous,period);
+    }
+
+    fn ak_view_delay(deadline: U64, now: U64) -> USize {
+        if deadline <= now { return 0; }
+        if deadline-now >= 100000000 { return 100; }
+        return cast<USize>((deadline-now+999999)/1000000);
+    }
+
     fn ak_view_attach(target: &mut AkViewport, surface: Array<USize,5>) -> Unit {
         // Retire any prior offscreen capture before attaching or releasing the native window.
         target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
@@ -38,10 +54,21 @@ native {
             let mut selected: U32 = 0;
             if scene { selected = target.stamp.selected.index; }
             let started: U64 = ak_prof_start(&app.perf);
+            target.gpu.limit = app.graphics.limit;
             let shown: AkVkStatus = ak_screen_show(&mut target.gpu,canvas,target.region,target.stamp.view,
                 scene && target.stamp.grid,selected,target.frame.perf.serial);
             if started != 0 && target.frame.perf.serial == ak_prof_serial(&app.perf) {
                 ak_prof_end(&mut app.perf,12,started);
+                if shown.result == 0 || shown.result == 1000001003 {
+                    let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                    let screen: &AkEditorScreen = &session.screens[0];
+                    let m: &mut AkPerfMemory = &mut app.perf.current.memory;
+                    if m.vk == 0 { ak_vk_frame_allocations(resource_get(&session.frames[0]),m); }
+                    for j in 0..len(&screen.ring) { ak_vk_prof_allocation(m,resource_get(&screen.ring[j].ui)); }
+                    ak_vk_prof_allocation(m,resource_get(&screen.hit));
+                    m.slots = len(&screen.ring);
+                    m.upload = m.upload+target.gpu.ui_bytes;
+                }
                 ak_prof_commit(&mut app.perf,2);
             }
             return shown;

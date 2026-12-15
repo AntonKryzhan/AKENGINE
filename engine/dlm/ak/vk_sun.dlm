@@ -17,7 +17,7 @@ native {
         grid: Array<AkSunGrid,4>; previous: Array<AkSunGrid,4>;
         saved: Buffer<AkSunSaved>; feedback: Array<U32,24>; source: U64; destination: U64;
         tiles: Buffer<AkSunTile>; dirty: Buffer<U32>; batches: Buffer<AkSunBatch>; words: Buffer<U32>;
-        face_keys: Buffer<U64>; face_cell: AkWorldCell; face_rows: U32;
+        face_keys: Buffer<U64>; face_cell: AkWorldCell; face_rows: U32; spare_frames: USize;
         stats: AkPerfShadows; extent: VkExtent2D;
     }
 

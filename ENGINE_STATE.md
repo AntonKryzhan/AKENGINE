@@ -1,5 +1,11 @@
 # AK Engine State
 
+## S127–S130 · Vulkan editor UI and frame pacing
+
+- Scene and Game batch panel rectangles, glyph coverage, icons and image regions. Identical compact batches reuse their slot. Software tools and Safe mode retain pixel rendering. Editor composition uses up to two independently fenced slots under `maxFramesInFlight`. Both share a single ordered 3D history. With a target FPS, Play, effects and camera drags follow monotonic deadlines.
+- Local shadow maps allocate rows of eight faces and return spare rows after 120 consecutive smaller requests. UI upload buffers contract after eight small uses per slot. Scene and project formats are unchanged.
+- `ak_workspaceprobe --pipeline` checks queue limits, pixel fallback, buffer reuse, atlas growth and shrinkage, asynchronous object selection and deadlines. Run it alongside `--present` and `--startup`. Linux lavapipe supports these checks with synchronization validation. This Linux host lacks the Visual Studio 17 2022 generator and MSVC. Win64 uses MinGW UCRT. Measure frame intervals and high-DPI resizing on a physical Windows GPU before hardware sign-off.
+
 ## Lens profiles and highlight diffusion
 
 - Post FX → Optics exposes Classic, Anamorphic and Helios 40-2. Use Eye for procedural glare and Halo for halation. Scene keeps straight lines for editing. Game and Player apply the barrel control.
@@ -53,7 +59,7 @@
 
 ## S123–S126 · Direct Vulkan editor presentation
 
-- The 3D window uses `editor/dlm/editor.dlm`, `engine/dlm/ak/editor/present.dlm` and `assets/shaders/ak_editor_present.frag`. Scene color and IDs stay on the GPU. The CPU uploads the UI. The editor polls fences, coalesces orbit and pan motion, and reads one four-byte ID on demand. Captures retain the offscreen path.
+- The 3D window uses `editor/dlm/editor.dlm`, `engine/dlm/ak/editor/present.dlm` and `assets/shaders/ak_editor_present.frag`. Scene color and IDs stay on the GPU. The CPU prepares the UI commands. The editor polls fences, coalesces orbit and pan motion, and reads one four-byte ID on demand. Captures retain the offscreen path.
 - The toolbar shows Vulkan Direct on hardware. The Present counter includes the UI upload and the WSI call, including calls delayed until the composition fence signals. Internal window and frame records changed. Scene, project, package and command formats are unchanged.
 - `ak_workspaceprobe --present` passed 20 frames, two swapchains and three asynchronous picks under Vulkan synchronization validation on Linux lavapipe. CPU, auto and offscreen Vulkan probes, project packaging, profiling, shadows, ray queries and RTGI passed. Nine Ninja smoke probes passed. Win64 uses MinGW UCRT. The Linux host lacks the Visual Studio 17 2022 generator, so the Windows debug preset could not configure or build.
 - Next, measure camera motion and frame pacing with a Windows desktop and a discrete GPU. Check resize, minimize, DPI changes and material drops during motion.

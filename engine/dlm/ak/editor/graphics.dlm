@@ -5,7 +5,7 @@ import ak.vk_graphics
 native {
     record AkGraphicsPanel repr(C) {
         open: Bool; scope: USize; tab: USize; first: USize; hot: USize;
-        stored: Array<AkGraphics,2>; draft: Array<AkGraphics,2>;
+        limit: U32; stored: Array<AkGraphics,2>; draft: Array<AkGraphics,2>;
     }
 
     fn ak_graphics_path(doc: &AkDocument, scope: USize) -> Buffer<U8> {
@@ -24,7 +24,10 @@ native {
             let path: Buffer<U8> = ak_graphics_path(doc,i);
             let config: AkSettingsLoad = ak_settings_load(slice(&path,0,len(&path)),true);
             panel.stored[i] = ak_graphics_defaults();
-            if config.status == 0 { panel.stored[i] = config.value.graphics; }
+            if config.status == 0 {
+                panel.stored[i] = config.value.graphics;
+                if i == 1 { panel.limit = config.value.frames_in_flight; }
+            }
             else if config.status != 3 { ok = false; }
         }
         panel.draft = panel.stored;

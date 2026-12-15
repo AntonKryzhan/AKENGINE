@@ -115,6 +115,11 @@ native {
 
     unsafe fn ak_vk_swapchain_format(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery,
         output: &mut VkSurfaceFormatKHR) -> AkVkStatus {
+        return ak_vk_surface_format(api,device,query,output,false);
+    }
+
+    unsafe fn ak_vk_surface_format(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery,
+        output: &mut VkSurfaceFormatKHR, editor: Bool) -> AkVkStatus {
         let mut count: U32 = 0;
         let mut values: Buffer<VkSurfaceFormatKHR> = buffer<VkSurfaceFormatKHR>(0);
         let mut read: I32 = 5;
@@ -129,10 +134,13 @@ native {
             if read != 5 { break; }
         }
         if read != 0 { return AkVkStatus(read,"vkGetPhysicalDeviceSurfaceFormatsKHR"); }
-        let formats: Array<U32,4> = array<Array<U32,4>>(50,43,44,37);
+        let mut formats: Array<U32,4> = array<Array<U32,4>>(50,43,44,37);
+        let mut flags: U32 = 0x80;
+        // Match the editor's byte-space font coverage when UNORM is available.
+        if editor { formats = array<Array<U32,4>>(44,37,50,43); flags = 0x180; }
         for j in 0..4 {
             let value: U32 = formats[j];
-            if (ak_vk_format_features(api,device.adapter.physical,value) & 0x80) == 0 { continue; }
+            if (ak_vk_format_features(api,device.adapter.physical,value) & flags) != flags { continue; }
             for i in 0..cast<USize>(count) {
                 let found: VkSurfaceFormatKHR = values[i];
                 if found.colorSpace == 0 && (found.format == value || (count == 1 && found.format == 0)) {
@@ -146,6 +154,11 @@ native {
 
     unsafe fn ak_vk_swapchain_desc(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery, requested: VkExtent2D) ->
         AkVkSwapchainDesc {
+        return ak_vk_surface_desc(api,device,query,requested,false);
+    }
+
+    unsafe fn ak_vk_surface_desc(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery, requested: VkExtent2D,
+        editor: Bool) -> AkVkSwapchainDesc {
         let mut desc: AkVkSwapchainDesc = zero<AkVkSwapchainDesc>();
         let mut caps: VkSurfaceCapabilitiesKHR = zero<VkSurfaceCapabilitiesKHR>();
         let status: I32 = call_trusted(vkGetPhysicalDeviceSurfaceCapabilitiesKHR,query.capabilities,device.adapter.physical,
@@ -172,7 +185,7 @@ native {
             if (caps.supportedCompositeAlpha & variants[i]) != 0 { desc.alpha = variants[i]; break; }
         }
         if desc.alpha == 0 { desc.status = AkVkStatus(-1007,"Vulkan surface alpha"); return desc; }
-        desc.status = ak_vk_swapchain_format(api,device,query,&mut desc.format);
+        desc.status = ak_vk_surface_format(api,device,query,&mut desc.format,editor);
         return desc;
     }
 

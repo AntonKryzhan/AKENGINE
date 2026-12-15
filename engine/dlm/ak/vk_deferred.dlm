@@ -1246,23 +1246,36 @@ native {
         return AkVkStatus(status,"vkWaitForFences");
     }
 
-    // Grow only a retired frame slot, on first use of a local map. Do
-    // not charge the local atlas to views containing only a sun.
+    // Local shadows use rows of eight faces. Grow immediately, but retain
+    // extra rows across short camera turns so the depth cache remains useful.
     unsafe fn ak_vk_local_atlas(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         policy: AkGpuPolicy, faces: USize) -> AkVkStatus {
         let mut size: VkExtent2D = ak_shadow_size(policy);
-        if faces != 0 { size.height = size.height+cast<U32>((ak_light_limit(policy)+7)/8)*256; }
-        if size.width == state.sun.extent.width && size.height <= state.sun.extent.height &&
-            (faces == 0 || state.sun.face_rows == 0 || state.sun.face_rows == ak_shadow_rows(policy)) { return ak_vk_ok(); }
+        if faces > ak_light_limit(policy) { return AkVkStatus(-1003,"Vulkan local shadow face budget"); }
+        size.height = size.height+cast<U32>((faces+7)/8)*256;
+        let fits: Bool = size.width == state.sun.extent.width && size.height <= state.sun.extent.height &&
+            (faces == 0 || state.sun.face_rows == 0 || state.sun.face_rows == ak_shadow_rows(policy));
+        if fits && size.height == state.sun.extent.height { state.sun.spare_frames = 0; return ak_vk_ok(); }
+        if fits {
+            state.sun.spare_frames = state.sun.spare_frames+1;
+            if state.sun.spare_frames < 120 { return ak_vk_ok(); }
+        }
+        state.sun.spare_frames = 0;
         let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
         let created: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut image),VkExtent3D(size.width,size.height,1),
             device.adapter.depth_format,1,0x24,2);
-        if created.result != 0 { return created; }
+        if created.result != 0 {
+            if fits && (created.result == -1 || created.result == -2) { return ak_vk_ok(); }
+            return created;
+        }
         let mut target: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device.logical);
         let bindings: &AkVkLightDescriptors = resource_get(&state.descriptors);
         let ready: AkVkStatus = ak_vk_shadow_target(api,resource_get(&state.commands),resource_get_mut(&mut target),
             resource_get(&image).view,device.adapter.depth_format,bindings.layout,state.vt.active,size);
-        if ready.result != 0 { return ready; }
+        if ready.result != 0 {
+            if fits && (ready.result == -1 || ready.result == -2) { return ak_vk_ok(); }
+            return ready;
+        }
         ak_vk_write_image_descriptor(api,device.logical,bindings.lighting,5,bindings.sampler,resource_get(&image).view,4);
         state.shadow = move target;
         state.images.shadow = move image;

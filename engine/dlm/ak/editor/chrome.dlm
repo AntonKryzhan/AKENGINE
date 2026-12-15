@@ -154,6 +154,15 @@ native {
         let scale: F32 = 1.0/ak_geo_max_scalar(1.0,dx*dx+dy*dy);
         let mut ix: I32 = ax; let mut iy: I32 = ay;
         if bx < ix { ix = bx; } if by < iy { iy = by; }
+        let w: I32 = ax+bx-2*ix+3;
+        let h: I32 = ay+by-2*iy+3;
+        if c.frame.paint.active && x+ix >= 1 && y+iy >= 1 && w <= 32 && h <= 32 &&
+            x+ix-1+w <= cast<I32>(c.frame.width) && y+iy-1+h <= cast<I32>(c.frame.height) {
+            let endpoints: U32 = cast<U32>(ax-ix+1+(ay-iy+1)*32+(bx-ix+1)*1024+(by-iy+1)*32768);
+            ak_paint_quad(&mut c.frame.paint,cast<USize>(x+ix-1),cast<USize>(y+iy-1),cast<USize>(w),cast<USize>(h),
+                color,U32(0x40000000) | endpoints);
+            return;
+        }
         for j in 0..cast<USize>(ay+by-2*iy+3) {
             let v: I32 = iy+cast<I32>(j)-1;
             for i in 0..cast<USize>(ax+bx-2*ix+3) {
@@ -164,7 +173,9 @@ native {
                 let coverage: F32 = ak_math_clamp(1.28-sqrt(a*a+b*b),0.0,1.0);
                 if coverage <= 0.0 || x+u < 0 || y+v < 0 || cast<USize>(x+u) >= c.frame.width || cast<USize>(y+v) >= c.frame.height { continue; }
                 let index: USize = cast<USize>(y+v)*c.frame.width+cast<USize>(x+u);
-                c.frame.pixels[index] = ak_ui_blend(c.frame.pixels[index],color,cast<U32>(floor(coverage*255.0+0.5)));
+                let alpha: U32 = cast<U32>(floor(coverage*255.0+0.5));
+                if c.frame.paint.active { ak_pixel(&mut c.frame,x+u,y+v,(color & 0x00ffffff) | (alpha << 24)); }
+                else { c.frame.pixels[index] = ak_ui_blend(c.frame.pixels[index],color,alpha); }
             }
         }
     }

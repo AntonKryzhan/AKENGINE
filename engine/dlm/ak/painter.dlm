@@ -33,8 +33,47 @@ native {
         return x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h;
     }
 
+    // One instance per clipped rectangle. Source zero is flat color, the high
+    // bits select a bitmap or a procedural stroke. Glyph masks use byte offsets.
+    fn ak_paint_quad(batch: &mut AkPaintBatch, x: USize, y: USize, w: USize, h: USize, tint: U32, source: U32) -> Unit {
+        push(&mut batch.draws,cast<U32>(x+y*65536));
+        push(&mut batch.draws,cast<U32>(w+h*65536));
+        push(&mut batch.draws,tint);
+        push(&mut batch.draws,source);
+    }
+
+    fn ak_paint_mark(batch: &mut AkPaintBatch, y: USize, left: USize, right: USize) -> Unit {
+        let span: U32 = batch.rows[y];
+        let mut a: U32 = cast<U32>(left);
+        let mut b: U32 = cast<U32>(right);
+        if span != 0 && (span & 65535) < a { a = span & 65535; }
+        if (span >> 16) > b { b = span >> 16; }
+        batch.rows[y] = a | (b << 16);
+    }
+
+    fn ak_paint_image(batch: &mut AkPaintBatch, x: USize, y: USize, w: USize, h: USize,
+        pixels: &Buffer<U32>, start: USize, stride: USize) -> Unit {
+        let at: USize = len(&batch.atlas);
+        ak_paint_quad(batch,x,y,w,h,0,U32(0x80000000) | cast<U32>(at));
+        resize(&mut batch.atlas,at+w*h);
+        for j in 0..h {
+            let from_: USize = start+j*stride;
+            let to: USize = at+j*w;
+            for k in 0..(w/16) {
+                let v: Simd<U32,16> = simd_load(pixels,from_+k*16);
+                simd_store(&mut batch.atlas,to+k*16,v);
+            }
+            for i in (w/16*16)..w { batch.atlas[to+i] = (*pixels)[from_+i]; }
+        }
+    }
+
     fn ak_pixel(frame: &mut AkFrameBuffer, x: I32, y: I32, color: U32) -> Unit {
         if x < 0 || y < 0 || cast<USize>(x) >= frame.width || cast<USize>(y) >= frame.height { return; }
+        if frame.paint.active {
+            ak_paint_quad(&mut frame.paint,cast<USize>(x),cast<USize>(y),1,1,color,0);
+            return;
+        }
+        if len(&frame.paint.rows) != 0 { ak_paint_mark(&mut frame.paint,cast<USize>(y),cast<USize>(x),cast<USize>(x)+1); }
         frame.pixels[cast<USize>(y)*frame.width+cast<USize>(x)] = color;
     }
 
@@ -48,7 +87,12 @@ native {
         if x1 > cast<I32>(frame.width) { x1 = cast<I32>(frame.width); }
         if y1 > cast<I32>(frame.height) { y1 = cast<I32>(frame.height); }
         if x1 <= x0 || y1 <= y0 { return; }
+        if frame.paint.active {
+            ak_paint_quad(&mut frame.paint,cast<USize>(x0),cast<USize>(y0),cast<USize>(x1-x0),cast<USize>(y1-y0),color,0);
+            return;
+        }
         for y in cast<USize>(y0)..cast<USize>(y1) {
+            if len(&frame.paint.rows) != 0 { ak_paint_mark(&mut frame.paint,y,cast<USize>(x0),cast<USize>(x1)); }
             let at: USize = y*frame.width;
             for x in cast<USize>(x0)..cast<USize>(x1) { frame.pixels[at+x] = color; }
         }

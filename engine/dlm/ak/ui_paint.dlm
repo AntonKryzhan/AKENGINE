@@ -278,6 +278,11 @@ native {
         let b: AkRect = layer.bounds;
         if b.w <= 0 || b.h <= 0 || x < 0 || y < 0 || cast<USize>(x)+layer.width > frame.width ||
             cast<USize>(y)+layer.height > frame.height { return; }
+        if frame.paint.active {
+            ak_paint_image(&mut frame.paint,cast<USize>(x+b.x),cast<USize>(y+b.y),cast<USize>(b.w),cast<USize>(b.h),
+                &layer.pixels,cast<USize>(b.y)*layer.width+cast<USize>(b.x),layer.width);
+            return;
+        }
         for j in cast<USize>(b.y)..cast<USize>(b.y+b.h) {
             let start: USize = (cast<USize>(y)+j)*frame.width+cast<USize>(x);
             for i in cast<USize>(b.x)..cast<USize>(b.x+b.w) {

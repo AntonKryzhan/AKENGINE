@@ -172,6 +172,8 @@ native {
         let mut click: Array<U64,4> = zero<Array<U64,4>>();
         let mut queue: Buffer<Array<U64,4>> = buffer<Array<U64,4>>(0);
         let mut cursor: USize = 0;
+        let mut deadline: U64 = 0;
+        let mut period: U64 = 0;
         while !app.quit {
             let now: U64 = os_monotonic_ns();
             if ak_view_boot_poll(target) { redraw = true; }
@@ -179,7 +181,7 @@ native {
             let ready: AkVkStatus = ak_view_ready(target,&mut app.perf);
             if priming && !target.first_submit { redraw = true; }
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
-            if ready.result == -1000001004 { retry = true; }
+            if ready.result == -1000001004 { retry = true; busy = true; }
             else if !busy && ready.result != 0 {
                 if !ak_view_failed(target,ready) { return 1; }
                 reading = false; refresh = waiting; redraw = true;
@@ -196,7 +198,12 @@ native {
             if visible && ak_editor_play_frame(app,now) { redraw = true; }
             if !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
                 !app.ui.open && app.desk.split == 0 && target.resize_at == 0 { redraw = true; }
-            if !busy && visible && ((redraw && (!waiting || refresh)) || retry) {
+            let running: Bool = visible && ((app.play.active && !app.play.paused && !app.input.unfocused) ||
+                app.fx.last != 0 || ak_view_navigating(&*app));
+            if !running || waiting || retry || target.resize_at != 0 || period != target.policy.target_ns ||
+                !ak_view_direct(&*target) { deadline = 0; }
+            let available: Bool = !busy || (target.gpu.ahead && !waiting && !retry && !reading);
+            if available && visible && now >= deadline && ((redraw && (!waiting || refresh)) || retry) {
                 // Retry a busy swapchain with the same canvas unless input superseded it.
                 if redraw && (!waiting || refresh) {
                     layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
@@ -216,7 +223,11 @@ native {
                 } else if shown.result != 0 && shown.result != 1000001003 {
                     if !ak_view_failed(target,shown) { return 1; }
                     refresh = waiting; redraw = true; busy = true;
-                } else { busy = true; }
+                } else {
+                    busy = true;
+                    period = target.policy.target_ns;
+                    if running && !waiting && ak_view_direct(&*target) { deadline = ak_view_deadline(deadline,now,period); }
+                }
             }
             if waiting && !busy && !reading {
                 if ak_view_needs_id(&*target,&*app,layout,&click) {
@@ -232,6 +243,7 @@ native {
             }
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
+            if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
             if ak_view_starting(&*target) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
@@ -274,6 +286,7 @@ native {
                     app.ui.hud.capture = 0; app.ui.hud.held = 0; app.ui.hud.dirty = true;
                     ak_editor_cancel_drag(app);
                     visible = event[1] > 0 && event[2] > 0;
+                    deadline = 0;
                     app.play.previous = os_monotonic_ns();
                     if visible {
                         if target.active { target.resize_at = saturating_add(os_monotonic_ns(),U64(120000000)); }

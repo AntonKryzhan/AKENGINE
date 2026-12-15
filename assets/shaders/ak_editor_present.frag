@@ -53,8 +53,9 @@ vec3 grid(ivec2 p,vec3 base) {
     return mix(base,ink/255.0,alpha);
 }
 void main() {
-    ivec2 pixel = ivec2(gl_FragCoord.xy*vec2(pc.canvas.xy)/vec2(pc.outputSize.xy));
-    vec4 ui = unpackUnorm4x8(pixels[pixel.y*pc.canvas.x+pixel.x]).bgra;
+    ivec2 pixel = min(ivec2(pc.canvas.xy)-1,ivec2(gl_FragCoord.xy*vec2(pc.canvas.xy)/vec2(pc.outputSize.xy)));
+    vec4 ui = vec4(0.0);
+    if (pc.outputSize.z==0u) ui = unpackUnorm4x8(pixels[pixel.y*pc.canvas.x+pixel.x]).bgra;
     ivec2 p = pixel-pc.viewport.xy;
     vec3 rgb = ui.rgb;
     if (ui.a<1.0 && all(greaterThanEqual(p,ivec2(0))) && all(lessThan(p,pc.viewport.zw))) {

@@ -138,7 +138,10 @@ native {
                 rebuild = true;
             }
         }
-        if rebuild { session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0); }
+        if rebuild {
+            ak_screen_detach(&session.screens,session.device,session.idle);
+            session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0);
+        }
         if len(&session.frames) == 0 {
             let mut owner: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,source.reversed_z,0);
             {
@@ -199,10 +202,22 @@ native {
         if gi.bytes != 0 && gi.history < 4 && gi.history+1 < gi.limit { gpu.refine = true; }
         if state.pick.preview {
             resize(ids,0);
-            let clear: Simd<U32,16> = simd_splat(U32(0));
-            let count: USize = len(&output.pixels);
-            for i in 0..(count/16) { simd_store(&mut output.pixels,i*16,clear); }
-            for i in (count/16*16)..count { output.pixels[i] = 0; }
+            // The scene stays on the device. Only software gizmos touch these rows.
+            if len(&output.paint.rows) != output.height {
+                let clear: Simd<U32,16> = simd_splat(U32(0));
+                let count: USize = len(&output.pixels);
+                for i in 0..(count/16) { simd_store(&mut output.pixels,i*16,clear); }
+                for i in (count/16*16)..count { output.pixels[i] = 0; }
+                resize(&mut output.paint.rows,output.height);
+                for i in 0..output.height { output.paint.rows[i] = 0; }
+            } else {
+                for y in 0..output.height {
+                    let span: U32 = output.paint.rows[y];
+                    if span == 0 { continue; }
+                    for x in cast<USize>(span & 65535)..cast<USize>(span >> 16) { output.pixels[y*output.width+x] = 0; }
+                    output.paint.rows[y] = 0;
+                }
+            }
             return ak_vk_ok();
         }
         if pick {

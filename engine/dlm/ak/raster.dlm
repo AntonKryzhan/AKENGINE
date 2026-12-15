@@ -10,7 +10,11 @@ import ak.visibility
 import std.native_os
 
 native {
-    record AkFrameBuffer repr(C) { perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
+    // Empty on software and capture surfaces. Viewport rows store touched intervals.
+    record AkPaintBatch repr(C) {
+        active: Bool; draws: Buffer<U32>; atlas: Buffer<U32>; glyphs: Buffer<U64>; rows: Buffer<U32>;
+    }
+    record AkFrameBuffer repr(C) { paint: AkPaintBatch; perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; origin: AkWorldPosition; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
@@ -22,6 +26,10 @@ native {
 
     fn ak_frame_resize(frame: &mut AkFrameBuffer, width: USize, height: USize) -> Bool {
         if width == 0 || height == 0 || width > 16384 || height > 16384 { return false; }
+        if frame.width != width || frame.height != height {
+            frame.paint.active = false;
+            resize(&mut frame.paint.rows,0);
+        }
         let count: USize = width * height;
         resize(&mut frame.pixels, count);
         resize(&mut frame.depth, count);

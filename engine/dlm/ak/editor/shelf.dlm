@@ -119,6 +119,16 @@ native {
 
     fn ak_shelf_image(c: &mut AkCanvas, r: AkRect, frame: &AkFrameBuffer) -> Unit {
         if frame.width != 64 || frame.height != 64 { return; }
+        let left: I32 = r.x+(r.w-50)/2;
+        if c.frame.paint.active && left >= 0 && r.y+3 >= 0 && left+50 <= cast<I32>(c.frame.width) && r.y+53 <= cast<I32>(c.frame.height) {
+            let at: USize = len(&c.frame.paint.atlas);
+            ak_paint_quad(&mut c.frame.paint,cast<USize>(left),cast<USize>(r.y+3),50,50,0,U32(0x80000000) | cast<U32>(at));
+            resize(&mut c.frame.paint.atlas,at+2500);
+            for y in 0..50 {
+                for x in 0..50 { c.frame.paint.atlas[at+y*50+x] = frame.pixels[(y*64/50)*64+x*64/50]; }
+            }
+            return;
+        }
         for j in 0..50 {
             for i in 0..50 {
                 let v: U32 = frame.pixels[(j*64/50)*64+i*64/50];

@@ -784,8 +784,12 @@ native {
     }
 
     fn ak_workspace_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
-        ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,layout.height),0xff242830);
+        canvas.frame.paint.active = false;
         let vp: AkRect = layout.viewport;
+        let batch: Bool = target.gpu.native_[0] != 0 && vp.h >= 125 && vp.w >= 150 && app.media.panel == 0 &&
+            (!app.ui.open || app.play.active) && (!app.tex.open || app.play.active) && !app.material_panel &&
+            !app.graph.open && !app.land.open && app.desk.split == 0 && target.resize_at == 0;
+        if !batch { ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,layout.height),0xff242830); }
         if vp.h < 125 || vp.w < 150 {
             ak_label(canvas,AkRect(12,6,layout.width-16,30),"Enlarge the editor window",0xffd6e5f5);
             ak_workspace_status(canvas,app,layout);
@@ -838,10 +842,15 @@ native {
             app.doc.live.scene.world.weather = weather;
             if !rendered { return false; }
             if ak_view_direct(&*target) { target.region = vp; }
-            for y in 0..target.frame.height {
-                let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
-                let src: USize = y*target.frame.width;
-                ak_view_copy_pixels(&mut canvas.frame.pixels,dst,slice(&target.frame.pixels,src,target.frame.width));
+            if batch && ak_view_direct(&*target) {
+                ak_paint_open(&mut canvas.frame.paint,vp,&target.frame);
+            } else {
+                if batch { ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,layout.height),0xff242830); }
+                for y in 0..target.frame.height {
+                    let dst: USize = (y+cast<USize>(vp.y))*canvas.frame.width+cast<USize>(vp.x);
+                    let src: USize = y*target.frame.width;
+                    ak_view_copy_pixels(&mut canvas.frame.pixels,dst,slice(&target.frame.pixels,src,target.frame.width));
+                }
             }
             if (app.desk.game || (app.play.active && app.play.flow.mode >= 2)) && (len(&app.doc.live.scene.world.widgets) != 0 || app.play.flow.mode >= 2) {
                 if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }

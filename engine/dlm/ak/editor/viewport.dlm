@@ -51,7 +51,10 @@ native {
                 target.gpu.rt_enabled = device.rt.enabled && policy.rays != 0;
                 if policy.rays != 0 && device.rt.requested != policy.rays &&
                     (!device.rt.enabled || ((policy.rays & 4) != 0 && !target.gpu.gi_supported)) { reopen = true; }
-                else if rebuild { session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0); }
+                else if rebuild {
+                    ak_screen_detach(&session.screens,session.device,session.idle);
+                    session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0);
+                }
                 else if len(&session.frames) != 0 {
                     let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
                     state.akari.history.frame = 0;
@@ -136,6 +139,7 @@ native {
     fn ak_view_cpu(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Bool {
         let w: USize = target.frame.width;
         let h: USize = target.frame.height;
+        resize(&mut target.frame.paint.rows,0);
         let mut budget: USize = w*h;
         let starting: Bool = ak_view_starting(&*target);
         if starting {
