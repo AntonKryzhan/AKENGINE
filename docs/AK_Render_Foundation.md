@@ -120,6 +120,18 @@ Open **Post FX → Lens / FX** or run `view.lens`. Lens controls TAA, SSR, focus
 motion auto min_ev max_ev adapt lut scale min_scale target_ms ssr_depth ssr_rough samples max_blur sharpen middle_grey ssr_edge
 ```
 
+**Post FX → Optics** (`view.optics`) separates foreground coverage and background fill at half resolution. Classic uses the existing aperture gain. Anamorphic adds oval bokeh and barrel distortion in Game and Player. Helios 40-2 uses an 85 mm thin lens on a 36 mm gate for blur size, plus an adjustable tangential pupil approximation. Aperture 4 is unity gain, 0 bypasses DOF. The authored field of view is preserved.
+
+**Eye** (`view.flare`) and **Halo** (`view.halation`) use independent HDR thresholds before bloom. Eye synthesizes lashes, streaks and dust in screen space. Halo diffuses highlights into darker areas with separate channel widths. Both start off. The preset buttons enable them. Off zeros their gains.
+
+AKSCENE 30 adds one optional `optics` line after `post`, with the HDR enabled flag and the following `post` keys in order. Profiles 0, 1 and 2 select Classic, Anamorphic and Helios. Range and radius use render pixels, angle uses degrees.
+
+```text
+profile fstop squeeze barrel swirl cat_eye rim
+glare glare_threshold glare_range lashes streak streak_angle streak_decay dust
+halation halo_radius halo_threshold dispersion warmth
+```
+
 A zero frame budget uses fixed scale. A positive budget adjusts scale by 1/16 after 24 samples within the configured bounds. Output dimensions stay fixed. The 2D canvas bypasses film. Reflection hits feed temporal resolve before exposure, lens filtering, bloom, tone mapping and the LUT. History resets on projection or resolution changes, camera cuts and time discontinuities. Motion uses rigid transforms for up to 2047 entity slots.
 
 `shot <start> <blend> <target ID> <x> <y> <z> <orbit>` sets a timed shot in seconds. Use target zero for the camera transform. With a target, a zero offset aims from the camera location. Other offsets orbit in world space at degrees per second. The latest started shot wins. Use `shot off` to remove it. The scene stores camera and target generations.

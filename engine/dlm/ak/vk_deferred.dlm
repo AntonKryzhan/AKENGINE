@@ -798,9 +798,38 @@ native {
                     if status.result != 0 { return status; }
                 }
             }
+            if post.settings.values[15] > 0.0 {
+                let half: VkExtent2D = VkExtent2D((size.width+1)/2,(size.height+1)/2);
+                let seed: Array<U32,1903> = ak_vk_film_seed_shader();
+                for i in 8..10 {
+                    status = ak_vk_post_layer(api,device,post,half,i,layout,extra,slice(&seed,0,len(&seed)));
+                    if status.result != 0 { return status; }
+                }
+                let tiles: VkExtent2D = VkExtent2D((half.width+7)/8,(half.height+7)/8);
+                let support: Array<U32,704> = ak_vk_film_support_shader();
+                status = ak_vk_post_layer(api,device,post,tiles,15,layout,extra,slice(&support,0,len(&support)));
+                if status.result != 0 { return status; }
+                let bokeh: Array<U32,2965> = ak_vk_film_bokeh_shader();
+                for i in 10..12 {
+                    status = ak_vk_post_layer(api,device,post,half,i,layout,extra,slice(&bokeh,0,len(&bokeh)));
+                    if status.result != 0 { return status; }
+                }
+            }
             if ak_film_lens(post.settings) {
-                let lens: Array<U32,3168> = ak_vk_film_lens_shader();
+                let lens: Array<U32,4006> = ak_vk_film_lens_shader();
                 status = ak_vk_post_layer(api,device,post,size,7,layout,extra,slice(&lens,0,len(&lens)));
+                if status.result != 0 { return status; }
+            }
+            if ak_film_scatter(post.settings) {
+                let quarter: VkExtent2D = VkExtent2D((size.width+3)/4,(size.height+3)/4);
+                let shine: Array<U32,1245> = ak_vk_film_shine_shader();
+                status = ak_vk_post_layer(api,device,post,quarter,12,layout,extra,slice(&shine,0,len(&shine)));
+                if status.result != 0 { return status; }
+                let glare: Array<U32,2718> = ak_vk_film_glare_shader();
+                status = ak_vk_post_layer(api,device,post,quarter,13,layout,extra,slice(&glare,0,len(&glare)));
+                if status.result != 0 { return status; }
+                let compose: Array<U32,611> = ak_vk_film_compose_shader();
+                status = ak_vk_post_layer(api,device,post,size,14,layout,extra,slice(&compose,0,len(&compose)));
                 if status.result != 0 { return status; }
             }
         }

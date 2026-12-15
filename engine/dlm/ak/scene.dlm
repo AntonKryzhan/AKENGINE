@@ -167,6 +167,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 30 && ak_scene_equals(input,command,utf8_bytes("optics")) { return 47; }
         if version >= 29 && ak_scene_equals(input,command,utf8_bytes("plant")) { return 46; }
         if version >= 22 && ak_scene_equals(input,command,utf8_bytes("parent")) { return 32; }
         if version >= 22 && ak_scene_equals(input,command,utf8_bytes("prefab")) { return 33; }
@@ -228,7 +229,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 29 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 30 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -239,7 +240,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 29 { return result; }
+        if start > count || version < 1 || version > 30 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -931,6 +932,8 @@ native {
         if header.version == 0 { return AkSceneLoad(zero<AkScene>(), -2, 0); }
         let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
         let mut map: AkSceneMap = zero<AkSceneMap>();
+        let mut has_optics: Bool = false;
+        let mut hdr_enabled: Bool = true;
         let mut has_film: Bool = false;
         let mut has_akari: Bool = false;
         let mut offset: USize = header.next;
@@ -939,6 +942,7 @@ native {
             if !record_.valid { return AkSceneLoad(zero<AkScene>(), -3, offset); }
             let kind: U32 = record_.fields.kind;
             if kind == 0 {
+                if has_optics { scene.world.post.enabled = hdr_enabled; }
                 if header.version >= 22 && (!ak_tree_build(&mut scene.world) || ak_tree_sync(&mut scene.world) < 0) {
                     return AkSceneLoad(zero<AkScene>(),-3,offset);
                 }
@@ -947,7 +951,14 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 46 {
+                if kind == 47 {
+                    if has_optics || !scene.world.post.enabled { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    let active: U32 = ak_scene_u32(input,&mut cursor);
+                    for i in 0..20 { scene.world.post.optics[i] = ak_scene_f32(input,&mut cursor); }
+                    if !cursor.valid || active > 1 || !ak_post_valid(scene.world.post) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    hdr_enabled = active == 1;
+                    has_optics = true;
+                } else if kind == 46 {
                     let child: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let owner: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let kind_: U32 = ak_scene_u32(input,&mut cursor);
@@ -1519,6 +1530,8 @@ native {
             if item.family.detail != 0 || len(&item.terrain.nodes) > 32 { version = 29; break; }
             for j in 0..len(&item.terrain.nodes) { if item.terrain.nodes[j].kind > 26 { version = 29; break; } }
         }
+        let optics: Bool = ak_post_valid(scene.world.post) && ak_optics_custom(scene.world.post);
+        if optics { version = 30; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1551,11 +1564,17 @@ native {
             for j in 0..7 { if !ak_scene_emit_real(output,cast<F64>(values[j])) { return -5; } }
             push(output,U8(10));
         }
-        if world.post.enabled {
+        if world.post.enabled || optics {
             if !ak_post_valid(world.post) { return -5; }
             ak_text_append(output,utf8_bytes("post"));
             for i in 0..16 { if !ak_scene_emit_real(output,cast<F64>(world.post.values[i])) { return -5; } }
             push(output,U8(10));
+            if optics {
+                if world.post.enabled { ak_text_append(output,utf8_bytes("optics 1")); }
+                else { ak_text_append(output,utf8_bytes("optics 0")); }
+                for i in 0..20 { if !ak_scene_emit_real(output,cast<F64>(world.post.optics[i])) { return -5; } }
+                push(output,U8(10));
+            }
             if ak_film_custom(world.post) {
                 ak_text_append(output,utf8_bytes("film"));
                 for i in 0..16 { if !ak_scene_emit_real(output,cast<F64>(world.post.film[i])) { return -5; } }

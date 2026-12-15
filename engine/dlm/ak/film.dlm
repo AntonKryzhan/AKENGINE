@@ -1,5 +1,5 @@
 module ak.film
-import ak.akari
+import ak.optics
 
 native {
     record AkFilmClock repr(C) { history: AkAkariHistory; time: F64; dt: F32; valid: Bool; }
@@ -198,50 +198,56 @@ native {
         return exp(c.ev*0.69314718*v.post.film[1]);
     }
 
-    fn ak_film_coc(v: AkAkariView, z: F32) -> F32 {
-        let mut d: F32 = z;
-        if d <= 0.0 { d = v.camera.far; }
-        return ak_math_clamp(v.post.values[15]*(1.0-v.post.values[14]/d),-v.post.film[12],v.post.film[12]);
+    fn ak_film_resolve(v: AkAkariView, src: &Buffer<AkVec3>, layers: &Buffer<AkLensLayers>, x: F32, y: F32, z: F32) -> AkVec3 {
+        let mut rgb: AkVec3 = ak_lens_color(src,ak_lens_uv(v.w,v.h,x,y));
+        if v.post.values[15] <= 0.0 { return rgb; }
+        let tap: AkLensLayers = ak_lens_tent(layers,(v.w+1)/2,(v.h+1)/2,x*0.5-0.25,y*0.5-0.25);
+        let radius: F32 = ak_film_coc(v,z);
+        let defocus: F32 = ak_sky_fade(0.25,1.5,abs(radius));
+        if defocus > 0.0 {
+            let mut fill: AkVec3 = rgb;
+            if radius < 0.0 && tap.front.a > 0.001 { fill = ak_geo_scale(tap.front.rgb,1.0/tap.front.a); }
+            let valid: F32 = ak_sky_fade(0.0,0.12,tap.back.a);
+            let back: AkVec3 = ak_geo_scale(tap.back.rgb,1.0/ak_geo_max_scalar(tap.back.a,0.0001));
+            rgb = ak_akari_mix(rgb,ak_akari_mix(fill,back,valid),defocus);
+        }
+        return ak_geo_add(tap.front.rgb,ak_geo_scale(rgb,1.0-ak_math_saturate(tap.front.a)));
     }
 
     fn ak_film_lens_pixel(i: USize, v: AkAkariView, g: &Buffer<AkAkariPixel>, src: &Buffer<AkVec3>,
-        motion: &Buffer<AkAkariMotion>, gain: F32) -> AkVec3 guarantees(ThreadSafe) {
-        let x: F32 = cast<F32>(i%v.w);
-        let y: F32 = cast<F32>(i/v.w);
-        let s: AkAkariPixel = g[i];
-        let r: F32 = ak_film_coc(v,s.z);
-        let mut dx: F32 = 0.0;
-        let mut dy: F32 = 0.0;
-        if v.post.film[0] > 0.0 {
-            let prev: AkVec3 = ak_film_previous(v,i,s,motion);
-            if prev.z > 0.0 {
-                let speed: F32 = sqrt((prev.x-x)*(prev.x-x)+(prev.y-y)*(prev.y-y));
-                if speed > 1.0 {
-                    let k: F32 = ak_geo_min_scalar(v.post.film[0],v.post.film[12]/speed)*ak_sky_fade(1.0,2.0,speed);
-                    dx = (prev.x-x)*k; dy = (prev.y-y)*k;
-                }
-            }
+        motion: &Buffer<AkAkariMotion>, gain: F32, layers: &Buffer<AkLensLayers>) -> AkVec3 guarantees(ThreadSafe) {
+        let mut x: F32 = cast<F32>(i%v.w);
+        let mut y: F32 = cast<F32>(i/v.w);
+        let barrel: F32 = v.post.optics[3];
+        if barrel > 0.0 {
+            let w: F32 = cast<F32>(v.w);
+            let h: F32 = cast<F32>(v.h);
+            let u: F32 = x+0.5-w*0.5;
+            let t: F32 = y+0.5-h*0.5;
+            let factor: F32 = (1.0+barrel*4.0*(u*u+t*t)/(w*w+h*h))/(1.0+barrel);
+            x = w*0.5+u*factor-0.5; y = h*0.5+t*factor-0.5;
         }
-        let mut rgb: AkVec3 = src[i];
+        let at: USize = ak_film_index(v,x+0.5,y+0.5);
+        let s: AkAkariPixel = g[at];
+        let mut rgb: AkVec3 = ak_film_resolve(v,src,layers,x,y,s.z);
         let mut weight: F32 = 1.0;
-        if abs(r)+abs(dx)+abs(dy) > 0.5 {
-            let count: USize = 6+6*cast<USize>(v.post.film[11]);
-            for j in 0..count {
-                let t: F32 = (cast<F32>(j)+0.5)/cast<F32>(count);
-                let angle: F32 = 2.39996323*cast<F32>(j);
-                let radius: F32 = abs(r)*sqrt(t);
-                let a: F32 = x+cos(angle)*radius+dx*(t-0.5);
-                let b: F32 = y+sin(angle)*radius+dy*(t-0.5);
-                let tap: USize = ak_film_index(v,a+0.5,b+0.5);
-                let z: F32 = g[tap].z;
-                let mut k: F32 = 1.0;
-                if s.z <= 0.0 && z > 0.0 { continue; }
-                if s.z > 0.0 && (z <= 0.0 || abs(s.z-z) > 0.02*s.z+0.01) {
-                    if r >= 0.0 && z > 0.0 && z < s.z { continue; }
-                    k = ak_math_saturate(abs(r)-radius)*ak_math_saturate(abs(r)*0.5);
+        if v.post.film[0] > 0.0 {
+            let prev: AkVec3 = ak_film_previous(v,at,s,motion);
+            let dx: F32 = prev.x-cast<F32>(at%v.w);
+            let dy: F32 = prev.y-cast<F32>(at/v.w);
+            let speed: F32 = sqrt(dx*dx+dy*dy);
+            if prev.z > 0.0 && speed > 1.0 {
+                let k: F32 = ak_geo_min_scalar(v.post.film[0],v.post.film[12]/speed)*ak_sky_fade(1.0,2.0,speed);
+                let count: USize = 4+2*cast<USize>(v.post.film[11]);
+                for j in 0..count {
+                    let t: F32 = ((cast<F32>(j)+0.5)/cast<F32>(count)-0.5)*k;
+                    let a: F32 = x+dx*t;
+                    let b: F32 = y+dy*t;
+                    let z: F32 = g[ak_film_index(v,a+0.5,b+0.5)].z;
+                    if z > 0.0 && z < 0.98*s.z-0.01 { continue; }
+                    rgb = ak_geo_add(rgb,ak_film_resolve(v,src,layers,a,b,z));
+                    weight = weight+1.0;
                 }
-                rgb = ak_geo_add(rgb,ak_geo_scale(src[tap],k));
-                weight = weight+k;
             }
         }
         return ak_geo_scale(rgb,gain/weight);
@@ -275,16 +281,50 @@ native {
         } else { resize(&mut c.previous,0); }
         if ak_film_lens(p) {
             let gain: F32 = ak_film_meter(c,v,&*hdr);
-            if p.film[0] == 0.0 && p.values[15] == 0.0 {
+            let mut layers: Buffer<AkLensLayers> = buffer<AkLensLayers>(0);
+            if p.values[15] > 0.0 {
+                let n: USize = ((w+1)/2)*((h+1)/2);
+                let mut seeds: Buffer<AkLensLayers> = buffer<AkLensLayers>(0);
+                let mut tiles: Buffer<F32> = buffer<F32>(0);
+                let m: USize = ((w+15)/16)*((h+15)/16);
+                if threaded {
+                    seeds = parallel_map(&workers.pool[0],0,n,workers.grain,ak_lens_seed,v,g,&*hdr);
+                    tiles = parallel_map(&workers.pool[0],0,m,workers.grain,ak_lens_support,v,&seeds);
+                    layers = parallel_map(&workers.pool[0],0,n,workers.grain,ak_lens_bokeh,v,&seeds,&tiles);
+                } else {
+                    resize(&mut seeds,n); resize(&mut layers,n);
+                    for i in 0..n { seeds[i] = ak_lens_seed(i,v,g,&*hdr); }
+                    resize(&mut tiles,m);
+                    for i in 0..m { tiles[i] = ak_lens_support(i,v,&seeds); }
+                    for i in 0..n { layers[i] = ak_lens_bokeh(i,v,&seeds,&tiles); }
+                }
+            }
+            if p.film[0] == 0.0 && p.values[15] == 0.0 && p.optics[3] == 0.0 {
                 for i in 0..w*h { hdr[i] = ak_geo_scale(hdr[i],gain); }
             } else if threaded {
-                let out: Buffer<AkVec3> = parallel_map(&workers.pool[0],0,w*h,workers.grain,ak_film_lens_pixel,v,g,&*hdr,&c.clock.history.motion,gain);
+                let out: Buffer<AkVec3> = parallel_map(&workers.pool[0],0,w*h,workers.grain,ak_film_lens_pixel,v,g,&*hdr,&c.clock.history.motion,gain,&layers);
                 *hdr = move out;
             } else {
                 let mut out: Buffer<AkVec3> = buffer<AkVec3>(w*h);
                 resize(&mut out,w*h);
-                for i in 0..w*h { out[i] = ak_film_lens_pixel(i,v,g,&*hdr,&c.clock.history.motion,gain); }
+                for i in 0..w*h { out[i] = ak_film_lens_pixel(i,v,g,&*hdr,&c.clock.history.motion,gain,&layers); }
                 *hdr = move out;
+            }
+        }
+        if ak_film_scatter(p) {
+            let n: USize = ((w+3)/4)*((h+3)/4);
+            let mut lights: Buffer<AkLensTap> = buffer<AkLensTap>(0);
+            let mut glow: Buffer<AkVec3> = buffer<AkVec3>(0);
+            if threaded {
+                lights = parallel_map(&workers.pool[0],0,n,workers.grain,ak_lens_shine,v,&*hdr);
+                glow = parallel_map(&workers.pool[0],0,n,workers.grain,ak_lens_glare,v,&lights);
+                let out: Buffer<AkVec3> = parallel_map(&workers.pool[0],0,w*h,workers.grain,ak_lens_compose,v,&*hdr,&glow);
+                *hdr = move out;
+            } else {
+                resize(&mut lights,n); resize(&mut glow,n);
+                for i in 0..n { lights[i] = ak_lens_shine(i,v,&*hdr); }
+                for i in 0..n { glow[i] = ak_lens_glare(i,v,&lights); }
+                for i in 0..w*h { hdr[i] = ak_lens_compose(i,v,&*hdr,&glow); }
             }
         }
         ak_akari_end(&mut c.clock.history);

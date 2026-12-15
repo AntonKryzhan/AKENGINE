@@ -485,6 +485,13 @@ native {
             if !probe_view(&mut parallel,&app,288) || parallel.scaled || parallel.detail_at != 0 { return 109; }
             if !probe_view(&mut parallel,&app,288) || parallel.renders != 3 { return 110; }
         }
+        if !ak_post_edit(&mut app.doc,62,1.0) || !probe_view(&mut target,&app,288) { return 240; }
+        if !ak_post_edit(&mut app.doc,82,1.0) || !probe_view(&mut target,&app,288) { return 241; }
+        if !ak_post_edit(&mut app.doc,83,1.0) || !ak_post_edit(&mut app.doc,62,2.0) ||
+            !probe_view(&mut target,&app,288) { return 242; }
+        if !ak_post_edit(&mut app.doc,15,0.0) || !probe_view(&mut target,&app,288) { return 243; }
+        if !ak_post_edit(&mut app.doc,82,0.0) || !ak_post_edit(&mut app.doc,83,0.0) ||
+            !probe_view(&mut target,&app,288) { return 244; }
         // A Game profile can enable TAA even with zero authored history.
         // Force fresh frames so a cached viewport cannot mask unstable coverage.
         let mut profile: AkGraphics = ak_graphics_defaults();
@@ -630,6 +637,10 @@ native {
                 app.doc.live.scene.world.post = ak_post_defaults();
                 app.doc.live.scene.world.post.film[6] = 0.625;
                 app.doc.live.scene.world.post.values[13] = 0.9;
+                app.doc.live.scene.world.post.values[15] = 5.0;
+                app.doc.live.scene.world.post.optics[7] = 0.35;
+                app.doc.live.scene.world.post.optics[11] = 0.17;
+                app.doc.live.scene.world.post.optics[15] = 0.42;
                 app.doc.live.scene.world.weather = ak_weather_default();
                 app.doc.live.scene.world.weather.water = true;
                 target.stamp.valid = false;
@@ -817,6 +828,24 @@ native {
         }
         if app.doc.live.scene.world.post.values[0] <= start || !ak_edit_history(&mut app.doc,false) ||
             app.doc.live.scene.world.post.values[0] != start { return 190; }
+        let vp: AkRect = r.viewport;
+        if !ak_post_click(&mut app,vp,vp.x+210,vp.y+326) || app.sky_page != 9 { return 211; }
+        if !ak_post_click(&mut app,vp,vp.x+115,vp.y+326) || app.doc.live.scene.world.post.optics[2] <= 1.0 ||
+            app.doc.live.scene.world.post.optics[3] <= 0.0 { return 212; }
+        if !ak_post_click(&mut app,vp,vp.x+213,vp.y+326) || app.doc.live.scene.world.post.optics[0] != 2.0 ||
+            app.doc.live.scene.world.post.optics[1] != 1.5 || app.doc.live.scene.world.post.optics[3] != 0.0 { return 213; }
+        if !ak_post_click(&mut app,vp,vp.x+140,vp.y+60) || app.sky_page != 10 ||
+            !ak_post_click(&mut app,vp,vp.x+83,vp.y+320) || app.doc.live.scene.world.post.optics[7] <= 0.0 { return 214; }
+        if !ak_post_click(&mut app,vp,vp.x+180,vp.y+60) || app.sky_page != 11 ||
+            !ak_post_click(&mut app,vp,vp.x+83,vp.y+320) || app.doc.live.scene.world.post.optics[15] <= 0.0 { return 215; }
+        if !ak_post_click(&mut app,vp,vp.x+230,vp.y+320) || app.doc.live.scene.world.post.optics[15] != 0.0 ||
+            app.doc.live.scene.world.post.optics[7] <= 0.0 { return 216; }
+        for k in 0..20 {
+            if !probe_number(&mut app,830+k,"1e20") || app.doc.live.scene.world.post.optics[k] != ak_optic_limit(k,true) ||
+                !probe_number(&mut app,830+k,"-999999.25") || app.doc.live.scene.world.post.optics[k] != ak_optic_limit(k,false) ||
+                !probe_number(&mut app,830+k,"1,58") || !ak_post_valid(app.doc.live.scene.world.post) { return 217; }
+        }
+        app.sky_page = 1;
         return 0;
     }
 

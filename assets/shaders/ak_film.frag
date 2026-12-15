@@ -34,7 +34,11 @@ vec3 reprojection(ivec2 p,float z) {
     vec4 delta=filmVec(at+4u);
     if(delta.w==0.0) return vec3(0);
     vec4 q=filmVec(at);
+#ifdef AK_LENS
+    vec3 cur=eyeAt((vec2(p)+0.5)*post.size.xy,z);
+#else
     vec3 cur=eyeAt(gl_FragCoord.xy*post.size.xy,z);
+#endif
     vec3 old=cur+2.0*cross(q.xyz,cross(q.xyz,cur)+q.w*cur)+delta.xyz;
     if(old.z<=post.offset.x) return vec3(0);
     vec2 uv=project(old);
@@ -202,38 +206,276 @@ void main() {
 }
 #endif
 
-#ifdef AK_LENS
+#if defined(AK_SEED) || defined(AK_BOKEH) || defined(AK_LENS) || defined(AK_SHINE) || defined(AK_GLARE)
+float opt(uint i) { return setting(filmWord(23u)+i); }
+const mat2 golden=mat2(-0.737368879,0.675490294,-0.675490294,-0.737368879);
+#endif
+
+#if defined(AK_SEED) || defined(AK_LENS)
+float coc(float z) {
+    float a=post.lens.w;
+    if(opt(0u)==2.0) a*=0.25*85.0*85.0*float(textureSize(sourceMap,0).x)/(72.0*opt(1u)*max(1.0,1000.0*post.lens.z-85.0));
+    return clamp(a*(1.0-post.lens.z/(z>0.0?z:post.size.w)),-setting(12u),setting(12u));
+}
+#endif
+
+#ifdef AK_SEED
+// Split before filtering. The near layer carries coverage even in a mixed 2x2 quad.
 void main() {
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 base=ivec2(gl_FragCoord.xy)*2;
+    vec3 sum=vec3(0);
+    float coverage=0.0,front=0.0,back=0.0,farWeight=0.0;
+    vec3 distant=vec3(0);
+    bool first=post.size.z==8.0;
+    for(int i=0;i<4;i++) {
+        ivec2 p=bounded(base+ivec2(i&1,i>>1));
+        float r=coc(depth(p));
+        float a=smoothstep(0.25,1.5,-r);
+        vec3 rgb=source(p);
+        sum+=rgb*(first?a:1.0-a);
+        if(!first) {
+            float w=smoothstep(0.25,1.5,r);
+            distant+=w*rgb;
+            farWeight+=w;
+        }
+        coverage+=a;
+        front=min(front,r);
+        back=max(back,r);
+    }
+    if(!first && front>=-0.25 && farWeight>0.0) sum=distant*(4.0/farWeight);
+    result=vec4(sum*0.25,first?coverage*0.25:(front< -0.25?front:back));
+}
+#endif
+
+#ifdef AK_SUPPORT
+// Conservative CoC reduction. A one-pixel highlight must reach even pixels whose own depth is sky.
+void main() {
+    ivec2 base=ivec2(gl_FragCoord.xy)*8, extent=textureSize(sourceMap,0);
+    float radius=0.0;
+    for(int y=0;y<8 && base.y+y<extent.y;y++)
+        for(int x=0;x<8 && base.x+x<extent.x;x++)
+            radius=max(radius,-texelFetch(sourceMap,base+ivec2(x,y),0).a);
+    result=vec4(radius,0,0,1);
+}
+#endif
+
+#ifdef AK_BOKEH
+float support(ivec2 p,float reach,float stretch) {
+    float limit=setting(12u);
+    if(reach>=limit) return reach;
+    float span=limit*stretch*0.5+3.0;
+    ivec2 lo=max(ivec2(0),ivec2(floor((vec2(p)-span)/8.0)));
+    ivec2 hi=min(textureSize(sourceMap,0)-1,ivec2((vec2(p)+span)/8.0));
+    for(int y=lo.y;y<=hi.y;y++) for(int x=lo.x;x<=hi.x;x++) {
+        float r=texelFetch(sourceMap,ivec2(x,y),0).r;
+        if(r<=reach) continue;
+        vec2 delta=max(abs(vec2(p-8*ivec2(x,y))-3.5)-3.5,vec2(0));
+        float outside=length(delta)-0.5*r*stretch;
+        reach=max(reach,r*(1.0-smoothstep(1.0,3.0,outside)));
+    }
+    return reach;
+}
+void main() {
+    ivec2 p=ivec2(gl_FragCoord.xy), hi=textureSize(meterMap,0)-1;
+    vec2 uv=gl_FragCoord.xy*post.size.xy;
+    bool first=post.size.z==10.0;
+    float center=texelFetch(meterMap,p,0).a;
+    float reach=abs(center);
+    if(first) {
+        reach=support(p,max(-center,0.0),sqrt(opt(2u))*(1.0+0.45*opt(4u)));
+        if(reach<=0.25) { result=vec4(0); return; }
+    } else if(reach<=0.25) {
+        result=vec4(0);
+        return;
+    }
+    if(!first && center<0.0) reach*=1.24;
+    vec2 axis=(uv-0.5)/post.size.xy;
+    float edge=clamp(4.0*dot(axis,axis)/dot(vec2(hi+1),vec2(hi+1)),0.0,1.0);
+    axis=length(axis)>0.001?normalize(axis):vec2(1,0);
+    vec2 tangent=vec2(-axis.y,axis.x);
+    float swirl=opt(4u)*edge,cat=opt(5u)*edge,sq=sqrt(opt(2u)),rim=opt(6u);
+    int count=16+8*int(setting(11u));
+    vec4 sum=vec4(0);
+    float weight=0.0;
+    // Interleave four fixed pupil rotations. The resolve integrates them with no frame jitter.
+    vec2 dir=(p.x&1)==0?vec2(1,0):vec2(0,1);
+    if((p.y&1)!=0) dir=-dir;
+    for(int i=0;i<count;i++) {
+        float t=(float(i)+0.5)/float(count);
+        vec2 d=dir*sqrt(t);
+        dir=golden*dir;
+        float u=dot(d,axis),v=dot(d,tangent);
+        d=axis*u*(1.0-0.65*swirl-0.28*cat)+tangent*v*(1.0+0.45*swirl);
+        vec2 q=uv+d*vec2(1.0/sq,sq)*reach*post.size.xy*0.5;
+        float w=(1.0+3.0*rim*t*t*t)*(1.0-smoothstep(0.86,1.15,t+cat*abs(u)*0.7)*cat);
+        if(first) {
+            // Apply identical weights to radiance and opacity, including at the far side of the silhouette.
+            sum+=textureLod(historyMap,q,0.0)*w;
+        } else {
+            vec4 a,b;
+            if(center>0.25) {
+                // Reject focused blockers before interpolation. Bilinear color alone would already contain them.
+                ivec2 at=clamp(ivec2(q*vec2(hi+1)),ivec2(0),hi);
+                a=texelFetch(historyMap,at,0);
+                b=texelFetch(meterMap,at,0);
+                if(b.a>=0.0) w*=smoothstep(0.25,1.5,b.a);
+            } else {
+                a=textureLod(historyMap,q,0.0);
+                b=textureLod(meterMap,q,0.0);
+            }
+            sum+=vec4(b.rgb,1.0-a.a)*w;
+        }
+        weight+=w;
+    }
+    result=sum/max(weight,0.00001);
+}
+#endif
+
+#ifdef AK_LENS
+layout(set=0,binding=3) uniform sampler2D nearMap;
+layout(set=0,binding=4) uniform sampler2D farMap;
+vec4 tent(sampler2D image,vec2 uv) {
+    vec2 d=0.5/vec2(textureSize(image,0));
+    return 0.25*(textureLod(image,uv+d,0.0)+textureLod(image,uv-d,0.0)+
+                 textureLod(image,uv+vec2(d.x,-d.y),0.0)+textureLod(image,uv+vec2(-d.x,d.y),0.0));
+}
+vec3 resolveLens(vec2 xy,float z) {
+    vec3 rgb=textureLod(sourceMap,xy*post.size.xy,0.0).rgb;
+    if(post.lens.w<=0.0) return rgb;
+    vec2 uv=xy*0.5/vec2(textureSize(nearMap,0));
+    vec4 front=tent(nearMap,uv);
+    float radius=coc(z);
+    float defocus=smoothstep(0.25,1.5,abs(radius));
+    if(defocus>0.0) {
+        vec4 back=tent(farMap,uv);
+        // No hidden color is available behind a solid foreground. Fade the fill through partial coverage.
+        vec3 fill=radius<0.0 && front.a>0.001 ? front.rgb/front.a : rgb;
+        float valid=smoothstep(0.0,0.12,back.a);
+        rgb=mix(rgb,mix(fill,back.rgb/max(back.a,0.0001),valid),defocus);
+    }
+    return front.rgb+rgb*(1.0-clamp(front.a,0.0,1.0));
+}
+void main() {
+    vec2 xy=gl_FragCoord.xy;
+    float barrel=opt(3u);
+    if(barrel>0.0) {
+        vec2 size=vec2(textureSize(sourceMap,0));
+        vec2 d=xy-0.5*size;
+        xy=0.5*size+d*((1.0+barrel*4.0*dot(d,d)/dot(size,size))/(1.0+barrel));
+    }
+    ivec2 pixel=bounded(ivec2(xy));
     float z=depth(pixel);
-    float radius=clamp(post.lens.w*(1.0-post.lens.z/(z>0.0?z:post.size.w)),-setting(12u),setting(12u));
-    vec2 velocity=vec2(0);
+    vec3 rgb=resolveLens(xy,z);
     if(setting(0u)>0.0) {
         vec3 old=reprojection(pixel,z);
         vec2 delta=old.xy-vec2(pixel);
         float speed=length(delta);
-        if(old.z>0.0 && speed>1.0) velocity=delta*min(setting(0u),setting(12u)/speed)*smoothstep(1.0,2.0,speed);
+        if(old.z>0.0 && speed>1.0) {
+            vec2 velocity=delta*min(setting(0u),setting(12u)/speed)*smoothstep(1.0,2.0,speed);
+            int count=4+2*int(setting(11u));
+            float weight=1.0;
+            for(int j=0;j<count;++j) {
+                vec2 q=xy+velocity*((float(j)+0.5)/float(count)-0.5);
+                ivec2 at=bounded(ivec2(q));
+                float d=depth(at);
+                if(d>0.0 && d<0.98*z-0.01) continue;
+                rgb+=resolveLens(q,d);
+                weight+=1.0;
+            }
+            rgb/=weight;
+        }
     }
     float gain=1.0;
     if(setting(1u)>0.0) gain=exp2(texelFetch(meterMap,ivec2(0),0).r*setting(1u));
-    vec3 rgb=source(pixel);
-    float weight=1.0;
-    if(abs(radius)+abs(velocity.x)+abs(velocity.y)>0.5) {
-        int count=6+6*int(setting(11u));
-        for(int j=0;j<count;++j) {
-            float t=(float(j)+0.5)/float(count);
-            float a=2.39996323*float(j), r=abs(radius)*sqrt(t);
-            ivec2 p=bounded(ivec2(gl_FragCoord.xy+r*vec2(cos(a),sin(a))+velocity*(t-0.5)));
-            float d=depth(p), k=1.0;
-            if(z<=0.0 && d>0.0) continue;
-            if(z>0.0 && (d<=0.0 || abs(z-d)>0.02*z+0.01)) {
-                if(radius>=0.0 && d>0.0 && d<z) continue;
-                k=clamp(abs(radius)-r,0.0,1.0)*clamp(abs(radius)*0.5,0.0,1.0);
-            }
-            rgb+=source(p)*k;
-            weight+=k;
-        }
+    result=vec4(clamp(rgb*gain,0.0,65504.0),1.0);
+}
+#endif
+
+#ifdef AK_SHINE
+float bright(float l,float threshold) {
+    float knee=0.25*threshold+0.001;
+    float x=clamp(l-threshold+knee,0.0,2.0*knee);
+    return max(l-threshold,x*x/(4.0*knee))/max(l,0.00001);
+}
+void main() {
+    ivec2 base=ivec2(gl_FragCoord.xy)*4;
+    vec4 sum=vec4(0);
+    for(int y=0;y<4;y++) for(int x=0;x<4;x++) {
+        vec3 c=source(base+ivec2(x,y));
+        float l=dot(c,luminanceWeights);
+        sum+=vec4(c*bright(l*post.film.x,opt(8u)),l*bright(l*post.film.x,opt(17u)));
     }
-    result=vec4(clamp(rgb*(gain/weight),0.0,65504.0),1.0);
+    result=sum/16.0;
+}
+#endif
+
+#ifdef AK_GLARE
+float dust(vec2 uv) {
+    vec2 p=uv*vec2(textureSize(sourceMap,0))/5.0;
+    vec2 cell=floor(p);
+    vec3 n=fract(vec3(cell.xyx)*vec3(0.1031,0.1030,0.0973));
+    n+=dot(n,n.yzx+33.33);
+    vec3 hash=fract((n.xxy+n.yzz)*n.zyx);
+    vec2 d=fract(p)-(0.25+0.5*hash.xy);
+    return 1.0+opt(14u)*hash.z*max(0.0,1.0-dot(d,d)*25.0);
+}
+void main() {
+    vec2 uv=gl_FragCoord.xy*post.size.xy;
+    vec2 px=post.size.xy*0.25;
+    vec3 sum=vec3(0.0);
+    if(opt(7u)>0.0) {
+        float fan=(uv.x-0.5)*0.4;
+        float phase=(uv.x+(uv.y-0.5)*fan)*float(textureSize(sourceMap,0).x);
+        float mask=0.5+0.3*sin(phase*1.74+1.6*sin(phase*0.21))+0.2*sin(phase*2.83);
+        vec2 axis=vec2(-fan,1.0)*px*opt(9u);
+        vec3 glare=vec3(0);
+        float total=0.0;
+        for(int i=-12;i<=12;i++) {
+            float t=float(i)/12.0,w=exp(-3.5*t*t);
+            glare+=textureLod(sourceMap,uv+axis*t,0.0).rgb*w;
+            total+=w;
+        }
+        glare/=total;
+        sum+=mix(glare,vec3(dot(glare,luminanceWeights)),0.24)*opt(7u)*mix(1.0,0.16+1.68*mask,opt(10u));
+    }
+    if(opt(11u)>0.0) {
+        float theta=radians(opt(12u));
+        vec2 stepUV=vec2(cos(theta),sin(theta))*px*(opt(9u)/12.0);
+        vec3 streak=vec3(0);
+        float total=0.0,w=1.0;
+        for(int i=1;i<=16;i++) {
+            vec2 d=stepUV*float(i);
+            streak+=(textureLod(sourceMap,uv+d,0.0).rgb+textureLod(sourceMap,uv-d,0.0).rgb)*w;
+            total+=2.0*w;
+            w*=opt(13u);
+        }
+        sum+=streak*(opt(11u)/total);
+    }
+    if(opt(14u)>0.0) sum*=dust(uv);
+    if(opt(15u)>0.0) {
+        // Channel-dependent diffusion. Remove the local source, retaining only spill into darker areas.
+        float center=textureLod(sourceMap,uv,0.0).a;
+        vec3 width=mix(vec3(1),vec3(1.45,0.76,0.46),opt(18u));
+        vec3 halo=vec3(0),total=vec3(0);
+        vec2 dir=vec2(1,0);
+        for(int i=0;i<24;i++) {
+            float t=(float(i)+0.5)/24.0;
+            vec3 w=exp(vec3(-3.5*t)/(width*width));
+            halo+=w*textureLod(sourceMap,uv+dir*(sqrt(t)*opt(16u))*px,0.0).a;
+            total+=w;
+            dir=golden*dir;
+        }
+        vec3 tint=mix(vec3(1),vec3(1.0,0.23,0.06),opt(19u));
+        sum+=max(halo/total-center,vec3(0))*tint*opt(15u);
+    }
+    result=vec4(min(sum,vec3(65504)),1);
+}
+#endif
+
+#ifdef AK_COMPOSE
+void main() {
+    vec2 uv=gl_FragCoord.xy*0.25/vec2(textureSize(historyMap,0));
+    vec3 glow=textureLod(historyMap,uv,0.0).rgb;
+    result=vec4(min(source(ivec2(gl_FragCoord.xy))+glow,vec3(65504)),1.0);
 }
 #endif

@@ -14,7 +14,7 @@ native {
     record AkVkPostState repr(C) {
         settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>; ray_film: Bool;
     }
-    record AkVkPostPlan repr(C) { ids: Array<USize,10>; }
+    record AkVkPostPlan repr(C) { ids: Array<USize,18>; }
     record AkVkPostPush repr(C) {
         params: Array<F32,16>; projection: Array<F32,4>; size: Array<F32,4>;
         rotation: Array<F32,4>; offset: Array<F32,4>;
@@ -52,6 +52,7 @@ native {
         if ak_film_active(a) != ak_film_active(b) { return false; }
         return !ak_film_active(a) || ((a.values[11] > 0.0) == (b.values[11] > 0.0) &&
             (a.values[13] > 0.0) == (b.values[13] > 0.0) && (a.film[1] > 0.0) == (b.film[1] > 0.0) &&
+            (a.values[15] > 0.0) == (b.values[15] > 0.0) && ak_film_scatter(a) == ak_film_scatter(b) &&
             ak_film_lens(a) == ak_film_lens(b));
     }
 
@@ -78,6 +79,9 @@ native {
         if edge > 1 {
             for i in 0..len(&world.lut.colors) { ak_vk_akari_append(words,world.lut.colors[i],0); }
         }
+        // Keep the motion records and the LUT at their original offsets.
+        words[start+23] = cast<U32>(len(&*words)-start);
+        for i in 0..20 { push(words,bits(world.post.optics[i])); }
     }
 
     // Stages 5 and 6 have two images. Only one bank is written per submitted frame.
@@ -99,6 +103,7 @@ native {
         let mut main: OpaqueHandle = hdr;
         let mut prev: OpaqueHandle = main;
         let mut meter: OpaqueHandle = hdr;
+        let mut aux: Array<OpaqueHandle,7> = zero<Array<OpaqueHandle,7>>();
         let mut glow: Array<OpaqueHandle,4> = array<Array<OpaqueHandle,4>>(hdr,hdr,hdr,hdr);
         for i in 0..len(&post.passes) {
             if ak_vk_post_bank(post,i) != i { continue; }
@@ -115,10 +120,18 @@ native {
                 let mut image: OpaqueHandle = source;
                 if j == 1 { image = old; }
                 if j == 2 && k == 7 { image = meter; }
+                if k == 15 && j == 0 { image = aux[1]; }
+                if (k == 10 || k == 11) && j == 0 { image = aux[6]; }
+                if (k == 10 || k == 11) && (j == 1 || j == 2) { image = aux[j-1]; }
+                if k == 7 && post.settings.values[15] > 0.0 && j >= 3 { image = aux[j-1]; }
+                if k == 13 && j == 0 { image = aux[4]; }
+                if k == 14 && j == 1 { image = aux[5]; }
                 ak_vk_write_image_descriptor(api,frame.logical,pass_.set,cast<U32>(j),frame.clamp_sampler,image,5);
             }
             if k < 4 { glow[k] = out; prev = out; }
             else if k == 6 { meter = out; }
+            else if k >= 8 && k <= 13 { aux[k-8] = out; }
+            else if k == 15 { aux[6] = out; }
             else { main = out; }
         }
         ak_vk_write_image_descriptor(api,frame.logical,tone,0,frame.clamp_sampler,main,5);
@@ -135,6 +148,7 @@ native {
         let mut main: USize = hdr;
         let mut prev: USize = main;
         let mut meter: USize = hdr;
+        let mut aux: Array<USize,7> = zero<Array<USize,7>>();
         let mut glow: Array<USize,4> = zero<Array<USize,4>>();
         let mut result: AkVkPostPlan = zero<AkVkPostPlan>();
         for i in 0..len(&post.passes) {
@@ -144,7 +158,16 @@ native {
             let out: USize = ak_vk_graph_image(graph,resource_get(&layer.image).image,1,1);
             result.ids[i] = ak_vk_graph_pass(graph)+1;
             if k > 0 && k < 4 { ak_vk_graph_use(graph,prev,sampled); }
+            else if k == 15 { ak_vk_graph_use(graph,aux[1],sampled); }
+            else if k == 10 || k == 11 {
+                ak_vk_graph_use(graph,aux[6],sampled);
+                ak_vk_graph_use(graph,aux[0],sampled); ak_vk_graph_use(graph,aux[1],sampled);
+            } else if k == 13 { ak_vk_graph_use(graph,aux[4],sampled); }
             else { ak_vk_graph_use(graph,main,sampled); }
+            if k == 14 { ak_vk_graph_use(graph,aux[5],sampled); }
+            if k == 7 && post.settings.values[15] > 0.0 {
+                ak_vk_graph_use(graph,aux[2],sampled); ak_vk_graph_use(graph,aux[3],sampled);
+            }
             if (k == 5 || k == 6) && post.clock.valid {
                 let image: OpaqueHandle = resource_get(&post.passes[ak_vk_post_other(post,i)].image).image;
                 let prior: USize = ak_vk_graph_image_import(graph,image,1,1,sampled);
@@ -152,7 +175,7 @@ native {
             }
             if k >= 4 { ak_vk_graph_use(graph,lights,storage); }
             if k == 4 && indirect { ak_vk_graph_use(graph,probes,storage); }
-            if k == 4 || k == 5 || k == 7 {
+            if k == 4 || k == 5 || k == 7 || k == 8 || k == 9 {
                 if k == 4 { ak_vk_graph_use(graph,base,sampled); ak_vk_graph_use(graph,normal,sampled); }
                 ak_vk_graph_use(graph,emission,sampled);
                 ak_vk_graph_use(graph,depth,AkVkAccess(0x80,0x20,4,false,true));
@@ -161,6 +184,8 @@ native {
             ak_vk_graph_use(graph,out,color);
             if k < 4 { glow[k] = out; prev = out; }
             else if k == 6 { meter = out; }
+            else if k >= 8 && k <= 13 { aux[k-8] = out; }
+            else if k == 15 { aux[6] = out; }
             else { main = out; }
         }
         *tone = ak_vk_graph_pass(graph);

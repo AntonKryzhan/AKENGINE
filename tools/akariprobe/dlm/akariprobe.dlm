@@ -43,8 +43,12 @@ native {
                 ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
                 if ak_film_active(world.post) {
                     assert(state.size.width == 121 && state.size.height == 70 && state.post.output.width == 161);
-                    assert(len(&state.post.passes) == 10);
+                    assert(len(&state.post.passes) == 18);
                     let film: USize = cast<USize>(scene.gpu.words[6324]);
+                    let optics: USize = film+cast<USize>(scene.gpu.words[film+23]);
+                    assert(optics+20 == len(&scene.gpu.words) && scene.gpu.words[optics+15] == bits(world.post.optics[15]));
+                    assert(state.post.passes[5].kind == 8 && state.post.passes[7].kind == 15 &&
+                        state.post.passes[10].kind == 7 && state.post.passes[13].kind == 14);
                     assert(film > 6352 && (scene.gpu.words[film+16] == 1) == (k == 1 || k == 2));
                     assert(ak_vk_post_bank(&state.post,1) == 1+k%2 && ak_vk_post_bank(&state.post,4) == 3+k%2);
                 }
@@ -87,11 +91,66 @@ native {
         assert(ak_film_taa(4,v,&g,&src,&motion,&old).x == 1.0);
     }
 
+    fn ak_probe_optics(camera: AkRasterCamera) -> Unit {
+        let mut p: AkPost = ak_post_defaults();
+        p.values[2] = 0.0; p.values[14] = 12.0; p.values[15] = 4.0;
+        let mut v: AkAkariView = AkAkariView(64,32,64,32,camera,p,0.0);
+        let mut g: Buffer<AkAkariPixel> = zero<Buffer<AkAkariPixel>>();
+        let mut src: Buffer<AkVec3> = zero<Buffer<AkVec3>>();
+        let mut seeds: Buffer<AkLensLayers> = zero<Buffer<AkLensLayers>>();
+        let mut layers: Buffer<AkLensLayers> = zero<Buffer<AkLensLayers>>();
+        resize(&mut g,2048); resize(&mut src,2048); resize(&mut seeds,512); resize(&mut layers,512);
+        let mut tiles: Buffer<F32> = zero<Buffer<F32>>();
+        resize(&mut tiles,8);
+        // Dark silhouette against white sky. Both sides must be soft, even at the depth discontinuity.
+        for i in 0..2048 {
+            if i%64 < 32 { g[i].z = 2.0; } else { src[i] = ak_akari_grey(1.0); }
+        }
+        for i in 0..512 { seeds[i] = ak_lens_seed(i,v,&g,&src); }
+        for i in 0..8 { tiles[i] = ak_lens_support(i,v,&seeds); }
+        for i in 0..512 { layers[i] = ak_lens_bokeh(i,v,&seeds,&tiles); }
+        let a: AkVec3 = ak_film_resolve(v,&src,&layers,31.0,16.0,2.0);
+        let b: AkVec3 = ak_film_resolve(v,&src,&layers,32.0,16.0,0.0);
+        assert(a.x > 0.2 && b.x < 0.8 && abs(a.x-b.x) < 0.16);
+        assert(ak_film_resolve(v,&src,&layers,3.0,16.0,2.0).x == 0.0);
+        assert(ak_film_resolve(v,&src,&layers,61.0,16.0,0.0).x > 0.999);
+        for i in 0..2048 { if i%64 < 32 { g[i].z = p.values[14]; } }
+        for i in 0..512 { seeds[i] = ak_lens_seed(i,v,&g,&src); }
+        for i in 0..8 { tiles[i] = ak_lens_support(i,v,&seeds); }
+        for i in 0..512 { layers[i] = ak_lens_bokeh(i,v,&seeds,&tiles); }
+        assert(ak_film_resolve(v,&src,&layers,31.0,16.0,p.values[14]).x == 0.0);
+        assert(ak_film_resolve(v,&src,&layers,32.0,16.0,0.0).x > 0.999);
+        v.post.optics[0] = 2.0;
+        let wide: F32 = ak_film_aperture(v.post,1920);
+        v.post.optics[1] = 3.0;
+        assert(abs(ak_film_aperture(v.post,1920)*2.0-wide) < 0.0001);
+        v.post.optics[0] = 0.5;
+        assert(!ak_post_valid(v.post));
+        v.post = p; v.post.values[15] = 0.0; v.post.optics[15] = 1.0;
+        assert(ak_film_active(v.post) && !ak_film_lens(v.post) && ak_film_scatter(v.post));
+        let mut bright: Buffer<AkLensTap> = zero<Buffer<AkLensTap>>();
+        for i in 0..2048 { if i%64 >= 32 { src[i] = ak_akari_grey(6.0); } }
+        for i in 0..128 { push(&mut bright,ak_lens_shine(i,v,&src)); }
+        let edge: AkVec3 = ak_lens_glare(71,v,&bright);
+        assert(edge.x > edge.y && edge.y > edge.z && edge.z > 0.0);
+        assert(ak_lens_glare(64,v,&bright).x == 0.0 && ak_lens_glare(79,v,&bright).x < 0.00001);
+        v.post.optics[15] = 0.0; v.post.optics[11] = 1.0; v.post.optics[12] = 0.0;
+        assert(ak_lens_glare(71,v,&bright).x > 0.01);
+        v.post.optics[11] = 0.0; v.post.optics[7] = 1.0; v.post.optics[8] = 12.0;
+        for i in 0..128 { bright[i] = ak_lens_shine(i,v,&src); }
+        assert(ak_lens_glare(79,v,&bright).x == 0.0);
+        v.post.optics[8] = 1.1;
+        for i in 0..128 { bright[i] = ak_lens_shine(i,v,&src); }
+        assert(ak_lens_glare(79,v,&bright).x > 0.01);
+    }
+
     fn ak_probe_film(scene: &mut AkScene, library: &AkMeshLibrary) -> Unit {
         let mut p: AkPost = scene.world.post;
         p.values[11] = 0.9; p.values[13] = 0.85; p.values[14] = 4.0; p.values[15] = 6.0;
         p.film[0] = 0.8; p.film[1] = 1.0; p.film[5] = 0.75; p.film[6] = 0.75;
         p.film[8] = 16.0; p.film[13] = 0.2;
+        p.optics[0] = 2.0; p.optics[4] = 0.85; p.optics[5] = 0.8;
+        p.optics[7] = 0.45; p.optics[11] = 0.25; p.optics[15] = 0.6;
         assert(ak_post_valid(p) && ak_film_active(p));
         let mut b: AkFilmBudget = zero<AkFilmBudget>();
         assert(ak_film_scale(&mut b,p) == 0.75 && ak_film_size(1,0.25) == 1);
@@ -113,11 +172,19 @@ native {
         assert(ak_scene_encode(&*scene,&mut encoded) == 0);
         let load: AkSceneLoad = ak_scene_parse(slice(&encoded,0,len(&encoded)));
         assert(load.status == 0 && ak_lut_valid(&load.scene.world.lut) && load.scene.world.post.film[6] == 0.75);
+        for i in 0..20 { assert(load.scene.world.post.optics[i] == p.optics[i]); }
         assert(load.scene.world.entities[0].shot.target.index == id.index);
+        scene.world.post.enabled = false;
+        let mut disabled: Buffer<U8> = zero<Buffer<U8>>();
+        assert(ak_scene_encode(&*scene,&mut disabled) == 0);
+        let restored: AkSceneLoad = ak_scene_parse(slice(&disabled,0,len(&disabled)));
+        assert(restored.status == 0 && !restored.scene.world.post.enabled && restored.scene.world.post.optics[15] == p.optics[15]);
+        scene.world.post.enabled = true;
         let camera: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,0.0);
         let rig: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,2.0);
         assert(camera.cut == 0 && rig.cut == 1);
         ak_probe_taa(camera,p);
+        ak_probe_optics(camera);
         let d: AkVec3 = ak_geo_rotate(rig.view,ak_world_relative(ak_ecs_position(&scene.world.entities[2]),rig.position,1024.0));
         assert(abs(d.x) < 0.001 && abs(d.y) < 0.001 && d.z > 5.0);
         let mut f: AkFrameBuffer = zero<AkFrameBuffer>();

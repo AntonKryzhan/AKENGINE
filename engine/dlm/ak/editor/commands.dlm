@@ -426,6 +426,10 @@ native {
                 return ak_edit_fail(&mut app.doc,"Value outside the supported range",utf8_bytes(ak_graphics_key(i)),0);
             }
         }
+        else if app.field_ >= 830 && app.field_ < 850 {
+            let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            if !ak_post_edit(&mut app.doc,app.field_-768,number) { return false; }
+        }
         else if app.field_ == 700 { app.desk.filter = move app.text; app.desk.line = 0; }
         else if app.field_ == 701 { app.desk.properties = move app.text; app.inspector = 0; }
         else if app.field_ >= 600 {
@@ -1326,13 +1330,17 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("lut.clear")) { return len(arg) == 0 && ak_lut_edit(&mut app.doc,arg,true); }
         if ak_scene_equals(input,command,utf8_bytes("post")) { return ak_post_line(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("view.lens")) || ak_scene_equals(input,command,utf8_bytes("view.shot")) ||
-            ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) ||
+            ak_scene_equals(input,command,utf8_bytes("view.optics")) || ak_scene_equals(input,command,utf8_bytes("view.flare")) ||
+            ak_scene_equals(input,command,utf8_bytes("view.halation")) || ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) ||
             ak_scene_equals(input,command,utf8_bytes("view.sky")) {
             let mut page: USize = 0;
             if ak_scene_equals(input,command,utf8_bytes("view.post")) { page = 1; }
             if ak_scene_equals(input,command,utf8_bytes("view.akari")) { page = 2; }
             if ak_scene_equals(input,command,utf8_bytes("view.lens")) { page = 5; }
             if ak_scene_equals(input,command,utf8_bytes("view.shot")) { page = 8; }
+            if ak_scene_equals(input,command,utf8_bytes("view.optics")) { page = 9; }
+            if ak_scene_equals(input,command,utf8_bytes("view.flare")) { page = 10; }
+            if ak_scene_equals(input,command,utf8_bytes("view.halation")) { page = 11; }
             app.sky_panel = !app.sky_panel || app.sky_page != page;
             app.sky_page = page;
             app.material_panel = false; app.graph.open = false; app.land.open = false;

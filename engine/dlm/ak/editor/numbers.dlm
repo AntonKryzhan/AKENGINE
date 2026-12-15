@@ -14,7 +14,7 @@ native {
             (f >= 406 && f <= 416) || (f >= 420 && f <= 426) || f == 430 || f == 433 || f == 434 ||
             (f >= 500 && f <= 505) || (f >= 507 && f <= 510) || (f >= 523 && f <= 530) ||
             (f >= 543 && f <= 548) || (f >= 603 && f <= 622) || (f >= 631 && f <= 639) ||
-            (f >= 651 && f <= 662) || (f >= 710 && f < 759) || (f >= 800 && f <= 816);
+            (f >= 651 && f <= 662) || (f >= 710 && f < 759) || (f >= 800 && f <= 816) || (f >= 830 && f < 850);
     }
 
     fn ak_number_parse(text: &mut Buffer<U8>, value: &mut F64) -> Bool {
@@ -43,7 +43,8 @@ native {
 
     fn ak_post_bound(doc: &AkDocument, k: USize, n: F32) -> F32 {
         let mut v: F32 = n;
-        if k < 16 { v = ak_math_clamp(v,ak_post_limit(k,false),ak_post_limit(k,true)); }
+        if k >= 62 && k < 82 { v = ak_math_clamp(v,ak_optic_limit(k-62,false),ak_optic_limit(k-62,true)); }
+        else if k < 16 { v = ak_math_clamp(v,ak_post_limit(k,false),ak_post_limit(k,true)); }
         else if k >= 17 && k < 37 { v = ak_math_clamp(v,ak_akari_limit(k-17,false),ak_akari_limit(k-17,true)); }
         else if k >= 38 && k < 54 {
             v = ak_math_clamp(v,ak_film_limit(k-38,false),ak_film_limit(k-38,true));
@@ -61,7 +62,7 @@ native {
             return ak_math_clamp(v,-limit,limit);
         } else if k == 61 { return ak_math_clamp(v,-720.0,720.0); }
         else { return floor(ak_math_saturate(v)+0.5); }
-        if k == 1 || k == 17 || k == 24 || k == 30 || k == 49 { v = floor(v+0.5); }
+        if k == 1 || k == 17 || k == 24 || k == 30 || k == 49 || k == 62 { v = floor(v+0.5); }
         return v;
     }
 
@@ -70,7 +71,7 @@ native {
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
             f == 185 || f == 192 || f == 198 || f == 217 || f == 222 || f == 225 || f == 328 ||
             f == 232 || f == 233 || f == 332 || f == 333 || f == 402 || f == 547 || f == 548 ||
-            (f >= 710 && f != 717 && f < 759);
+            (f >= 710 && f != 717 && f < 759) || f == 830;
     }
 
     fn ak_number_wide(f: USize) -> Bool {
@@ -78,6 +79,10 @@ native {
     }
 
     fn ak_number_step(f: USize) -> F64 {
+        if f == 830 { return 0.125; }
+        if f == 839 || f == 842 || f == 846 { return 0.25; }
+        if f == 833 { return 0.001; }
+        if f >= 830 && f < 850 { return 0.01; }
         if f == 805 || f == 812 || f == 814 { return 0.25; }
         if f == 806 || f == 807 || f == 808 || f == 811 { return 0.5; }
         if f == 800 || f == 804 || f == 813 { return 0.05; }
@@ -99,6 +104,7 @@ native {
 
     fn ak_number_bound(doc: &AkDocument, f: USize, n: F32) -> F32 {
         if f >= 157 && f <= 167 { return ak_weather_bound(f-157,n); }
+        if f >= 830 && f < 850 { return ak_post_bound(doc,f-768,n); }
         if f >= 168 && f < 230 { return ak_post_bound(doc,f-168,n); }
         if f >= 710 && f < 759 {
             let r: AkGraphicsRange = ak_graphics_range(f-710);

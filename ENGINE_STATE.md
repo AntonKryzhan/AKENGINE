@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Lens profiles and highlight diffusion
+
+- Post FX → Optics exposes Classic, Anamorphic and Helios 40-2. Use Eye for procedural glare and Halo for halation. Scene keeps straight lines for editing. Game and Player apply the barrel control.
+- Optional AKSCENE 30 optics records store these controls. Existing scenes retain their earlier version until a new control is changed.
+- Run the AKARI probe for silhouette coverage, focus protection, highlight isolation, scene round-trips and Vulkan history. Workspace probes cover numeric limits, switching profiles and direct presentation.
+
 ## Editor startup
 
 - The window paints immediately. The 3D viewport shows a CPU preview with picking while a worker creates Vulkan pipelines and the first scene fence is polled. The editor redraws the latest view before presenting. The asset browser indexes metadata on open. Rescan still computes content hashes.

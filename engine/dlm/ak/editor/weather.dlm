@@ -152,14 +152,42 @@ native {
         }
         else if key >= 17 && key < 37 { p.enabled = true; p.akari[key-17] = value; }
         else if key >= 38 && key < 54 { p.enabled = true; p.film[key-38] = value; }
+        else if key == 62 {
+            p.enabled = true;
+            let defaults: AkPost = ak_post_defaults();
+            for i in 0..7 { p.optics[i] = defaults.optics[i]; }
+            p.optics[0] = value;
+            if value == 1.0 {
+                p.optics[2] = 2.0; p.optics[3] = 0.12; p.optics[5] = 0.32; p.optics[6] = 0.26;
+            }
+            if value == 2.0 {
+                p.optics[4] = 0.86; p.optics[5] = 0.81; p.optics[6] = 0.68;
+                p.values[15] = 4.0;
+            }
+            if p.values[15] == 0.0 { p.values[15] = 4.0; }
+        }
+        else if key >= 63 && key < 82 { p.enabled = true; p.optics[key-62] = value; }
+        else if key == 82 || key == 83 {
+            p.enabled = true;
+            let defaults: AkPost = ak_post_defaults();
+            if key == 82 {
+                if value > 0.0 {
+                    for i in 7..15 { p.optics[i] = defaults.optics[i]; }
+                    p.optics[7] = 0.55; p.optics[11] = 0.32;
+                } else { p.optics[7] = 0.0; p.optics[11] = 0.0; }
+            } else if value > 0.0 {
+                for i in 15..20 { p.optics[i] = defaults.optics[i]; }
+                p.optics[15] = 0.65;
+            } else { p.optics[15] = 0.0; }
+        }
         else if key < 16 { p.enabled = true; p.values[key] = value; }
         else { return original; }
         return p;
     }
 
     fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if !is_finite(value) || key >= 62 { return false; }
-        if key >= 54 { return ak_shot_edit(doc,key-54,value); }
+        if !is_finite(value) || key >= 84 { return false; }
+        if key >= 54 && key < 62 { return ak_shot_edit(doc,key-54,value); }
         let p: AkPost = ak_post_adjust(doc.live.scene.world.post,key,value);
         if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
@@ -176,6 +204,7 @@ native {
         if ak_scene_equals(input,cmd,utf8_bytes("enabled")) { return ak_post_edit(doc,16,value); }
         if ak_scene_equals(input,cmd,utf8_bytes("akari")) { return ak_post_edit(doc,37,value); }
         for i in 0..20 {
+            if ak_scene_equals(input,cmd,utf8_bytes(ak_optic_key(i))) { return ak_post_edit(doc,62+i,value); }
             if ak_scene_equals(input,cmd,utf8_bytes(ak_akari_key(i))) { return ak_post_edit(doc,17+i,value); }
         }
         for i in 0..16 {

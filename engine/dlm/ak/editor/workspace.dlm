@@ -818,16 +818,19 @@ native {
             let mut effect: AkPost = post;
             let mut sky: AkWeather = weather;
             let f: USize = app.field_;
-            let preview: Bool = app.number.moved && f == app.number.field_ && f >= 157 && f < 222;
+            let preview: Bool = app.number.moved && f == app.number.field_ && ((f >= 157 && f < 222) || (f >= 830 && f < 850));
             if preview {
                 let n: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
                 if f < 168 { sky = ak_weather_adjust(weather,f-157,ak_weather_bound(f-157,n)); }
+                else if f >= 830 { effect = ak_post_adjust(post,f-768,ak_post_bound(&app.doc,f-768,n)); }
                 else { effect = ak_post_adjust(post,f-168,ak_post_bound(&app.doc,f-168,n)); }
                 if !ak_weather_valid(sky) { sky = weather; }
                 if !ak_post_valid(effect) { effect = post; }
                 target.stamp.valid = false;
             }
             app.doc.live.scene.world.post = ak_graphics_post(&target.graphics,effect);
+            // Scene gizmos, picking and the construction grid share a rectilinear projection.
+            if !app.desk.game || app.media.panel != 0 { app.doc.live.scene.world.post.optics[3] = 0.0; }
             app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,sky);
             let rendered: Bool = ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h));
             if preview { target.stamp.valid = false; }

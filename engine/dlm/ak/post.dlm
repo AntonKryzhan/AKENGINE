@@ -2,12 +2,13 @@ module ak.post
 import ak.geometry
 
 native {
-    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; akari: Array<F32,20>; film: Array<F32,16>; }
+    record AkPost repr(C) { enabled: Bool; values: Array<F32,16>; akari: Array<F32,20>; film: Array<F32,16>; optics: Array<F32,20>; }
 
     fn ak_post_defaults() -> AkPost {
         return AkPost(true,array<Array<F32,16>>(0.0,1.0,0.12,1.0,0.5,1.0,1.0,0.12,0.0,1.2,0.0,0.0,32.0,0.0,8.0,0.0),
             array<Array<F32,20>>(3.0,0.9,1.0,0.0,0.35,3.8,0.4,0.0,0.056,0.65,0.11,0.39,1.0,0.0,0.5,0.95,1.73,1.46,2.1,0.0),
-            array<Array<F32,16>>(0.0,0.0,-4.0,4.0,2.5,0.0,1.0,0.5,0.0,0.18,0.8,2.0,12.0,0.0,0.18,0.08));
+            array<Array<F32,16>>(0.0,0.0,-4.0,4.0,2.5,0.0,1.0,0.5,0.0,0.18,0.8,2.0,12.0,0.0,0.18,0.08),
+            array<Array<F32,20>>(0.0,1.5,1.0,0.0,0.0,0.0,0.0,0.0,1.1,52.0,0.55,0.0,12.0,0.88,0.12,0.0,9.0,1.0,0.75,0.85));
     }
 
     fn ak_akari_enabled(p: AkPost) -> Bool {
@@ -86,13 +87,49 @@ native {
         return false;
     }
 
+    fn ak_optic_key(i: USize) -> Utf8 {
+        let keys: Array<Utf8,20> = array<Array<Utf8,20>>("profile","fstop","squeeze","barrel","swirl","cat_eye","rim",
+            "glare","glare_threshold","glare_range","lashes","streak","streak_angle","streak_decay","dust",
+            "halation","halo_radius","halo_threshold","dispersion","warmth");
+        return keys[i];
+    }
+
+    fn ak_optic_limit(i: USize, upper: Bool) -> F32 {
+        if upper {
+            let limits: Array<F32,20> = array<Array<F32,20>>(2.0,22.0,2.5,0.35,1.0,1.0,1.0,3.0,32.0,256.0,1.0,3.0,
+                180.0,1.0,1.0,3.0,48.0,32.0,1.0,1.0);
+            return limits[i];
+        }
+        if i == 1 { return 1.5; }
+        if i == 2 || i == 9 || i == 16 { return 1.0; }
+        return 0.0;
+    }
+
+    fn ak_optics_custom(p: AkPost) -> Bool {
+        let d: AkPost = ak_post_defaults();
+        for i in 0..20 { if p.optics[i] != d.optics[i] { return true; } }
+        return false;
+    }
+
+    fn ak_film_scatter(p: AkPost) -> Bool {
+        return p.optics[7] > 0.0 || p.optics[11] > 0.0 || p.optics[15] > 0.0;
+    }
+
+    fn ak_film_aperture(p: AkPost, width: USize) -> F32 {
+        if p.optics[0] != 2.0 || p.values[15] <= 0.0 { return p.values[15]; }
+        // Thin lens, 85 mm on a 36 mm gate. The original aperture slider is a gain (4 = unity).
+        let distance: F32 = ak_geo_max_scalar(1.0,p.values[14]*1000.0-85.0);
+        return (p.values[15]*0.25)*85.0*85.0*cast<F32>(width)/(72.0*p.optics[1]*distance);
+    }
+
     fn ak_film_active(p: AkPost) -> Bool {
-        return p.enabled && p.akari[7] <= 1.0 && (p.values[11] > 0.0 || p.values[13] > 0.0 || p.values[15] > 0.0 ||
+        return p.enabled && p.akari[7] <= 1.0 && (ak_film_scatter(p) || p.optics[3] > 0.0 ||
+            p.values[11] > 0.0 || p.values[13] > 0.0 || p.values[15] > 0.0 ||
             p.film[0] > 0.0 || p.film[1] > 0.0 || p.film[5] > 0.0 || p.film[6] < 1.0 || p.film[8] > 0.0 || p.film[13] > 0.0);
     }
 
     fn ak_film_lens(p: AkPost) -> Bool {
-        return p.values[15] > 0.0 || p.film[0] > 0.0 || p.film[1] > 0.0;
+        return p.optics[3] > 0.0 || p.values[15] > 0.0 || p.film[0] > 0.0 || p.film[1] > 0.0;
     }
 
     fn ak_lut_valid(lut: &AkColorLut) -> Bool {
@@ -136,11 +173,12 @@ native {
             if !(p.values[i] >= ak_post_limit(i,false) && p.values[i] <= ak_post_limit(i,true)) { return false; }
         }
         for i in 0..20 {
+            if !(p.optics[i] >= ak_optic_limit(i,false) && p.optics[i] <= ak_optic_limit(i,true)) { return false; }
             let v: F32 = p.akari[i];
             if !(v >= ak_akari_limit(i,false) && v <= ak_akari_limit(i,true)) { return false; }
             if (i == 0 || i == 7 || i == 13) && floor(v) != v { return false; }
         }
-        return floor(p.values[1]) == p.values[1] && p.film[2] <= p.film[3] && floor(p.film[11]) == p.film[11];
+        return floor(p.optics[0]) == p.optics[0] && floor(p.values[1]) == p.values[1] && p.film[2] <= p.film[3] && floor(p.film[11]) == p.film[11];
     }
 
     fn ak_post_gain(p: AkPost) -> F32 { return exp(p.values[0]*0.69314718056); }

@@ -10,7 +10,7 @@ dlm = root / "engine/dlm/ak"
 caller = dlm / "vk_deferred.dlm"
 source = caller.read_text()
 shaders = []
-stages = ("ssr", "taa", "meter", "lens", "tone", "unorm")
+stages = ("ssr", "taa", "meter", "seed", "support", "bokeh", "lens", "shine", "glare", "compose", "tone", "unorm")
 with tempfile.TemporaryDirectory() as work:
     for stage in stages:
         tone = stage in ("tone", "unorm")

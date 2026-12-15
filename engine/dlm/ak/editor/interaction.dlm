@@ -98,7 +98,7 @@ native {
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
         if app.field_ == 67 || app.field_ == 68 { app.field_ = 0; return; }
         if app.field_ != 0 {
-            let overlay: Bool = (app.sky_panel && app.field_ >= 157 && app.field_ < 230) ||
+            let overlay: Bool = (app.sky_panel && ((app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
                 (app.land.open && app.field_ >= 800 && app.field_ <= 816);
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) {
