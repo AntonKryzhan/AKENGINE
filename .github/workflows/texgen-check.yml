@@ -21,13 +21,28 @@ jobs:
           ref: 00852ca3599f97269bf13c372618db51737d6e84
           path: compiler
           persist-credentials: false
+      - uses: actions/cache/restore@v4
+        id: dlm
+        with:
+          path: compiler/target/debug/dlm
+          key: linux-dlm-00852ca3599f97269bf13c372618db51737d6e84
       - name: Vulkan and compiler
         run: |
+          if [ ! -x compiler/target/debug/dlm ]; then
+            cargo build --locked --manifest-path compiler/Cargo.toml -p dlm_cli &
+            build_pid=$!
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libx11-dev libfreetype-dev fonts-dejavu-core libasound2-dev
-          cargo build --locked --manifest-path compiler/Cargo.toml -p dlm_cli
+          if [ -n "$build_pid" ]; then wait "$build_pid"; fi
+      - uses: actions/cache/save@v4
+        if: steps.dlm.outputs.cache-hit != 'true'
+        with:
+          path: compiler/target/debug/dlm
+          key: linux-dlm-00852ca3599f97269bf13c372618db51737d6e84
       - name: Build and exercise the workspace
         run: |
+          set -x
           ulimit -s 65536
           mkdir -p out
           cp assets/TexGen.aktlib out/
@@ -90,3 +105,47 @@ jobs:
           name: AKENGINE_TEXGEN_Materials_Win64
           path: out/
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: AKENGINE_TEXGEN_Materials_Win64
+          path: verify
+      - name: Verify archived executables
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\msys64\ucrt64\bin;$env:PATH"
+          python scripts/build_win64.py --output verify --verify-only
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          Get-ChildItem out -File | ForEach-Object {
+            if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash (Join-Path verify $_.Name)).Hash) {throw $_.Name}
+          }
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Stage only the modified files
+        run: |
+          git diff --check 1c54c27bd0e46db5195e399aaa4b633928499793 HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, subprocess
+          files = subprocess.check_output(['git', 'diff', '--name-only', '-z', '1c54c27bd0e46db5195e399aaa4b633928499793', 'HEAD', '--', '.', ':(exclude).github/workflows/texgen-check.yml']).decode().rstrip('\0').split('\0')
+          assert sorted(files) == sorted(["ENGINE_STATE.md","engine/dlm/ak/editor/texgen.dlm","engine/dlm/ak/editor/texgen_library.dlm","engine/dlm/ak/editor/texgen_preview.dlm","engine/dlm/ak/editor/texgen_lighting.dlm","engine/dlm/ak/editor/texgen_browser.dlm","engine/dlm/ak/editor/texgen_canvas.dlm","engine/dlm/ak/editor/interaction.dlm","tools/workspaceprobe/dlm/workspaceprobe.dlm"]), files
+          for name in files:
+              dst = Path('patch') / name
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(name, dst)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AKENGINE_TEXGEN_Materials_patch
+          path: patch/
+          if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: AKENGINE_TEXGEN_Materials_patch
+          path: verify
+      - name: Compare unzipped patch with the source
+        run: diff -qr patch verify

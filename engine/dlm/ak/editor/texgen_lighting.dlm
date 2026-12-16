@@ -44,7 +44,7 @@ native {
         let f: F32 = f0+(1.0-f0)*fresnel;
         let value: F32 = albedo*diffuse*(1.0-f)+specular*f+glow*glow;
         let mapped: F32 = value*(1.0+value*0.16)/(1.0+value);
-        return cast<U32>(floor(255.0*sqrt(ak_tex_limit(mapped,0.0,1.0))+0.5));
+        return cast<U32>(floor(sqrt(ak_tex_limit(mapped,0.0,1.0))*255.0+0.5));
     }
 
     // Orthographic view along +Z. The normal map uses the UV frame of the hit face.
