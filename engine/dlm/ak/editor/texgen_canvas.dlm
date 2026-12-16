@@ -424,7 +424,12 @@ native {
         let preview: AkRect = AkRect(cx+(w-size)/2,y+39+(v.h-203-size)/2,size,size);
         if t.board { ak_tex_draw_graph(c,t,v); }
         else if t.width > 1 { ak_tex_preview(c,t,preview); }
-        else { ak_ink_center(c,preview,utf8_bytes("No preview for this output"),14,0xffdaa56d); }
+        else if t.width == 0 && t.drag == 0 {
+            ak_ink_center(c,preview,utf8_bytes("Preparing preview..."),14,0xff81bce6);
+        } else if t.width == 1 && (t.preview_node || t.graph.outputs[t.channel] != 0 || t.channel == 7 ||
+            (t.channel == 2 && t.graph.outputs[1] != 0)) {
+            ak_ink_center(c,preview,utf8_bytes("Preview failed. Reopen to retry."),14,0xffdaa56d);
+        } else { ak_ink_center(c,preview,utf8_bytes("No preview for this output"),14,0xffdaa56d); }
         let mut resolution: Buffer<U8> = ak_text_copy(utf8_bytes("Bake   "));
         ak_text_unsigned(&mut resolution,cast<U64>(t.size));
         ak_rect(&mut c.frame,AkRect(cx,v.y+v.h-87,w/2-3,26),0xff343b46);
@@ -437,7 +442,12 @@ native {
             ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes(hint),13,0xfffbc47a);
             ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Click to type    /    RMB resets"),13,0xffa4b7ce);
         } else if t.board && t.wire == 0 {
-            ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes("RMB   Add or insert on wire"),13,0xff81bce6);
+            let mut hint: Utf8 = "RMB   Add or insert on wire";
+            if t.zoom >= -50 && t.grip == 0 {
+                if t.thumb_channel == 0 { hint = "Preparing node previews..."; }
+                else if len(&t.thumbs) == 0 { hint = "Previews failed. Reopen to retry."; }
+            }
+            ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes(hint),13,0xff81bce6);
             ak_ink_center(c,AkRect(cx,v.y+v.h-35,w,25),utf8_bytes("Home  Fit    F  Focus    M  Map    Ctrl+L  Arrange"),13,0xffa4b7ce);
         } else if t.wire == 0 {
             ak_ink_center(c,AkRect(cx,v.y+v.h-59,w,25),utf8_bytes("Click an output dot, then a target node"),13,0xff81bce6);
@@ -447,13 +457,13 @@ native {
         }
     }
 
-    fn ak_tex_draw(c: &mut AkCanvas, app: &mut AkEditor, v: AkRect) -> Unit {
+    fn ak_tex_draw(c: &mut AkCanvas, app: &mut AkEditor, v: AkRect, target: &mut AkViewport) -> Unit {
         ak_rect(&mut c.frame,v,0xff141922);
         if v.w < 630 || v.h < 340 { ak_ink_center(c,v,utf8_bytes("Enlarge the viewport for TEXGEN"),14,0xffb7ccdc); return; }
         if len(&app.tex.graph.nodes) == 0 { ak_tex_begin(&mut app.tex); }
-        if app.tex.board && app.tex.zoom >= -50 && app.tex.drag == 0 && app.tex.grip == 0 { ak_tex_thumbnails(&mut app.tex); }
-        if !app.tex.board && app.tex.width == 0 && app.tex.drag == 0 {
-            if !ak_tex_render(&mut app.tex,256) { app.tex.width = 1; resize(&mut app.tex.image,0); }
+        if ak_tex_preview_needed(&mut app.tex) {
+            if target.background { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
+            else { ak_tex_preview_build(&mut app.tex); }
         }
         ak_tex_paint(c,&app.tex,v,ak_mat_visible(&*app));
     }

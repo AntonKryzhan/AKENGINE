@@ -1,5 +1,6 @@
 module ak.editor.viewport
 import ak.editor.startup
+import ak.editor.texgen_preview
 import ak.editor.canvas
 import ak.editor.commands
 import ak.editor.colliders
@@ -17,6 +18,7 @@ native {
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+        tex_jobs: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         background: Bool; first_submit: Bool; startup: Buffer<Resource<AkBootThread,ak_boot_drop>>;
     }
 

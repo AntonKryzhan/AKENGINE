@@ -88,7 +88,7 @@ native {
     }
 
     fn ak_view_needs_id(target: &AkViewport, app: &AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
+        if (app.tex.open && !app.play.active) || !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
             app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.desk.game ||
             event[1] > 2147483647 || event[2] > 2147483647 || event[3] != 1 { return false; }
         if event[0] == 2 {

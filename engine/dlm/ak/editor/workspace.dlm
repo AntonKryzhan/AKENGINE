@@ -798,7 +798,7 @@ native {
         app.view.aspect = cast<F32>(vp.w)/cast<F32>(vp.h);
         let design: Bool = app.ui.open && !app.play.active;
         if app.tex.open && !app.play.active {
-            ak_tex_draw(canvas,app,vp);
+            ak_tex_draw(canvas,app,vp,target);
         } else if app.media.panel == 5 {
             if !ak_fx_draw(canvas,app,vp,target) { return false; }
         } else if app.media.panel >= 3 { ak_ai_draw(canvas,app,vp); }

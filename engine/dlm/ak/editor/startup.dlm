@@ -22,7 +22,7 @@ native {
         system_: OsLibrary; windows: Bool; token: USize;
         wait: FnPtr<USize,U32,U32>; close: FnPtr<USize,I32>;
         poll: FnPtr<USize,Ptr<OpaqueHandle>,I32>; join_: FnPtr<USize,Ptr<OpaqueHandle>,I32>;
-        work: Buffer<AkBootWork>;
+        work: Buffer<AkBootWork>; preview: Buffer<AkTexGen>;
     }
 
     unsafe fn ak_boot_build(work: &mut AkBootWork) -> AkVkStatus {
@@ -97,8 +97,9 @@ native {
         return true;
     }
 
-    unsafe fn ak_boot_start(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>, surface: Array<USize,5>,
-        size: VkExtent2D, reversed: Bool, force: Bool, world: &AkWorld, library: &AkMeshLibrary, graphics: AkGraphics) -> AkVkStatus {
+    unsafe fn ak_worker_launch(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>,
+        work: Buffer<AkBootWork>, preview: Buffer<AkTexGen>, win_entry: FnPtr<OpaqueHandle,U32>,
+        linux_entry: FnPtr<OpaqueHandle,OpaqueHandle>) -> AkVkStatus {
         let windows: Bool = os_path_separator(U8(92));
         let mut system_name: Utf8 = "libpthread.so.0";
         let mut launch: Utf8 = "pthread_create";
@@ -115,6 +116,32 @@ native {
         if start == zero<RawFnPtr>() || test == zero<RawFnPtr>() || finish == zero<RawFnPtr>() {
             return AkVkStatus(-1004,"viewport thread API");
         }
+        let mut owner: Resource<AkBootThread,ak_boot_drop> = resource(AkBootThread(move system_,windows,0,
+            fn_ptr_cast<FnPtr<USize,U32,U32>>(test),fn_ptr_cast<FnPtr<USize,I32>>(finish),
+            fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(test),fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(finish),
+            move work,move preview));
+        {
+            let job: &mut AkBootThread = resource_get_mut(&mut owner);
+            let mut arg: OpaqueHandle = ak_vk_null();
+            if len(&job.work) == 1 { arg = handle(data(&mut job.work)); }
+            else if len(&job.preview) == 1 { arg = handle(data(&mut job.preview)); }
+            else { return AkVkStatus(-1006,"Missing worker data"); }
+            if windows {
+                job.token = call_trusted(CreateThread,start,null<U8>(),67108864,win_entry,arg,65536,null<U32>());
+                if job.token == 0 { return AkVkStatus(-1006,"CreateThread"); }
+            } else {
+                let mut thread: USize = 0;
+                let code: I32 = call_trusted(pthread_create,start,as_raw(borrowed_ptr(&mut thread)),null<U8>(),linux_entry,arg);
+                if code != 0 { return AkVkStatus(code,"pthread_create"); }
+                job.token = thread;
+            }
+        }
+        push(pending,move owner);
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_boot_start(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>, surface: Array<USize,5>,
+        size: VkExtent2D, reversed: Bool, force: Bool, world: &AkWorld, library: &AkMeshLibrary, graphics: AkGraphics) -> AkVkStatus {
         let mut work: AkBootWork = zero<AkBootWork>();
         work.gpu.native_ = surface; work.graphics = graphics; work.size = size;
         work.post = world.post; work.reversed = reversed; work.force = force;
@@ -131,25 +158,9 @@ native {
             push(&mut work.layout.textures[i].levels,library.textures[i].levels[0]);
         }
         work.status = AkVkStatus(-1006,"Vulkan worker did not finish");
-        let mut owner: Resource<AkBootThread,ak_boot_drop> = resource(AkBootThread(move system_,windows,0,
-            fn_ptr_cast<FnPtr<USize,U32,U32>>(test),fn_ptr_cast<FnPtr<USize,I32>>(finish),
-            fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(test),fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(finish),buffer<AkBootWork>(1)));
-        {
-            let job: &mut AkBootThread = resource_get_mut(&mut owner);
-            job.work[0] = move work;
-            let arg: OpaqueHandle = handle(data(&mut job.work));
-            if windows {
-                job.token = call_trusted(CreateThread,start,null<U8>(),67108864,fn_ptr(ak_boot_windows),arg,65536,null<U32>());
-                if job.token == 0 { return AkVkStatus(-1006,"CreateThread"); }
-            } else {
-                let mut thread: USize = 0;
-                let code: I32 = call_trusted(pthread_create,start,as_raw(borrowed_ptr(&mut thread)),null<U8>(),fn_ptr(ak_boot_linux),arg);
-                if code != 0 { return AkVkStatus(code,"pthread_create"); }
-                job.token = thread;
-            }
-        }
-        push(pending,move owner);
-        return ak_vk_ok();
+        let mut data_: Buffer<AkBootWork> = buffer<AkBootWork>(0);
+        push(&mut data_,move work);
+        return ak_worker_launch(pending,move data_,buffer<AkTexGen>(0),fn_ptr(ak_boot_windows),fn_ptr(ak_boot_linux));
     }
 
     fn ak_boot_take(work: &mut AkBootWork) -> AkBootWork { return move *work; }

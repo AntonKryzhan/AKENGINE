@@ -233,13 +233,15 @@ native {
         return ak_vk_ok();
     }
 
+    fn ak_tex_thumb_port(t: &AkTexGen) -> USize {
+        if t.selected < len(&t.graph.nodes) && t.port > 0 { return t.selected*8+t.port; }
+        return 0;
+    }
+
     // All previews share one dispatch list and one readback. Pin final slots until the fence.
     fn ak_tex_thumbnails(t: &mut AkTexGen) -> Unit {
-        let mut active: USize = 0;
-        if t.selected < len(&t.graph.nodes) && t.port > 0 {
-            if t.port >= ak_tex_ports(t.graph.nodes[t.selected].kind) { return; }
-            active = t.selected*8+t.port;
-        }
+        let active: USize = ak_tex_thumb_port(&*t);
+        if active != 0 && t.port >= ak_tex_ports(t.graph.nodes[t.selected].kind) { return; }
         if t.thumb_channel == t.channel+1 && t.thumb_port == active { return; }
         t.thumb_channel = t.channel+1; t.thumb_port = active;
         resize(&mut t.thumbs,0);
@@ -255,7 +257,7 @@ native {
         ak_tex_slots(&mut plan,&t.graph);
         unsafe {
             let result: AkVkStatus = ak_tex_run(t,&plan,48);
-            if result.result != 0 { resize(&mut t.thumbs,0); }
+            if result.result != 0 { os_console(utf8_bytes(result.operation),true); resize(&mut t.thumbs,0); }
         }
     }
 

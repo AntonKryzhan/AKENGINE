@@ -51,6 +51,7 @@ native {
             next = next-1;
         }
         if !ak_tex_decode(&mut t.graph,slice(&t.history[next-1],0,len(&t.history[next-1]))) { return false; }
+        t.preview_current = false;
         t.cursor = next; t.thumb_channel = 0; t.editing = 0; t.width = 0; t.dirty = true; t.index = 0;
         t.grip = 0; t.drag = 0; t.pin = 0; t.port = 0; t.scroll = 0; t.selected = 0; t.wire = 0; t.offset = 0;
         return true;
@@ -182,6 +183,10 @@ native {
     }
 
     fn ak_tex_begin(t: &mut AkTexGen) -> Bool {
+        if !t.open {
+            if t.width == 1 { t.width = 0; }
+            if len(&t.thumbs) == 0 { t.thumb_channel = 0; }
+        }
         t.open = true;
         if t.size == 0 { t.size = 512; }
         if len(&t.graph.nodes) != 0 { return true; }

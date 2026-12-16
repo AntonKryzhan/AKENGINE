@@ -23,6 +23,7 @@ native {
         board: Bool; pan_x: I32; pan_y: I32; grip: USize; mouse_x: I32; mouse_y: I32; old_x: I32; old_y: I32; zoom: I32;
         index: USize; selected: USize; channel: USize; size: USize; port: USize; pin: USize;
         scroll: USize; gpu: Buffer<AkTexGpu>;
+        preview_current: Bool;
         thumbs: Buffer<U32>; thumb_channel: USize; thumb_port: USize;
         editing: USize; typed: Buffer<U8>; replace: Bool; invalid: Bool; before_count: USize;
         image: Buffer<U32>; width: USize; images: Buffer<AkImage>; history: Buffer<Buffer<U8>>; cursor: USize;
@@ -237,6 +238,7 @@ native {
     fn ak_tex_take(item: &mut Buffer<U8>) -> Buffer<U8> { return move *item; }
 
     fn ak_tex_changed(t: &mut AkTexGen) -> Unit {
+        t.preview_current = false;
         t.dirty = true; t.width = 0; t.thumb_channel = 0; t.editing = 0;
         let mut bytes: Buffer<U8> = ak_tex_encode(&t.graph);
         if len(&bytes) == 0 { return; }

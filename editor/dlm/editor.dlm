@@ -177,6 +177,8 @@ native {
         while !app.quit {
             let now: U64 = os_monotonic_ns();
             if ak_view_boot_poll(target) { redraw = true; }
+            let tex: Bool = app.tex.open && !app.play.active;
+            if ak_tex_poll(&mut target.tex_jobs,&mut app.tex) && tex { redraw = true; }
             let priming: Bool = target.first_submit;
             let ready: AkVkStatus = ak_view_ready(target,&mut app.perf);
             if priming && !target.first_submit { redraw = true; }
@@ -193,10 +195,10 @@ native {
             }
             if ak_editor_autosave(app,now) { redraw = true; }
             if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
-            if target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
+            if !tex && target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
             if visible && ak_editor_play_frame(app,now) { redraw = true; }
-            if !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
+            if !tex && !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
                 !app.ui.open && app.desk.split == 0 && target.resize_at == 0 { redraw = true; }
             let running: Bool = visible && ((app.play.active && !app.play.paused && !app.input.unfocused) ||
                 app.fx.last != 0 || ak_view_navigating(&*app));
@@ -244,7 +246,7 @@ native {
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
-            if ak_view_starting(&*target) && timeout > 16 { timeout = 16; }
+            if (ak_view_starting(&*target) || (tex && len(&target.tex_jobs) != 0)) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
             let mut motion: Array<U64,4> = zero<Array<U64,4>>();
