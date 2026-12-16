@@ -3,6 +3,7 @@ import ak.editor.texgen_shader
 import ak.editor.graph
 import ak.install_os
 import ak.image_deflate
+import ak.editor.text_input
 
 native {
     // A reference is 1 + 8 * node + output port. Zero is disconnected.
@@ -12,13 +13,24 @@ native {
     record AkTexGraph repr(C) {
         seed: I32; tint: Array<F32,3>; tinted: Bool; fallback: USize; outputs: Array<USize,9>; defaults: Array<F32,3>; nodes: Buffer<AkTexNode>;
     }
-    record AkTexEntry repr(C) { start: USize; name: USize; offset: USize; count: USize; }
+    record AkTexEntry repr(C) {
+        start: USize; name: USize; offset: USize; count: USize; nodes: USize; category: USize;
+    }
+    record AkTexBrowser repr(C) {
+        bank: Buffer<U8>; state: USize; key: U64; path: Buffer<U8>; stars: Buffer<U8>; recent: Buffer<USize>;
+        filter: USize; sort: USize; group: USize; menu: Bool; list: Bool; saved: Buffer<U8>;
+        focus: USize; first: USize; clicked: USize; time: U64; replace: Bool; last: USize;
+        shape: USize; zoom: I32; yaw: F32; pitch: F32; capture: USize; x: I32; y: I32;
+        save: Bool; write_error: Bool; error: Bool; hover: USize;
+        tiles: Buffer<Buffer<U32>>; request: USize; offline: Bool;
+    }
     record AkTexGpu repr(C) {
         loader: AkVkLoader; device: Resource<AkVkDevice,ak_vk_device_destroy>;
         program: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
     }
     record AkTexGen repr(C) {
         open: Bool; dirty: Bool; graph: AkTexGraph; catalog: Buffer<U8>; entries: Buffer<AkTexEntry>;
+        browser: AkTexBrowser;
         wire: USize; tab: USize; offset: USize; query: Buffer<U8>; matches: Buffer<USize>;
         board: Bool; pan_x: I32; pan_y: I32; grip: USize; mouse_x: I32; mouse_y: I32; old_x: I32; old_y: I32; zoom: I32;
         index: USize; selected: USize; channel: USize; size: USize; port: USize; pin: USize;
@@ -193,20 +205,92 @@ native {
         return move out;
     }
 
-    fn ak_tex_catalog(t: &mut AkTexGen) -> Bool {
-        if len(&t.entries) != 0 { return true; }
+    trust "ak.texgen.resources";
+    extern "C" fn FindResourceW(module_: USize, name: USize, kind: USize) -> USize from "ak.texgen.resources" guarantees(NoUnwind);
+    extern "C" fn SizeofResource(module_: USize, info: USize) -> U32 from "ak.texgen.resources" guarantees(NoUnwind);
+    extern "C" fn LoadResource(module_: USize, info: USize) -> USize from "ak.texgen.resources" guarantees(NoUnwind);
+    extern "C" fn LockResource(item: USize) -> Ptr<U8> from "ak.texgen.resources" guarantees(NoUnwind);
+
+    // Standard Win32 RCDATA. The executable owns the mapping until process exit.
+    fn ak_tex_embedded(id: USize, limit: USize) -> Buffer<U8> {
+        if !os_path_separator(U8(92)) { return buffer<U8>(0); }
+        unsafe {
+            let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+            if !os_library_is_open(&kernel) { return buffer<U8>(0); }
+            let find: RawFnPtr = os_library_procedure(&kernel,utf8_bytes("FindResourceW"));
+            let size: RawFnPtr = os_library_procedure(&kernel,utf8_bytes("SizeofResource"));
+            let load: RawFnPtr = os_library_procedure(&kernel,utf8_bytes("LoadResource"));
+            let lock: RawFnPtr = os_library_procedure(&kernel,utf8_bytes("LockResource"));
+            if find == zero<RawFnPtr>() || size == zero<RawFnPtr>() || load == zero<RawFnPtr>() ||
+                lock == zero<RawFnPtr>() { return buffer<U8>(0); }
+            let info: USize = call_trusted(FindResourceW,find,0,id,10);
+            if info == 0 { return buffer<U8>(0); }
+            let n: USize = cast<USize>(call_trusted(SizeofResource,size,0,info));
+            if n == 0 || n > limit { return buffer<U8>(0); }
+            let item: USize = call_trusted(LoadResource,load,0,info);
+            if item == 0 { return buffer<U8>(0); }
+            let address_: Ptr<U8> = call_trusted(LockResource,lock,item);
+            if address_ == null<U8>() { return buffer<U8>(0); }
+            let src: ForeignBuffer<U8> = foreign(address_,n);
+            let mut out: Buffer<U8> = buffer<U8>(n);
+            for i in 0..n { out[i] = src[i]; }
+            return move out;
+        }
+    }
+
+    fn ak_tex_asset(name: Utf8, limit: USize) -> Buffer<U8> {
         let path: Buffer<U8> = ak_install_image();
         let mut end: USize = len(&path);
         while end != 0 && !os_path_separator(path[end-1]) { end = end-1; }
         let mut file: Buffer<U8> = ak_text_copy(slice(&path,0,end));
-        ak_text_append(&mut file,utf8_bytes("TexGen.aktlib"));
-        let mut pack: OsRead = os_file_read(slice(&file,0,len(&file)),16777216);
-        if pack.status != 0 { pack = os_file_read(utf8_bytes("assets/TexGen.aktlib"),16777216); }
-        if pack.status != 0 || len(&pack.bytes) < 14 || !ak_text_equal(slice(&pack.bytes,0,4),utf8_bytes("AKTL")) { return false; }
+        ak_text_append(&mut file,utf8_bytes(name));
+        let mut pack: OsRead = os_file_read(slice(&file,0,len(&file)),limit);
+        if pack.status != 0 {
+            let mut local: Buffer<U8> = ak_text_copy(utf8_bytes("assets/"));
+            ak_text_append(&mut local,utf8_bytes(name));
+            pack = os_file_read(slice(&local,0,len(&local)),limit);
+        }
+        if pack.status != 0 { return buffer<U8>(0); }
+        return move pack.bytes;
+    }
+
+    fn ak_tex_group(name: Slice<U8>, emission: Bool, organic: Bool, panel: Bool) -> USize {
+        if emission { return 1; }
+        let words: Array<Utf8,49> = array<Array<Utf8,49>>(
+            "glow","neon","light","emiss","lamp","cyan","strip",
+            "organic","vein","flesh","moss","grass","bark","wood",
+            "xen","alien","bio","crater","hive","chitin","fung",
+            "panel","industrial","vent","grate","cable","pipe","tech",
+            "metal","rust","iron","steel","copper","brass","oxide",
+            "rock","wall","stone","concrete","brick","granite","formwork",
+            "mask","utility","normal","debug","height","test","roughness");
+        let categories: Array<USize,7> = array<Array<USize,7>>(1,3,2,6,4,5,7);
+        let mut folded: Array<U8,255> = zero<Array<U8,255>>();
+        for i in 0..len(name) {
+            folded[i] = name[i];
+            if name[i] >= 65 && name[i] <= 90 { folded[i] = name[i]+32; }
+        }
+        for i in 0..49 {
+            if i == 14 && organic { return 2; }
+            if i == 21 && panel { return 6; }
+            let word: Slice<U8> = utf8_bytes(words[i]);
+            if len(word) > len(name) { continue; }
+            for j in 0..len(name)-len(word)+1 {
+                if folded[j] != word[0] { continue; }
+                let mut k: USize = 1;
+                while k < len(word) && folded[j+k] == word[k] { k = k+1; }
+                if k == len(word) { return categories[i/7]; }
+            }
+        }
+        return 8;
+    }
+
+    fn ak_tex_index(t: &mut AkTexGen, bytes: &Buffer<U8>) -> Bool {
+        if len(bytes) < 14 || !ak_text_equal(slice(bytes,0,4),utf8_bytes("AKTL")) { return false; }
         let mut size: USize = 0;
-        for i in 0..4 { size = size*256+cast<USize>(pack.bytes[7-i]); }
+        for i in 0..4 { size = size*256+cast<USize>((*bytes)[7-i]); }
         if size == 0 || size > 33554432 { return false; }
-        let mut blob: AkDeflateResult = ak_deflate_zlib(slice(&pack.bytes,8,len(&pack.bytes)-8),size);
+        let mut blob: AkDeflateResult = ak_deflate_zlib(slice(bytes,8,len(bytes)-8),size);
         if !blob.valid { return false; }
         let mut index: Buffer<AkTexEntry> = buffer<AkTexEntry>(0);
         let mut pos: USize = 0;
@@ -223,22 +307,45 @@ native {
             let seed: I64 = ak_scene_i64(input,&mut cursor);
             let n: USize = cast<USize>(ak_scene_u32(input,&mut cursor));
             if !cursor.valid || n == 0 || n > 256 { return false; }
+            for j in 0..5 { ak_scene_u32(input,&mut cursor); }
+            let mut emission: Bool = ak_scene_u32(input,&mut cursor) != 0;
+            let mut organic: Bool = false; let mut panel: Bool = false;
+            if !cursor.valid { return false; }
             pos = cursor.next;
             for j in 0..n+1 {
+                if j != 0 {
+                    cursor.next = pos;
+                    let kind: U32 = ak_scene_u32(input,&mut cursor);
+                    if !cursor.valid { return false; }
+                    if kind == 5 || kind == 60 { emission = true; }
+                    if kind == 61 { organic = true; }
+                    if kind == 53 || kind == 55 { panel = true; }
+                }
                 while pos < size && blob.bytes[pos] != 10 { pos = pos+1; }
                 if pos == size { return false; }
                 pos = pos+1;
             }
-            push(&mut index,AkTexEntry(name,begin-name-1,begin,pos-begin));
+            push(&mut index,AkTexEntry(name,begin-name-1,begin,pos-begin,n,ak_tex_group(slice(&blob.bytes,name,begin-name-1),emission,organic,panel)));
         }
+        if len(&index) == 0 { return false; }
+        t.browser.key = ak_asset_hash(slice(&blob.bytes,0,size),U64(14695981039346656037));
+        resize(&mut t.browser.stars,len(&index));
         t.entries = move index; t.catalog = move blob.bytes;
-        return len(&t.entries) != 0;
+        return true;
+    }
+
+    fn ak_tex_catalog(t: &mut AkTexGen) -> Bool {
+        if len(&t.entries) != 0 { return true; }
+        let bytes: Buffer<U8> = ak_tex_asset("TexGen.aktlib",16777216);
+        if ak_tex_index(t,&bytes) { return true; }
+        let built_in: Buffer<U8> = ak_tex_embedded(461,16777216);
+        return ak_tex_index(t,&built_in);
     }
 
     fn ak_tex_take(item: &mut Buffer<U8>) -> Buffer<U8> { return move *item; }
 
     fn ak_tex_changed(t: &mut AkTexGen) -> Unit {
-        t.preview_current = false;
+        t.preview_current = false; t.index = 0;
         t.dirty = true; t.width = 0; t.thumb_channel = 0; t.editing = 0;
         let mut bytes: Buffer<U8> = ak_tex_encode(&t.graph);
         if len(&bytes) == 0 { return; }
@@ -259,9 +366,9 @@ native {
         for j in 0..len(&next.nodes) { if next.nodes[j].source != 0 { return false; } }
         t.graph = move next;
         t.wire = 0; t.offset = 0; t.drag = 0; t.grip = 0; t.pan_x = 0; t.pan_y = 0; t.zoom = 0;
-        t.index = id+1; t.selected = 0; t.channel = 0; t.port = 0; t.pin = 0; t.scroll = 0;
+        t.selected = 0; t.channel = 0; t.port = 0; t.pin = 0; t.scroll = 0;
         t.preview_node = false;
-        ak_tex_changed(t);
+        ak_tex_changed(t); t.index = id+1;
         return true;
     }
 

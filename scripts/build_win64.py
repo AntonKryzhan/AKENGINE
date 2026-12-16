@@ -24,13 +24,26 @@ def verify(exe, objdump):
     print(f"{exe.name} verified Win64 UCRT", flush=True)
 
 
+def texgen_resources(args, folder):
+    windres = args.windres or re.sub(r"gcc(\.exe)?$", r"windres\1", args.cc)
+    shutil.copyfile(ROOT / "assets/TexGen.aktlib", folder / "catalog.bin")
+    lines = ['461 RCDATA "catalog.bin"']
+    if args.texgen_previews:
+        shutil.copyfile(args.texgen_previews, folder / "previews.bin")
+        lines.append('462 RCDATA "previews.bin"')
+    (folder / "texgen.rc").write_text("\n".join(lines) + "\n", encoding="ascii")
+    subprocess.run([windres, "-i", "texgen.rc", "-O", "coff", "-o", "texgen.o"], cwd=folder, check=True)
+    return folder / "texgen.o"
+
+
 def build(args, folder, name):
     base = folder / name
     subprocess.run([args.dlm, "build", "--c-only", "--allow-unsafe", "--lib", ROOT / "engine/dlm",
                     "--lib", args.lib, "--target", "executable", ROOT / PROGRAMS[name], "-o", base], check=True)
+    resources = [texgen_resources(args, folder)] if name == "ak_editor" else []
     subprocess.run([args.cc, "-std=gnu11", "-O2", "-ffp-contract=off", "-fno-fast-math",
                     "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
-                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"),
+                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *resources,
                     "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]], check=True)
     verify(base.with_suffix(".exe"), args.objdump)
 
@@ -41,6 +54,8 @@ def main():
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--cc", default="gcc" if os.name == "nt" else "x86_64-w64-mingw32ucrt-gcc")
     parser.add_argument("--objdump")
+    parser.add_argument("--windres")
+    parser.add_argument("--texgen-previews", type=Path, help="Embed the AKP1 file baked by texgenpreview")
     parser.add_argument("--output", type=Path, default=ROOT / "build/Win64")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()

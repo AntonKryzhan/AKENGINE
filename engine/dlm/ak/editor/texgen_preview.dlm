@@ -1,5 +1,6 @@
 module ak.editor.texgen_preview
 import ak.editor.startup
+import ak.editor.texgen_library
 import ak.editor.texgen_tools
 
 native {
@@ -8,6 +9,9 @@ native {
 
     fn ak_tex_preview_needed(t: &mut AkTexGen) -> Bool {
         if t.drag != 0 { return false; }
+        if t.tab == 2 {
+            return t.browser.request != 0 && !t.browser.offline;
+        }
         if !t.board { return t.width == 0; }
         if t.zoom < -50 || t.grip != 0 { return false; }
         if t.thumb_channel == t.channel+1 && t.thumb_port == ak_tex_thumb_port(&*t) { return false; }
@@ -16,7 +20,11 @@ native {
     }
 
     fn ak_tex_preview_build(t: &mut AkTexGen) -> Unit {
-        if t.board { ak_tex_thumbnails(t); }
+        if t.browser.request != 0 {
+            if ak_tex_decode(&mut t.graph,slice(&t.catalog,0,len(&t.catalog))) && !ak_tex_render(t,96) {
+                t.browser.offline = len(&t.gpu) == 0;
+            }
+        } else if t.board { ak_tex_thumbnails(t); }
         else if !ak_tex_render(t,256) { t.width = 1; resize(&mut t.image,0); }
     }
 
@@ -68,7 +76,14 @@ native {
 
     fn ak_tex_schedule(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>, t: &mut AkTexGen) -> Unit {
         if len(&*pending) != 0 { return; }
-        let mut work: AkTexGen = ak_tex_snapshot(&*t);
+        let mut work: AkTexGen = zero<AkTexGen>();
+        if t.tab == 2 {
+            let id: USize = t.browser.request;
+            if id == 0 || id > len(&t.entries) { return; }
+            let e: AkTexEntry = t.entries[id-1];
+            work.catalog = ak_text_copy(slice(&t.catalog,e.offset,e.count));
+            work.browser.request = id; work.browser.key = t.browser.key;
+        } else { work = ak_tex_snapshot(&*t); }
         work.gpu = ak_tex_take_gpu(&mut t.gpu);
         let mut data_: Buffer<AkTexGen> = buffer<AkTexGen>(0);
         push(&mut data_,move work);
@@ -78,7 +93,9 @@ native {
             if started.result == 0 { t.preview_current = true; return; }
             os_console(utf8_bytes(started.operation),true);
         }
-        if t.board {
+        if t.tab == 2 {
+            t.browser.offline = true;
+        } else if t.board {
             t.thumb_channel = t.channel+1; t.thumb_port = ak_tex_thumb_port(&*t); resize(&mut t.thumbs,0);
         } else { t.width = 1; resize(&mut t.image,0); }
     }
@@ -92,7 +109,15 @@ native {
             // Edits, undo and project replacement invalidate the snapshot. Only
             // the next draw schedules a replacement, coalescing rapid input.
             if len(&t.gpu) == 0 { t.gpu = ak_tex_take_gpu(&mut work.gpu); }
-            if t.open && t.preview_current && t.board == work.board && t.channel == work.channel {
+            if work.browser.request != 0 {
+                let id: USize = work.browser.request-1;
+                if t.browser.key == work.browser.key && id < len(&t.browser.tiles) {
+                    if len(&work.image) == 9216 { t.browser.tiles[id] = ak_tex_take_pixels(&mut work.image); }
+                    else if work.browser.offline { t.browser.offline = true; }
+                    else { resize(&mut t.browser.tiles[id],1); }
+                    t.browser.request = 0;
+                }
+            } else if t.open && t.preview_current && t.board == work.board && t.channel == work.channel {
                 if t.board && ak_tex_thumb_port(&*t) == ak_tex_thumb_port(&*work) {
                     t.thumbs = ak_tex_take_pixels(&mut work.thumbs);
                     t.thumb_channel = t.channel+1; t.thumb_port = ak_tex_thumb_port(&*work);

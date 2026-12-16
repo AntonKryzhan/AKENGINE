@@ -145,6 +145,11 @@ native {
         }
         target.background = true;
         let status: I32 = ak_editor_loop(app,canvas,target,&window);
+        while len(&target.tex_assets) != 0 || (app.tex.browser.save && app.tex.browser.state == 2) {
+            if len(&target.tex_assets) != 0 { ak_tex_bank_poll(&mut target.tex_assets,&mut app.tex); }
+            if app.tex.browser.save && app.tex.browser.state == 2 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
+            if len(&target.tex_assets) != 0 { window_poll(&window,10); }
+        }
         // WSI calls may send synchronous messages to the window owner.
         while len(&target.startup) != 0 {
             ak_view_boot_poll(target);
@@ -179,8 +184,14 @@ native {
             if ak_view_boot_poll(target) { redraw = true; }
             let tex: Bool = app.tex.open && !app.play.active;
             if ak_tex_poll(&mut target.tex_jobs,&mut app.tex) && tex { redraw = true; }
+            if ak_tex_bank_poll(&mut target.tex_assets,&mut app.tex) && tex { redraw = true; }
+            if app.tex.browser.save && app.tex.browser.state == 2 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
             let priming: Bool = target.first_submit;
-            let ready: AkVkStatus = ak_view_ready(target,&mut app.perf);
+            // The texture editor owns a complete CPU canvas. Leave any pending
+            // scene fences and swapchain presents to the next scene frame.
+            let mut ready: AkVkStatus = ak_vk_ok();
+            if !tex || reading { ready = ak_view_ready(target,&mut app.perf); }
+            else { retry = false; deadline = 0; }
             if priming && !target.first_submit { redraw = true; }
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
             if ready.result == -1000001004 { retry = true; busy = true; }
@@ -212,7 +223,8 @@ native {
                     if !ak_studio_draw(canvas,target,app,layout) { return 1; }
                     if first_canvas { os_console(utf8_bytes("AK startup: presenting workspace\n"),false); }
                 }
-                let shown: AkVkStatus = ak_view_present(target,app,&canvas.frame);
+                let mut shown: AkVkStatus = AkVkStatus(3,"TEXGEN canvas");
+                if !tex { shown = ak_view_present(target,app,&canvas.frame); }
                 retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
                 if shown.result == 3 {
                     window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
@@ -246,7 +258,8 @@ native {
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
-            if (ak_view_starting(&*target) || (tex && len(&target.tex_jobs) != 0)) && timeout > 16 { timeout = 16; }
+            if ((!tex && ak_view_starting(&*target)) || (tex && (len(&target.tex_jobs) != 0 ||
+                len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
             let mut motion: Array<U64,4> = zero<Array<U64,4>>();
@@ -285,6 +298,7 @@ native {
                     redraw = true;
                 } else if kind == 6 {
                     app.desk.split = 0; app.desk.menu = 0;
+                    app.tex.browser.capture = 0;
                     app.ui.hud.capture = 0; app.ui.hud.held = 0; app.ui.hud.dirty = true;
                     ak_editor_cancel_drag(app);
                     visible = event[1] > 0 && event[2] > 0;
@@ -299,12 +313,13 @@ native {
                 } else if kind == 7 {
                     // Win32 already repaints its retained CPU bitmap in WM_PAINT.
                     // Another window_pixels here would invalidate it again.
-                    if !windows || target.gpu.presents != 0 { redraw = true; }
+                    if !windows || (!tex && target.gpu.presents != 0) { redraw = true; }
                 } else if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
                     if (kind == 2 || (kind == 3 && app.drop.active)) && target.resize_at != 0 {
                         target.resize_at = 0; redraw = true;
                     }
-                    if visible && (ak_view_needs_id(&*target,&*app,layout,&event) || (kind == 2 && event[3] == 1 && redraw)) {
+                    if visible && (!app.tex.open || app.play.active) && (ak_view_needs_id(&*target,&*app,layout,&event) ||
+                        (kind == 2 && event[3] == 1 && redraw && !ak_rect_hit(ak_tex_tab(layout),cast<I32>(event[1]),cast<I32>(event[2])))) {
                         click = event; waiting = true; refresh = redraw;
                     } else {
                         if visible && ak_editor_pointer(app,layout,&*target,&event) { redraw = true; }

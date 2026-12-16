@@ -265,11 +265,14 @@ native {
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
             if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
                 if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
-                if app.tex.open { app.tex.open = false; }
+                if app.tex.open { app.tex.open = false; app.tex.browser.capture = 0; }
                 else if !ak_tex_begin(&mut app.tex) { app.doc.error = ak_text_copy(utf8_bytes("TEXGEN library missing. Open a recipe or create a node.")); }
                 return true;
             }
             if app.tex.open {
+                if app.tex.tab == 2 && app.tex.browser.capture != 0 {
+                    return ak_tex_browser_pointer(app,vp,x,y,event[0],event[3]);
+                }
                 if event[0] == 2 && y >= 64 && y < 94 { app.tex.open = false; }
                 else if app.tex.drag != 0 || app.tex.grip != 0 || ak_rect_hit(vp,x,y) {
                     if event[0] == 2 && app.field_ != 0 && !ak_editor_commit_text(app) { return true; }

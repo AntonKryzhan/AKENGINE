@@ -1,5 +1,6 @@
 module ak.editor.texgen_canvas
 import ak.editor.chrome
+import ak.editor.texgen_browser
 
 native {
     fn ak_tex_name(kind: USize) -> Utf8 {
@@ -61,9 +62,8 @@ native {
     fn ak_tex_side(v: AkRect) -> I32 { return ak_desk_clamp(v.w/4,170,230); }
 
     fn ak_tex_count(t: &AkTexGen) -> USize {
-        if t.tab != 0 && len(&t.query) != 0 { return len(&t.matches); }
+        if t.tab == 2 || (t.tab != 0 && len(&t.query) != 0) { return len(&t.matches); }
         if t.tab == 1 { return 92; }
-        if t.tab == 2 { return len(&t.entries); }
         return len(&t.graph.nodes);
     }
 
@@ -123,7 +123,7 @@ native {
     }
 
     fn ak_tex_search(t: &mut AkTexGen, key: U64) -> Bool {
-        if t.tab == 0 { return false; }
+        if t.tab != 1 { return false; }
         let count: USize = len(&t.query);
         if key == 0x1ff08 {
             if count > 0 { resize(&mut t.query,count-1); }
@@ -133,14 +133,10 @@ native {
         } else { return false; }
         resize(&mut t.matches,0); t.scroll = 0;
         if len(&t.query) == 0 { return true; }
-        let mut size: USize = 92;
-        if t.tab == 2 { size = len(&t.entries); }
+        let size: USize = 92;
         let q: Slice<U8> = slice(&t.query,0,len(&t.query));
         for i in 0..size {
-            if t.tab == 2 {
-                let item: AkTexEntry = t.entries[i];
-                if ak_text_contains(slice(&t.catalog,item.start,item.name),q) { push(&mut t.matches,i); }
-            } else if ak_text_contains(utf8_bytes(ak_tex_name(i)),q) { push(&mut t.matches,i); }
+            if ak_text_contains(utf8_bytes(ak_tex_name(i)),q) { push(&mut t.matches,i); }
         }
         return true;
     }
@@ -335,21 +331,16 @@ native {
             if j >= count { break; }
             if t.tab != 0 && len(&t.query) > 0 { j = t.matches[j]; }
             let r: AkRect = AkRect(v.x+5,y+33+cast<I32>(i)*26,side-10,24);
-            let active: Bool = (t.tab == 0 && j == t.selected) || (t.tab == 2 && j+1 == t.index);
+            let active: Bool = t.tab == 0 && j == t.selected;
             let mut bg: U32 = 0xff29313d;
             if active { bg = 0xff285992; }
             if t.tab == 0 && t.wire != 0 && (t.wire-1)/8 == j { bg = 0xff276355; }
             ak_rect(&mut c.frame,r,bg);
             let mut label: Buffer<U8> = buffer<U8>(0);
             ak_text_unsigned(&mut label,cast<U64>(j+1)); ak_text_append(&mut label,utf8_bytes("  "));
-            if t.tab == 2 {
-                let entry: AkTexEntry = t.entries[j];
-                ak_text_append(&mut label,slice(&t.catalog,entry.start,entry.name));
-            } else {
-                let mut k: USize = j;
-                if t.tab == 0 { k = t.graph.nodes[j].kind; }
-                ak_text_append(&mut label,utf8_bytes(ak_tex_name(k)));
-            }
+            let mut k: USize = j;
+            if t.tab == 0 { k = t.graph.nodes[j].kind; }
+            ak_text_append(&mut label,utf8_bytes(ak_tex_name(k)));
             ak_ui_text(c,AkRect(r.x+5,r.y,r.w-24,r.h),slice(&label,0,len(&label)),13,0xffe6edf6);
             if t.tab == 0 {
                 let mut color: U32 = 0xff72cebf;
@@ -424,7 +415,11 @@ native {
         let preview: AkRect = AkRect(cx+(w-size)/2,y+39+(v.h-203-size)/2,size,size);
         if t.board { ak_tex_draw_graph(c,t,v); }
         else if t.width > 1 { ak_tex_preview(c,t,preview); }
-        else if t.width == 0 && t.drag == 0 {
+        else if t.width == 0 && t.index != 0 && !t.preview_node && t.channel == 0 && len(&t.browser.bank) != 0 {
+            ak_tex_photo(c,t,t.index-1,preview,0);
+            ak_rect(&mut c.frame,AkRect(preview.x,preview.y+preview.h-23,preview.w,23),0xff243347);
+            ak_ink_center(c,AkRect(preview.x,preview.y+preview.h-23,preview.w,23),utf8_bytes("Rendering full preview..."),13,0xffa4d5ff);
+        } else if t.width == 0 && t.drag == 0 {
             ak_ink_center(c,preview,utf8_bytes("Preparing preview..."),14,0xff81bce6);
         } else if t.width == 1 && (t.preview_node || t.graph.outputs[t.channel] != 0 || t.channel == 7 ||
             (t.channel == 2 && t.graph.outputs[1] != 0)) {
@@ -461,6 +456,20 @@ native {
         ak_rect(&mut c.frame,v,0xff141922);
         if v.w < 630 || v.h < 340 { ak_ink_center(c,v,utf8_bytes("Enlarge the viewport for TEXGEN"),14,0xffb7ccdc); return; }
         if len(&app.tex.graph.nodes) == 0 { ak_tex_begin(&mut app.tex); }
+        if app.tex.tab == 2 {
+            if len(&app.tex.browser.path) == 0 {
+                let mut path: Buffer<U8> = ak_desk_layout_path(&app.project,&app.doc);
+                ak_text_append(&mut path,utf8_bytes(".texgen"));
+                app.tex.browser.path = move path;
+            }
+            if app.tex.browser.state == 0 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
+            if len(&target.tex_jobs) == 0 {
+                app.tex.browser.request = ak_tex_requested(&app.tex,v);
+                if ak_tex_preview_needed(&mut app.tex) { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
+            }
+            ak_tex_browser_draw(c,&mut app.tex,v);
+            return;
+        }
         if ak_tex_preview_needed(&mut app.tex) {
             if target.background { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
             else { ak_tex_preview_build(&mut app.tex); }
@@ -575,6 +584,7 @@ native {
     }
 
     fn ak_tex_pointer(app: &mut AkEditor, v: AkRect, x: I32, y: I32, type_: U64, button: U64) -> Bool {
+        if app.tex.tab == 2 { return ak_tex_browser_pointer(app,v,x,y,type_,button); }
         if app.tex.grip != 0 {
             return ak_tex_board_pointer(&mut app.tex,v,x,y,type_,button);
         }
@@ -647,16 +657,16 @@ native {
                 }
             } else if px < side {
                 if py < 95 {
-                    t.tab = cast<USize>(ak_desk_clamp((px-3)/(side/3),0,2)); t.scroll = 0; t.wire = 0;
+                    let tab: USize = cast<USize>(ak_desk_clamp((px-3)/(side/3),0,2));
+                    if tab == 2 { ak_tex_library_open(t); return true; }
+                    t.tab = tab; t.scroll = 0; t.wire = 0;
                     resize(&mut t.query,0); resize(&mut t.matches,0);
-                    if t.tab == 2 { ok = ak_tex_catalog(t); }
                 } else if py >= 98 {
                     let j: USize = cast<USize>((py-98)/26);
                     let mut id: USize = t.scroll+j;
                     if j < rows && id < n {
                         if t.tab != 0 && len(&t.query) != 0 { id = t.matches[id]; }
-                        if t.tab == 2 { ok = ak_tex_select(t,id); if ok { t.tab = 0; t.offset = 0; } }
-                        else if t.tab == 1 {
+                        if t.tab == 1 {
                             let mut node: AkTexNode = ak_tex_node(id);
                             node.pins[0] = t.selected*8+1+t.port;
                             ok = ak_tex_add(t,node); t.tab = 0;

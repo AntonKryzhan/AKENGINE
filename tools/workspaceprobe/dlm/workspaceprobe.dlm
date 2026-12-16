@@ -1590,6 +1590,130 @@ native {
         return 0;
     }
 
+    fn probe_tex_type(app: &mut AkEditor, r: AkWorkspace, text: Utf8) -> Unit {
+        let q: Slice<U8> = utf8_bytes(text);
+        let mut i: USize = 0;
+        while i < len(q) {
+            let cp: Utf8Step = utf8_next(q,i);
+            if !cp.valid { return; }
+            let event: Array<U64,4> = array<Array<U64,4>>(5,cast<U64>(cp.codepoint),0,0);
+            ak_shell_key(app,r,&event); i = cp.next;
+        }
+    }
+
+    fn probe_tex_assets(target: &mut AkViewport, t: &mut AkTexGen) -> Bool {
+        let start: U64 = os_monotonic_ns();
+        if len(&target.tex_assets) != 1 { return false; }
+        while !ak_tex_bank_poll(&mut target.tex_assets,t) {
+            if os_monotonic_ns()-start > 15000000000 { return false; }
+        }
+        return t.browser.state == 2 && !t.browser.write_error;
+    }
+
+    fn probe_tex_library() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        let r: AkWorkspace = ak_workspace(1280,800);
+        a.view = ak_view_default(); a.bindings = ak_input_defaults(); a.scanned = true;
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 1; target.background = true;
+        if !ak_edit_new(&mut a.doc,false) || !ak_frame_resize(&mut canvas.frame,1280,800) { return 211; }
+        desk_click(&mut a,r,ak_tex_tab(r));
+        if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || len(&target.tex_jobs) != 1 { return 212; }
+        let v: AkRect = r.viewport;
+        let side: I32 = ak_tex_side(v);
+        let library: AkRect = AkRect(v.x+3+2*(side/3),v.y+68,side/3-4,25);
+        a.tex.browser.path = ak_text_copy(utf8_bytes(".akcache/probe-library.texgen"));
+        a.tex.browser.save = true; ak_tex_preferences(&mut a.tex.browser); a.tex.browser.save = false;
+        let start: U64 = os_monotonic_ns();
+        desk_click(&mut a,r,library);
+        if a.tex.tab != 2 || len(&a.tex.matches) != 530 || !ak_studio_draw(&mut canvas,&mut target,&mut a,r) ||
+            len(&target.tex_assets) != 1 || len(&target.tex_jobs) != 1 { return 213; }
+        // Keep both jobs uncollected until the first search and Esc round-trip.
+        probe_tex_type(&mut a,r,"#530");
+        if ak_tex_choice(&a.tex) != 530 || len(&a.tex.matches) != 1 || a.tex.index != 1 { return 214; }
+        desk_key(&mut a,r,0x1ff1b);
+        if len(&a.tex.matches) != 530 || a.tex.tab != 2 { return 215; }
+        desk_key(&mut a,r,0x1ff1b);
+        if !a.tex.open || a.tex.tab != 0 || !a.tex.preview_current { return 216; }
+        let mut log_: Buffer<U8> = ak_text_copy(utf8_bytes("Library draw, search, Esc twice us "));
+        ak_text_unsigned(&mut log_,(os_monotonic_ns()-start)/1000);
+        desk_click(&mut a,r,library);
+        if !probe_tex_assets(&mut target,&mut a.tex) { return 217; }
+        if len(&a.tex.browser.bank) != 0 {
+            if !ak_tex_bank_valid(&a.tex.browser.bank,530,a.tex.browser.key) ||
+                ak_tex_bank_valid(&a.tex.browser.bank,530,a.tex.browser.key ^ 1) { return 218; }
+            ak_text_append(&mut log_,utf8_bytes("   AKP1"));
+        } else { ak_text_append(&mut log_,utf8_bytes("   live fallback")); }
+        push(&mut log_,U8(10)); os_console(slice(&log_,0,len(&log_)),false);
+        let p: AkTexShelf = ak_tex_shelf(&a.tex,v);
+        desk_click(&mut a,r,ak_tex_card(p,1));
+        if a.tex.tab != 2 || ak_tex_choice(&a.tex) != 2 || a.tex.index != 1 || a.tex.cursor != 1 { return 219; }
+        desk_click(&mut a,r,p.star); desk_click(&mut a,r,p.filters[1]);
+        if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 220; }
+        probe_tex_type(&mut a,r,"#0");
+        desk_key(&mut a,r,0x1ff0d);
+        if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || ak_tex_choice(&a.tex) != 0 || a.tex.tab != 2 { return 221; }
+        desk_click(&mut a,r,p.reset);
+        if len(&a.tex.matches) != 530 { return 222; }
+        desk_click(&mut a,r,p.group); desk_click(&mut a,r,ak_tex_category_rect(p,4));
+        if len(&a.tex.matches) == 0 || len(&a.tex.matches) == 530 { return 223; }
+        for j in 0..len(&a.tex.matches) { if a.tex.entries[a.tex.matches[j]].category != 4 { return 224; } }
+        desk_click(&mut a,r,p.group); desk_click(&mut a,r,ak_tex_category_rect(p,0));
+        for mode in 0..2 {
+            desk_click(&mut a,r,p.sort);
+            for j in 1..len(&a.tex.matches) {
+                if ak_tex_precedes(&a.tex,a.tex.matches[j],a.tex.matches[j-1]) { return 225; }
+            }
+        }
+        desk_click(&mut a,r,p.sort); desk_click(&mut a,r,p.list);
+        desk_key(&mut a,r,0x1ff57);
+        if ak_tex_choice(&a.tex) != 530 || a.tex.browser.first == 0 { return 226; }
+        desk_key(&mut a,r,0x1ff50); desk_click(&mut a,r,p.grid);
+        desk_pointer(&mut a,r,2,p.thumb.x+3,p.thumb.y+3,1);
+        desk_pointer(&mut a,r,4,p.thumb.x+3,799,1); desk_pointer(&mut a,r,3,p.thumb.x+3,799,1);
+        if a.tex.browser.capture != 0 || a.tex.browser.first != cast<USize>(p.end*p.cols) { return 227; }
+        for i in 0..4 {
+            desk_click(&mut a,r,p.shapes[i]);
+            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,1);
+            desk_pointer(&mut a,r,3,p.photo.x+27,p.photo.y+14,1);
+            desk_pointer(&mut a,r,8,p.photo.x+8,p.photo.y+8,1);
+            if a.tex.browser.shape != i || a.tex.browser.zoom != 1 || a.tex.browser.yaw == 0.0 ||
+                !ak_studio_draw(&mut canvas,&mut target,&mut a,r) { return 228; }
+            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,3);
+        }
+        probe_tex_type(&mut a,r,"vent Laboratory");
+        if ak_tex_choice(&a.tex) != 2 { return 229; }
+        desk_key(&mut a,r,0x1ff0d);
+        if a.tex.tab != 0 || a.tex.index != 2 || a.tex.cursor != 2 || !probe_tex_wait(&mut target,&mut a.tex) ||
+            a.tex.width != 0 || !ak_tex_restore(&mut a.tex,false) || a.tex.cursor != 1 { return 230; }
+        desk_click(&mut a,r,library);
+        if len(&a.tex.query) == 0 { return 231; }
+        desk_key(&mut a,r,0x1ff1b); desk_click(&mut a,r,p.filters[2]);
+        if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 232; }
+        desk_click(&mut a,r,ak_tex_card(p,0)); desk_click(&mut a,r,ak_tex_card(p,0));
+        if a.tex.tab != 0 || a.tex.index != 2 || len(&a.tex.browser.recent) != 1 { return 233; }
+        ak_tex_bank_start(&mut target.tex_assets,&mut a.tex);
+        if !probe_tex_assets(&mut target,&mut a.tex) { return 234; }
+        let mut b: AkTexBrowser = zero<AkTexBrowser>();
+        b.path = ak_text_copy(utf8_bytes(".akcache/probe-library.texgen")); b.key = a.tex.browser.key;
+        resize(&mut b.stars,530); ak_tex_preferences(&mut b);
+        if b.stars[1] != 1 || len(&b.recent) != 1 || b.recent[0] != 1 { return 235; }
+        desk_click(&mut a,r,library);
+        if len(&a.tex.browser.bank) == 0 {
+            if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || !probe_tex_wait(&mut target,&mut a.tex) ||
+                len(&a.tex.browser.tiles[1]) != 9216 { return 236; }
+        }
+        for i in 0..50 {
+            desk_click(&mut a,r,p.shapes[i%4]);
+            if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || a.tex.tab != 2 { return 237; }
+            desk_key(&mut a,r,0x1ff1b);
+            if !a.tex.open || a.tex.tab != 0 { return 238; }
+            desk_click(&mut a,r,library);
+        }
+        return 0;
+    }
+
     fn probe_texgen(gpu: Bool) -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let layout: AkWorkspace = ak_workspace(1740,960);
@@ -1607,7 +1731,7 @@ native {
             !ak_tex_restore(&mut a.tex,false) || a.tex.graph.nodes[0].p[31] != 0.0 || !ak_tex_restore(&mut a.tex,true) { return 203; }
         if ak_tex_connect(&mut a.tex,1) || !ak_tex_valid(&a.tex.graph) { return 204; }
         a.tex.tab = 2;
-        desk_key(&mut a,layout,ak_input_ascii("m")); desk_key(&mut a,layout,ak_input_ascii("o"));
+        probe_tex_type(&mut a,layout,"mo");
         if len(&a.tex.matches) == 0 || len(&a.tex.matches) == 530 { return 205; }
         a.tex.tab = 0;
         for i in 0..530 {
@@ -1661,6 +1785,7 @@ native {
                 if result != 0 { return result; }
                 return probe_player_start();
             }
+            if ak_edit_equal(&mode,utf8_bytes("--texgen-library")) { return probe_tex_library(); }
             if ak_edit_equal(&mode,utf8_bytes("--texgen-startup")) { return probe_tex_startup(); }
             if ak_edit_equal(&mode,utf8_bytes("--texgen")) { return probe_texgen(false); }
             if ak_edit_equal(&mode,utf8_bytes("--texgen-vulkan")) { return probe_texgen(true); }

@@ -502,13 +502,13 @@ native {
         if layout.shelf.h > 0 && app.desk.dock.tab == 0 { ak_shelf_index(app); }
         let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
         app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
-        ak_view_graphics(target,g,app.doc.library.policy);
+        if !app.tex.open || app.play.active { ak_view_graphics(target,g,app.doc.library.policy); }
         let mut work: USize = len(&app.doc.live.scene.world.order);
         if work < 128 && target.mode != 0 && app.media.panel == 0 && (!app.ui.open || app.play.active) &&
             ((!app.desk.no_grid && layout.viewport.w*layout.viewport.h >= 131072) ||
             app.doc.live.scene.world.weather.enabled || app.doc.live.scene.world.post.enabled) { work = 128; }
         if opening { os_console(utf8_bytes("AK startup: preparing frame jobs\n"),false); }
-        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,work);
+        if !app.tex.open || app.play.active { ak_jobs_prepare(&mut app.doc.library.workers,app.workers,work); }
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
             target.frame.perf = zero<AkPerfDraw>();

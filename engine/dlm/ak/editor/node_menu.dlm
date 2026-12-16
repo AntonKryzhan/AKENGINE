@@ -6,7 +6,7 @@ native {
         if app.play.active || app.graphics.open || app.project_panel || app.desk.menu != 0 || app.field_ != 0 ||
             app.pending != 0 || app.number.field_ != 0 || app.desk.split != 0 { return 0; }
         if app.tex.open {
-            if app.tex.board && vp.w >= 630 && vp.h >= 340 { return 1; }
+            if app.tex.tab != 2 && app.tex.board && vp.w >= 630 && vp.h >= 340 { return 1; }
             return 0;
         }
         if vp.w >= 360 && vp.h >= 365 && app.land.open && app.terrain.page == 4 && ak_land_selected(&app.doc) &&
