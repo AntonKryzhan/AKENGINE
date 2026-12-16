@@ -16,11 +16,16 @@ native {
     record AkTexEntry repr(C) {
         start: USize; name: USize; offset: USize; count: USize; nodes: USize; category: USize;
     }
+    record AkTexSample repr(C) {
+        color: U32; normal: U32; mra: U32; emission: U32;
+    }
     record AkTexBrowser repr(C) {
         bank: Buffer<U8>; state: USize; key: U64; path: Buffer<U8>; stars: Buffer<U8>; recent: Buffer<USize>;
         filter: USize; sort: USize; group: USize; menu: Bool; list: Bool; saved: Buffer<U8>;
-        focus: USize; first: USize; clicked: USize; time: U64; replace: Bool; last: USize;
+        focus: USize; first: USize; replace: Bool; last: USize;
         shape: USize; zoom: I32; yaw: F32; pitch: F32; capture: USize; x: I32; y: I32;
+        light_yaw: F32; light_pitch: F32; light_drag: Bool;
+        material_id: USize; material: Buffer<AkTexSample>; applied: USize; apply_error: USize;
         save: Bool; write_error: Bool; error: Bool; hover: USize;
         tiles: Buffer<Buffer<U32>>; request: USize; offline: Bool;
     }
@@ -329,6 +334,7 @@ native {
         }
         if len(&index) == 0 { return false; }
         t.browser.key = ak_asset_hash(slice(&blob.bytes,0,size),U64(14695981039346656037));
+        t.browser.material_id = 0; resize(&mut t.browser.material,0);
         resize(&mut t.browser.stars,len(&index));
         t.entries = move index; t.catalog = move blob.bytes;
         return true;

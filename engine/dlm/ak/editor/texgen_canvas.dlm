@@ -467,7 +467,8 @@ native {
                 app.tex.browser.request = ak_tex_requested(&app.tex,v);
                 if ak_tex_preview_needed(&mut app.tex) { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
             }
-            ak_tex_browser_draw(c,&mut app.tex,v);
+            let can_apply: Bool = ak_mat_visible(&*app);
+            ak_tex_browser_draw(c,&mut app.tex,v,can_apply);
             return;
         }
         if ak_tex_preview_needed(&mut app.tex) {

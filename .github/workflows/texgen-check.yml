@@ -1,0 +1,92 @@
+name: TEXGEN material verification
+on:
+  push:
+    branches: [ak-verify-texgen-1c54c27]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUST_MIN_STACK: '33554432'
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AntonKryzhan/DLM
+          ref: 00852ca3599f97269bf13c372618db51737d6e84
+          path: compiler
+          persist-credentials: false
+      - name: Vulkan and compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libx11-dev libfreetype-dev fonts-dejavu-core libasound2-dev
+          cargo build --locked --manifest-path compiler/Cargo.toml -p dlm_cli
+      - name: Build and exercise the workspace
+        run: |
+          ulimit -s 65536
+          mkdir -p out
+          cp assets/TexGen.aktlib out/
+          build_dlm() {
+            compiler/target/debug/dlm build --allow-unsafe --lib engine/dlm --lib compiler/lib --target executable "$1" -o "$2"
+          }
+          build_dlm tools/workspaceprobe/dlm/workspaceprobe.dlm out/ak_workspaceprobe
+          out/ak_workspaceprobe --texgen
+          out/ak_workspaceprobe --texgen-library
+          out/ak_workspaceprobe --texgen-startup
+          build_dlm tools/texgenpreview/dlm/texgenpreview.dlm out/texgenpreview
+          out/texgenpreview out/TexGen.aktpreview
+          out/ak_workspaceprobe --texgen-library
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texgen-bank
+          path: out/TexGen.aktpreview
+          if-no-files-found: error
+      - name: Check editor, player and material round trip
+        run: |
+          ulimit -s 65536
+          for app in editor player; do
+            folder=editor
+            if [ "$app" = player ]; then folder=runtime; fi
+            compiler/target/debug/dlm build --allow-unsafe --lib engine/dlm --lib compiler/lib --target executable "$folder/dlm/$app.dlm" -o "out/ak_$app"
+          done
+          python3 tools/workspaceprobe/test_texgen.py "$PWD/out/ak_editor" "$PWD/out/ak_player"
+  win64:
+    needs: preview
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AntonKryzhan/DLM
+          ref: 00852ca3599f97269bf13c372618db51737d6e84
+          path: compiler
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: texgen-bank
+          path: bank
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Standalone UCRT editor and player
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\msys64\ucrt64\bin;$env:PATH"
+          $env:RUSTFLAGS = "-C link-arg=/STACK:67108864"
+          cargo build --locked --manifest-path compiler/Cargo.toml -p dlm_cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build_win64.py --dlm compiler/target/debug/dlm.exe --lib compiler/lib --texgen-previews bank/TexGen.aktpreview --output out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AKENGINE_TEXGEN_Materials_Win64
+          path: out/
+          if-no-files-found: error

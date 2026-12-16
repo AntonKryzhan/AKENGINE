@@ -252,6 +252,7 @@ native {
         if vp.h < 125 || vp.w < 150 || event[1] > 2147483647 || event[2] > 2147483647 {
             if event[0] == 3 {
                 app.desk.split = 0; app.ui.hud.capture = 0; app.ui.hud.hover = 0; app.ui.hud.dirty = true;
+                app.tex.browser.capture = 0;
                 ak_editor_cancel_drag(app); return true;
             }
             return false;

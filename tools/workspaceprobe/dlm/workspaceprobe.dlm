@@ -1626,6 +1626,17 @@ native {
         return t.browser.state == 2 && !t.browser.write_error;
     }
 
+    fn probe_tex_photo(c: &AkCanvas, photo: AkRect) -> U64 {
+        let mut hash: U64 = U64(14695981039346656037);
+        for j in 0..cast<USize>(photo.h) {
+            let row: USize = (cast<USize>(photo.y)+j)*c.frame.width+cast<USize>(photo.x);
+            for i in 0..cast<USize>(photo.w) {
+                hash = wrapping_mul(hash ^ cast<U64>(c.frame.pixels[row+i]),U64(1099511628211));
+            }
+        }
+        return hash;
+    }
+
     fn probe_tex_library() -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let r: AkWorkspace = ak_workspace(1280,800);
@@ -1663,7 +1674,7 @@ native {
         } else { ak_text_append(&mut log_,utf8_bytes("   live fallback")); }
         push(&mut log_,U8(10)); os_console(slice(&log_,0,len(&log_)),false);
         let p: AkTexShelf = ak_tex_shelf(&a.tex,v);
-        desk_click(&mut a,r,ak_tex_card(p,1));
+        desk_click(&mut a,r,ak_tex_card(p,1)); desk_click(&mut a,r,ak_tex_card(p,1));
         if a.tex.tab != 2 || ak_tex_choice(&a.tex) != 2 || a.tex.index != 1 || a.tex.cursor != 1 { return 219; }
         desk_click(&mut a,r,p.star); desk_click(&mut a,r,p.filters[1]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 220; }
@@ -1696,7 +1707,15 @@ native {
             desk_pointer(&mut a,r,8,p.photo.x+8,p.photo.y+8,1);
             if a.tex.browser.shape != i || a.tex.browser.zoom != 1 || a.tex.browser.yaw == 0.0 ||
                 !ak_studio_draw(&mut canvas,&mut target,&mut a,r) { return 228; }
+            let turn: F32 = a.tex.browser.yaw;
             desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,3);
+            desk_pointer(&mut a,r,4,p.photo.x+83,p.photo.y+23,3);
+            desk_pointer(&mut a,r,3,p.photo.x+83,p.photo.y+23,3);
+            if a.tex.browser.capture != 0 || a.tex.browser.yaw != turn || a.tex.browser.zoom != 1 ||
+                a.tex.browser.light_yaw == 0.0 || a.tex.browser.light_pitch == 0.0 { return 201; }
+            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,3);
+            desk_pointer(&mut a,r,3,p.photo.x+3,p.photo.y+3,3);
+            if a.tex.browser.yaw != 0.0 || a.tex.browser.light_yaw != 0.0 || a.tex.browser.zoom != 0 { return 202; }
         }
         probe_tex_type(&mut a,r,"vent Laboratory");
         if ak_tex_choice(&a.tex) != 2 { return 229; }
@@ -1708,6 +1727,8 @@ native {
         desk_key(&mut a,r,0x1ff1b); desk_click(&mut a,r,p.filters[2]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 232; }
         desk_click(&mut a,r,ak_tex_card(p,0)); desk_click(&mut a,r,ak_tex_card(p,0));
+        if a.tex.tab != 2 || a.tex.cursor != 1 || ak_tex_choice(&a.tex) != 2 { return 203; }
+        desk_click(&mut a,r,p.open);
         if a.tex.tab != 0 || a.tex.index != 2 || len(&a.tex.browser.recent) != 1 { return 233; }
         ak_tex_bank_start(&mut target.tex_assets,&mut a.tex);
         if !probe_tex_assets(&mut target,&mut a.tex) { return 234; }
@@ -1720,6 +1741,39 @@ native {
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || !probe_tex_wait(&mut target,&mut a.tex) ||
                 len(&a.tex.browser.tiles[1]) != 9216 { return 236; }
         }
+        // Finish a full material after the filter changed. Its maps must be discarded.
+        if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || len(&target.tex_jobs) != 1 { return 204; }
+        probe_tex_type(&mut a,r,"#530");
+        if !probe_tex_wait(&mut target,&mut a.tex) || a.tex.browser.material_id != 0 { return 205; }
+        desk_key(&mut a,r,0x1ff1b);
+        if ak_tex_choice(&a.tex) != 2 || !ak_studio_draw(&mut canvas,&mut target,&mut a,r) ||
+            !probe_tex_wait(&mut target,&mut a.tex) || a.tex.browser.material_id != 2 ||
+            len(&a.tex.browser.material) != 65536 { return 206; }
+        let cursor: USize = a.tex.cursor;
+        let revision: U64 = a.doc.live.revision;
+        for i in 0..4 {
+            desk_click(&mut a,r,p.shapes[i]); desk_click(&mut a,r,p.modes[1]);
+            if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) { return 207; }
+            let before: U64 = probe_tex_photo(&canvas,p.photo);
+            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,1);
+            desk_pointer(&mut a,r,3,p.photo.x+124,p.photo.y+34,1);
+            if a.tex.browser.yaw != 0.0 || a.tex.browser.light_yaw == 0.0 ||
+                !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || before == probe_tex_photo(&canvas,p.photo) ||
+                len(&target.tex_jobs) != 0 || a.tex.cursor != cursor || a.doc.live.revision != revision { return 208; }
+            desk_click(&mut a,r,p.modes[2]); desk_click(&mut a,r,p.modes[0]);
+            if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || before != probe_tex_photo(&canvas,p.photo) { return 209; }
+        }
+        a.doc.root = ak_text_copy(utf8_bytes(".akcache/probe-texgen-assets"));
+        if os_make_directories(slice(&a.doc.root,0,len(&a.doc.root))) != 0 ||
+            !ak_edit_create(&mut a.doc,2,a.view.focus,utf8_bytes("builtin:cube")) { return 210; }
+        let slot: USize = cast<USize>(a.doc.live.selected.index)-1;
+        let mesh_rev: U64 = a.doc.live.revision;
+        a.tex.size = 64;
+        desk_click(&mut a,r,p.apply);
+        if a.tex.browser.applied != 2 || a.tex.tab != 2 || a.tex.cursor != cursor ||
+            a.doc.live.revision == mesh_rev || len(&a.doc.live.scene.world.entities[slot].maps) != 5 ||
+            len(&a.doc.live.scene.world.entities[slot].maps[0].path) == 0 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.revision != mesh_rev { return 239; }
         for i in 0..50 {
             desk_click(&mut a,r,p.shapes[i%4]);
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || a.tex.tab != 2 { return 237; }

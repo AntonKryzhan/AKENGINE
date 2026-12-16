@@ -19,11 +19,33 @@ native {
         return true;
     }
 
+    // Match Apply PBR. The graph and all map buffers here belong to the worker.
+    fn ak_tex_build_material(t: &mut AkTexGen) -> Bool {
+        let channels: Array<USize,4> = array<Array<USize,4>>(0,2,7,5);
+        let mut pixels: Buffer<AkTexSample> = buffer<AkTexSample>(65536);
+        for i in 0..4 {
+            let channel: USize = channels[i];
+            if channel == 2 && t.graph.outputs[2] == 0 && t.graph.outputs[1] == 0 { continue; }
+            if channel == 5 && t.graph.outputs[5] == 0 { continue; }
+            t.channel = channel;
+            if !ak_tex_render(t,256) || len(&t.image) != 65536 { return false; }
+            for j in 0..65536 {
+                if i == 0 { pixels[j] = AkTexSample(t.image[j],0xffff8080,0,0); }
+                else if i == 1 { pixels[j].normal = t.image[j]; }
+                else if i == 2 { pixels[j].mra = t.image[j]; }
+                else { pixels[j].emission = t.image[j]; }
+            }
+        }
+        t.browser.material = move pixels;
+        return true;
+    }
+
     fn ak_tex_preview_build(t: &mut AkTexGen) -> Unit {
         if t.browser.request != 0 {
-            if ak_tex_decode(&mut t.graph,slice(&t.catalog,0,len(&t.catalog))) && !ak_tex_render(t,96) {
-                t.browser.offline = len(&t.gpu) == 0;
-            }
+            if !ak_tex_decode(&mut t.graph,slice(&t.catalog,0,len(&t.catalog))) { return; }
+            if t.browser.material_id != 0 {
+                if !ak_tex_build_material(t) { t.browser.offline = len(&t.gpu) == 0; }
+            } else if !ak_tex_render(t,96) { t.browser.offline = len(&t.gpu) == 0; }
         } else if t.board { ak_tex_thumbnails(t); }
         else if !ak_tex_render(t,256) { t.width = 1; resize(&mut t.image,0); }
     }
@@ -41,6 +63,8 @@ native {
 
     fn ak_tex_take_gpu(gpu: &mut Buffer<AkTexGpu>) -> Buffer<AkTexGpu> { return move *gpu; }
     fn ak_tex_take_pixels(pixels: &mut Buffer<U32>) -> Buffer<U32> { return move *pixels; }
+
+    fn ak_tex_take_material(pixels: &mut Buffer<AkTexSample>) -> Buffer<AkTexSample> { return move *pixels; }
 
     fn ak_tex_snapshot(t: &AkTexGen) -> AkTexGen {
         let mut work: AkTexGen = zero<AkTexGen>();
@@ -83,6 +107,7 @@ native {
             let e: AkTexEntry = t.entries[id-1];
             work.catalog = ak_text_copy(slice(&t.catalog,e.offset,e.count));
             work.browser.request = id; work.browser.key = t.browser.key;
+            if id == ak_tex_choice(&*t) && ak_tex_has_tile(&*t,id-1) { work.browser.material_id = id; }
         } else { work = ak_tex_snapshot(&*t); }
         work.gpu = ak_tex_take_gpu(&mut t.gpu);
         let mut data_: Buffer<AkTexGen> = buffer<AkTexGen>(0);
@@ -111,12 +136,20 @@ native {
             if len(&t.gpu) == 0 { t.gpu = ak_tex_take_gpu(&mut work.gpu); }
             if work.browser.request != 0 {
                 let id: USize = work.browser.request-1;
-                if t.browser.key == work.browser.key && id < len(&t.browser.tiles) {
+                if work.browser.material_id != 0 {
+                    // A completed selection must not replace a newer choice or a different catalog.
+                    if t.open && t.tab == 2 && t.browser.key == work.browser.key &&
+                        ak_tex_choice(&*t) == work.browser.material_id {
+                        t.browser.material = ak_tex_take_material(&mut work.browser.material);
+                        t.browser.material_id = work.browser.material_id;
+                        if work.browser.offline { t.browser.offline = true; }
+                    }
+                } else if t.browser.key == work.browser.key && id < len(&t.browser.tiles) {
                     if len(&work.image) == 9216 { t.browser.tiles[id] = ak_tex_take_pixels(&mut work.image); }
                     else if work.browser.offline { t.browser.offline = true; }
                     else { resize(&mut t.browser.tiles[id],1); }
-                    t.browser.request = 0;
                 }
+                t.browser.request = 0;
             } else if t.open && t.preview_current && t.board == work.board && t.channel == work.channel {
                 if t.board && ak_tex_thumb_port(&*t) == ak_tex_thumb_port(&*work) {
                     t.thumbs = ak_tex_take_pixels(&mut work.thumbs);
