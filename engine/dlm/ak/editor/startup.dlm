@@ -31,6 +31,15 @@ native {
         if opened.result != 0 { return opened; }
         let session: &mut AkViewSession = resource_get_mut(&mut work.gpu.live[0]);
         let host: &AkVkWindow = resource_get(&session.host[0]);
+        // Win32 WSI setup may synchronously message the window owner. Open
+        // the first chain and compile both UI pipelines on this worker too.
+        if work.gpu.native_[0] == 1 && work.gpu.native_[3] != 0 && work.gpu.native_[4] != 0 {
+            let client: VkExtent2D = VkExtent2D(cast<U32>(work.gpu.native_[3]),cast<U32>(work.gpu.native_[4]));
+            os_console(utf8_bytes("AK startup: preparing editor swapchain\n"),false);
+            let surface: AkVkStatus = ak_screen_open(host,&mut session.screens,client,work.gpu.limit);
+            if surface.result != 0 && surface.result != 1 && surface.result != -1000001004 { return surface; }
+            if surface.result == 0 { work.gpu.chains = 1; }
+        }
         let api: &AkVkApi = &host.loader.api;
         let device: &AkVkDevice = resource_get(&host.device);
         os_console(utf8_bytes("AK startup: compiling viewport pipelines\n"),false);

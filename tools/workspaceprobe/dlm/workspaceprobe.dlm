@@ -709,6 +709,22 @@ native {
         ak_text_append(&mut message,utf8_bytes(" repeated=")); ak_text_unsigned(&mut message,target.gpu.ui_bytes);
         ak_text_append(&mut message,utf8_bytes(" reserved=")); ak_text_unsigned(&mut message,capacity);
         push(&mut message,U8(10)); os_console(slice(&message,0,len(&message)),false);
+        // A live swapchain must display the CPU library canvas. Handle Esc
+        // before retiring its submission, then resume the same scene.
+        let prior: U64 = target.gpu.presents; let chains: U64 = target.gpu.chains;
+        desk_click(&mut app,r,ak_tex_tab(r));
+        let side: I32 = ak_tex_side(r.viewport);
+        desk_click(&mut app,r,AkRect(r.viewport.x+3+2*(side/3),r.viewport.y+68,side/3-4,25));
+        if app.tex.tab != 2 || !ak_studio_draw(&mut canvas,&mut target,&mut app,r) ||
+            canvas.frame.paint.active || target.region.w != 0 { return 200; }
+        let library: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+        if library.result != 0 || target.gpu.ui_bytes != full || target.gpu.presents != prior { return 201; }
+        desk_key(&mut app,r,0x1ff1b);
+        if app.tex.tab != 0 || !app.tex.open || !probe_retire(&mut target,&mut app) || target.gpu.presents != prior+1 { return 202; }
+        desk_key(&mut app,r,0x1ff1b);
+        if app.tex.open || !ak_studio_draw(&mut canvas,&mut target,&mut app,r) ||
+            ak_view_present(&mut target,&mut app,&canvas.frame).result != 0 || !probe_retire(&mut target,&mut app) ||
+            target.gpu.presents != prior+2 || target.gpu.chains != chains { return 203; }
         ak_view_attach(&mut target,zero<Array<USize,5>>());
         return 0;
     }

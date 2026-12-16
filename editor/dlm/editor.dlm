@@ -171,6 +171,7 @@ native {
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
         let mut retry: Bool = false;
+        let mut tex_canvas: Bool = false;
         let mut waiting: Bool = false;
         let mut refresh: Bool = false;
         let mut reading: Bool = false;
@@ -187,17 +188,25 @@ native {
             if ak_tex_bank_poll(&mut target.tex_assets,&mut app.tex) && tex { redraw = true; }
             if app.tex.browser.save && app.tex.browser.state == 2 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
             let priming: Bool = target.first_submit;
-            // The texture editor owns a complete CPU canvas. Leave any pending
-            // scene fences and swapchain presents to the next scene frame.
+            // Keep the CPU canvas while the scene starts. Once a swapchain
+            // owns the window, present the same pixels through that surface.
+            let surface: Bool = !tex || (target.gpu.chains != 0 && len(&target.gpu.live) != 0 && !priming);
             let mut ready: AkVkStatus = ak_vk_ok();
-            if !tex || reading { ready = ak_view_ready(target,&mut app.perf); }
-            else { retry = false; deadline = 0; }
+            if surface || reading { ready = ak_view_ready(target,&mut app.perf); }
+            else { retry = false; }
+            if tex { deadline = 0; }
             if priming && !target.first_submit { redraw = true; }
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
             if ready.result == -1000001004 { retry = true; busy = true; }
             else if !busy && ready.result != 0 {
                 if !ak_view_failed(target,ready) { return 1; }
                 reading = false; refresh = waiting; redraw = true;
+            }
+            // Esc must be able to restore the scene while an older submission
+            // is still in flight. Use the same CPU preview as at startup.
+            if busy && tex_canvas && !tex && !reading && !waiting && redraw {
+                target.first_submit = true; target.stamp.valid = false; target.active = false;
+                busy = false; retry = false; deadline = 0;
             }
             if reading && !busy {
                 if !ak_view_resolve_id(target) { return 1; }
@@ -216,18 +225,28 @@ native {
             if !running || waiting || retry || target.resize_at != 0 || period != target.policy.target_ns ||
                 !ak_view_direct(&*target) { deadline = 0; }
             let available: Bool = !busy || (target.gpu.ahead && !waiting && !retry && !reading);
-            if available && visible && now >= deadline && ((redraw && (!waiting || refresh)) || retry) {
+            // A long scene or composite fence cannot prevent Library from
+            // painting. Replay only the latest canvas once the slot is free.
+            let immediate: Bool = tex && redraw && !available && !reading && !waiting;
+            if (available || immediate) && visible && now >= deadline && ((redraw && (!waiting || refresh)) || retry) {
                 // Retry a busy swapchain with the same canvas unless input superseded it.
                 if redraw && (!waiting || refresh) {
                     layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
                     if !ak_studio_draw(canvas,target,app,layout) { return 1; }
+                    tex_canvas = tex;
                     if first_canvas { os_console(utf8_bytes("AK startup: presenting workspace\n"),false); }
                 }
                 let mut shown: AkVkStatus = AkVkStatus(3,"TEXGEN canvas");
-                if !tex { shown = ak_view_present(target,app,&canvas.frame); }
+                if surface && !immediate {
+                    let deferred: Bool = target.gpu.defer_present;
+                    if tex { target.gpu.defer_present = true; }
+                    shown = ak_view_present(target,app,&canvas.frame);
+                    if tex { target.gpu.defer_present = deferred; }
+                }
                 retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
                 if shown.result == 3 {
                     window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                    retry = immediate;
                     if first_canvas {
                         first_canvas = false;
                         os_console(utf8_bytes("AK startup: workspace visible\n"),false);
