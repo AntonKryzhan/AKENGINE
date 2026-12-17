@@ -86,9 +86,14 @@ native {
     }
 
     fn ak_gpu_object(entity: &AkEntity, slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera, pose: USize) -> AkGpuReady {
+        return ak_gpu_rotated_object(entity,slot,binding,bounds,camera,pose,ak_transform_quat_from_euler(entity.transform.value.rotation));
+    }
+
+    fn ak_gpu_rotated_object(entity: &AkEntity, slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera,
+        pose: USize, orientation: AkQuat) -> AkGpuReady {
         let t: AkEulerTransform = entity.transform.value;
         let origin: AkWorldPosition = ak_ecs_position(entity);
-        let caster: AkCasterPose = AkCasterPose(ak_transform_quat_from_euler(t.rotation),ak_world_relative(origin,camera.position,1024.0));
+        let caster: AkCasterPose = AkCasterPose(orientation,ak_world_relative(origin,camera.position,1024.0));
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,caster.orientation));
         let position: AkVec3 = ak_geo_rotate(camera.view,caster.origin);
         let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
@@ -103,6 +108,11 @@ native {
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
         bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera) -> AkGpuReady {
+        return ak_gpu_prepare_rotation(entity,slot,meshes,materials,bindings,geometry,camera,zero<AkMeshRotation>());
+    }
+
+    fn ak_gpu_prepare_rotation(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
+        bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera, entry: AkMeshRotation) -> AkGpuReady {
         if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) ||
             (entity.components & U32(81)) != U32(17) { return zero<AkGpuReady>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
@@ -116,6 +126,11 @@ native {
             return AkGpuReady(binding,zero<AkGpuObject>(),2);
         }
         if len(&mesh.rig.weights) != 0 { return AkGpuReady(binding,zero<AkGpuObject>(),3); }
+        // The cache only depends on the angles. Position, scale, bounds,
+        // visibility, material, camera and the shadow stamp always stay live.
+        if ak_mesh_rotation_matches(entry,entity.transform.value.rotation) {
+            return ak_gpu_rotated_object(entity,slot,binding,mesh.bounds,camera,0,entry.q);
+        }
         return ak_gpu_object(entity,slot,binding,mesh.bounds,camera,0);
     }
 
@@ -125,6 +140,14 @@ native {
         return ak_gpu_prepare(&world.entities[slot],slot,meshes,materials,bindings,geometry,camera);
     }
 
+    fn ak_gpu_job_rotation(row: USize, world: &AkWorld, order: &Buffer<U32>, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
+        bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera,
+        rotations: &Buffer<AkMeshRotation>) -> AkGpuReady guarantees(ThreadSafe) {
+        let slot: USize = cast<USize>(order[row])-1;
+        if slot >= len(rotations) { return ak_gpu_job(row,world,order,meshes,materials,bindings,geometry,camera); }
+        return ak_gpu_prepare_rotation(&world.entities[slot],slot,meshes,materials,bindings,geometry,camera,rotations[slot]);
+    }
+
     fn ak_gpu_dispatch(world: &AkWorld, library: &AkMeshLibrary, collector: &AkGpuCollector, camera: AkRasterCamera,
         jobs: &mut AkJobStats) -> Buffer<AkGpuReady> {
         let count: USize = ak_raster_instance_count(world,&library.selection);
@@ -132,11 +155,11 @@ native {
         if count < 512 || !ak_jobs_parallel(&library.workers,count,grain) { return zero<Buffer<AkGpuReady>>(); }
         ak_jobs_record(jobs,&library.workers,count,grain);
         if library.selection.enabled {
-            return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job,world,&library.selection.meshes,
-                &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+            return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job_rotation,world,&library.selection.meshes,
+                &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations);
         }
-        return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job,world,&world.order,
-            &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+        return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job_rotation,world,&world.order,
+            &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations);
     }
 
     // Only the owner assigns palette offsets and bucket numbers, in source order.
@@ -163,7 +186,9 @@ native {
 
     fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,
         library: &AkMeshLibrary, camera: AkRasterCamera) -> Bool {
-        let item: AkGpuReady = ak_gpu_prepare(entity,slot,&library.meshes,&library.materials,&library.bindings,&collector.geometry,camera);
+        let mut entry: AkMeshRotation = zero<AkMeshRotation>();
+        if slot < len(&library.rotations) { entry = library.rotations[slot]; }
+        let item: AkGpuReady = ak_gpu_prepare_rotation(entity,slot,&library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,entry);
         return ak_gpu_commit(collector,entity,slot,library,camera,item);
     }
 
@@ -201,6 +226,21 @@ native {
             indices[first+i] = id;
         }
         return AkGpuRange(cast<U32>(first),cast<U32>(len(&mesh.indices)),cast<I32>(base));
+    }
+
+    // The depth vertex shader indexes the contiguous seed list with
+    // gl_InstanceIndex. Never reorder ties or cross a geometry/material boundary.
+    fn ak_gpu_seed_end(seeds: &Buffer<AkGpuSeed>, first: USize) -> USize {
+        if first >= len(seeds) { return len(seeds); }
+        let seed: AkGpuSeed = seeds[first];
+        let mut end: USize = first+1;
+        while end < len(seeds) {
+            let other: AkGpuSeed = seeds[end];
+            if other.slot != seed.slot || other.range.first != seed.range.first ||
+                other.range.count != seed.range.count || other.range.base != seed.range.base { break; }
+            end = end+1;
+        }
+        return end;
     }
 
     // Prepass candidates affect cost only. Visibility comes from rasterized

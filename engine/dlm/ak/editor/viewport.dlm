@@ -143,6 +143,7 @@ native {
     fn ak_view_cpu(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Bool {
         let w: USize = target.frame.width;
         let h: USize = target.frame.height;
+        target.frame.paint.active = false;
         resize(&mut target.frame.paint.rows,0);
         let mut budget: USize = w*h;
         let starting: Bool = ak_view_starting(&*target);
@@ -507,8 +508,13 @@ native {
     }
 
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
+        return ak_view_layers(target,app,width,height,false);
+    }
+
+    fn ak_view_layers(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize, batch: Bool) -> Bool {
         let stamp: AkViewStamp = ak_view_stamp(app,target.mode);
-        let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp);
+        let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp) &&
+            (!ak_view_direct(&*target) || target.frame.paint.active == batch);
         let settle: Bool = same && target.detail_at != 0 && os_monotonic_ns() >= target.detail_at;
         if same && !target.gpu.refine && !settle { return true; }
         if !same { target.passes = 0; }
@@ -517,6 +523,8 @@ native {
         target.detail_at = 0;
         target.stamp.valid = false;
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
+        target.frame.paint.active = batch;
+        resize(&mut target.frame.paint.draws,0);
         let world: &AkWorld = &app.doc.live.scene.world;
         target.renders = target.renders+1;
         let game: Bool = app.desk.game && app.media.panel == 0;

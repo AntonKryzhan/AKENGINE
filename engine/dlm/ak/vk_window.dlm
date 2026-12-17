@@ -224,7 +224,7 @@ native {
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
-        let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+        let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
         if scene.status.result != 0 { return scene.status; }
         if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
         ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);

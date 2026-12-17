@@ -1,12 +1,13 @@
 module ak.editor.texgen_browser
-import ak.editor.chrome
+import ak.editor.texgen_surface
 
 native {
     record AkTexShelf repr(C) {
         back: AkRect; query: AkRect; clear: AkRect; grid: AkRect; list: AkRect; close: AkRect;
         filters: Array<AkRect,3>; group: AkRect; sort: AkRect; total: AkRect;
         cards: AkRect; track: AkRect; thumb: AkRect; reset: AkRect;
-        detail: AkRect; photo: AkRect; star: AkRect; open: AkRect; shapes: Array<AkRect,4>;
+        detail: AkRect; photo: AkRect; star: AkRect; open: AkRect; apply: AkRect; shapes: Array<AkRect,4>;
+        zoom_out: AkRect; zoom_in: AkRect; reset_view: AkRect; tint: AkRect; key: AkRect; ambient: AkRect;
         cols: I32; rows: I32; end: I32; first: I32;
     }
 
@@ -27,13 +28,22 @@ native {
         let side: I32 = ak_desk_clamp(v.w/3,218,360);
         p.detail = AkRect(right-side,y+71,side,bottom-y-71);
         p.star = AkRect(right-35,p.detail.y+5,30,30);
-        p.open = AkRect(p.detail.x+8,bottom-39,side-16,31);
-        let mut size: I32 = ak_desk_clamp(p.detail.h-173,64,side-16);
-        let mut top: I32 = p.detail.y+73;
-        if p.detail.h < 295 { top = p.detail.y+62; size = p.detail.h-147; }
+        let left: I32 = p.detail.x+8; let half: I32 = (side-20)/2;
+        p.open = AkRect(left,bottom-39,half,31);
+        p.apply = AkRect(left+half+4,bottom-39,half,31);
+        let mut top: I32 = p.detail.y+62;
+        if p.detail.h < 312 { top = p.detail.y+42; }
+        let size: I32 = ak_desk_clamp(p.open.y-top-89,64,side-16);
         p.photo = AkRect(p.detail.x+(side-size)/2,top,size,size);
-        let step: I32 = (side-14)/4;
-        for i in 0..4 { p.shapes[i] = AkRect(p.detail.x+8+cast<I32>(i)*step,top+size+7,step-2,24); }
+        let row: I32 = top+size+5;
+        let step: I32 = (side-16)/4;
+        p.shapes[0] = AkRect(left,row,step-15,24); p.shapes[1] = AkRect(left+step-13,row,step+4,24);
+        p.shapes[2] = AkRect(left+2*step-7,row,step-4,24);
+        p.shapes[3] = AkRect(left+3*step-9,row,side-7-3*step,24);
+        p.zoom_out = AkRect(left,row+28,26,24); p.zoom_in = AkRect(left+28,row+28,26,24);
+        p.reset_view = AkRect(left+58,row+28,half-58,24);
+        p.tint = AkRect(left+half+4,row+28,half,24);
+        p.key = AkRect(left,row+56,half,24); p.ambient = AkRect(left+half+4,row+56,half,24);
         p.cards = AkRect(x,p.detail.y,p.detail.x-x-21,p.detail.h-23);
         p.cols = ak_desk_clamp(p.cards.w/112,1,16);
         p.rows = ak_desk_clamp(p.cards.h/128,1,32);
@@ -55,9 +65,11 @@ native {
     // A custom catalog without a matching AKP1 bank fills only visible cells,
     // reusing the graph worker and prioritizing the current selection.
     fn ak_tex_requested(t: &AkTexGen, v: AkRect) -> USize {
-        if t.browser.offline || len(&t.browser.tiles) == 0 { return 0; }
+        if t.browser.offline || t.browser.state != 2 { return 0; }
         let selected: USize = ak_tex_choice(t);
         if selected == 0 { return 0; }
+        if selected != t.browser.material.id && ak_tex_has_tile(t,selected-1) { return selected; }
+        if len(&t.browser.tiles) == 0 { return 0; }
         if len(&t.browser.tiles[selected-1]) == 0 { return selected; }
         let p: AkTexShelf = ak_tex_shelf(t,v);
         let start: USize = cast<USize>(p.first*p.cols);
@@ -67,11 +79,6 @@ native {
             if len(&t.browser.tiles[id]) == 0 { return id+1; }
         }
         return 0;
-    }
-
-    fn ak_tex_has_tile(t: &AkTexGen, id: USize) -> Bool {
-        return len(&t.browser.bank) >= 24+(id+1)*27648 ||
-            (id < len(&t.browser.tiles) && len(&t.browser.tiles[id]) == 9216);
     }
 
     fn ak_tex_card(p: AkTexShelf, i: I32) -> AkRect {
@@ -113,106 +120,32 @@ native {
         }
     }
 
-    // Orthographic preview. Cards (0) always show a single unmodified tile.
+    // Keep cards independent of the detail view, including its light and zoom.
     fn ak_tex_photo(c: &mut AkCanvas, t: &AkTexGen, id: USize, r: AkRect, shape: USize) -> Unit {
-        if r.w <= 0 || r.h <= 0 || id >= len(&t.entries) { return; }
+        if r.w <= 0 || r.h <= 0 || id >= len(&t.entries) || !ak_tex_has_tile(t,id) { return; }
         let b: &AkTexBrowser = &t.browser;
-        let bank: Bool = len(&b.bank) >= 24+(id+1)*27648;
-        if !ak_tex_has_tile(t,id) { return; }
         let clip: AkRect = ak_ui_clip(r,AkRect(0,0,cast<I32>(c.frame.width),cast<I32>(c.frame.height)));
         if clip.w < 1 || clip.h < 1 { return; }
-        if bank && (shape == 0 || (shape == 1 && b.zoom == 0 && b.yaw == 0.0 && b.pitch == 0.0)) {
+        if shape != 0 {
+            let size: USize = b.raster_size;
+            if size == 0 || b.raster_id != id+1 || b.raster_shape+1 != shape { return; }
             for j in 0..cast<USize>(clip.h) {
                 let row: USize = (cast<USize>(clip.y)+j)*c.frame.width+cast<USize>(clip.x);
-                let sy: USize = (cast<USize>(clip.y-r.y)+j)*96/cast<USize>(r.h);
-                let line: USize = 24+(id*96+sy)*288;
+                let line: USize = ((cast<USize>(clip.y-r.y)+j)*size/cast<USize>(r.h))*size;
                 for i in 0..cast<USize>(clip.w) {
-                    let at: USize = line+((cast<USize>(clip.x-r.x)+i)*96/cast<USize>(r.w))*3;
-                    c.frame.pixels[row+i] = U32(0xff000000)|(cast<U32>(b.bank[at])<<16)|
-                        (cast<U32>(b.bank[at+1])<<8)|cast<U32>(b.bank[at+2]);
+                    let sx: USize = (cast<USize>(clip.x-r.x)+i)*size/cast<USize>(r.w);
+                    c.frame.pixels[row+i] = b.raster[line+sx];
                 }
             }
             return;
         }
-        let yaw: F32 = b.yaw+0.58; let angle: F32 = 0.34+b.pitch;
-        let ct: F32 = cos(yaw); let st: F32 = sin(yaw);
-        let ca: F32 = cos(angle); let sa: F32 = sin(angle);
-        let mut scale: F32 = 1.0;
-        if shape != 0 { scale = 1.0/(1.0+cast<F32>(b.zoom)*0.125); }
-        let dx: F32 = 2.0*scale/cast<F32>(r.w);
-        let dy: F32 = 2.0*scale/cast<F32>(r.h);
         for j in 0..cast<USize>(clip.h) {
-            let y: F32 = scale-(cast<F32>(clip.y-r.y)+cast<F32>(j)+0.5)*dy;
             let row: USize = (cast<USize>(clip.y)+j)*c.frame.width+cast<USize>(clip.x);
+            let sy: USize = (cast<USize>(clip.y-r.y)+j)*96/cast<USize>(r.h);
             for i in 0..cast<USize>(clip.w) {
-                let x: F32 = (cast<F32>(clip.x-r.x)+cast<F32>(i)+0.5)*dx-scale;
-                let mut u: F32 = x*0.5+0.5; let mut v: F32 = 0.5-y*0.5; let mut light: F32 = 1.0;
-                if shape == 1 { u = u-b.yaw*0.15915494; v = v-b.pitch*0.5; }
-                if shape == 2 {
-                    let z2: F32 = 0.91-x*x-y*y;
-                    if z2 < 0.0 { continue; }
-                    let z: F32 = sqrt(z2);
-                    let h: F32 = y*ca+z*sa; let d: F32 = z*ca-y*sa;
-                    u = (atan2(x,d)-b.yaw)*0.31830989+0.5;
-                    v = 0.5-atan2(h,sqrt(x*x+d*d))*0.31830989;
-                    light = 0.34+ak_tex_limit(-0.45*x+0.56*y+0.72*z,0.0,1.0)*0.83;
-                }
-                if shape == 3 {
-                    // Inverse-rotate the camera ray, then intersect the three front slabs.
-                    let pos: Array<F32,3> = array<Array<F32,3>>(x*ct+y*sa*st,y*ca,x*st-y*sa*ct);
-                    let dir: Array<F32,3> = array<Array<F32,3>>(-ca*st,sa,ca*ct);
-                    let mut near: F32 = 8.0; let mut far: F32 = -8.0; let mut axis: USize = 0;
-                    for k in 0..3 {
-                        if dir[k] > -0.00001 && dir[k] < 0.00001 {
-                            if pos[k] < -0.59 || pos[k] > 0.59 { far = 9.0; }
-                        } else {
-                            let mut edge: F32 = 0.59;
-                            if dir[k] < 0.0 { edge = -0.59; }
-                            let a: F32 = (edge-pos[k])/dir[k]; let z: F32 = (-edge-pos[k])/dir[k];
-                            if a < near { near = a; axis = k; }
-                            if z > far { far = z; }
-                        }
-                    }
-                    if far > near { continue; }
-                    let mut s: F32 = pos[0]+near*dir[0]; let mut h: F32 = pos[1]+near*dir[1];
-                    if axis == 0 { s = pos[2]+near*dir[2]; light = 0.66; }
-                    if axis == 1 { h = pos[2]+near*dir[2]; light = 1.12; }
-                    if axis == 2 { light = 0.9; }
-                    u = 0.5+s/1.18; v = 0.5-h/1.18;
-                }
-                if shape == 4 {
-                    if x*x > 0.4356 { continue; }
-                    let z: F32 = sqrt(0.4356-x*x);
-                    let a: F32 = ak_tex_limit(angle,-0.75,0.75);
-                    let h: F32 = (y+z*sin(a))/cos(a);
-                    if h > 0.74 || h < -0.74 {
-                        if a > -0.00001 && a < 0.00001 { continue; }
-                        let mut edge: F32 = 0.74;
-                        if a < 0.0 { edge = -0.74; }
-                        let d: F32 = (edge*cos(a)-y)/sin(a);
-                        if d > z || d < -z { continue; }
-                        u = 0.5+(ct*x-st*d)/1.32; v = 0.5+(st*x+ct*d)/1.32; light = 1.10;
-                    } else {
-                        u = (atan2(x,z)-b.yaw)*0.47746483+0.5; v = 0.5-h/1.48;
-                        light = 0.37+ak_tex_limit(z-0.64*x,0.0,1.0);
-                    }
-                }
-                u = ak_tex_limit(u-floor(u),0.0,0.999999);
-                v = ak_tex_limit(v-floor(v),0.0,0.999999);
-                let mut red: U32 = 0; let mut green: U32 = 0; let mut blue: U32 = 0;
-                if bank {
-                    let at: USize = 24+((id*96+cast<USize>(floor(v*96.0)))*96+cast<USize>(floor(u*96.0)))*3;
-                    red = cast<U32>(b.bank[at]); green = cast<U32>(b.bank[at+1]); blue = cast<U32>(b.bank[at+2]);
-                } else {
-                    let pixel: U32 = b.tiles[id][(95-cast<USize>(floor(v*96.0)))*96+cast<USize>(floor(u*96.0))];
-                    red = pixel&255; green = (pixel>>8)&255; blue = (pixel>>16)&255;
-                }
-                if shape > 1 {
-                    red = cast<U32>(floor(ak_tex_limit(cast<F32>(red)*light+0.5,0.0,255.0)));
-                    green = cast<U32>(floor(ak_tex_limit(cast<F32>(green)*light+0.5,0.0,255.0)));
-                    blue = cast<U32>(floor(ak_tex_limit(cast<F32>(blue)*light+0.5,0.0,255.0)));
-                }
-                c.frame.pixels[row+i] = U32(0xff000000)|(red<<16)|(green<<8)|blue;
+                let sx: USize = (cast<USize>(clip.x-r.x)+i)*96/cast<USize>(r.w);
+                let pixel: U32 = ak_tex_tile_pixel(b,id,sx,95-sy);
+                c.frame.pixels[row+i] = U32(0xff000000)|((pixel&255)<<16)|(pixel&0xff00)|((pixel>>16)&255);
             }
         }
     }
@@ -284,7 +217,21 @@ native {
         ak_tex_star(c,star,t.browser.stars[id] != 0);
     }
 
-    fn ak_tex_detail(c: &mut AkCanvas, t: &AkTexGen, p: AkTexShelf, id: USize) -> Unit {
+    fn ak_tex_light_bar(c: &mut AkCanvas, r: AkRect, name: Utf8, value: F32, maximum: F32, enabled: Bool) -> Unit {
+        let mut text: Buffer<U8> = ak_text_copy(utf8_bytes(name));
+        let digits: Buffer<U8> = ak_property_decimal(floor(cast<F64>(value)*100.0+0.5)/100.0,true);
+        ak_text_append(&mut text,slice(&digits,0,len(&digits)));
+        let mut color: U32 = 0xff8191a2;
+        ak_chrome_box(c,r,0xff151e28);
+        if enabled {
+            color = 0xffedf5ff;
+            let width: I32 = cast<I32>(floor(cast<F32>(r.w)*value/maximum+0.5));
+            if width > 0 { ak_chrome_box(c,AkRect(r.x,r.y,width,r.h),0xff365b7b); }
+        }
+        ak_ink_center(c,r,slice(&text,0,len(&text)),12,color);
+    }
+
+    fn ak_tex_detail(c: &mut AkCanvas, t: &AkTexGen, p: AkTexShelf, id: USize, can_apply: Bool) -> Unit {
         let d: AkRect = p.detail;
         let name: Buffer<U8> = ak_tex_library_name(t,id);
         ak_tex_caption(c,AkRect(d.x+5,d.y+4,d.w-40,36),&name,14);
@@ -294,7 +241,7 @@ native {
         ak_text_append(&mut tag,utf8_bytes(ak_tex_category(t.entries[id].category)));
         ak_text_append(&mut tag,utf8_bytes("   /   ")); ak_text_unsigned(&mut tag,cast<U64>(t.entries[id].nodes));
         ak_text_append(&mut tag,utf8_bytes(" nodes"));
-        ak_ink_center(c,AkRect(d.x+4,d.y+40,d.w-8,20),slice(&tag,0,len(&tag)),12,0xffabc8df);
+        if p.photo.y >= d.y+60 { ak_ink_center(c,AkRect(d.x+4,d.y+40,d.w-8,20),slice(&tag,0,len(&tag)),12,0xffabc8df); }
         ak_rect(&mut c.frame,p.photo,0xff131b25);
         if ak_tex_has_tile(t,id) {
             ak_tex_photo(c,t,id,p.photo,t.browser.shape+1);
@@ -304,18 +251,34 @@ native {
                 (id < len(&t.browser.tiles) && len(&t.browser.tiles[id]) == 1) { label = "Retry preview"; }
             ak_ink_center(c,p.photo,utf8_bytes(label),13,0xffc7daee);
         }
-        let shapes: Array<Utf8,4> = array<Array<Utf8,4>>("Flat","Ball","Box","Tube");
-        for i in 0..4 { ak_tex_badge(c,p.shapes[i],shapes[i],t.browser.shape == i); }
-        let hint: I32 = p.shapes[0].y+26;
-        if p.open.y-hint >= 18 {
-            ak_ink_center(c,AkRect(d.x,hint,d.w,p.open.y-hint),utf8_bytes("Drag  /  Wheel  /  RMB reset"),12,0xffb4c7d6);
+        let shapes: Array<Utf8,4> = array<Array<Utf8,4>>("2D","Sphere","Cube","Cylinder");
+        let b: &AkTexBrowser = &t.browser;
+        for i in 0..4 { ak_tex_badge(c,p.shapes[i],shapes[i],b.shape == i); }
+        ak_tex_badge(c,p.zoom_out,"-",false); ak_tex_badge(c,p.zoom_in,"+",false);
+        ak_tex_badge(c,p.reset_view,"Reset",false);
+        let tints: Array<Utf8,3> = array<Array<Utf8,3>>("Warm light","White light","Cool light");
+        let lit: Bool = b.shape != 0;
+        if lit { ak_tex_badge(c,p.tint,tints[b.tint],false); }
+        else { ak_ink_center(c,p.tint,utf8_bytes("Unlit"),12,0xff8191a2); }
+        ak_tex_light_bar(c,p.key,"Key  ",b.key_light,4.0,lit);
+        ak_tex_light_bar(c,p.ambient,"Ambient  ",b.ambient,1.0,lit);
+        let hint: I32 = p.key.y+p.key.h;
+        if p.open.y-hint >= 20 {
+            let mut help: Utf8 = "LMB rotate   /   RMB light   /   Wheel zoom";
+            if !lit { help = "Drag to pan   /   Wheel zoom"; }
+            ak_ink_center(c,AkRect(d.x,hint,d.w,p.open.y-hint),utf8_bytes(help),12,0xffb4c7d6);
         }
-        ak_chrome_box(c,p.open,0xff216397);
-        ak_ink_center(c,p.open,utf8_bytes("Open graph    Enter"),14,0xfff0f9ff);
+        ak_tex_badge(c,p.open,"Open graph",false);
+        if can_apply { ak_tex_badge(c,p.apply,"Apply PBR",true); }
+        else { ak_ink_center(c,p.apply,utf8_bytes("Select mesh"),13,0xff91a4b5); }
     }
 
-    fn ak_tex_browser_draw(c: &mut AkCanvas, t: &mut AkTexGen, v: AkRect) -> Unit {
+    fn ak_tex_browser_draw(c: &mut AkCanvas, t: &mut AkTexGen, v: AkRect, can_apply: Bool) -> Unit {
         let p: AkTexShelf = ak_tex_shelf(&*t,v);
+        let choice: USize = ak_tex_choice(&*t);
+        if choice != 0 && ak_tex_has_tile(&*t,choice-1) {
+            ak_tex_prepare_surface(&mut t.browser,choice,cast<USize>(p.photo.w));
+        }
         let b: &AkTexBrowser = &t.browser;
         ak_rect(&mut c.frame,AkRect(v.x,v.y,v.w,72),0xff202936);
         ak_tex_badge(c,p.back,"< Graph",false);
@@ -353,7 +316,6 @@ native {
         ak_text_unsigned(&mut count,cast<U64>(len(&t.entries))); ak_text_append(&mut count,utf8_bytes(" materials"));
         ak_ink_center(c,p.total,slice(&count,0,len(&count)),13,0xffbdcee0);
         ak_chrome_box(c,p.detail,0xff222d3a);
-        let choice: USize = ak_tex_choice(&*t);
         if choice == 0 {
             let mut empty: Utf8 = "No matching materials";
             if b.filter == 1 && len(&t.query) == 0 { empty = "No favorites in this category"; }
@@ -374,9 +336,21 @@ native {
                 ak_chrome_box(c,p.track,0xff1e2b38);
                 ak_chrome_box(c,p.thumb,0xff66859e);
             }
-            ak_tex_detail(c,&*t,p,choice-1);
+            ak_tex_detail(c,&*t,p,choice-1,can_apply);
         }
-        let mut text: Utf8 = "Double-click to open    /    Esc to go back";
+        let mut text: Utf8 = "Click to preview   /   Enter opens graph   /   Esc back";
+        if p.open.y-p.key.y < 44 && choice != 0 {
+            text = "LMB rotate   /   RMB light   /   Wheel zoom   /   Enter graph";
+            if b.shape == 0 { text = "Drag to pan   /   Wheel zoom   /   Enter opens graph"; }
+        }
+        if choice != 0 && b.material.id == choice && len(&b.material.albedo.levels) == 0 {
+            text = "Thumbnail   /   Click preview to retry PBR";
+            if b.shape != 0 { text = "LMB rotate   /   RMB light   /   Click to retry PBR"; }
+        }
+        if b.applied != 0 && b.applied == choice {
+            text = "PBR applied. Save the scene to keep the material.";
+            if b.apply_error { text = "Apply failed. Check Vulkan and the asset folder."; }
+        }
         if b.state == 1 { text = "Loading thumbnails..."; }
         if b.error { text = "Could not open this recipe. Graph unchanged."; }
         if b.write_error { text = "Could not save library preferences"; }
@@ -391,13 +365,12 @@ native {
 
     fn ak_tex_scroll_to(t: &mut AkTexGen, p: AkTexShelf, row: I32) -> Unit {
         t.browser.first = cast<USize>(ak_desk_clamp(row,0,p.end)*p.cols);
-        t.browser.clicked = 0; t.browser.hover = 0;
+        t.browser.hover = 0;
     }
 
     fn ak_tex_favorite(t: &mut AkTexGen, id: USize) -> Unit {
         if id >= len(&t.browser.stars) { return; }
         t.browser.stars[id] = 1-t.browser.stars[id]; t.browser.save = true;
-        t.browser.clicked = 0;
         if t.browser.filter == 1 {
             let at: USize = t.browser.focus; let keep: USize = ak_tex_choice(&*t);
             ak_tex_refilter(t,keep);
@@ -409,7 +382,52 @@ native {
         }
     }
 
+    fn ak_tex_orbit(angle: F32) -> F32 {
+        return angle-floor((angle+3.14159265)/6.28318531)*6.28318531;
+    }
+
+    fn ak_tex_zoom_view(b: &mut AkTexBrowser, delta: I32) -> Unit {
+        b.zoom = ak_desk_clamp(b.zoom+delta,-5,16);
+        b.raster_id = 0;
+    }
+
+    fn ak_tex_motion(b: &mut AkTexBrowser, p: AkTexShelf, x: I32, y: I32) -> Unit {
+        b.raster_id = 0;
+        let dx: F32 = cast<F32>(x-b.x); let dy: F32 = cast<F32>(y-b.y);
+        if b.capture == 2 && b.shape == 0 {
+            let span: F32 = cast<F32>(p.photo.w)*(1.0+cast<F32>(b.zoom)*0.125);
+            b.pan_x = b.pan_x-dx/span; b.pan_y = b.pan_y+dy/span;
+            b.pan_x = b.pan_x-floor(b.pan_x); b.pan_y = b.pan_y-floor(b.pan_y);
+        } else if b.capture == 2 {
+            b.yaw = ak_tex_orbit(b.yaw+dx*0.00959931);
+            b.pitch = ak_tex_limit(b.pitch+dy*0.00959931,-1.48352986,1.48352986);
+        } else if b.capture == 3 {
+            b.light_yaw = ak_tex_orbit(b.light_yaw-dx*0.01134464);
+            b.light_pitch = ak_tex_limit(b.light_pitch-dy*0.01134464,-1.48352986,1.48352986);
+        } else if b.capture == 4 {
+            b.key_light = 4.0*ak_math_saturate(cast<F32>(x-p.key.x)/cast<F32>(p.key.w-1));
+        } else if b.capture == 5 {
+            b.ambient = ak_math_saturate(cast<F32>(x-p.ambient.x)/cast<F32>(p.ambient.w-1));
+        }
+        b.x = x; b.y = y;
+    }
+
+    // Only the scene receives this edit. Do not replace a work-in-progress
+    // graph, the user's texture inputs or its undo/redo history.
+    fn ak_tex_apply_recipe(t: &mut AkTexGen, doc: &mut AkDocument, id: USize) -> Bool {
+        if id >= len(&t.entries) { return false; }
+        let e: AkTexEntry = t.entries[id];
+        let mut recipe: AkTexGen = zero<AkTexGen>();
+        if !ak_tex_recipe(&mut recipe.graph,slice(&t.catalog,e.offset,e.count)) { return false; }
+        recipe.size = t.size;
+        recipe.gpu = ak_tex_take_gpu(&mut t.gpu);
+        let ok: Bool = ak_tex_apply(&mut recipe,doc);
+        t.gpu = ak_tex_take_gpu(&mut recipe.gpu);
+        return ok;
+    }
+
     fn ak_tex_browser_pointer(app: &mut AkEditor, v: AkRect, x: I32, y: I32, type_: U64, button: U64) -> Bool {
+        let can_apply: Bool = type_ == 2 && button == 1 && ak_mat_visible(&*app);
         let t: &mut AkTexGen = &mut app.tex;
         if v.w < 630 || v.h < 340 { t.browser.capture = 0; return false; }
         if t.browser.capture == 0 && type_ == 4 {
@@ -429,16 +447,13 @@ native {
         let p: AkTexShelf = ak_tex_shelf(&*t,v);
         let choice: USize = ak_tex_choice(&*t);
         if t.browser.capture != 0 {
+            if type_ == 3 && ((t.browser.capture == 3 && button != 3) || (t.browser.capture != 3 && button != 1)) { return true; }
             if type_ == 4 || type_ == 3 {
                 if t.browser.capture == 1 && p.end > 0 {
                     let span: I32 = p.track.h-p.thumb.h;
                     let delta: I32 = ak_desk_clamp(y-t.browser.y-p.track.y,0,span);
                     ak_tex_scroll_to(t,p,(delta*p.end+span/2)/span);
-                } else if t.browser.capture == 2 {
-                    t.browser.yaw = t.browser.yaw+cast<F32>(x-t.browser.x)*0.018;
-                    t.browser.pitch = ak_tex_limit(t.browser.pitch+cast<F32>(y-t.browser.y)*0.012,-1.52,1.18);
-                    t.browser.x = x; t.browser.y = y;
-                }
+                } else if t.browser.capture >= 2 { ak_tex_motion(&mut t.browser,p,x,y); }
             }
             if type_ == 3 { t.browser.capture = 0; }
             return true;
@@ -458,7 +473,7 @@ native {
             let mut delta: I32 = -1;
             if button == 1 { delta = 1; }
             if choice != 0 && ak_rect_hit(p.photo,x,y) {
-                t.browser.zoom = ak_desk_clamp(t.browser.zoom+delta,-4,24);
+                ak_tex_zoom_view(&mut t.browser,delta);
             } else if x < p.detail.x && y >= p.cards.y {
                 if t.browser.list { delta = delta*3; }
                 ak_tex_scroll_to(t,p,p.first-delta);
@@ -473,8 +488,12 @@ native {
                 if choice <= len(&t.browser.tiles) { resize(&mut t.browser.tiles[choice-1],0); }
                 return true;
             }
-            if button == 3 { t.browser.yaw = 0.0; t.browser.pitch = 0.0; t.browser.zoom = 0; }
-            if button == 1 { t.browser.capture = 2; t.browser.x = x; t.browser.y = y; }
+            if button == 1 && t.browser.material.id == choice && len(&t.browser.material.albedo.levels) == 0 {
+                t.browser.material.id = 0;
+            }
+            if button == 3 && t.browser.shape != 0 { t.browser.capture = 3; }
+            if button == 1 { t.browser.capture = 2; }
+            t.browser.x = x; t.browser.y = y;
             return true;
         }
         if button != 1 { return true; }
@@ -486,7 +505,7 @@ native {
         }
         if ak_rect_hit(p.query,x,y) { t.browser.replace = true; return true; }
         if ak_rect_hit(p.grid,x,y) || ak_rect_hit(p.list,x,y) {
-            t.browser.list = ak_rect_hit(p.list,x,y); t.browser.first = t.browser.focus; t.browser.clicked = 0;
+            t.browser.list = ak_rect_hit(p.list,x,y); t.browser.first = t.browser.focus;
             return true;
         }
         for i in 0..3 {
@@ -505,7 +524,24 @@ native {
             return true;
         }
         if ak_rect_hit(p.open,x,y) { ak_tex_library_accept(t); return true; }
+        if ak_rect_hit(p.apply,x,y) {
+            if can_apply {
+                t.browser.applied = choice; t.browser.error = false;
+                t.browser.apply_error = !ak_tex_apply_recipe(t,&mut app.doc,choice-1);
+                if !t.browser.apply_error { app.scanned = false; }
+            }
+            return true;
+        }
         if ak_rect_hit(p.star,x,y) { ak_tex_favorite(t,choice-1); return true; }
+        if ak_rect_hit(p.reset_view,x,y) { ak_tex_reset_view(&mut t.browser); return true; }
+        if ak_rect_hit(p.zoom_in,x,y) { ak_tex_zoom_view(&mut t.browser,1); return true; }
+        if ak_rect_hit(p.zoom_out,x,y) { ak_tex_zoom_view(&mut t.browser,-1); return true; }
+        if t.browser.shape != 0 {
+            if ak_rect_hit(p.tint,x,y) { t.browser.tint = (t.browser.tint+1)%3; t.browser.raster_id = 0; return true; }
+            if ak_rect_hit(p.key,x,y) { t.browser.capture = 4; }
+            if ak_rect_hit(p.ambient,x,y) { t.browser.capture = 5; }
+            if t.browser.capture != 0 { ak_tex_motion(&mut t.browser,p,x,y); return true; }
+        }
         for i in 0..4 {
             if ak_rect_hit(p.shapes[i],x,y) { t.browser.shape = i; return true; }
         }
@@ -522,20 +558,16 @@ native {
             if !ak_rect_hit(card,x,y) { continue; }
             let id: USize = t.matches[at];
             if ak_rect_hit(ak_tex_mark_rect(card,t.browser.list),x,y) { ak_tex_favorite(t,id); return true; }
-            let now: U64 = os_monotonic_ns();
-            t.browser.focus = at; t.browser.error = false;
-            if t.browser.clicked == id+1 && now >= t.browser.time && now-t.browser.time <= 400000000 {
-                ak_tex_library_accept(t);
-            } else { t.browser.clicked = id+1; t.browser.time = now; }
+            t.browser.focus = at; t.browser.error = false; t.browser.applied = 0;
             return true;
         }
-        t.browser.clicked = 0; return true;
+        return true;
     }
 
     fn ak_tex_browser_key(app: &mut AkEditor, v: AkRect, event: &Array<U64,4>) -> Bool {
         let t: &mut AkTexGen = &mut app.tex;
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) {
-            t.browser.capture = 0; t.browser.menu = false; t.browser.clicked = 0; return false;
+            t.browser.capture = 0; t.browser.menu = false; return false;
         }
         if event[0] != 10 && event[0] != 5 { return false; }
         let key: U64 = event[1];
@@ -575,7 +607,7 @@ native {
                 if key == 0x1ff56 { next = next+p.cols*p.rows; }
                 if key == 0x1ff57 { next = n-1; }
                 next = ak_desk_clamp(next,0,n-1);
-                t.browser.focus = cast<USize>(next); t.browser.clicked = 0; t.browser.error = false;
+                t.browser.focus = cast<USize>(next); t.browser.applied = 0; t.browser.error = false;
                 if next/p.cols < p.first { ak_tex_scroll_to(t,p,next/p.cols); }
                 if next/p.cols >= p.first+p.rows { ak_tex_scroll_to(t,p,next/p.cols-p.rows+1); }
                 return true;

@@ -52,6 +52,24 @@ native {
             if ak_shadow_plan(&mut cache,&scene,camera,lib.policy,&vt,0,&mut plan).result != 0 { return false; }
             cache.initialized = true;
             let stats: AkPerfShadows = cache.stats;
+            // Compare every dirty list with an independent walk over the
+            // original unclipped caster order, including partial updates.
+            for j in 0..len(&cache.dirty) {
+                let page: USize = cast<USize>(cache.dirty[j]);
+                let grid: AkSunGrid = cache.grid[page/256];
+                let x: USize = page%grid.side;
+                let y: USize = (page%256)/grid.side;
+                let tile: AkSunTile = cache.tiles[page];
+                let mut cursor: USize = tile.cursor-tile.objects;
+                for i in 0..len(&scene.sun.casters) {
+                    let item: AkSunCaster = scene.sun.casters[i];
+                    let box: AkSunBox = ak_shadow_box(grid,&scene.sun,item);
+                    if x < box.left || x >= box.right || y < box.top || y >= box.bottom { continue; }
+                    if cursor >= tile.cursor || cache.words[cursor] != cast<U32>(item.object) { return false; }
+                    cursor = cursor+1;
+                }
+                if cursor != tile.cursor { return false; }
+            }
             if frame == 8 {
                 if scene.gpu.shadow != 0 || stats.pages != 0 || plan.size != before { return false; }
                 continue;
@@ -100,7 +118,7 @@ native {
         let mut camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
         let mut cache: AkSunCache = zero<AkSunCache>();
         let vt: AkVkTiles = zero<AkVkTiles>();
-        for i in 0..10 {
+        for i in 0..11 {
             if i == 1 { camera.view = ak_transform_quat_from_euler(AkVec3(0.0,-9.0,0.0)); }
             if i == 2 { world.entities[4].light.intensity = 65.0; }
             if i == 3 { world.entities[5].transform.value.rotation.y = 25.0; }
@@ -110,6 +128,7 @@ native {
             if i == 7 { lib.policy.no_local = true; world.weather = ak_weather_default(); }
             if i == 8 { lib.policy.no_grid = true; lib.policy.no_volume = true; }
             if i == 9 { lib.policy.no_local = false; lib.policy.no_grid = false; lib.policy.no_volume = false; }
+            if i == 10 { lib.policy.no_grid = true; lib.policy.no_volume = true; world.weather.clouds = 0.0; }
             let scene: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
             if scene.status.result != 0 { return false; }
             let mut upload: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
@@ -118,14 +137,16 @@ native {
             if ak_local_plan(&mut cache,&scene,camera,lib.policy,&vt,4,&mut upload).result != 0 { return false; }
             cache.initialized = true;
             let info: AkPerfLighting = cache.stats.lighting;
-            if info.visible != 2 || info.reused > info.faces || (info.grid == 0) != (i == 8) { return false; }
+            if info.visible != 2 || info.reused > info.faces || (info.grid == 0) != (i == 8 || i == 10) { return false; }
             if i < 5 && (info.faces != 7 || info.shadowed != 2) { return false; }
             if (i == 1 || i == 2) && (info.reused != 7 || upload.size != before) { return false; }
             if (i == 3 && info.reused != 6) || (i == 4 && info.reused != 1) { return false; }
             if i == 5 && info.faces != 12 { return false; }
             if i == 6 && (info.faces != 6 || info.shadowed != 1) { return false; }
             if i == 7 && (info.faces != 0 || info.slices != 24) { return false; }
-            if i == 8 && (info.bytes != 0 || info.slices != 0) { return false; }
+            // Disabling the froxel grid leaves the independent cloud map active.
+            if i == 8 && (!info.clouds || info.ocean || info.bytes != 320*320*8 || info.slices != 0) { return false; }
+            if i == 10 && (info.clouds || info.bytes != 0 || info.slices != 0) { return false; }
             if i == 9 && (info.faces != 6 || info.reused != 0) { return false; }
         }
         // Every cube projection must accept its axial ray and both sides of

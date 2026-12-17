@@ -98,9 +98,55 @@ native {
         }
     }
 
+    // The editor paint shader packs two endpoints into four five-bit fields.
+    fn ak_paint_clip(p: F32, d: F32, edge: F32, lo: &mut F32, hi: &mut F32) -> Bool {
+        if d == 0.0 { return p >= 0.0 && p <= edge; }
+        let a: F32 = -p/d;
+        let b: F32 = (edge-p)/d;
+        *lo = ak_geo_max_scalar(*lo,ak_geo_min_scalar(a,b));
+        *hi = ak_geo_min_scalar(*hi,ak_geo_max_scalar(a,b));
+        return *hi >= *lo;
+    }
+
+    fn ak_paint_stroke(frame: &mut AkFrameBuffer, x: F32, y: F32, dx: F32, dy: F32, length: F32, color: U32) -> Unit {
+        let w: F32 = cast<F32>(frame.width)-1.0;
+        let h: F32 = cast<F32>(frame.height)-1.0;
+        let mut lo: F32 = 0.0;
+        let mut hi: F32 = 1.0;
+        if !ak_paint_clip(x,dx,w,&mut lo,&mut hi) || !ak_paint_clip(y,dy,h,&mut lo,&mut hi) { return; }
+        let parts: USize = cast<USize>(floor((hi-lo)*length/28.0))+1;
+        let mut ax: USize = 0;
+        let mut ay: USize = 0;
+        for i in 0..(parts+1) {
+            let t: F32 = lo+(hi-lo)*cast<F32>(i)/cast<F32>(parts);
+            let bx: USize = cast<USize>(floor(ak_geo_max_scalar(0.0,ak_geo_min_scalar(w,x+dx*t))+0.5));
+            let by: USize = cast<USize>(floor(ak_geo_max_scalar(0.0,ak_geo_min_scalar(h,y+dy*t))+0.5));
+            if i != 0 {
+                let mut left: USize = ax;
+                let mut right: USize = bx;
+                let mut top: USize = ay;
+                let mut bottom: USize = by;
+                if bx < ax { left = bx; right = ax; }
+                if by < ay { top = by; bottom = ay; }
+                if left != 0 { left = left-1; }
+                if top != 0 { top = top-1; }
+                if right+1 < frame.width { right = right+1; }
+                if bottom+1 < frame.height { bottom = bottom+1; }
+                let code: U32 = U32(0x40000000) | cast<U32>((ax-left)+32*(ay-top)+1024*(bx-left)+32768*(by-top));
+                ak_paint_quad(&mut frame.paint,left,top,right-left+1,bottom-top+1,color,code);
+            }
+            ax = bx;
+            ay = by;
+        }
+    }
+
     fn ak_line(frame: &mut AkFrameBuffer, x: F32, y: F32, a: F32, b: F32, color: U32) -> Unit {
         let length: F32 = ceil(ak_geo_max_scalar(abs(a-x),abs(b-y)));
         if !is_finite(length) || length > 65536.0 { return; }
+        if frame.paint.active && (color >> 24) == 255 {
+            ak_paint_stroke(frame,x,y,a-x,b-y,length,color);
+            return;
+        }
         for i in 0..cast<USize>(length)+1 {
             let t: F32 = cast<F32>(i)/ak_geo_max_scalar(length,1.0);
             ak_pixel(frame,cast<I32>(floor(x+(a-x)*t+0.5)),cast<I32>(floor(y+(b-y)*t+0.5)),color);

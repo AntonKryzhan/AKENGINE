@@ -401,6 +401,56 @@ native {
         return hits > 64;
     }
 
+    fn probe_gpu_cache() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default();
+        app.view.aspect = 256.0/144.0;
+        app.desk.no_gizmos = true;
+        let origin: AkWorldPosition = zero<AkWorldPosition>();
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,64.0,64,8.0,17) { return 201; }
+        ak_editor_frame_scene(&mut app);
+        let mut view: AkViewport = zero<AkViewport>();
+        view.mode = 2;
+        let mut cold: U64 = 0;
+        let mut vertices: U64 = 0;
+        let mut saved: U64 = 0;
+        for i in 0..6 {
+            if i == 2 && !ak_land_sculpt(&mut app.doc,1,0.0,0.0,9.0,4.0) { return 202; }
+            if i == 4 { app.doc.library.geometry_epoch = os_monotonic_ns(); }
+            view.stamp.valid = false;
+            view.frame.perf = zero<AkPerfDraw>();
+            view.frame.perf.serial = cast<U64>(i+1);
+            if !probe_view(&mut view,&app,256) { return 203; }
+            let perf: AkPerfMemory = view.frame.perf.memory;
+            let mut image: U64 = 0;
+            for j in 0..len(&view.pass_.ids) {
+                image = ak_sun_mix(image,cast<U64>(view.frame.pixels[j]) | (cast<U64>(view.pass_.ids[j]) << 32));
+            }
+            if i == 0 { cold = perf.upload; vertices = perf.vertices; }
+            if vertices == 0 || vertices != perf.vertices { return 204; }
+            if i%2 == 0 {
+                if perf.upload < cold/2 || (i == 2 && image == saved) || (i == 4 && image != saved) { return 205; }
+                saved = image;
+            } else if perf.upload >= cold/2 || image != saved { return 206; }
+        }
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 207; }
+        ak_editor_frame_scene(&mut app);
+        let selected: U32 = app.doc.live.selected.index;
+        let slot: USize = app.doc.library.bindings[cast<USize>(selected)-1].material;
+        let mut post: AkPost = ak_post_defaults();
+        for i in 0..4 {
+            if i == 1 { app.doc.library.materials[slot].surface.opacity = 0.45; }
+            if i == 2 { app.doc.library.materials[slot].surface.opacity = 1.0; post.akari[7] = 2.0; }
+            if i == 3 { post.akari[7] = 0.0; }
+            if ak_vk_use_bloom(post) == (i == 2) { return 208; }
+            app.doc.live.scene.world.post = post;
+            view.stamp.valid = false;
+            if !probe_view(&mut view,&app,256) || view.pass_.ids[72*256+128] != selected { return 209; }
+        }
+        os_console(utf8_bytes("Vulkan geometry reuse, sculpt, streaming, blended picking and bloom passed\n"),false);
+        return 0;
+    }
+
     fn probe_viewport(mode: U32) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default();
@@ -644,6 +694,8 @@ native {
                 app.view.yaw = app.view.yaw+0.9;
                 if i == 1 { target.resize_at = 1; } else { target.resize_at = 0; }
                 if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || canvas.frame.paint.active == (i == 1) { return 184; }
+                if target.frame.paint.active != canvas.frame.paint.active || len(&target.frame.paint.rows) != 0 ||
+                    (i != 1 && len(&target.frame.paint.draws) == 0) { return 210; }
                 let start: U64 = os_monotonic_ns();
                 while true {
                     let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
@@ -1626,6 +1678,96 @@ native {
         return t.browser.state == 2 && !t.browser.write_error;
     }
 
+    fn probe_tex_photo(c: &mut AkCanvas, t: &mut AkTexGen, r: AkRect) -> U64 {
+        let choice: USize = ak_tex_choice(&*t);
+        if choice == 0 || !ak_tex_has_tile(&*t,choice-1) { return 0; }
+        ak_tex_prepare_surface(&mut t.browser,choice,cast<USize>(r.w));
+        ak_rect(&mut c.frame,r,0xff131b25);
+        ak_tex_photo(c,&*t,choice-1,r,t.browser.shape+1);
+        let mut hash: U64 = 14695981039346656037;
+        for y in 0..cast<USize>(r.h) {
+            let line: USize = (cast<USize>(r.y)+y)*c.frame.width+cast<USize>(r.x);
+            for x in 0..cast<USize>(r.w) {
+                hash = wrapping_mul(hash ^ cast<U64>(c.frame.pixels[line+x]),U64(1099511628211));
+            }
+        }
+        return hash;
+    }
+
+    fn probe_tex_surfaces(a: &mut AkEditor, r: AkWorkspace, c: &mut AkCanvas, target: &mut AkViewport) -> I32 {
+        let p: AkTexShelf = ak_tex_shelf(&a.tex,r.viewport);
+        let small: AkTexShelf = ak_tex_shelf(&a.tex,AkRect(0,0,630,340));
+        if small.photo.w < 64 || small.ambient.y+small.ambient.h > small.open.y ||
+            small.shapes[3].x+small.shapes[3].w > small.detail.x+small.detail.w { return 239; }
+        desk_click(a,r,p.filters[0]);
+        // At 86 px and 50% zoom a one-pixel pan puts row 65 just below V=0.
+        // Exercise wrapping on the thumbnail path before full maps are ready.
+        desk_click(a,r,p.shapes[0]);
+        let narrow: AkRect = AkRect(0,0,630,343);
+        let tiny: AkTexShelf = ak_tex_shelf(&a.tex,narrow);
+        for j in 0..4 { desk_click(a,r,p.zoom_out); }
+        a.tex.browser.capture = 2; a.tex.browser.x = 0; a.tex.browser.y = 0;
+        ak_tex_motion(&mut a.tex.browser,tiny,0,1); a.tex.browser.capture = 0;
+        if tiny.photo.w != 86 || probe_tex_photo(c,&mut a.tex,tiny.photo) == 0 { return 239; }
+        desk_click(a,r,p.reset_view); desk_click(a,r,p.shapes[1]);
+        // Select a different recipe before collecting the first material job.
+        if !ak_studio_draw(c,target,a,r) || a.tex.browser.request != 2 { return 240; }
+        desk_click(a,r,ak_tex_card(p,0));
+        if !probe_tex_wait(target,&mut a.tex) || a.tex.browser.material.id != 0 || ak_tex_choice(&a.tex) != 1 { return 241; }
+        desk_click(a,r,ak_tex_card(p,1)); desk_click(a,r,p.reset_view);
+        if !ak_studio_draw(c,target,a,r) || !probe_tex_wait(target,&mut a.tex) || a.tex.browser.material.id != 2 ||
+            len(&a.tex.browser.material.albedo.pixels) != 65536 || len(&a.tex.browser.material.mra.pixels) != 65536 ||
+            len(&a.tex.browser.material.normal.pixels) != 65536 { return 242; }
+        let x: I32 = p.photo.x+p.photo.w/2; let y: I32 = p.photo.y+p.photo.h/2;
+        let mut photos: Array<U64,4> = zero<Array<U64,4>>();
+        for i in 0..4 {
+            desk_click(a,r,p.shapes[i]);
+            photos[i] = probe_tex_photo(c,&mut a.tex,p.photo);
+            for j in 0..i { if photos[j] == photos[i] { return 243; } }
+            let yaw: F32 = a.tex.browser.yaw; let light: F32 = a.tex.browser.light_yaw;
+            desk_pointer(a,r,2,x,y,3); desk_pointer(a,r,4,x+63,y-24,0);
+            desk_pointer(a,r,3,x+63,y-24,1);
+            if i != 0 && (a.tex.browser.capture != 3 || probe_tex_photo(c,&mut a.tex,p.photo) == photos[i] ||
+                a.tex.browser.raster_size != 144) { return 244; }
+            desk_pointer(a,r,3,x+63,y-24,3);
+            if a.tex.browser.yaw != yaw || a.tex.browser.capture != 0 ||
+                (a.tex.browser.light_yaw == light) != (i == 0) ||
+                (probe_tex_photo(c,&mut a.tex,p.photo) == photos[i]) != (i == 0) { return 245; }
+            if a.tex.browser.raster_size != cast<USize>(p.photo.w) { return 245; }
+            let moved: F32 = a.tex.browser.light_yaw;
+            desk_pointer(a,r,2,x,y,1); desk_pointer(a,r,3,x+42,y+14,1);
+            if a.tex.browser.light_yaw != moved || (a.tex.browser.yaw == yaw) != (i == 0) { return 246; }
+            desk_click(a,r,p.zoom_in); desk_click(a,r,p.zoom_out);
+            if a.tex.browser.zoom != 0 { return 247; }
+            desk_click(a,r,p.reset_view);
+            if photos[i] != probe_tex_photo(c,&mut a.tex,p.photo) { return 248; }
+        }
+        desk_pointer(a,r,2,x,y,3); desk_pointer(a,r,4,x,799,0);
+        desk_key(a,r,0x1ff1b);
+        if a.tex.tab != 2 || a.tex.browser.capture != 0 || abs(a.tex.browser.light_pitch) > 1.484 { return 249; }
+        desk_click(a,r,p.tint); desk_click(a,r,p.key); desk_click(a,r,p.ambient);
+        if a.tex.browser.tint != 1 || abs(a.tex.browser.key_light-2.0) > 0.05 ||
+            abs(a.tex.browser.ambient-0.5) > 0.02 { return 250; }
+        desk_click(a,r,p.reset_view);
+        let before: U64 = a.doc.live.revision;
+        desk_click(a,r,p.apply);
+        if a.doc.live.revision != before || a.tex.browser.applied != 0 { return 251; }
+        a.doc.root = ak_text_copy(utf8_bytes(".akcache"));
+        if !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 252; }
+        let slot: USize = cast<USize>(a.doc.live.selected.index)-1;
+        // The editable graph intentionally differs from the Library selection.
+        a.tex.graph.seed = 321; ak_tex_changed(&mut a.tex);
+        let cursor: USize = a.tex.cursor; a.tex.size = 128;
+        desk_click(a,r,p.apply);
+        if a.tex.browser.applied != 2 || a.tex.browser.apply_error || a.tex.tab != 2 || !a.tex.open ||
+            !a.tex.dirty || a.tex.cursor != cursor || a.tex.graph.seed != 321 || ak_tex_choice(&a.tex) != 2 ||
+            len(&a.doc.live.scene.world.entities[slot].maps) != 5 ||
+            len(&a.doc.live.scene.world.entities[slot].maps[0].path) == 0 { return 253; }
+        if !ak_edit_history(&mut a.doc,false) || len(&a.doc.live.scene.world.entities[slot].maps) != 0 ||
+            !ak_edit_history(&mut a.doc,true) || len(&a.doc.live.scene.world.entities[slot].maps) != 5 { return 254; }
+        return 0;
+    }
+
     fn probe_tex_library() -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let r: AkWorkspace = ak_workspace(1280,800);
@@ -1663,7 +1805,8 @@ native {
         } else { ak_text_append(&mut log_,utf8_bytes("   live fallback")); }
         push(&mut log_,U8(10)); os_console(slice(&log_,0,len(&log_)),false);
         let p: AkTexShelf = ak_tex_shelf(&a.tex,v);
-        desk_click(&mut a,r,ak_tex_card(p,1));
+        if a.tex.browser.shape != 1 { return 219; }
+        desk_click(&mut a,r,ak_tex_card(p,1)); desk_click(&mut a,r,ak_tex_card(p,1));
         if a.tex.tab != 2 || ak_tex_choice(&a.tex) != 2 || a.tex.index != 1 || a.tex.cursor != 1 { return 219; }
         desk_click(&mut a,r,p.star); desk_click(&mut a,r,p.filters[1]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 220; }
@@ -1696,7 +1839,7 @@ native {
             desk_pointer(&mut a,r,8,p.photo.x+8,p.photo.y+8,1);
             if a.tex.browser.shape != i || a.tex.browser.zoom != 1 || a.tex.browser.yaw == 0.0 ||
                 !ak_studio_draw(&mut canvas,&mut target,&mut a,r) { return 228; }
-            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,3);
+            desk_click(&mut a,r,p.reset_view);
         }
         probe_tex_type(&mut a,r,"vent Laboratory");
         if ak_tex_choice(&a.tex) != 2 { return 229; }
@@ -1708,6 +1851,8 @@ native {
         desk_key(&mut a,r,0x1ff1b); desk_click(&mut a,r,p.filters[2]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 232; }
         desk_click(&mut a,r,ak_tex_card(p,0)); desk_click(&mut a,r,ak_tex_card(p,0));
+        if a.tex.tab != 2 || a.tex.cursor != 1 || ak_tex_choice(&a.tex) != 2 { return 233; }
+        desk_click(&mut a,r,p.open);
         if a.tex.tab != 0 || a.tex.index != 2 || len(&a.tex.browser.recent) != 1 { return 233; }
         ak_tex_bank_start(&mut target.tex_assets,&mut a.tex);
         if !probe_tex_assets(&mut target,&mut a.tex) { return 234; }
@@ -1720,6 +1865,8 @@ native {
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || !probe_tex_wait(&mut target,&mut a.tex) ||
                 len(&a.tex.browser.tiles[1]) != 9216 { return 236; }
         }
+        let surfaces: I32 = probe_tex_surfaces(&mut a,r,&mut canvas,&mut target);
+        if surfaces != 0 { return surfaces; }
         for i in 0..50 {
             desk_click(&mut a,r,p.shapes[i%4]);
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || a.tex.tab != 2 { return 237; }
@@ -1824,6 +1971,7 @@ native {
                 os_console(utf8_bytes("Async startup, live edit, resize, picking and failed WSI fallback passed\n"),false);
                 return 0;
             }
+            if ak_edit_equal(&mode,utf8_bytes("--gpu-cache")) { return probe_gpu_cache(); }
             if ak_edit_equal(&mode,utf8_bytes("--pipeline")) {
                 let single: I32 = probe_pipeline(1);
                 if single != 0 { return single; }

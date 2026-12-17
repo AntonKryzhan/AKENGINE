@@ -11,6 +11,14 @@ emit("ak_editor_paint.vert", "paint_vertex", "editor/present", collection=stages
 emit("ak_editor_paint.frag", "paint_fragment", "editor/present", collection=stages)
 modules[dlm / "editor/pick_shaders.dlm"] = ("module ak.editor.pick_shaders\n\nnative {\n"
                                             + "\n\n".join(stages) + "\n}\n")
+ids = []
+emit("ak_surface.vert", "id_vertex", "vk_deferred", collection=ids, extra_defines=("AK_OBJECT_ID",))
+for name, virtual, ray in (("opaque", False, False), ("tiles", True, False),
+                           ("rays", False, True), ("ray_tiles", True, True)):
+    emit("ak_gbuffer.frag", "id_" + name, "vk_deferred", define="AK_VIRTUAL" if virtual else None,
+         collection=ids, ray=ray, extra_defines=("AK_OBJECT_ID",))
+modules[dlm / "vk_id_shaders.dlm"] = ("module ak.vk_id_shaders\n\nnative {\n"
+                                     + "\n\n".join(ids) + "\n}\n")
 for path, text in modules.items():
     if not path.exists() or path.read_text() != text:
         path.write_text(text, encoding="utf-8", newline="\n")

@@ -8,6 +8,11 @@ native {
         return t.matches[t.browser.focus]+1;
     }
 
+    fn ak_tex_has_tile(t: &AkTexGen, id: USize) -> Bool {
+        return len(&t.browser.bank) >= 24+(id+1)*27648 ||
+            (id < len(&t.browser.tiles) && len(&t.browser.tiles[id]) == 9216);
+    }
+
     fn ak_tex_library_name(t: &AkTexGen, id: USize) -> Buffer<U8> {
         let item: AkTexEntry = t.entries[id];
         let mut name: Buffer<U8> = ak_text_copy(slice(&t.catalog,item.start,item.name));
@@ -85,13 +90,24 @@ native {
                 width = width*2;
             }
         }
-        t.browser.first = 0; t.browser.focus = 0; t.browser.hover = 0; t.browser.clicked = 0; t.browser.error = false;
+        t.browser.first = 0; t.browser.focus = 0; t.browser.hover = 0; t.browser.applied = 0; t.browser.error = false;
         if keep != 0 {
             for j in 0..n { if t.matches[j]+1 == keep { t.browser.focus = j; t.browser.first = j; break; } }
         }
     }
 
+    fn ak_tex_reset_view(b: &mut AkTexBrowser) -> Unit {
+        b.raster_id = 0; b.zoom = 0; b.pan_x = 0.0; b.pan_y = 0.0;
+        b.yaw = 0.48869219; b.pitch = 0.31415927;
+        b.light_yaw = 0.66322512; b.light_pitch = 0.48869219;
+        b.key_light = 1.35; b.ambient = 0.22; b.tint = 0;
+    }
+
     fn ak_tex_library_open(t: &mut AkTexGen) -> Unit {
+        if !t.browser.initialized {
+            t.browser.initialized = true; t.browser.shape = 1;
+            ak_tex_reset_view(&mut t.browser);
+        }
         if t.tab == 1 { t.scroll = 0; }
         t.tab = 2; t.wire = 0; t.browser.capture = 0; t.browser.menu = false;
         t.browser.offline = false; t.browser.request = 0;
@@ -105,7 +121,7 @@ native {
     fn ak_tex_library_leave(t: &mut AkTexGen) -> Unit {
         t.browser.last = ak_tex_choice(&*t); t.browser.saved = ak_tex_take(&mut t.query);
         resize(&mut t.matches,0); t.tab = 0; t.browser.menu = false; t.browser.capture = 0;
-        t.browser.clicked = 0; t.browser.replace = false;
+        t.browser.applied = 0; t.browser.replace = false;
     }
 
     fn ak_tex_library_accept(t: &mut AkTexGen) -> Bool {

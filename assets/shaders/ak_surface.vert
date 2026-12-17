@@ -10,6 +10,10 @@ layout(location = 1) out vec2 texcoord;
 
 layout(location = 2) out vec3 viewPosition;
 
+#ifdef AK_OBJECT_ID
+#define AK_VIRTUAL
+layout(location=5) flat out uint objectId;
+#endif
 #include "ak_surface.glsl"
 #ifndef AK_FORWARD
 #include "ak_instance.glsl"
@@ -27,6 +31,9 @@ void main() {
     vec3 n = normal;
 #ifndef AK_FORWARD
     uint list = floatBitsToUint(surface.baseColor.w);
+#ifdef AK_OBJECT_ID
+    objectId=surface.pages.y;
+#endif
     motionKey=-1.0;
     pineFrame=vec2(-1,0);
     if (list != 0) {
@@ -34,6 +41,9 @@ void main() {
         if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p);
         instanceTransform(at,p,n);
         uint key=data[at+11]>>8;
+#ifdef AK_OBJECT_ID
+        objectId=key>1u ? key-1u : 0u;
+#endif
         // Exact integers in the existing FP16 coverage lane. Deforming surfaces
         // reject history when no rigid transform can describe their motion.
         if (key>0u && key<=2048u && data[at+15]==0u && surface.emission.w==0.0) motionKey=float(key);

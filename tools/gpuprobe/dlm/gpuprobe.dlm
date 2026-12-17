@@ -114,7 +114,64 @@ native {
         return true;
     }
 
+    fn gpu_frame_reuse() -> Bool {
+        let mut seeds: Buffer<AkGpuSeed> = buffer<AkGpuSeed>(64);
+        for i in 0..64 { seeds[i] = AkGpuSeed(AkGpuRange(7,36,4),2,cast<F32>(i)); }
+        if ak_gpu_seed_end(&seeds,0) != 64 { return false; }
+        seeds[8].slot = 5; seeds[16].range.first = 8;
+        seeds[32].range.count = 12; seeds[48].range.base = 5;
+        if ak_gpu_seed_end(&seeds,0) != 8 || ak_gpu_seed_end(&seeds,8) != 9 || ak_gpu_seed_end(&seeds,9) != 16 ||
+            ak_gpu_seed_end(&seeds,17) != 32 || ak_gpu_seed_end(&seeds,33) != 48 || ak_gpu_seed_end(&seeds,49) != 64 { return false; }
+
+        let mut post: AkVkPostState = zero<AkVkPostState>();
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+        post.settings.enabled = true; post.settings.values[13] = 1.0;
+        post.clock.history.frame = 1; post.clock.valid = true;
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+        post.clock.history.frame = 2;
+        if !ak_vk_post_refresh(&mut post) { return false; }
+        post.settings.akari[7] = 2.0;
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        gpu_add(&mut world,&mut lib,3,AkVec3(0.0,1.5,5.0),AkVec3(1.0,1.0,1.0));
+        let camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let angles: AkVec3 = AkVec3(0.0,72.0,0.0);
+        let entry: AkMeshRotation = AkMeshRotation(true,angles,ak_transform_quat_from_euler(angles));
+        push(&mut lib.rotations,entry);
+        for i in 0..2 {
+            world.entities[0].transform.value.rotation = angles;
+            if i == 1 { world.entities[0].transform.value.rotation.x = 10.0; }
+            let mut c: AkGpuCollector = ak_gpu_collector(&lib);
+            let reference: AkGpuReady = ak_gpu_prepare(&world.entities[0],0,&lib.meshes,&lib.materials,&lib.bindings,&c.geometry,camera);
+            if reference.mode != 1 || !ak_gpu_collect(&mut c,&world.entities[0],0,&lib,camera) || len(&c.buckets) != 1 { return false; }
+            let o: AkGpuObject = c.buckets[0].objects[0];
+            let a: AkQuat = reference.object.rotation;
+            if o.stamp != reference.object.stamp || a.x != o.rotation.x || a.y != o.rotation.y ||
+                a.z != o.rotation.z || a.w != o.rotation.w { return false; }
+        }
+        lib.particles = true;
+        world.entities[0].emitter = ak_emitter_default();
+        world.entities[0].emitter.mode = 2;
+        world.entities[0].emitter.rate = 4096.0;
+        let point: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+        if point.status.result != 0 || point.fx_jobs != 1 || point.fx_particles != 4096 ||
+            len(&point.vertices) != 4 || len(&point.indices) != 6 || point.gpu.words[point.fx_offset+6] != 1 { return false; }
+        world.entities[0].vfx.cpu = 1;
+        let cpu: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+        if cpu.status.result != 0 || cpu.fx_jobs != 0 || len(&cpu.vertices) != 16384 { return false; }
+        world.entities[0].vfx.cpu = 0;
+        gpu_add(&mut world,&mut lib,3,AkVec3(0.0,1.5,6.0),AkVec3(1.0,1.0,1.0));
+        world.entities[1].emitter = ak_emitter_default();
+        let empty: AkVkScene = zero<AkVkScene>();
+        let route: AkVkEmitterRoute = ak_vk_emitter_route(&empty,&world,&lib);
+        return route.cpu && !route.point;
+    }
+
     fn main() -> I32 {
+        if !gpu_frame_reuse() { return 7; }
         if !gpu_ranges() { return 3; }
         if !gpu_clusters() { return 4; }
         os_console(utf8_bytes("8193 instances, 129 tiles, 5 indirect ranges, meshlet bounds and fallback OK\n"),false);

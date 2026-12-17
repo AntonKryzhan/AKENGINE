@@ -170,6 +170,7 @@ native {
         }
         for i in 0..len(&state.bound) { state.library.bindings[state.bound[i]] = zero<AkMeshBinding>(); }
         resize(&mut state.library.bindings,slots);
+        resize(&mut state.library.rotations,slots);
         resize(&mut state.library.meshes,len(&state.builtin_orders));
         resize(&mut state.library.textures,state.permanent_textures);
         resize(&mut state.library.materials,1);
@@ -407,6 +408,7 @@ native {
                 ak_mesh_land_material(&mut state.library,binding,paint);
                 let shaded: AkMeshBinding = ak_mesh_shader(&mut state.library,binding,&world.entities[slot].shader);
                 state.library.bindings[slot] = shaded;
+                ak_render_rotation(&mut state.library,slot,world.entities[slot].transform.value.rotation);
                 push(&mut state.bound,slot);
             }
         }
@@ -481,6 +483,8 @@ native {
         ak_partition_summary(&mut state.grid);
         ak_residency_draw_list(world,&state.bound,&mut state.library.selection.meshes);
         ak_residency_order(state);
+        // Mesh slots and optimized index order may change without a texture reload.
+        state.library.geometry_epoch = os_monotonic_ns();
         ak_residency_textures(state);
         ak_stream_sweep(&mut state.stream);
     }

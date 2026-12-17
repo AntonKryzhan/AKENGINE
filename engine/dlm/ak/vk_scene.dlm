@@ -17,7 +17,15 @@ native {
         x: AkVec3; y: AkVec3; eye_x: F32; eye_y: F32; basis: U64;
         casters: Buffer<AkSunCaster>;
     }
+    // Describes the combined device-local buffer owned by one fenced frame.
+    // Only layout and draw ranges live on the host between submissions.
+    record AkVkMeshCache repr(C) {
+        ready: Bool; generation: U64; epoch: U64; pine: Bool;
+        slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
+        vertices: USize; indices: USize; index_type: U32;
+    }
     record AkVkScene repr(C) {
+        keep_meshes: Bool; resident_vertices: USize; resident_indices: USize;
         direct_ids: Buffer<U32>;
         ray_objects: AkGpuCollector; gi_lighting: U64; gi_sun: AkVec3; gi_energy: AkVec3;
         sun: AkSunFrame; lamps: AkLightFrame;
@@ -254,12 +262,60 @@ native {
         return words;
     }
 
-    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>) -> AkVkStatus {
+    fn ak_vk_mesh_reusable(cache: &AkVkMeshCache, collector: &AkGpuCollector, lib: &AkMeshLibrary) -> Bool {
+        if !cache.ready || cache.generation != lib.generation || cache.epoch != lib.geometry_epoch ||
+            cache.pine != (len(&lib.pine_atlas) == 7680) || len(&cache.slots) != len(&collector.buckets) ||
+            len(&cache.ranges) != len(&lib.meshes) { return false; }
+        for i in 0..len(&collector.buckets) {
+            let index: USize = collector.buckets[i].binding.mesh;
+            if cache.slots[i] != index { return false; }
+        }
+        return true;
+    }
+
+    fn ak_vk_vertex_count(scene: &AkVkScene) -> USize {
+        return scene.resident_vertices+len(&scene.vertices);
+    }
+
+    fn ak_vk_index_count(scene: &AkVkScene) -> USize {
+        return scene.resident_indices+len(&scene.indices);
+    }
+
+    // Depth depends on the shape, wind and opacity mask, never on the
+    // color variation used by different patches of the same grass or tree.
+    fn ak_vk_shadow_compatible(a: AkVkDraw, shape: AkGpuRange, m: AkMeshMaterial, slot: USize) -> Bool {
+        if a.first != shape.first || a.count != shape.count || a.base != shape.base ||
+            a.material.effect != m.effect { return false; }
+        if a.slot == slot { return true; }
+        return a.material.texture.index == 0 && m.texture.index == 0;
+    }
+
+    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera,
+        library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>, cache: &mut AkVkMeshCache) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
         let words: USize = ak_vk_packet_words(&*collector,library);
         if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
+        // Transparent geometry, ribbons and particles have view-dependent vertices.
+        // Skin palettes contain offsets into the current packet and are rebuilt.
+        if scene.keep_meshes {
+            for i in 0..len(&collector.buckets) {
+                let index: USize = collector.buckets[i].binding.mesh;
+                if len(&library.meshes[index].rig.weights) != 0 { scene.keep_meshes = false; break; }
+            }
+        }
+        let reuse: Bool = scene.keep_meshes && ak_vk_mesh_reusable(&*cache,&*collector,library);
+        cache.ready = false;
+        if reuse {
+            scene.resident_vertices = cache.vertices; scene.resident_indices = cache.indices;
+            scene.index_type = cache.index_type;
+            for i in 0..len(&cache.slots) {
+                let index: USize = cache.slots[i];
+                collector.geometry[index].levels = cache.ranges[index].levels;
+                collector.geometry[index].ranges = cache.ranges[index].ranges;
+            }
+        }
         let mut pine: AkGpuRange = zero<AkGpuRange>();
         if len(&library.pine_atlas) == 7680 {
             for i in 0..len(&collector.buckets) {
@@ -269,6 +325,7 @@ native {
                 resize(&mut scene.gpu.words,at+7680);
                 for k in 0..7680 { scene.gpu.words[at+k] = library.pine_atlas[k]; }
                 pine = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
+                if reuse { break; }
                 for k in 0..4 {
                     let u: F32 = cast<F32>(k%2); let v: F32 = cast<F32>(k/2);
                     push(&mut scene.vertices,AkVkVertex(AkVec3(3.2*u-1.6,5.44*v-0.28,0.0),AkVec3(0.0,1.0,0.0),u+2.0,v));
@@ -281,6 +338,7 @@ native {
         if !library.policy.no_shadows { ak_vk_sun(scene,collector,camera,lights); }
         let mut group: USize = 0;
         let mut stream: AkGpuStream = zero<AkGpuStream>();
+        let mut depth_draw: USize = 0;
         for i in 0..len(&collector.buckets) {
             let bucket: &AkGpuBucket = &collector.buckets[i];
             let index: USize = bucket.binding.mesh;
@@ -340,6 +398,14 @@ native {
             while first < len(&bucket.objects) {
                 let mut count: USize = len(&bucket.objects)-first;
                 if count > 2048 { count = 2048; }
+                let mut caster: USize = len(&scene.draws);
+                if !sections && depth_draw != 0 &&
+                    ak_vk_shadow_compatible(scene.draws[depth_draw-1],geometry.ranges[0],library.materials[material],material) {
+                    caster = depth_draw-1;
+                } else {
+                    depth_draw = caster+1;
+                    if sections { depth_draw = 0; }
+                }
                 let objects: USize = len(&scene.gpu.words);
                 if objects > 268435455 { return AkVkStatus(-1003,"Vulkan instance storage"); }
                 resize(&mut scene.gpu.words,objects+count*16);
@@ -351,7 +417,7 @@ native {
                     }
                     let local_: Bool = len(&scene.lamps.faces) != 0;
                     if scene.gpu.shadow != 0 || local_ {
-                        ak_vk_sun_object(&mut scene.sun,item,camera,mode,objects+k*16,len(&scene.draws),parts,local_);
+                        ak_vk_sun_object(&mut scene.sun,item,camera,mode,objects+k*16,caster,parts,local_);
                     }
                     if seed {
                         let mut slot: USize = material;
@@ -378,6 +444,17 @@ native {
                     push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,library.materials[slot],gpu,slot));
                 }
                 first = first+count;
+            }
+        }
+        if scene.keep_meshes && !reuse {
+            cache.generation = library.generation; cache.epoch = library.geometry_epoch;
+            cache.pine = len(&library.pine_atlas) == 7680;
+            cache.vertices = len(&scene.vertices); cache.indices = len(&scene.indices); cache.index_type = scene.index_type;
+            resize(&mut cache.ranges,len(&collector.geometry));
+            resize(&mut cache.slots,len(&collector.buckets));
+            for i in 0..len(&collector.buckets) {
+                let index: USize = collector.buckets[i].binding.mesh;
+                cache.slots[i] = index; cache.ranges[index] = collector.geometry[index];
             }
         }
         ak_light_packet(&mut scene.gpu,&scene.lamps,library.policy,camera.view);
@@ -502,21 +579,54 @@ native {
         }
     }
 
-    // One static quad and one 68-word job per emitter. Compute owns the tail of the device buffer.
+    record AkVkEmitterRoute repr(C) { cpu: Bool; point: Bool; }
+
+    // The compute shader sorts within an emitter. Keep cross-emitter and
+    // transparent geometry ordering on the existing global billboard path.
+    fn ak_vk_emitter_route(scene: &AkVkScene, world: &AkWorld, lib: &AkMeshLibrary) -> AkVkEmitterRoute {
+        let count: USize = ak_raster_instance_count(world,&lib.selection);
+        let mut point: Bool = false;
+        let mut other: Bool = false;
+        for row in 0..count {
+            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
+            let e: &AkEntity = &world.entities[slot];
+            if e.emitter.mode == 0 || (e.components & U32(81)) != 17 || !ak_script_visible(e.script) ||
+                slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
+            if e.vfx.cpu != 0 || point { return AkVkEmitterRoute(true,false); }
+            if e.vfx.shape != 0 { other = true; continue; }
+            if other || len(&world.trails) != 0 { return AkVkEmitterRoute(true,false); }
+            for i in 0..len(&scene.draws) {
+                if ak_material_blends(scene.draws[i].material.surface) { return AkVkEmitterRoute(true,false); }
+            }
+            point = true;
+        }
+        return AkVkEmitterRoute(false,point);
+    }
+
     fn ak_vk_vfx_pack(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        ak_vk_vfx_jobs(scene,world,camera,lib,false);
+    }
+
+    // One static quad and one 68-word job per emitter. Compute owns the tail of the device buffer.
+    fn ak_vk_vfx_jobs(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, point: Bool) -> Unit {
         scene.fx_offset = len(&scene.gpu.words);
         let count: USize = ak_raster_instance_count(world,&lib.selection);
         for row in 0..count {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
             let entity: &AkEntity = &world.entities[slot];
-            if entity.vfx.shape == 0 || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
+            if (entity.vfx.shape == 0 && !point) || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
                 (entity.components & U32(81)) != 17 || !ak_script_visible(entity.script) ||
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
             let span: AkParticleSpan = ak_vfx_span(entity,lib.canvas_time);
             if span.count == 0 { continue; }
             let mut n: USize = span.count;
             if n > 65536-scene.fx_particles { n = 65536-scene.fx_particles; }
-            let e: AkEmitter = entity.emitter; let f: AkVfx = entity.vfx;
+            let e: AkEmitter = entity.emitter; let mut f: AkVfx = entity.vfx;
+            if f.shape == 0 {
+                // Shape 1 is a point with unit curves, no wind and no noise.
+                f = ak_vfx_default();
+                f.blend = entity.vfx.blend;
+            }
             let t: AkEulerTransform = entity.transform.value;
             let p: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
             let q: AkQuat = ak_geo_quat_multiply(camera.view,ak_transform_quat_from_euler(t.rotation));
@@ -564,6 +674,12 @@ native {
     }
 
     fn ak_vk_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool) -> AkVkScene {
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        return ak_vk_collect_scene(world,camera,library,deferred,false,&mut cache);
+    }
+
+    fn ak_vk_collect_scene(world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary, deferred: Bool,
+        persistent: Bool, cache: &mut AkVkMeshCache) -> AkVkScene {
         if camera.canvas && deferred { return ak_vk_canvas_scene(world,camera,library); }
         let mut scene: AkVkScene = zero<AkVkScene>();
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
@@ -640,7 +756,9 @@ native {
             }
         }
         scene.status = ak_vk_ok();
-        if deferred && library.particles {
+        let mut route: AkVkEmitterRoute = zero<AkVkEmitterRoute>();
+        if deferred && library.particles { route = ak_vk_emitter_route(&scene,world,library); }
+        if route.cpu {
             let particles: Buffer<AkBillboard> = ak_billboard_batch(world,library,camera,false,true);
             if !ak_vk_particles(&mut scene,&particles,library) {
                 scene.status = AkVkStatus(-1003,"Vulkan particle range");
@@ -648,7 +766,9 @@ native {
             }
         }
         if deferred {
-            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights);
+            scene.keep_meshes = persistent && (library.generation != 0 || library.geometry_epoch != 0) &&
+                len(&scene.vertices) == 0 && len(&collector.buckets) != 0 && !library.particles && len(&world.trails) == 0;
+            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights,cache);
             if scene.status.result != 0 { return move scene; }
             if library.policy.rays != 0 {
                 // Mixed meshes bypass the GPU opaque batches. Collect their
@@ -667,11 +787,12 @@ native {
                 }
                 scene.ray_objects = move collector;
             }
-            if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
+            if route.point { ak_vk_vfx_jobs(&mut scene,world,camera,library,true); }
+            else if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
             ak_vk_ribbons(&mut scene,world,camera,library);
             ak_vk_decals(&mut scene,world,camera,library);
             scene.gpu.words[30] = cast<U32>(len(&scene.draws));
-            scene.gpu.words[31] = cast<U32>(len(&scene.vertices));
+            scene.gpu.words[31] = cast<U32>(ak_vk_vertex_count(&scene));
             if world.weather.enabled || library.policy.probes != 0 || len(&library.programs) != 0 {
                 let q: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
                 let eye: AkVec3 = ak_world_relative(camera.position,zero<AkWorldPosition>(),1024.0);
@@ -729,11 +850,13 @@ native {
     }
 
     fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool) -> AkVkUpload {
-        let index_offset: U64 = cast<U64>(len(&scene.vertices))*cast<U64>(size_of<AkVkVertex>());
+        let index_offset: U64 = cast<U64>(ak_vk_vertex_count(scene))*cast<U64>(size_of<AkVkVertex>());
         let mut element: U64 = 2;
         if scene.index_type != 0 { element = 4; }
         let bytes: U64 = cast<U64>(len(&scene.indices))*element;
-        let geometry: U64 = index_offset+((bytes+3)/4)*4;
+        let mut geometry: U64 = index_offset+((bytes+3)/4)*4;
+        // A resident draw still binds the original index offset and format.
+        if scene.resident_vertices != 0 { geometry = 0; }
         let mut plan: AkVkUpload = AkVkUpload(index_offset,scene.index_type,geometry,buffer<U64>(0),0,0,geometry,1);
         if textures {
             plan.max_texture = ak_vk_max_texture(library);
@@ -811,8 +934,15 @@ native {
             header[2] = 0;
             header[3] = scene.gpu.shadow;
             let address_: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+start*4));
-            let mut packet: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),len(&scene.gpu.words)+len(extra));
-            for i in 0..len(&scene.gpu.words) { packet[i] = scene.gpu.words[i]; }
+            let total: USize = len(&scene.gpu.words)+len(extra);
+            let mut storage: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),total);
+            let mut packet: MutSlice<U32> = mut_slice(&mut storage,0,total);
+            let blocks: USize = len(&scene.gpu.words)/16;
+            for i in 0..blocks {
+                let v: Simd<U32,16> = simd_load(&scene.gpu.words,i*16);
+                simd_store(&mut packet,i*16,v);
+            }
+            for i in (blocks*16)..len(&scene.gpu.words) { packet[i] = scene.gpu.words[i]; }
             if len(&scene.gpu.words) >= 6352 {
                 packet[6329] = cast<U32>(len(&scene.gpu.words)+len(extra));
                 packet[6332] = cast<U32>(slices);
@@ -822,7 +952,12 @@ native {
             if len(extra) != 0 {
                 let base_: USize = len(&scene.gpu.words);
                 packet[6327] = cast<U32>(base_);
-                for i in 0..len(extra) { packet[base_+i] = extra[i]; }
+                let full: USize = len(extra)/16;
+                for i in 0..full {
+                    let v: Simd<U32,16> = simd_load(&extra,i*16);
+                    simd_store(&mut packet,base_+i*16,v);
+                }
+                for i in (full*16)..len(extra) { packet[base_+i] = extra[i]; }
             }
             let light_start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+16));
             let mut target: ForeignBuffer<AkVkLight> = foreign(handle_ptr<AkVkLight>(light_start),len(&scene.lights));
