@@ -151,6 +151,16 @@ uint classify(uint at, uint meta, vec2 tangent) {
 
 void selectLod(uint lane, uint group, vec2 tangent) {
     uint meta = word(3)+group*16;
+    // All lanes take the same branch. Still write every choice and the
+    // original rejection counters, including for the final partial group.
+    if (word(meta+7)!=0u) {
+        uint rejected=rejectBox(vector3(meta+11),vec3(scalar(meta+14)),tangent);
+        if (rejected!=0u) {
+            if (lane<word(meta+1)) data[data[1]+word(meta+3)+lane]=rejected;
+            if (lane==0u) atomicAdd(data[data[1]+24+rejected],word(meta+1));
+            return;
+        }
+    }
     if (lane<5u) masks[lane]=0u;
     barrier();
     if (lane<word(meta+1)) {

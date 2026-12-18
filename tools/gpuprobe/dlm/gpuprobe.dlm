@@ -1,6 +1,7 @@
 module ak.gpuprobe
 import ak.scene
 import ak.vk_deferred
+import ak.profile_export
 import std.native_os
 
 native {
@@ -114,7 +115,195 @@ native {
         return true;
     }
 
+    fn gpu_frame_reuse() -> Bool {
+        let mut seeds: Buffer<AkGpuSeed> = buffer<AkGpuSeed>(64);
+        for i in 0..64 { seeds[i] = AkGpuSeed(AkGpuRange(7,36,4),2,cast<F32>(i)); }
+        if ak_gpu_seed_end(&seeds,0) != 64 { return false; }
+        seeds[8].slot = 5; seeds[16].range.first = 8;
+        seeds[32].range.count = 12; seeds[48].range.base = 5;
+        if ak_gpu_seed_end(&seeds,0) != 8 || ak_gpu_seed_end(&seeds,8) != 9 || ak_gpu_seed_end(&seeds,9) != 16 ||
+            ak_gpu_seed_end(&seeds,17) != 32 || ak_gpu_seed_end(&seeds,33) != 48 || ak_gpu_seed_end(&seeds,49) != 64 { return false; }
+
+        let mut post: AkVkPostState = zero<AkVkPostState>();
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+        post.settings.enabled = true; post.settings.values[13] = 1.0;
+        post.clock.history.frame = 1; post.clock.valid = true;
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+        post.clock.history.frame = 2;
+        if !ak_vk_post_refresh(&mut post) { return false; }
+        post.settings.akari[7] = 2.0;
+        if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
+
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        gpu_add(&mut world,&mut lib,3,AkVec3(0.0,1.5,5.0),AkVec3(1.0,1.0,1.0));
+        let camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let angles: AkVec3 = AkVec3(0.0,72.0,0.0);
+        let entry: AkMeshRotation = AkMeshRotation(true,angles,ak_transform_quat_from_euler(angles));
+        push(&mut lib.rotations,entry);
+        for i in 0..2 {
+            world.entities[0].transform.value.rotation = angles;
+            if i == 1 { world.entities[0].transform.value.rotation.x = 10.0; }
+            let mut c: AkGpuCollector = ak_gpu_collector(&lib);
+            let reference: AkGpuReady = ak_gpu_prepare(&world.entities[0],0,&lib.meshes,&lib.materials,&lib.bindings,&c.geometry,camera);
+            if reference.mode != 1 || !ak_gpu_collect(&mut c,&world.entities[0],0,&lib,camera) || len(&c.buckets) != 1 { return false; }
+            let o: AkGpuObject = c.buckets[0].objects[0];
+            let a: AkQuat = reference.object.rotation;
+            if o.stamp != reference.object.stamp || a.x != o.rotation.x || a.y != o.rotation.y ||
+                a.z != o.rotation.z || a.w != o.rotation.w { return false; }
+        }
+        lib.particles = true;
+        world.entities[0].emitter = ak_emitter_default();
+        world.entities[0].emitter.mode = 2;
+        world.entities[0].emitter.rate = 4096.0;
+        let point: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+        if point.status.result != 0 || point.fx_jobs != 1 || point.fx_particles != 4096 ||
+            len(&point.vertices) != 4 || len(&point.indices) != 6 || point.gpu.words[point.fx_offset+6] != 1 { return false; }
+        world.entities[0].vfx.cpu = 1;
+        let cpu: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+        if cpu.status.result != 0 || cpu.fx_jobs != 0 || len(&cpu.vertices) != 16384 { return false; }
+        world.entities[0].vfx.cpu = 0;
+        gpu_add(&mut world,&mut lib,3,AkVec3(0.0,1.5,6.0),AkVec3(1.0,1.0,1.0));
+        world.entities[1].emitter = ak_emitter_default();
+        let empty: AkVkScene = zero<AkVkScene>();
+        let route: AkVkEmitterRoute = ak_vk_emitter_route(&empty,&world,&lib);
+        return route.cpu && !route.point;
+    }
+
+    fn gpu_grass(render: Bool) -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        lib.materials[0].effect = 1;
+        for i in 0..4097 {
+            let mut x: F32 = cast<F32>((i*47)%91)*0.63-27.0;
+            if i%2 == 0 { x = x+300.0; }
+            let z: F32 = cast<F32>(i/91)*0.7+1.0;
+            gpu_add(&mut world,&mut lib,8,AkVec3(x,0.0,z),AkVec3(0.6,0.75,0.6));
+        }
+        let mut camera: AkRasterCamera = ak_raster_camera(&world,321,197,true);
+        camera.position = ak_world_make(0.0,0.0,0.0,1024.0);
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        for step in 0..9 {
+            if step == 1 { lib.canvas_time = 0.2; }
+            if step == 2 { camera.position.x = 13.75; }
+            if step == 3 {
+                let mut t: AkEulerTransform = world.entities[1].transform.value;
+                t.scale.y = 1.7; t.position.x = -127.0; ak_ecs_set_transform(&mut world.entities[1],t);
+            }
+            if step == 4 { lib.meshes[8].bounds.maximum.y = 2.0; }
+            if step == 5 { camera.view = ak_transform_quat_from_euler(AkVec3(9.5,-91.0,1.0)); }
+            if step == 6 {
+                camera.position.z = -17.28125;
+                camera.view = ak_transform_quat_from_euler(AkVec3(-14.25,8.0,4.5));
+            }
+            if step == 7 { camera.position = ak_world_make(525.75,3.0,-37.0,1024.0); }
+            if step == 8 {
+                camera.position = ak_world_make(13.75,0.0,0.0,1024.0);
+                camera.view = ak_geo_quat_identity();
+            }
+            let scene: AkVkScene = ak_vk_collect_scene(&world,camera,&lib,true,true,&mut cache);
+            let fresh: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+            if scene.status.result != 0 || fresh.status.result != 0 || len(&scene.draws) != 1 ||
+                scene.gpu.emits != 3 || scene.gpu.groups != 65 || scene.draws[0].gpu.commands != 3 ||
+                len(&scene.gpu.words) != len(&fresh.gpu.words) || len(&cache.history.rows) != 4097 { return false; }
+            let table: USize = cast<USize>(scene.gpu.words[3114]);
+            if scene.gpu.words[table+41] != 1 || scene.gpu.words[table+45] != 4096 ||
+                scene.gpu.words[table+43] != scene.gpu.words[table+3]+10 ||
+                scene.gpu.words[table+44] != scene.gpu.words[table+4]+4096 { return false; }
+            for i in 0..len(&scene.gpu.words) {
+                // Cached sphere centers are rebased from the original eye.
+                if i >= 6352 && i < 6352+65*16 && (i-6352)%16 >= 11 { continue; }
+                if scene.gpu.words[i] != fresh.gpu.words[i] { return false; }
+            }
+            for i in 0..65 {
+                let at: USize = 6352+i*16;
+                if scene.gpu.words[at+7] != 1 { return false; }
+                let radius: F32 = from_bits<F32>(scene.gpu.words[at+14]);
+                for j in 0..cast<USize>(scene.gpu.words[at+1]) {
+                    let obj: USize = cast<USize>(scene.gpu.words[at])+j*16;
+                    for axis in 0..3 {
+                        if abs(from_bits<F32>(scene.gpu.words[at+11+axis])-from_bits<F32>(scene.gpu.words[obj+12+axis]))+
+                            from_bits<F32>(scene.gpu.words[obj+7]) > radius { return false; }
+                    }
+                }
+            }
+        }
+        if !render { return true; }
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut frame,321,197) { return false; }
+        let mut expected: Buffer<U32> = buffer<U32>(0);
+        for i in 0..3 {
+            lib.policy.no_clusters = i == 0; lib.policy.single_draw = i == 2;
+            if ak_vk_render_deferred(&mut frame,&world,camera,&lib,false).result != 0 ||
+                frame.gpu_stats[0] == 0 || frame.gpu_stats[3] < 2048 { return false; }
+            if i == 0 {
+                for j in 0..len(&frame.pixels) { push(&mut expected,frame.pixels[j]); }
+            } else {
+                for j in 0..len(&frame.pixels) { if frame.pixels[j] != expected[j] { return false; } }
+            }
+        }
+        return true;
+    }
+
+    fn gpu_forest() -> I32 {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.policy.rays = 7; lib.generation = 1;
+        for i in 0..2 {
+            let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(0.05,0.5,0.13));
+            m.effect = cast<U32>(i+1); push(&mut lib.materials,m);
+        }
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        for i in 0..8120 {
+            let mut kind: USize = 8;
+            if i >= 8000 { kind = 9; }
+            let s: F32 = 0.6+cast<F32>((i*251)%8120)*0.7/8120.0;
+            let v: AkVec3 = AkVec3(cast<F32>((i*2017)%101)-50.0,0.0,cast<F32>((i*67)%97)-39.0);
+            gpu_add(&mut world,&mut lib,kind,v,AkVec3(s,s,s));
+            lib.bindings[i].material = kind-7;
+        }
+        let cam: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        for j in 0..22 {
+            lib.canvas_time = cast<F64>(j)*0.016;
+            let start: U64 = os_monotonic_ns();
+            let scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
+            let elapsed: U64 = os_monotonic_ns()-start;
+            if scene.status.result != 0 || len(&scene.draws) != 2 || scene.gpu.emits != 7 { return 10; }
+            cache.ready = scene.keep_meshes;
+            if j == 1 { continue; }
+            let mut line: Buffer<U8> = buffer<U8>(0);
+            if j == 0 {
+                let mut packet: AkRayPacket = zero<AkRayPacket>();
+                let begin: U64 = os_monotonic_ns();
+                if ak_ray_pack(&mut packet,&scene.ray_objects,&lib,134217728,true).result != 0 { return 11; }
+                let ns: U64 = os_monotonic_ns()-begin;
+                let mut triangles: USize = 0;
+                for i in 0..len(&packet.shapes) { triangles = triangles+packet.shapes[i].primitives; }
+                if len(&packet.objects) != 8120 || len(&packet.shapes) != 92 || triangles != 6670 ||
+                    len(&packet.bends)/4 != 138 { return 12; }
+                ak_prof_value(&mut line,"instances=",cast<U64>(len(&packet.objects)));
+                ak_prof_value(&mut line," BLAS=",cast<U64>(len(&packet.shapes)));
+                ak_prof_value(&mut line," triangles=",cast<U64>(triangles));
+                ak_prof_value(&mut line," windGroups=",cast<U64>(len(&packet.bends)/4));
+                ak_prof_value(&mut line," geometryBytes=",cast<U64>(len(&packet.words)*4));
+                ak_prof_value(&mut line," batches=",cast<U64>(len(&scene.draws)));
+                ak_prof_value(&mut line," coldPackNs=",ns);
+            } else { ak_prof_value(&mut line,"collectNs=",elapsed); }
+            push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+        }
+        return 0;
+    }
+
     fn main() -> I32 {
+        if os_arg_count() == 1 {
+            let mode: Buffer<U8> = os_arg(0);
+            if ak_text_equal(slice(&mode,0,len(&mode)),utf8_bytes("--foliage")) { return gpu_forest(); }
+        }
+        if !gpu_grass(os_arg_count() != 0) { return 8; }
+        if !gpu_frame_reuse() { return 7; }
         if !gpu_ranges() { return 3; }
         if !gpu_clusters() { return 4; }
         os_console(utf8_bytes("8193 instances, 129 tiles, 5 indirect ranges, meshlet bounds and fallback OK\n"),false);

@@ -57,14 +57,11 @@ native {
 
     // Hash only participating surfaces. Camera rotations, jitter, light edits
     // and screen-space LOD must not cause another geometry upload.
-    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, box_: AkFrustum) -> U64 {
-        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
+    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, items: &Buffer<AkVoxelItem>) -> U64 {
         let mut hash: U64 = 1;
-        for row in 0..ak_raster_instance_count(world,&lib.selection) {
-            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            let e: &AkEntity = &world.entities[slot];
-            let item: AkRasterInstance = ak_raster_instance(e,slot,camera,lib,box_,view);
-            if !item.visible { continue; }
+        for row in 0..len(items) {
+            let e: &AkEntity = &world.entities[items[row].slot];
+            let item: AkRasterInstance = items[row].instance;
             let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
             hash = ak_sun_mix(hash,ak_sun_stamp(ak_ecs_position(e),e.transform.value,camera.position.cell,item.binding));
             hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(len(&mesh.indices))),cast<U64>(len(&mesh.vertices)));
@@ -86,29 +83,22 @@ native {
         return hash;
     }
 
-    fn ak_probe_build(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
+    fn ak_probe_build(words: &mut Buffer<U32>, items: &Buffer<AkVoxelItem>, lib: &AkMeshLibrary,
         box_: AkFrustum, pitch: F32) -> USize {
         let mut g: AkAkariVolume = zero<AkAkariVolume>();
         g.size = 80;
         g.cell = pitch*0.125;
         g.start = ak_akari_grey(-5.0*pitch);
         g.index = buffer<U32>(512000);
-        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
-        for row in 0..ak_raster_instance_count(world,&lib.selection) {
-            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            let e: &AkEntity = &world.entities[slot];
-            let item: AkRasterInstance = ak_raster_instance(e,slot,camera,lib,box_,view);
-            if !item.visible { continue; }
-            let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
-            let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
-            let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,box_,view,e.playback,lib.canvas_time);
-            if pose.filtered { ak_akari_voxelize(&mut g,&pose.data_,m,item.binding.material,lib); }
-            else { ak_akari_voxelize(&mut g,mesh,m,item.binding.material,lib); }
-        }
+        ak_voxel_fill(&mut g,items,lib,box_);
         let start: USize = len(&*words);
         words[6345] = cast<U32>(start);
+        resize(words,start+512000+12*len(&g.voxels));
+        for i in 0..32000 {
+            let values: Simd<U32,16> = simd_load(&g.index,i*16);
+            simd_store(words,start+i*16,values);
+        }
         resize(words,start+512000);
-        for i in 0..512000 { words[start+i] = g.index[i]; }
         for i in 0..len(&g.voxels) {
             let v: AkAkariVoxel = g.voxels[i];
             ak_vk_akari_append(words,v.point,ak_vk_akari_oct(v.normal));
@@ -235,7 +225,8 @@ native {
         camera.position = center;
         camera.view = ak_geo_quat_identity();
         let box_: AkFrustum = ak_vis_orthographic(ak_akari_grey(-5.0*pitch),ak_akari_grey(5.0*pitch));
-        let geometry: U64 = ak_probe_geometry(world,camera,lib,box_);
+        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,box_);
+        let geometry: U64 = ak_probe_geometry(world,camera,lib,&items);
         let start: USize = len(&*words);
         let lighting: U64 = ak_probe_lights(words,world,center,lib,pitch);
         let cold: Bool = cache.frame == 0 || cache.pitch != pitch || cache.stats.mode != policy.probes ||
@@ -256,7 +247,7 @@ native {
             resize(words,start);
             words[6347] = 0; words[6348] = 0;
         }
-        if rebuild { stats.voxels = ak_probe_build(words,world,camera,lib,box_,pitch); }
+        if rebuild { stats.voxels = ak_probe_build(words,&items,lib,box_,pitch); }
         cache.rebuild = rebuild;
         if cache.capacity < 4096 { cache.capacity = 4096; }
         while stats.voxels > cache.capacity {

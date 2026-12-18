@@ -16,6 +16,11 @@ native {
     }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; shader: U32; effect: U32; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
+    record AkMeshRotation repr(C) { valid: Bool; angles: AkVec3; q: AkQuat; }
+
+    fn ak_mesh_rotation_matches(entry: AkMeshRotation, v: AkVec3) -> Bool {
+        return entry.valid && bits(entry.angles.x) == bits(v.x) && bits(entry.angles.y) == bits(v.y) && bits(entry.angles.z) == bits(v.z);
+    }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
     record AkMeshLod repr(C) {
         indices: Buffer<U32>; ranges: Buffer<AkMeshRange>; error: F32;
@@ -35,7 +40,7 @@ native {
         no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
     }
     record AkMeshLibrary repr(C) {
-        policy: AkGpuPolicy; generation: U64;
+        policy: AkGpuPolicy; generation: U64; geometry_epoch: U64;
         ui_images: Buffer<USize>;
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
@@ -43,6 +48,7 @@ native {
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
         overrides: Buffer<AkMeshBinding>;
         programs: Buffer<U32>; pine_atlas: Buffer<U32>; pine_default: USize;
+        rotations: Buffer<AkMeshRotation>;
     }
 
     fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {

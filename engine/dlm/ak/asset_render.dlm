@@ -218,12 +218,19 @@ native {
         return move store_;
     }
 
+    fn ak_render_rotation(library: &mut AkMeshLibrary, slot: USize, angles: AkVec3) -> Unit {
+        if !ak_mesh_rotation_matches(library.rotations[slot],angles) {
+            library.rotations[slot] = AkMeshRotation(true,angles,ak_transform_quat_from_euler(angles));
+        }
+    }
+
     fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = ak_render_ui(world,source);
         store_.library.generation = os_monotonic_ns();
         if store_.issue.status != 0 { return move store_; }
         if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));
+        resize(&mut store_.library.rotations,len(&world.entities));
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;
             let entity: &AkEntity = &world.entities[slot];
@@ -258,6 +265,7 @@ native {
             ak_mesh_land_material(&mut store_.library,binding,paint);
             let shaded: AkMeshBinding = ak_mesh_shader(&mut store_.library,binding,&entity.shader);
             store_.library.bindings[slot] = shaded;
+            ak_render_rotation(&mut store_.library,slot,entity.transform.value.rotation);
         }
         ak_mesh_workers(&mut store_.library,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {

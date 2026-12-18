@@ -53,6 +53,18 @@ native {
                     assert(ak_vk_post_bank(&state.post,1) == 1+k%2 && ak_vk_post_bank(&state.post,4) == 3+k%2);
                 }
                 let meta: USize = cast<USize>(scene.gpu.words[6323]);
+                {
+                    let volume: &AkAkariVolume = &state.akari.volume;
+                    let cells: USize = meta+60;
+                    let base: USize = cells+len(&volume.index);
+                    assert(scene.gpu.words[meta+46] == cast<U32>(base+9*len(&volume.voxels)));
+                    for cell in 0..len(&volume.index) {
+                        let id: USize = cast<USize>(volume.index[cell]);
+                        let mut expected: U32 = 0;
+                        if id != 0 { expected = cast<U32>(base+9*(id-1)); }
+                        assert(scene.gpu.words[cells+cell] == expected);
+                    }
+                }
                 assert((scene.gpu.words[meta+3] != 0) == (k == 1 || k == 2));
                 let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
                 let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);

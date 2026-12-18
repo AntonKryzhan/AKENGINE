@@ -8,6 +8,90 @@ native {
     }
     record AkGpuStream repr(C) { jobs: Buffer<AkGpuEmit>; pairs: USize; clusters: USize; }
 
+    record AkGrassTile repr(C) { center: AkVec3; radius: F32; }
+    record AkGrassOrder repr(C) {
+        stamp: U64; origin: AkWorldPosition; order: Buffer<USize>; tiles: Buffer<AkGrassTile>;
+    }
+
+    // Interleave X and Z in four-metre cells. Equal keys retain source order.
+    fn ak_grass_spread(position: F64) -> U32 {
+        let mut x: U32 = 0;
+        if position >= 131072.0 { x = 65535; }
+        else if position > -131072.0 { x = cast<U32>(floor(position*0.25)+32768.0); }
+        x = (x | (x << 8)) & 0x00ff00ff;
+        x = (x | (x << 4)) & 0x0f0f0f0f;
+        x = (x | (x << 2)) & 0x33333333;
+        return (x | (x << 1)) & 0x55555555;
+    }
+
+    fn ak_grass_order(g: &mut AkGrassOrder, bucket: &AkGpuBucket, bounds: AkAabb, origin: AkWorldPosition) -> Unit {
+        let n: USize = len(&bucket.objects);
+        let mut h: U64 = ak_sun_vec(ak_sun_vec(1,bounds.minimum),bounds.maximum);
+        for i in 0..n { h = ak_sun_mix(h,bucket.objects[i].stamp); }
+        if h == g.stamp && n == len(&g.order) && ak_world_cells_equal(origin.cell,g.origin.cell) { return; }
+        g.stamp = h; g.origin = origin;
+        resize(&mut g.order,n);
+        let mut keys: Buffer<U32> = buffer<U32>(n);
+        let mut scratch: Buffer<USize> = buffer<USize>(n);
+        for i in 0..n {
+            let p: AkVec3 = bucket.objects[i].caster.origin;
+            keys[i] = ak_grass_spread(origin.x+cast<F64>(p.x)) | (ak_grass_spread(origin.z+cast<F64>(p.z)) << 1);
+            g.order[i] = i;
+        }
+        for pass_ in 0..4 {
+            let shift: U32 = cast<U32>(pass_*8);
+            let mut counts: Array<USize,256> = zero<Array<USize,256>>();
+            for i in 0..n {
+                let k: USize = cast<USize>((keys[i] >> shift) & 255);
+                counts[k] = counts[k]+1;
+            }
+            let mut base: USize = 0;
+            for k in 0..256 {
+                let size: USize = counts[k];
+                counts[k] = base; base = base+size;
+            }
+            for i in 0..n {
+                let id: USize = g.order[i];
+                let k: USize = cast<USize>((keys[id] >> shift) & 255);
+                scratch[counts[k]] = id; counts[k] = counts[k]+1;
+            }
+            let old: Buffer<USize> = move g.order;
+            g.order = move scratch; scratch = move old;
+        }
+        // One sphere per workgroup. Enclose the full per-instance wind boxes
+        // even after rotation, so the test is valid for any subsequent view.
+        resize(&mut g.tiles,(n+63)/64);
+        let center: AkVec3 = ak_geo_center(bounds);
+        for j in 0..len(&g.tiles) {
+            let mut box: AkAabb = ak_geo_empty_aabb();
+            let mut padding: F32 = 0.0;
+            for lane in 0..64 {
+                let row: USize = j*64+lane;
+                if row >= n { break; }
+                let obj: AkGpuObject = bucket.objects[g.order[row]];
+                let offset: AkVec3 = ak_geo_rotate(obj.caster.orientation,ak_raster_product(center,obj.scale));
+                box = ak_geo_expand(box,ak_geo_add(obj.caster.origin,offset));
+                padding = ak_geo_max_scalar(padding,obj.radius+0.22*ak_geo_length(obj.scale));
+            }
+            let c: AkVec3 = ak_geo_center(box);
+            let r: F32 = ak_geo_length(ak_geo_extents(box))+padding+0.01+ak_geo_length(c)*0.00001;
+            g.tiles[j] = AkGrassTile(c,r);
+        }
+    }
+
+    fn ak_grass_bounds(packet: &mut AkGpuPacket, g: &AkGrassOrder, group: USize, camera: AkRasterCamera) -> Unit {
+        let delta: AkVec3 = ak_world_relative(g.origin,camera.position,1024.0);
+        for i in 0..len(&g.tiles) {
+            let tile: AkGrassTile = g.tiles[i];
+            let p: AkVec3 = ak_geo_rotate(camera.view,ak_geo_add(tile.center,delta));
+            if !is_finite(tile.radius) || !ak_geo_vec_finite(p) { continue; }
+            let at: USize = 6352+(group+i)*16;
+            packet.words[at+7] = 1;
+            packet.words[at+11] = bits(p.x); packet.words[at+12] = bits(p.y);
+            packet.words[at+13] = bits(p.z); packet.words[at+14] = bits(tile.radius);
+        }
+    }
+
     fn ak_gpu_lod_error(mesh: &AkMesh, index: USize, level: USize) -> F32 {
         if index >= 4 && index <= 6 {
             let mut segments: F32 = 12.0;
@@ -74,6 +158,23 @@ native {
     fn ak_gpu_emit(packet: &mut AkGpuPacket, stream: &mut AkGpuStream, mesh: &AkMesh, geometry: AkGpuGeometry,
         section: USize, begin: USize, end: USize, split: Bool, objects: USize, count: USize, choices: USize) -> AkGpuCall {
         let full: AkGpuRange = ak_gpu_section(geometry,mesh,section,0);
+        // Dense single-LOD grass uses one contiguous command array per
+        // material. Keep the 2048-instance compute jobs and fallback stride.
+        if count > 2048 && geometry.levels == 1 && !split {
+            let jobs: USize = (count+2047)/2048;
+            let header: USize = len(&packet.words);
+            let visible: USize = header+jobs*5;
+            if visible+count > 268435455 { return zero<AkGpuCall>(); }
+            resize(&mut packet.words,visible+count);
+            for j in 0..jobs {
+                let first: USize = j*2048;
+                let mut n: USize = count-first;
+                if n > 2048 { n = 2048; }
+                push(&mut stream.jobs,AkGpuEmit(objects+first*16,n,choices+first,header+j*5,
+                    visible+first,first,full,0,false,zero<AkAabb>()));
+            }
+            return AkGpuCall(header,visible,objects,2048,jobs);
+        }
         let mut clusters: USize = 0;
         if split {
             clusters = ak_gpu_cluster_count(mesh,full,geometry.ranges[0].first,begin,end,count,2097152-stream.pairs);

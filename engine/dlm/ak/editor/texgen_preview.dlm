@@ -19,11 +19,42 @@ native {
         return true;
     }
 
+    // The graph and its GPU belong to the existing worker. Keep the output in
+    // native bottom-up order, so the same UV can sample all four maps.
+    fn ak_tex_preview_map(t: &mut AkTexGen, channel: USize) -> AkTexture {
+        let mut map: AkTexture = zero<AkTexture>();
+        t.channel = channel;
+        if ak_tex_render(t,256) {
+            map.raw = channel == 2 || channel == 7;
+            map.pixels = ak_tex_take_pixels(&mut t.image);
+            push(&mut map.levels,AkTextureLevel(0,t.width,t.width));
+        }
+        return move map;
+    }
+
+    fn ak_tex_preview_material(t: &mut AkTexGen) -> Unit {
+        let mut maps: AkTexMaterialPreview = zero<AkTexMaterialPreview>();
+        maps.id = t.browser.request;
+        maps.albedo = ak_tex_preview_map(t,0);
+        if len(&maps.albedo.levels) == 0 { return; }
+        if t.graph.outputs[2] != 0 || t.graph.outputs[1] != 0 {
+            maps.normal = ak_tex_preview_map(t,2);
+            if len(&maps.normal.levels) == 0 { return; }
+        }
+        maps.mra = ak_tex_preview_map(t,7);
+        if len(&maps.mra.levels) == 0 { return; }
+        if t.graph.outputs[5] != 0 {
+            maps.emission = ak_tex_preview_map(t,5);
+            if len(&maps.emission.levels) == 0 { return; }
+        }
+        t.browser.material = move maps;
+    }
+
     fn ak_tex_preview_build(t: &mut AkTexGen) -> Unit {
         if t.browser.request != 0 {
-            if ak_tex_decode(&mut t.graph,slice(&t.catalog,0,len(&t.catalog))) && !ak_tex_render(t,96) {
-                t.browser.offline = len(&t.gpu) == 0;
-            }
+            if !ak_tex_recipe(&mut t.graph,slice(&t.catalog,0,len(&t.catalog))) { return; }
+            if t.browser.material.id != 0 { ak_tex_preview_material(t); }
+            else if !ak_tex_render(t,96) { t.browser.offline = len(&t.gpu) == 0; }
         } else if t.board { ak_tex_thumbnails(t); }
         else if !ak_tex_render(t,256) { t.width = 1; resize(&mut t.image,0); }
     }
@@ -83,6 +114,7 @@ native {
             let e: AkTexEntry = t.entries[id-1];
             work.catalog = ak_text_copy(slice(&t.catalog,e.offset,e.count));
             work.browser.request = id; work.browser.key = t.browser.key;
+            if id == ak_tex_choice(&*t) && ak_tex_has_tile(&*t,id-1) { work.browser.material.id = id; }
         } else { work = ak_tex_snapshot(&*t); }
         work.gpu = ak_tex_take_gpu(&mut t.gpu);
         let mut data_: Buffer<AkTexGen> = buffer<AkTexGen>(0);
@@ -111,10 +143,16 @@ native {
             if len(&t.gpu) == 0 { t.gpu = ak_tex_take_gpu(&mut work.gpu); }
             if work.browser.request != 0 {
                 let id: USize = work.browser.request-1;
-                if t.browser.key == work.browser.key && id < len(&t.browser.tiles) {
-                    if len(&work.image) == 9216 { t.browser.tiles[id] = ak_tex_take_pixels(&mut work.image); }
-                    else if work.browser.offline { t.browser.offline = true; }
-                    else { resize(&mut t.browser.tiles[id],1); }
+                if t.browser.key == work.browser.key {
+                    if work.browser.material.id != 0 {
+                        if t.open && t.tab == 2 && ak_tex_choice(&*t) == id+1 {
+                            t.browser.material = move work.browser.material;
+                        }
+                    } else if id < len(&t.browser.tiles) {
+                        if len(&work.image) == 9216 { t.browser.tiles[id] = ak_tex_take_pixels(&mut work.image); }
+                        else if work.browser.offline { t.browser.offline = true; }
+                        else { resize(&mut t.browser.tiles[id],1); }
+                    }
                     t.browser.request = 0;
                 }
             } else if t.open && t.preview_current && t.board == work.board && t.channel == work.channel {

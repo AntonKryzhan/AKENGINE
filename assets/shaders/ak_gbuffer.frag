@@ -21,6 +21,10 @@ layout(location = 3) flat in float motionKey;
 layout(location = 0) out vec4 baseMetal;
 layout(location = 1) out vec4 normalRoughness;
 layout(location = 2) out vec4 emissiveCoverage;
+#ifdef AK_OBJECT_ID
+layout(location=5) flat in uint objectId;
+layout(location=3) out uint visibleId;
+#endif
 
 vec2 encodeNormal(vec3 normal) {
     vec3 n = normal / max(dot(abs(normal), vec3(1.0)), 1.0e-8);
@@ -44,6 +48,10 @@ void main() {
         base=sample_.z<.002 ? vec3(.19,.085,.039) : base*(.46+.54*sample_.z);
     } else akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     akDecals(viewPosition,s,base);
+#ifdef AK_OBJECT_ID
+    // Share the exact coverage, displacement, LOD and alpha tests with color.
+    visibleId=objectId;
+#endif
     baseMetal = vec4(base, s.metallic);
     normalRoughness = vec4(encodeNormal(s.n), s.roughness, s.ao);
     // Keep material outputs for Film, reflections and AKARI. In Forward+

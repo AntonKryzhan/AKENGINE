@@ -809,6 +809,10 @@ native {
         } else if (app.desk.split != 0 || target.resize_at != 0) && target.active && target.frame.width != 0 && target.frame.height != 0 {
             if ak_view_direct(&*target) { target.region = vp; }
             // Defer image and pipeline recreation until the layout settles.
+            if target.frame.paint.active {
+                ak_paint_freeze(&mut target.frame);
+                target.stamp.valid = false;
+            }
             let w: USize = cast<USize>(vp.w);
             let h: USize = cast<USize>(vp.h);
             for y in 0..h {
@@ -836,7 +840,7 @@ native {
             // Scene gizmos, picking and the construction grid share a rectilinear projection.
             if !app.desk.game || app.media.panel != 0 { app.doc.live.scene.world.post.optics[3] = 0.0; }
             app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,sky);
-            let rendered: Bool = ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h));
+            let rendered: Bool = ak_view_layers(target,app,cast<USize>(vp.w),cast<USize>(vp.h),batch);
             if preview { target.stamp.valid = false; }
             app.doc.live.scene.world.post = post;
             app.doc.live.scene.world.weather = weather;

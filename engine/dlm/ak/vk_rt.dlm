@@ -20,6 +20,10 @@ native {
     record AkRayBuild repr(C) {
         shape: AkRayShape; bytes: U64; scratch: U64; offset: U64; mode: U32;
     }
+    record AkRayCommands repr(C) {
+        geometry: Buffer<VkRtGeometry>; infos: Buffer<VkRtBuildInfo>;
+        ranges: Buffer<VkRtBuildRange>; pointers: Buffer<Ptr<VkRtBuildRange>>;
+    }
     record AkRayFrame repr(C) {
         signature: U64; sections: Buffer<AkRaySection>; capacity: USize;
         active: Bool; valid: Bool; pool: Buffer<AkRayPool>;
@@ -29,6 +33,7 @@ native {
         wind: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         wind_base: U32; groups: U32; time: U32; bend: Bool;
         header: Array<U32,4>; prefix: Bool;
+        placement: U64; bound: OpaqueHandle; commands: AkRayCommands;
     }
 
     unsafe fn ak_ray_buffer(api: &AkVkApi, device: &AkVkDevice) -> AkRayBuffer {
@@ -39,7 +44,7 @@ native {
         return AkRayFrame(0,buffer<AkRaySection>(0),0,device.rt.enabled,false,buffer<AkRayPool>(0),
             ak_ray_buffer(api,device),ak_ray_buffer(api,device),ak_ray_buffer(api,device),
             buffer<AkRayBuild>(0),0,0,0,0,zero<VkBufferCopy>(),zero<AkPerfRays>(),
-            ak_vk_target_owner(api,device.logical),0,0,0,false,zero<Array<U32,4>>(),false);
+            ak_vk_target_owner(api,device.logical),0,0,0,false,zero<Array<U32,4>>(),false,0,ak_vk_null(),zero<AkRayCommands>());
     }
 
     fn ak_ray_align(value: U64, step: U64) -> U64 { return ((value+step-1)/step)*step; }
@@ -207,9 +212,14 @@ native {
     unsafe fn ak_ray_prepare(api: &AkVkApi, device: &AkVkDevice, frame: &mut AkRayFrame,
         set_: OpaqueHandle, layout: OpaqueHandle, batch: &AkGpuCollector, lib: &AkMeshLibrary) -> AkVkStatus {
         let mut packet: AkRayPacket = zero<AkRayPacket>();
-        let mut key: U64 = ak_ray_signature(batch,lib);
+        let mut placement: U64 = 1;
+        let mut key: U64 = ak_ray_keys(batch,lib,&mut placement);
         let mut cached: Bool = frame.valid && key != 0 && frame.signature == key;
-        if cached {
+        let stationary: Bool = cached && placement == frame.placement;
+        if stationary {
+            // Wind updates the BLAS bounds but leaves the instance stream intact.
+            packet.transforms = frame.transforms;
+        } else if cached {
             // Moving rigid instances only touch the 64-byte TLAS input stream.
             for j in 0..len(&frame.sections) {
                 let part: AkRaySection = frame.sections[j];
@@ -219,10 +229,10 @@ native {
                 for i in part.first..end { ak_ray_instance(&mut packet,group.objects[i],part); }
             }
             if len(&packet.objects) > frame.capacity { packet = zero<AkRayPacket>(); cached = false; }
-            else {
-                for j in 0..len(&frame.builds)-1 { push(&mut packet.shapes,frame.builds[j].shape); }
-                packet.content = frame.content;
-            }
+        }
+        if cached {
+            for j in 0..len(&frame.builds)-1 { push(&mut packet.shapes,frame.builds[j].shape); }
+            packet.content = frame.content;
         }
         if !cached {
             let limit: U64 = cast<U64>(device.adapter.storage_range);
@@ -243,7 +253,8 @@ native {
             }
         }
         let n: USize = len(&packet.shapes);
-        let count: USize = len(&packet.objects);
+        let mut count: USize = len(&packet.objects);
+        if stationary { count = frame.instances; }
         if cast<U64>(count) > device.rt.limits.instances || count > 4294967295 { return AkVkStatus(-1003,"Vulkan TLAS instance count"); }
         let mut stats: AkPerfRays = zero<AkPerfRays>();
         stats.requested = lib.policy.rays; stats.blas = n; stats.instances = count;
@@ -295,6 +306,9 @@ native {
         frame.header = header;
         let instances: Bool = reset || frame.instances != count || packet.transforms != frame.transforms || split != frame.split;
         let allocation: U64 = split+cast<U64>(frame.capacity)*64+16;
+        // Refitting an existing AS does not invalidate its descriptor. The
+        // storage descriptor depends on the buffer and the hit-data range.
+        let rebind: Bool = reset || frame.bound != set_ || split != frame.split || allocation > frame.input_.capacity;
         frame.split = split; frame.instances = count;
         frame.transforms = packet.transforms; frame.content = packet.content;
         let stage: AkVkStatus = ak_ray_reserve(api,device,&mut frame.stage,allocation,1,true);
@@ -309,12 +323,16 @@ native {
             else if geometry { frame.copy = VkBufferCopy(0,0,split); }
             else if instances { frame.copy = VkBufferCopy(split,split,bytes-split); }
         }
-        ak_ray_bind(api,device.logical,set_,&*frame);
+        if rebind {
+            ak_ray_bind(api,device.logical,set_,&*frame);
+            frame.bound = set_;
+        }
         let pool: &AkRayPool = &frame.pool[0];
         stats.upload = frame.copy.size;
         if frame.prefix { stats.upload = stats.upload+16; }
         stats.bytes = resource_get(&frame.stage.owner).bytes+resource_get(&frame.input_.owner).bytes+
             resource_get(&frame.scratch.owner).bytes+resource_get(&pool.storage).bytes;
+        frame.placement = placement;
         frame.stats = stats;
         if !cached {
             frame.signature = key;
@@ -329,7 +347,7 @@ native {
             handle_ptr<U8>(handle(as_raw(borrowed_ptr(&barrier)))),0,null<VkBufferMemoryBarrier>(),0,null<VkImageMemoryBarrier>());
     }
 
-    unsafe fn ak_ray_record(api: &AkVkApi, device: &AkVkDevice, cmd: OpaqueHandle, frame: &AkRayFrame, set_: OpaqueHandle) -> Unit {
+    unsafe fn ak_ray_record(api: &AkVkApi, device: &AkVkDevice, cmd: OpaqueHandle, frame: &mut AkRayFrame, set_: OpaqueHandle) -> Unit {
         if frame.copy.size != 0 || frame.prefix {
             let mut regions: Array<VkBufferCopy,2> = zero<Array<VkBufferCopy,2>>();
             let mut count: U32 = 0;
@@ -360,31 +378,34 @@ native {
         let scratch: U64 = ak_ray_align(frame.scratch.address_,cast<U64>(device.rt.limits.alignment));
         let n: USize = len(&frame.builds)-1;
         let count: USize = frame.stats.builds+frame.stats.refits;
-        let mut geometry: Buffer<VkRtGeometry> = buffer<VkRtGeometry>(count+1);
-        let mut infos: Buffer<VkRtBuildInfo> = buffer<VkRtBuildInfo>(count+1);
-        let mut ranges: Buffer<VkRtBuildRange> = buffer<VkRtBuildRange>(count+1);
-        let mut pointers: Buffer<Ptr<VkRtBuildRange>> = buffer<Ptr<VkRtBuildRange>>(count+1);
+        // Reuse the fenced frame's host storage. Renew all pointers after growth.
+        if len(&frame.commands.infos) < count+1 {
+            resize(&mut frame.commands.geometry,count+1);
+            resize(&mut frame.commands.infos,count+1);
+            resize(&mut frame.commands.ranges,count+1);
+            resize(&mut frame.commands.pointers,count+1);
+        }
         let mut k: USize = 0;
         for i in 0..n+1 {
             let task: AkRayBuild = frame.builds[i];
             if task.mode == 0 { continue; }
-            geometry[k] = ak_ray_geometry(task.shape,frame.input_.address_,frame.split);
+            frame.commands.geometry[k] = ak_ray_geometry(task.shape,frame.input_.address_,frame.split);
             let mut info: VkRtBuildInfo = ak_ray_info(task.shape);
-            info.geometry = as_raw(borrowed_ptr(&geometry[k]));
+            info.geometry = as_raw(borrowed_ptr(&frame.commands.geometry[k]));
             info.scratch = scratch+task.scratch;
             info.target = resource_get(&pool.handles[i]).item;
             if task.mode == 2 { info.mode = 1; info.source = info.target; }
-            infos[k] = info;
-            ranges[k] = VkRtBuildRange(cast<U32>(task.shape.primitives),0,0,0);
-            pointers[k] = as_raw(borrowed_ptr(&ranges[k]));
+            frame.commands.infos[k] = info;
+            frame.commands.ranges[k] = VkRtBuildRange(cast<U32>(task.shape.primitives),0,0,0);
+            frame.commands.pointers[k] = as_raw(borrowed_ptr(&frame.commands.ranges[k]));
             k = k+1;
         }
         if count != 0 {
-            call_trusted(vkCmdBuildAccelerationStructuresKHR,device.rt.build,cmd,cast<U32>(count),data(&infos),data(&pointers));
+            call_trusted(vkCmdBuildAccelerationStructuresKHR,device.rt.build,cmd,cast<U32>(count),data(&frame.commands.infos),data(&frame.commands.pointers));
             ak_ray_barrier(api,cmd,0x2000000,0x2000000,0x600000,0x600000);
         }
         call_trusted(vkCmdBuildAccelerationStructuresKHR,device.rt.build,cmd,1,
-            as_raw(borrowed_ptr(&infos[count])),as_raw(borrowed_ptr(&pointers[count])));
+            as_raw(borrowed_ptr(&frame.commands.infos[count])),as_raw(borrowed_ptr(&frame.commands.pointers[count])));
         ak_ray_barrier(api,cmd,0x2000000,0x880,0x400000,0x200000);
     }
 }

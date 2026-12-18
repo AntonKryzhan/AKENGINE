@@ -55,8 +55,10 @@ native {
             if scene { selected = target.stamp.selected.index; }
             let started: U64 = ak_prof_start(&app.perf);
             target.gpu.limit = app.graphics.limit;
+            let before: U64 = target.gpu.presents;
             let shown: AkVkStatus = ak_screen_show(&mut target.gpu,canvas,target.region,target.stamp.view,
                 scene && target.stamp.grid,selected,target.frame.perf.serial);
+            if app.perf.active && target.gpu.presents != before { ak_prof_present(&mut app.perf,os_monotonic_ns()); }
             if started != 0 && target.frame.perf.serial == ak_prof_serial(&app.perf) {
                 ak_prof_end(&mut app.perf,12,started);
                 if shown.result == 0 || shown.result == 1000001003 {

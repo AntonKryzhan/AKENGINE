@@ -1,6 +1,7 @@
 """Rebuild the shadow atlas, clustered lighting and fog consumers."""
 from compile_akari import dlm, emit, modules
 
+emit("ak_bloom.frag", "bloom", "vk_deferred", "vk_post_shaders")
 emit("ak_visibility.comp", "visibility", "vk_compute", "vk_compute_shaders")
 emit("ak_gbuffer.frag", "gbuffer_fragment", "vk_deferred", "vk_deferred_shaders")
 emit("ak_gbuffer.frag", "vt_gbuffer", "vk_deferred", "vk_vt_shaders", "AK_VIRTUAL")

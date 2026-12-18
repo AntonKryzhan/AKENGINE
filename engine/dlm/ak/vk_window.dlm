@@ -224,7 +224,7 @@ native {
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
-        let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+        let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
         if scene.status.result != 0 { return scene.status; }
         if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
         ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);
@@ -260,6 +260,7 @@ native {
         let present: U64 = ak_prof_clock(serial);
         let shown: AkVkStatus = ak_vk_present(wsi,device.present,chain.handle_,acquired.index,image.rendered);
         ak_prof_draw_end(&mut state.perf,12,present);
+        if serial != 0 && (shown.result == 0 || shown.result == 1000001003) { ak_prof_present(profile,os_monotonic_ns()); }
         if serial != 0 { ak_prof_draw(profile,&state.perf); }
         if shown.result == -1000001004 || shown.result == 1000001003 || acquired.status.result == 1000001003 {
             swap.dirty = true;
