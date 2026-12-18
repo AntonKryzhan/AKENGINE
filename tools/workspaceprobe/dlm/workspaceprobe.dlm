@@ -581,6 +581,7 @@ native {
             let status: AkVkStatus = ak_view_ready(target,&mut app.perf);
             if status.result == 0 { return true; }
             if status.result != 1 && status.result != 2 { ak_view_failed(target,status); return false; }
+            if !ak_screen_wait(&target.gpu) { return false; }
         }
         return false;
     }

@@ -230,6 +230,8 @@ native {
             else { ak_prof_string(&mut out,"kind","editor"); }
             ak_prof_field(&mut out,"endNs",s.stamp-p.origin); ak_prof_field(&mut out,"cpuNs",s.work);
             ak_prof_field(&mut out,"presentFpsTenths",s.fps10);
+            ak_prof_field(&mut out,"presentIntervalNs",s.present_ns);
+            ak_prof_field(&mut out,"presentP95Ns",s.present95);
             ak_prof_string(&mut out,"gpuStatus",ak_prof_state(s.status));
             if s.status == 3 { ak_prof_field(&mut out,"gpuNs",s.device); }
             else { ak_text_append(&mut out,utf8_bytes(",\"gpuNs\":null")); }

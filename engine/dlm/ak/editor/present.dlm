@@ -235,6 +235,30 @@ native {
         ak_prof_span(p,AkPerfSpan(started,ns,serial,12,false));
     }
 
+    // Wait on the oldest outstanding work for at most one input slice.
+    // The regular poll remains the sole owner of retirement, errors and Present.
+    fn ak_screen_wait(gpu: &AkViewGpu) -> Bool {
+        if gpu.native_[0] == 0 || len(&gpu.live) == 0 { return false; }
+        unsafe {
+            let session: &AkViewSession = resource_get(&gpu.live[0]);
+            let mut fence: OpaqueHandle = ak_vk_null();
+            if len(&session.screens) != 0 {
+                let screen: &AkEditorScreen = &session.screens[0];
+                if screen.reading { fence = resource_get(&screen.commands).fence; }
+                else if screen.count != 0 { fence = resource_get(&screen.ring[screen.head].commands).fence; }
+            }
+            if fence == ak_vk_null() && len(&session.frames) != 0 {
+                let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                if frame.pending { fence = resource_get(&frame.commands).fence; }
+            }
+            if fence == ak_vk_null() { return false; }
+            let host: &AkVkWindow = resource_get(&session.host[0]);
+            let device: &AkVkDevice = resource_get(&host.device);
+            call_trusted(vkWaitForFences,host.loader.api.waitForFences,device.logical,1,as_raw(borrowed_ptr(&fence)),1,1000000);
+            return true;
+        }
+    }
+
     unsafe fn ak_screen_poll(gpu: &mut AkViewGpu, profile: &mut AkProfile) -> AkVkStatus {
         gpu.ahead = false;
         if gpu.native_[0] == 0 || len(&gpu.live) == 0 { return ak_vk_ok(); }

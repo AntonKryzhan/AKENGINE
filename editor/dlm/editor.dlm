@@ -1,5 +1,6 @@
 module ak.editor
 import ak.editor.interaction
+import ak.frame_wait
 import std.native_os
 
 native {
@@ -167,6 +168,7 @@ native {
     fn ak_editor_loop(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport, window: &Window) -> I32 {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
         let windows: Bool = os_path_separator(U8(92));
+        let frame_wait: AkFrameWait = ak_frame_wait_open();
         let mut first_canvas: Bool = true;
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
@@ -282,13 +284,27 @@ native {
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
+            let mut wake: U64 = 0;
+            if !busy && !waiting && running {
+                if redraw && deadline > now { wake = deadline; }
+                if app.play.active && !app.play.paused && !app.input.unfocused && app.play.flow.mode == 0 {
+                    let tick: U64 = ak_frame_tick_deadline(app.play.previous,app.play.timing,app.play.flow.rate);
+                    if wake == 0 || (tick != 0 && tick < wake) { wake = tick; }
+                }
+            }
             let mut motion: Array<U64,4> = zero<Array<U64,4>>();
             for batch in 0..64 {
                 let mut event: Array<U64,4> = zero<Array<U64,4>>();
                 if !waiting && cursor < len(&queue) {
                     event = queue[cursor]; cursor = cursor+1;
                     if cursor == len(&queue) { resize(&mut queue,0); cursor = 0; }
-                } else { event = window_poll(window,timeout); }
+                } else if busy && timeout != 0 && !retry {
+                    event = window_poll(window,0);
+                    if event[0] == 0 {
+                        if ak_screen_wait(&target.gpu) { event = window_poll(window,0); }
+                        else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
+                    }
+                } else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
                 timeout = 0;
                 let kind: U64 = event[0];
                 if kind == 0 { break; }

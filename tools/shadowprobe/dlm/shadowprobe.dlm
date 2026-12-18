@@ -162,6 +162,44 @@ native {
         return true;
     }
 
+    fn probe_motion() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.policy.probes = 3;
+        let mut world: AkWorld = shadow_scene(&mut lib,8.0);
+        world.post.values[10] = 1.0; world.post.akari[3] = 1.0;
+        push(&mut lib.bindings,zero<AkMeshBinding>());
+        for i in 0..384 {
+            let x: F32 = cast<F32>(i%24)*0.45-5.0;
+            let z: F32 = cast<F32>(i/24)*0.6-4.0;
+            shadow_object(&mut world,&mut lib,AkVec3(x,0.0,z),AkVec3(0.75,1.0,0.8));
+            lib.bindings[i+4].mesh = 8;
+        }
+        let mut camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let mut reference: Buffer<Buffer<U32>> = buffer<Buffer<U32>>(0);
+        for pass_ in 0..2 {
+            if pass_ == 1 { ak_jobs_prepare(&mut lib.workers,5,len(&world.order)); }
+            let mut cache: AkProbeCache = zero<AkProbeCache>();
+            let mut volume: AkAkariVolume = zero<AkAkariVolume>();
+            let mut history: AkAkariHistory = zero<AkAkariHistory>();
+            for step in 0..4 {
+                camera.position = ak_world_make(cast<F64>(step)*0.75,2.0,-2.0,1024.0);
+                camera.view = ak_transform_quat_from_euler(AkVec3(10.0,cast<F32>(step)*14.5,0.0));
+                lib.canvas_time = cast<F64>(step)*0.3;
+                let mut words: Buffer<U32> = buffer<U32>(6352);
+                ak_probe_pack(&mut words,&mut cache,&world,camera,&lib,0);
+                if cache.rebuild != (step == 0 || step == 2) || cache.stats.voxels == 0 { return false; }
+                ak_vk_akari_pack(&mut words,&world,camera,&lib,VkExtent2D(320,180),&mut volume,&mut history);
+                if len(&volume.voxels) < 256 || len(&volume.links) == 0 { return false; }
+                if pass_ == 0 { push(&mut reference,move words); }
+                else {
+                    if len(&reference[step]) != len(&words) { return false; }
+                    for i in 0..len(&words) { if reference[step][i] != words[i] { return false; } }
+                }
+            }
+        }
+        return true;
+    }
+
     fn probe_model() -> I32 {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         lib.policy.probes = 3;
@@ -610,6 +648,11 @@ native {
         if os_arg_count() == 0 { return 0; }
         if os_arg_count() != 1 { return 2; }
         let arg: Buffer<U8> = os_arg(0);
+        if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--motion")) {
+            if !probe_motion() { return 102; }
+            os_console(utf8_bytes("Serial and parallel DDGI and AKARI packets match during camera motion\n"),false);
+            return 0;
+        }
         let rays: Bool = ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rt-surface"));
         let indirect: Bool = ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rtgi-surface"));
         if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rtgi")) {

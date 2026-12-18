@@ -17,11 +17,19 @@ native {
 
     fn ak_akari_inverse(q: AkQuat) -> AkQuat { return AkQuat(-q.x,-q.y,-q.z,q.w); }
 
-    fn ak_akari_direction(n: AkVec3, i: USize, count: USize, angle: F32) -> AkVec3 {
+    fn ak_akari_tangent(n: AkVec3) -> AkVec3 {
         let mut helper: AkVec3 = AkVec3(0.0,0.0,1.0);
         if abs(n.z) >= 0.99 { helper = AkVec3(0.0,1.0,0.0); }
-        let t: AkVec3 = ak_geo_normalize(ak_geo_cross(helper,n),AkVec3(1.0,0.0,0.0));
+        return ak_geo_normalize(ak_geo_cross(helper,n),AkVec3(1.0,0.0,0.0));
+    }
+
+    fn ak_akari_direction(n: AkVec3, i: USize, count: USize, angle: F32) -> AkVec3 {
+        let t: AkVec3 = ak_akari_tangent(n);
         let b: AkVec3 = ak_geo_cross(n,t);
+        return ak_akari_sample_basis(n,t,b,i,count,angle);
+    }
+
+    fn ak_akari_sample_basis(n: AkVec3, t: AkVec3, b: AkVec3, i: USize, count: USize, angle: F32) -> AkVec3 {
         let radial: F32 = (cast<F32>(i)+0.5)/cast<F32>(count);
         let phi: F32 = angle+cast<F32>(i)*2.39996323;
         return ak_geo_add(ak_geo_scale(n,sqrt(1.0-radial)),
@@ -43,6 +51,11 @@ native {
     }
 
     fn ak_akari_voxelize(g: &mut AkAkariVolume, mesh: &AkMesh, matrix: AkMat4, slot: USize, lib: &AkMeshLibrary) -> Unit {
+        ak_akari_voxel_mesh(g,mesh,matrix,slot,&lib.materials,&lib.textures,&lib.linear);
+    }
+
+    fn ak_akari_voxel_mesh(g: &mut AkAkariVolume, mesh: &AkMesh, matrix: AkMat4, slot: USize,
+        materials: &Buffer<AkMeshMaterial>, textures: &Buffer<AkTexture>, linear: &Array<F32,256>) -> Unit {
         let extent: F32 = cast<F32>(g.size);
         let inverse: F32 = 1.0/g.cell;
         let mut section: USize = 0;
@@ -53,7 +66,7 @@ native {
                 while section+1 < len(&mesh.ranges) && at >= mesh.ranges[section+1].first { section = section+1; }
                 material = mesh.ranges[section].material;
             }
-            let m: AkMeshMaterial = lib.materials[material];
+            let m: &AkMeshMaterial = &materials[material];
             if ak_material_blends(m.surface) || m.surface.particle { continue; }
             let va: AkMeshVertex = mesh.vertices[cast<USize>(mesh.indices[at])];
             let vb: AkMeshVertex = mesh.vertices[cast<USize>(mesh.indices[at+1])];
@@ -74,10 +87,8 @@ native {
             if a.z > ak_geo_max_scalar(a.x,a.y) { axis = 2; }
             let x: USize = (axis+1)%3;
             let y: USize = (axis+2)%3;
-            let normal: AkVec3 = ak_geo_normalize(cross_,zero<AkVec3>());
-            let ref_n: AkVec3 = ak_skin_normal(matrix,ak_geo_add(va.normal,ak_geo_add(vb.normal,vc.normal)));
-            let mut n: AkVec3 = normal;
-            if ak_geo_dot(n,ref_n) < 0.0 { n = ak_geo_scale(n,-1.0); }
+            let mut n: AkVec3 = zero<AkVec3>();
+            let mut shaded: Bool = false;
             let inv: F32 = 1.0/ak_akari_axis(cross_,axis);
             let x0: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(low,x),0.0,extent)));
             let x1: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(high,x)+1.0,0.0,extent)));
@@ -102,9 +113,17 @@ native {
                     let s: F64 = cast<F64>((F32(1.0)-b-c)*va.u+b*vb.u+c*vc.u);
                     let t: F64 = cast<F64>((F32(1.0)-b-c)*va.v+b*vb.v+c*vc.v);
                     if m.texture.index != 0 {
-                        let texel: AkTextureSample = ak_texture_sample(&lib.textures[m.texture.index],m.texture,s,t,1.0,&lib.linear);
+                        let texel: AkTextureSample = ak_texture_sample(&textures[m.texture.index],m.texture,s,t,1.0,linear);
                         if texel.alpha < 0.5 { continue; }
                         base = ak_akari_rgb(base,ak_geo_scale(texel.color,1.0/texel.alpha));
+                    }
+                    // Most sub-cell blades never win a voxel. Transform
+                    // the normal once, only after the first accepted hit.
+                    if !shaded {
+                        n = ak_geo_normalize(cross_,zero<AkVec3>());
+                        let ref_n: AkVec3 = ak_skin_normal(matrix,ak_geo_add(va.normal,ak_geo_add(vb.normal,vc.normal)));
+                        if ak_geo_dot(n,ref_n) < 0.0 { n = ak_geo_scale(n,-1.0); }
+                        shaded = true;
                     }
                     let rho: AkVec3 = ak_geo_min(ak_akari_grey(0.9),ak_geo_scale(base,1.0-ak_math_saturate(m.surface.metallic)));
                     // DDGI consumes direct before the AKARI light solve.
@@ -164,40 +183,95 @@ native {
         return U32(1) << bit;
     }
 
-    fn ak_akari_links(g: &mut AkAkariVolume, settings: AkPost, rays: USize) -> Unit {
-        let count: USize = len(&g.voxels);
-        let mut links: Buffer<U32> = buffer<U32>(count*rays);
-        for i in 0..count {
+    // Ray queries read only immutable voxel positions, normals and cell IDs.
+    // One block owns its complete output, independent of execution order.
+    record AkVoxelMask repr(C) { visibility: F32; sky: F32; directions: U32; }
+    record AkAkariLinks repr(C) { hits: Buffer<U32>; masks: Buffer<AkVoxelMask>; }
+
+    fn ak_akari_link_block(block: USize, g: &AkAkariVolume, rays: USize, limit: F32,
+        grain: USize) -> AkAkariLinks guarantees(ThreadSafe) {
+        let first: USize = block*grain;
+        let mut end: USize = first+grain;
+        if end > len(&g.voxels) { end = len(&g.voxels); }
+        let mut links: Buffer<U32> = buffer<U32>((end-first)*rays);
+        let mut masks: Buffer<AkVoxelMask> = buffer<AkVoxelMask>(end-first);
+        for i in first..end {
             let v: AkAkariVoxel = g.voxels[i];
             let start: AkVec3 = ak_geo_add(v.point,ak_geo_scale(v.normal,0.08));
             let mut open: F32 = 0.0;
             let mut sky: F32 = 0.0;
             let mut mask: U32 = 0;
             let phase: F32 = cast<F32>((ak_akari_index(v.point,g.size)*1597)%4093)*0.00153515;
+            let t: AkVec3 = ak_akari_tangent(v.normal);
+            let b: AkVec3 = ak_geo_cross(v.normal,t);
             for k in 0..rays {
-                let ray: AkVec3 = ak_akari_direction(v.normal,k,rays,phase);
-                let hit: USize = ak_akari_dda(g,start,ray,settings.values[12]/g.cell,i+1);
+                let ray: AkVec3 = ak_akari_sample_basis(v.normal,t,b,k,rays,phase);
+                let hit: USize = ak_akari_dda(g,start,ray,limit,i+1);
                 if hit == 0 {
                     open = open+1.0;
                     if ray.y > 0.0 { sky = sky+1.0; }
                 } else {
                     let other: AkAkariVoxel = g.voxels[hit-1];
                     mask = mask | ak_akari_oct_bit(ray);
-                    if ak_geo_dot(other.normal,ray) < -0.001 { links[i*rays+k] = cast<U32>(hit); }
+                    if ak_geo_dot(other.normal,ray) < -0.001 { links[(i-first)*rays+k] = cast<U32>(hit); }
                 }
             }
-            g.voxels[i].visibility = open/cast<F32>(rays);
-            g.voxels[i].sky = sky/cast<F32>(rays);
-            g.voxels[i].directions = mask;
+            masks[i-first] = AkVoxelMask(open/cast<F32>(rays),sky/cast<F32>(rays),mask);
         }
-        g.links = move links;
+        return AkAkariLinks(move links,move masks);
+    }
+
+    fn ak_akari_link_store(g: &mut AkAkariVolume, block: &AkAkariLinks, first: USize) -> Unit {
+        for i in 0..len(&block.masks) {
+            g.voxels[first+i].visibility = block.masks[i].visibility;
+            g.voxels[first+i].sky = block.masks[i].sky;
+            g.voxels[first+i].directions = block.masks[i].directions;
+        }
+    }
+
+    fn ak_akari_links(g: &mut AkAkariVolume, settings: AkPost, rays: USize) -> Unit {
+        let mut block: AkAkariLinks = ak_akari_link_block(0,&*g,rays,settings.values[12]/g.cell,len(&g.voxels));
+        ak_akari_link_store(g,&block,0);
+        g.links = move block.hits;
+    }
+
+    fn ak_akari_link_jobs(g: &mut AkAkariVolume, settings: AkPost, workers: &AkFrameWorkers) -> Unit {
+        let count: USize = len(&g.voxels);
+        let rays: USize = 8+cast<USize>(settings.akari[0])*6;
+        if count < 256 || len(&workers.pool) == 0 || workers.lanes < 2 {
+            ak_akari_links(g,settings,rays);
+            return;
+        }
+        let grain: USize = 128;
+        let jobs: USize = (count+grain-1)/grain;
+        let limit: F32 = settings.values[12]/g.cell;
+        resize(&mut g.links,count*rays);
+        let mut first: USize = 0;
+        while first < jobs {
+            let mut end: USize = first+128;
+            if end > jobs { end = jobs; }
+            let blocks: Buffer<AkAkariLinks> = parallel_map(&workers.pool[0],first,end,1,ak_akari_link_block,&*g,rays,limit,grain);
+            for i in 0..len(&blocks) {
+                let row: USize = (first+i)*grain;
+                ak_akari_link_store(g,&blocks[i],row);
+                for j in 0..len(&blocks[i].hits) { g.links[row*rays+j] = blocks[i].hits[j]; }
+            }
+            first = end;
+        }
     }
 
     fn ak_akari_solve(g: &mut AkAkariVolume, settings: AkPost, net: &AkAkariNet) -> Unit {
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_akari_solve_jobs(g,settings,net,&serial);
+    }
+
+    fn ak_akari_solve_jobs(g: &mut AkAkariVolume, settings: AkPost, net: &AkAkariNet, workers: &AkFrameWorkers) -> Unit {
         let count: USize = len(&g.voxels);
         let rays: USize = 8+cast<USize>(settings.akari[0])*6;
         let reuse: Bool = len(&g.links) == count*rays;
-        if !reuse { ak_akari_links(g,settings,rays); }
+        // Newly traced visibility must be filtered exactly once, even when
+        // all link blocks completed in parallel.
+        if !reuse { ak_akari_link_jobs(g,settings,workers); }
         let mut orders: Buffer<AkVec3> = buffer<AkVec3>(count*3);
         for order in 0..3 {
             for i in 0..count {

@@ -140,6 +140,15 @@ native {
         } else {
             ak_prof_label(&mut line,total); ak_text_append(&mut line,utf8_bytes(" ms    P50  ")); ak_prof_label(&mut line,median);
             ak_text_append(&mut line,utf8_bytes("    P95  ")); ak_prof_label(&mut line,pct);
+            let mut gap: U64 = p.rate.interval;
+            let mut tail: U64 = p.rate.p95;
+            if p.frozen { gap = s.present_ns; tail = s.present95; }
+            if gap != 0 && w >= 360 {
+                ak_text_append(&mut line,utf8_bytes("    Present ")); ak_prof_label(&mut line,gap);
+                if tail != 0 && w >= 400 {
+                    ak_text_append(&mut line,utf8_bytes("  P95 ")); ak_prof_label(&mut line,tail);
+                }
+            }
         }
         ak_prof_row(h,x,37,w,0xffedf3fe,&line);
         ak_prof_graph(h,p,x,w,ink);

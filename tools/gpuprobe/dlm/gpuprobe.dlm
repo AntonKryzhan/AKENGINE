@@ -185,7 +185,7 @@ native {
         let mut camera: AkRasterCamera = ak_raster_camera(&world,321,197,true);
         camera.position = ak_world_make(0.0,0.0,0.0,1024.0);
         let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
-        for step in 0..5 {
+        for step in 0..9 {
             if step == 1 { lib.canvas_time = 0.2; }
             if step == 2 { camera.position.x = 13.75; }
             if step == 3 {
@@ -193,6 +193,16 @@ native {
                 t.scale.y = 1.7; t.position.x = -127.0; ak_ecs_set_transform(&mut world.entities[1],t);
             }
             if step == 4 { lib.meshes[8].bounds.maximum.y = 2.0; }
+            if step == 5 { camera.view = ak_transform_quat_from_euler(AkVec3(9.5,-91.0,1.0)); }
+            if step == 6 {
+                camera.position.z = -17.28125;
+                camera.view = ak_transform_quat_from_euler(AkVec3(-14.25,8.0,4.5));
+            }
+            if step == 7 { camera.position = ak_world_make(525.75,3.0,-37.0,1024.0); }
+            if step == 8 {
+                camera.position = ak_world_make(13.75,0.0,0.0,1024.0);
+                camera.view = ak_geo_quat_identity();
+            }
             let scene: AkVkScene = ak_vk_collect_scene(&world,camera,&lib,true,true,&mut cache);
             let fresh: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
             if scene.status.result != 0 || fresh.status.result != 0 || len(&scene.draws) != 1 ||

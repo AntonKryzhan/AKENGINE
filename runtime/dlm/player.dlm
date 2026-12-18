@@ -1,5 +1,6 @@
 module ak.player
 import ak.clock
+import ak.frame_wait
 import ak.profile_view
 import ak.timeline
 import ak.ui_events
@@ -676,6 +677,7 @@ native {
         let mut timing: AkFrameTiming = ak_clock_reset(clock);
         let mut pad_device: AkPadDevice = zero<AkPadDevice>();
         let mut controls: AkControlState = zero<AkControlState>();
+        let frame_wait: AkFrameWait = ak_frame_wait_open();
         let mut next_draw: U64 = 0;
         let mut input: AkInputState = zero<AkInputState>();
         let mut previous: U64 = os_monotonic_ns();
@@ -804,10 +806,15 @@ native {
             if gpu && redraw && visible && frame_start >= next_draw { timeout = 1; }
             let was_open: Bool = u.menu.open;
             let modal: Bool = flow.mode >= 2;
+            let mut wake: U64 = 0;
+            if visible && !input.unfocused && !was_open && !modal {
+                wake = ak_frame_tick_deadline(previous,timing,flow.rate);
+                if redraw && next_draw > frame_start && (wake == 0 || next_draw < wake) { wake = next_draw; }
+            }
             let old_port: U32 = controls.port;
             for i in 0..256 {
                 if u.menu.request != 0 { break; }
-                let event: Array<U64,4> = window_poll(&window,timeout);
+                let event: Array<U64,4> = ak_frame_poll(&window,&frame_wait,timeout,wake);
                 timeout = 0;
                 if event[0] == 0 { break; }
                 if event[0] == 1 { flow.mode = 6; break; }

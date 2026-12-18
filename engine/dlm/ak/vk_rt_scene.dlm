@@ -20,9 +20,17 @@ native {
     }
 
     fn ak_ray_transform(item: AkGpuObject, shape: USize, material: USize, opaque: Bool) -> AkRayInstance {
-        let x: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(item.scale.x,0.0,0.0));
-        let y: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(0.0,item.scale.y,0.0));
-        let z: AkVec3 = ak_geo_rotate(item.rotation,AkVec3(0.0,0.0,item.scale.z));
+        // Scaled basis columns of ak_geo_rotate. Normalize once per instance
+        // and keep the multiplication order of each nonzero component.
+        let q: AkQuat = ak_geo_quat_normalize(item.rotation);
+        let u: AkVec3 = AkVec3(q.x,q.y,q.z);
+        let d: F32 = q.w*q.w-ak_geo_dot(u,u);
+        let w: F32 = 2.0*q.w;
+        let s: AkVec3 = item.scale;
+        let a: F32 = 2.0*(q.x*s.x); let b: F32 = 2.0*(q.y*s.y); let c: F32 = 2.0*(q.z*s.z);
+        let x: AkVec3 = AkVec3(q.x*a+s.x*d,q.y*a+(q.z*s.x)*w,q.z*a-(q.y*s.x)*w);
+        let y: AkVec3 = AkVec3(q.x*b-(q.z*s.y)*w,q.y*b+s.y*d,q.z*b+(q.x*s.y)*w);
+        let z: AkVec3 = AkVec3(q.x*c+(q.y*s.z)*w,q.y*c-(q.x*s.z)*w,q.z*c+s.z*d);
         let p: AkVec3 = item.position;
         let mut flags: U32 = 0x01000000;
         if opaque { flags = flags | 0x04000000; }

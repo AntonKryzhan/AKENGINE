@@ -68,7 +68,7 @@ native {
     record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; }
 
     record AkGpuHistory repr(C) {
-        position: AkWorldPosition; view: AkQuat; bounds: Buffer<AkAabb>; rows: Buffer<AkGpuReady>;
+        position: AkWorldPosition; view: AkQuat; moved: Bool; turned: Bool; bounds: Buffer<AkAabb>; rows: Buffer<AkGpuReady>;
     }
 
     fn ak_gpu_same_vec(a: AkVec3, b: AkVec3) -> Bool {
@@ -79,10 +79,9 @@ native {
         let a: AkWorldPosition = h.position;
         let b: AkWorldPosition = camera.position;
         let q: AkQuat = camera.view;
-        if !ak_world_cells_equal(a.cell,b.cell) || bits(a.x) != bits(b.x) || bits(a.y) != bits(b.y) || bits(a.z) != bits(b.z) ||
-            bits(h.view.x) != bits(q.x) || bits(h.view.y) != bits(q.y) || bits(h.view.z) != bits(q.z) || bits(h.view.w) != bits(q.w) {
-            resize(&mut h.rows,0);
-        }
+        if !ak_world_cells_equal(a.cell,b.cell) { resize(&mut h.rows,0); }
+        h.moved = bits(a.x) != bits(b.x) || bits(a.y) != bits(b.y) || bits(a.z) != bits(b.z);
+        h.turned = bits(h.view.x) != bits(q.x) || bits(h.view.y) != bits(q.y) || bits(h.view.z) != bits(q.z) || bits(h.view.w) != bits(q.w);
         h.position = b; h.view = q;
         if len(&h.bounds) != len(meshes) { resize(&mut h.rows,0); resize(&mut h.bounds,len(meshes)); }
         for i in 0..len(meshes) {
@@ -167,7 +166,18 @@ native {
             let old: &AkGpuReady = &history.rows[row];
             if old.mode == 1 && old.object.key == cast<U32>(slot+2) && old.binding.mesh == index &&
                 old.binding.material == binding.material && old.object.stamp ==
-                ak_sun_stamp(ak_ecs_position(entity),entity.transform.value,camera.position.cell,binding) { return *old; }
+                ak_sun_stamp(ak_ecs_position(entity),entity.transform.value,camera.position.cell,binding) {
+                if !history.moved && !history.turned { return *old; }
+                // Reproject from the authoritative position, never accumulate
+                // camera deltas into last frame's floats.
+                let mut o: AkGpuObject = old.object;
+                if history.moved { o.caster.origin = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0); }
+                if history.turned { o.rotation = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,o.caster.orientation)); }
+                o.position = ak_geo_rotate(camera.view,o.caster.origin);
+                o.center = ak_geo_add(o.position,ak_geo_rotate(o.rotation,ak_raster_product(ak_geo_center(mesh.bounds),o.scale)));
+                if !ak_geo_vec_finite(o.center) || !ak_geo_vec_finite(o.position) { return zero<AkGpuReady>(); }
+                return AkGpuReady(binding,o,1);
+            }
         }
         if ak_mesh_rotation_matches(entry,entity.transform.value.rotation) {
             return ak_gpu_rotated_object(entity,slot,binding,mesh.bounds,camera,0,entry.q);

@@ -3,6 +3,7 @@ import ak.vk_transparency
 import ak.text
 import ak.vk_profile
 import ak.profile_view
+import ak.frame_wait
 
 native {
     fn bench(label: Utf8, start: U64) -> Unit {
@@ -155,14 +156,27 @@ native {
             ak_prof_present(&mut p,1000000000+cast<U64>(i)*20000000);
             ak_prof_commit(&mut p,0);
         }
-        if p.rate.fps10 != 500 || p.frames != 0 { return false; }
+        if p.rate.fps10 != 500 || p.frames != 0 || p.rate.p95 != 20000000 ||
+            p.samples[25].present_ns != 20000000 || p.samples[25].present95 != 20000000 { return false; }
         p.frozen = true; ak_prof_present(&mut p,2200000000);
         if p.rate.last != 1500000000 { return false; }
         p.frozen = false; ak_prof_present(&mut p,4000000000);
-        if p.rate.fps10 != 0 { return false; }
+        if p.rate.fps10 != 0 || p.rate.interval != 0 || p.rate.p95 != 0 { return false; }
         ak_prof_present(&mut p,100000000);
         for i in 1..31 { ak_prof_present(&mut p,100000000+cast<U64>(i)*16666667); }
-        if p.rate.fps10 != 600 { return false; }
+        if p.rate.fps10 != 600 || p.rate.p95 != 16666667 { return false; }
+        let mut now: U64 = p.rate.last;
+        for j in 0..20 {
+            if j < 2 { now = now+70000000; } else { now = now+20000000; }
+            ak_prof_present(&mut p,now);
+        }
+        if p.rate.fps10 != 400 || p.rate.interval != 20000000 || p.rate.p95 != 70000000 { return false; }
+        let mut timing: AkFrameTiming = zero<AkFrameTiming>();
+        timing.fixed_delta = 0.015625; timing.accumulator = 0.0078125;
+        let next: U64 = ak_frame_tick_deadline(1000,timing,0.5);
+        if next != 15626000 || ak_frame_tick_deadline(1000,timing,0.0) != 0 ||
+            ak_frame_wait_ns(8,next,15625000) != 1000 || ak_frame_wait_ns(8,next,16000000) != 0 ||
+            ak_frame_wait_ns(1,next,1000) != 1000000 || ak_frame_wait_ns(0,0,1000) != 0 { return false; }
         let mut g: AkPerfGpu = zero<AkPerfGpu>();
         g.status = 3; g.count = 2; g.ids[0] = 16; g.ids[1] = 31;
         g.ns[0] = 100; g.ns[1] = 200; g.total = 300;

@@ -1173,6 +1173,93 @@ native {
         ak_akari_relight(g,world,lib,post,cell,span);
     }
 
+    record AkVoxelItem repr(C) { slot: USize; instance: AkRasterInstance; playback: AkPlayback; }
+    record AkVoxelGrid repr(C) { size: USize; cell: F32; start: AkVec3; box_: AkFrustum; seconds: F64; }
+    record AkVoxelRange repr(C) { first: USize; end: USize; }
+
+    // DDGI and AKARI both use axis-aligned world volumes. Keep the exact
+    // visibility and source order for the hash and the ensuing voxel pass.
+    fn ak_voxel_items(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, box_: AkFrustum) -> Buffer<AkVoxelItem> {
+        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
+        let batch: Buffer<AkRasterInstance> = ak_raster_batch(world,lib,camera,box_,view);
+        let mut items: Buffer<AkVoxelItem> = buffer<AkVoxelItem>(0);
+        for row in 0..ak_raster_instance_count(world,&lib.selection) {
+            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
+            let mut item: AkRasterInstance = zero<AkRasterInstance>();
+            if len(&batch) != 0 { item = batch[row]; }
+            else { item = ak_raster_instance(&world.entities[slot],slot,camera,lib,box_,view); }
+            if item.visible { push(&mut items,AkVoxelItem(slot,item,world.entities[slot].playback)); }
+        }
+        return move items;
+    }
+
+    fn ak_voxel_range(g: &mut AkAkariVolume, span: AkVoxelRange, grid: AkVoxelGrid, items: &Buffer<AkVoxelItem>,
+        meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>, textures: &Buffer<AkTexture>, linear: &Array<F32,256>) -> Unit {
+        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
+        for row in span.first..span.end {
+            let item: AkRasterInstance = items[row].instance;
+            let mesh: &AkMesh = &meshes[item.binding.mesh];
+            let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
+            let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,grid.box_,view,items[row].playback,grid.seconds);
+            if pose.filtered { ak_akari_voxel_mesh(g,&pose.data_,m,item.binding.material,materials,textures,linear); }
+            else { ak_akari_voxel_mesh(g,mesh,m,item.binding.material,materials,textures,linear); }
+        }
+    }
+
+    fn ak_voxel_job(i: USize, ranges: &Buffer<AkVoxelRange>, grid: AkVoxelGrid, items: &Buffer<AkVoxelItem>,
+        meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>, textures: &Buffer<AkTexture>,
+        linear: &Array<F32,256>) -> Buffer<AkAkariVoxel> guarantees(ThreadSafe) {
+        let mut g: AkAkariVolume = zero<AkAkariVolume>();
+        g.size = grid.size; g.start = grid.start; g.cell = grid.cell;
+        g.index = buffer<U32>(grid.size*grid.size*grid.size);
+        ak_voxel_range(&mut g,ranges[i],grid,items,meshes,materials,textures,linear);
+        return move g.voxels;
+    }
+
+    fn ak_voxel_fill(g: &mut AkAkariVolume, items: &Buffer<AkVoxelItem>, lib: &AkMeshLibrary, box_: AkFrustum) -> Unit {
+        let grid: AkVoxelGrid = AkVoxelGrid(g.size,g.cell,g.start,box_,lib.canvas_time);
+        let mut indices: USize = 0;
+        for row in 0..len(items) {
+            let mesh: &AkMesh = &lib.meshes[items[row].instance.binding.mesh];
+            if len(&mesh.rig.weights) != 0 { g.animated = true; }
+            indices = saturating_add(indices,len(&mesh.indices));
+        }
+        // Limit scratch to four workers and avoid a second grid on sparse scenes.
+        let mut lanes: USize = lib.workers.lanes;
+        if lanes > 4 { lanes = 4; }
+        if lanes < 2 || len(&lib.workers.pool) == 0 || len(items) < 32 || indices < 12288 || g.size > 128 {
+            ak_voxel_range(g,AkVoxelRange(0,len(items)),grid,items,&lib.meshes,&lib.materials,&lib.textures,&lib.linear);
+            return;
+        }
+        let mut ranges: Buffer<AkVoxelRange> = buffer<AkVoxelRange>(0);
+        let mut first: USize = 0;
+        let mut cost: USize = 0;
+        for row in 0..len(items) {
+            cost = saturating_add(cost,len(&lib.meshes[items[row].instance.binding.mesh].indices));
+            if (lanes > 1 && cost >= indices/lanes) || row+1 == len(items) {
+                push(&mut ranges,AkVoxelRange(first,row+1));
+                first = row+1;
+                indices = indices-cost; cost = 0;
+                if lanes > 1 { lanes = lanes-1; }
+            }
+        }
+        let parts: Buffer<Buffer<AkAkariVoxel>> = parallel_map(&lib.workers.pool[0],0,len(&ranges),1,ak_voxel_job,
+            &ranges,grid,items,&lib.meshes,&lib.materials,&lib.textures,&lib.linear);
+        // Merge in source order. Equal distance keeps the earlier surface,
+        // including the original cell index used by the GPU and ray links.
+        for i in 0..len(&parts) {
+            for j in 0..len(&parts[i]) {
+                let v: AkAkariVoxel = parts[i][j];
+                let id: USize = ak_akari_index(v.point,g.size);
+                let old: USize = cast<USize>(g.index[id]);
+                if old == 0 {
+                    push(&mut g.voxels,v);
+                    g.index[id] = cast<U32>(len(&g.voxels));
+                } else if v.error < g.voxels[old-1].error { g.voxels[old-1] = v; }
+            }
+        }
+    }
+
     fn ak_akari_geometry(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: USize, cell: F32, span: F32) -> Unit {
         g.links = buffer<U32>(0);
@@ -1185,20 +1272,8 @@ native {
         g.index = buffer<U32>(size*size*size);
         resize(&mut g.voxels,0);
         let frustum: AkFrustum = ak_vis_orthographic(g.start,ak_geo_add(g.start,ak_akari_grey(span)));
-        let identity: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
-        let count: USize = ak_raster_instance_count(world,&lib.selection);
-        for row in 0..count {
-            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            let entity: &AkEntity = &world.entities[slot];
-            let item: AkRasterInstance = ak_raster_instance(entity,slot,camera,lib,frustum,identity);
-            if !item.visible { continue; }
-            let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
-            if len(&mesh.rig.weights) != 0 { g.animated = true; }
-            let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
-            let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,frustum,identity,entity.playback,lib.canvas_time);
-            if pose.filtered { ak_akari_voxelize(g,&pose.data_,m,item.binding.material,lib); }
-            else { ak_akari_voxelize(g,mesh,m,item.binding.material,lib); }
-        }
+        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,frustum);
+        ak_voxel_fill(g,&items,lib,frustum);
     }
 
     fn ak_akari_relight(g: &mut AkAkariVolume, world: &AkWorld, lib: &AkMeshLibrary, post: AkPost, cell: F32, span: F32) -> Unit {
@@ -1234,7 +1309,7 @@ native {
             g.voxels[i].direct = ak_geo_min(ak_akari_grey(65504.0),ak_geo_add(v.emission,ak_akari_rgb(v.rho,light)));
         }
         let net: AkAkariNet = ak_akari_world_net();
-        ak_akari_solve(g,post,&net);
+        ak_akari_solve_jobs(g,post,&net,&lib.workers);
     }
 
     fn ak_raster_decode_pixel(p: U32, linear: &Array<F32,256>) -> AkVec3 {

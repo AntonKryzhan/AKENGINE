@@ -68,9 +68,11 @@ native {
     record AkPerfSample repr(C) {
         serial: U64; kind: U32; stamp: U64; cpu: Array<U64,16>; gpu: Array<U64,32>;
         work: U64; device: U64; status: I32; memory: AkPerfMemory; fps10: U64;
+        present_ns: U64; present95: U64;
     }
     record AkPresentRate repr(C) {
         start: U64; last: U64; frames: U64; fps10: U64; started: Bool;
+        interval: U64; p95: U64; intervals: Array<U64,240>;
     }
     record AkProfile repr(C) {
         rate: AkPresentRate; active: Bool; visible: Bool; frozen: Bool; tab: USize; selected: USize; origin: U64; total: U64; budget: U64;
@@ -159,14 +161,23 @@ native {
         if !p.active || p.frozen { return; }
         let r: &mut AkPresentRate = &mut p.rate;
         if !r.started || now < r.last || now-r.last > 2000000000 {
-            *r = AkPresentRate(now,now,0,0,true);
+            *r = zero<AkPresentRate>();
+            r.start = now; r.last = now; r.started = true;
             return;
         }
+        r.interval = now-r.last;
+        r.intervals[cast<USize>(r.frames%240)] = r.interval;
         r.last = now;
         r.frames = r.frames+1;
         let elapsed: U64 = now-r.start;
         if elapsed < 500000000 { return; }
         r.fps10 = (r.frames*10000000000+elapsed/2)/elapsed;
+        // Same half-second window as FPS, bounded to the latest 240 intervals.
+        let mut count: USize = 240;
+        if r.frames < 240 { count = cast<USize>(r.frames); }
+        let mut times: Array<U64,240> = zero<Array<U64,240>>();
+        for i in 0..count { ak_prof_insert(&mut times,i,r.intervals[i]); }
+        r.p95 = times[(count*95+99)/100-1];
         r.frames = 0; r.start = now;
     }
 
@@ -284,6 +295,7 @@ native {
         p.current.stamp = now; p.current.serial = p.total+1; p.current.kind = kind;
         p.current.memory.process = p.rss;
         p.current.fps10 = p.rate.fps10;
+        p.current.present_ns = p.rate.interval; p.current.present95 = p.rate.p95;
         if kind == 0 { p.ticks = p.ticks+1; }
         else if kind != 3 {
             if p.frames == 0 { p.first_frame = p.current.serial; }

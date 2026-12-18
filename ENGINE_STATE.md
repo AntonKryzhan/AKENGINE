@@ -1,5 +1,13 @@
 # AK Engine State
 
+## Camera motion and frame pacing
+
+- While a Vulkan submission is pending, the editor checks input and waits on its oldest fence for up to 1 ms. Editor and player use an input-aware Win32 waitable timer for fixed steps and frame deadlines. Existing simulation rates, graphics settings and idle behavior remain available.
+- Rigid instances reuse pose data during camera motion. DDGI shares one visibility pass with voxelization. DDGI and AKARI merge worker results in scene order. AKARI traces links in blocks and filters each new volume once.
+- F12 CPU and GPU views show the most recent successful Present interval in ms and, at full panel width, P95 for the last FPS window (up to 240 intervals). JSON adds `presentIntervalNs` and `presentP95Ns`. These are application timings, not monitor scanout.
+- Against `aef55393`, seven paired Linux DLM 0.152.1 runs with four workers, 8,000 grass clumps and 120 pines produced identical lighting payload hashes over 44 camera positions. Median DDGI rebuild time fell from 16.53 to 7.86 ms and AKARI recentering from 74.09 to 32.46 ms. Occasional rebuilds still exceed the 60 Hz budget.
+- `profileprobe`, `shadowprobe --motion`, RT/RTGI, foliage and editor presentation tests passed. Both 14-frame Vulkan motion comparisons on lavapipe matched RGB and picking IDs with synchronization validation enabled. Win64 UCRT builds passed the timer, player and Safe editor tests under Wine. Physical Windows GPU pacing still needs confirmation.
+
 ## Vulkan foliage, ray tracing and presentation rate
 
 - Dense built-in grass uses four-metre cells, cached 64-instance bounds and a GPU rejection test. Compatible 2,048-instance jobs share an indirect command array. The single-draw path and object IDs are preserved. Each retired frame slot caches rigid transforms, instance placement and acceleration-structure command storage.
