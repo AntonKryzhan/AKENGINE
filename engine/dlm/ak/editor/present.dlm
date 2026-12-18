@@ -287,6 +287,7 @@ native {
                     screen.dirty = screen.dirty || shown.result == -1000001004 || shown.result == 1000001003;
                     if shown.result != 0 && shown.result != 1000001003 { return shown; }
                     gpu.presents = gpu.presents+1;
+                    if profile.active { ak_prof_present(profile,os_monotonic_ns()); }
                 }
             }
         }

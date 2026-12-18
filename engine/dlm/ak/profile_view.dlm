@@ -10,8 +10,8 @@ native {
             else { p.frozen = false; p.active = keep; }
             p.selected = 0;
         } else if !p.visible { return false; }
-        else if key == 0x1ffc7 { p.tab = (p.tab+1)%3; }
-        else if key == 0x1ffc8 { p.frozen = !p.frozen; p.selected = 0; }
+        else if key == 0x1ffc7 { p.tab = (p.tab+1)%4; }
+        else if key == 0x1ffc8 { p.frozen = !p.frozen; p.selected = 0; if !p.frozen { p.rate = zero<AkPresentRate>(); } }
         else if p.frozen && key == 0x1ff51 { if p.selected+1 < len(&p.samples) { p.selected = p.selected+1; } }
         else if p.frozen && key == 0x1ff53 { if p.selected != 0 { p.selected = p.selected-1; } }
         else { return false; }
@@ -41,7 +41,7 @@ native {
             let next: I32 = x+w-cast<I32>((count-i-1)*width/columns);
             let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
             let mut value: U64 = s.work;
-            if p.tab == 1 { value = s.device; }
+            if p.tab == 1 || p.tab == 3 { value = s.device; }
             if p.tab == 2 { value = s.memory.process.rss; }
             let mut color: U32 = ink;
             if p.tab != 2 && value > p.budget { color = 0xffffb957; }
@@ -69,25 +69,68 @@ native {
         }
         h.layer.serial = wrapping_add(h.layer.serial,U64(1));
         ak_pause_fill(h,panel,0xf6101b2b,9);
-        let colors: Array<U32,3> = array<Array<U32,3>>(0xff67e4c4,0xff85bcff,0xffcfabff);
-        let titles: Array<Utf8,3> = array<Array<Utf8,3>>("CPU","GPU","MEMORY");
+        let colors: Array<U32,4> = array<Array<U32,4>>(0xff67e4c4,0xff85bcff,0xffcfabff,0xff9de4fc);
+        let titles: Array<Utf8,4> = array<Array<Utf8,4>>("CPU","GPU","MEMORY","GPU FX");
         let ink: U32 = colors[p.tab];
         let mut s: AkPerfSample = zero<AkPerfSample>();
         if p.selected < len(&p.samples) { s = p.samples[ak_prof_at(p,len(&p.samples)-1-p.selected)]; }
+        // Query results trail submission. In live mode show the newest retired frame.
+        if !p.frozen && (p.tab == 1 || p.tab == 3) && s.status == 2 {
+            for i in 1..len(&p.samples) {
+                let j: USize = ak_prof_at(p,len(&p.samples)-1-i);
+                if p.samples[j].status == 3 { s = p.samples[j]; break; }
+            }
+        }
         let mut stats: AkPerfSummary = ak_prof_window(p,p.frames > 1);
         if stats.count == 0 { stats = ak_prof_summary(p); }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes(titles[p.tab]));
-        if p.frozen { ak_prof_value(&mut line,"    HOLD   #",s.serial); }
+        if w < 360 {
+            if p.frozen { ak_text_append(&mut line,utf8_bytes("  HOLD")); }
+        } else if p.frozen { ak_prof_value(&mut line,"    HOLD   #",s.serial); }
         else { ak_prof_value(&mut line,"    LIVE   #",s.serial); }
+        let mut fps: U64 = p.rate.fps10;
+        if p.frozen { fps = s.fps10; }
+        if fps == 0 { ak_text_append(&mut line,utf8_bytes("    FPS --")); }
+        else {
+            ak_prof_value(&mut line,"    FPS ",fps/10);
+            push(&mut line,U8(46)); push(&mut line,48+cast<U8>(fps%10));
+        }
         ak_prof_row(h,x,15,w,ink,&line);
         let mut status: Buffer<U8> = buffer<U8>(0);
-        if stats.bound != 0 { ak_text_append(&mut status,utf8_bytes("Limit   ")); }
+        if stats.bound != 0 && w >= 360 { ak_text_append(&mut status,utf8_bytes("Limit   ")); }
         ak_text_append(&mut status,utf8_bytes(ak_prof_reason(stats.bound)));
         ak_pause_text(h,AkRect(x,15,w,20),14,5,0xffebf1fa,slice(&status,0,len(&status)));
         resize(&mut line,0);
-        let gpu: Bool = p.tab == 1;
+        let gpu: Bool = p.tab == 1 || p.tab == 3;
+        if p.tab == 3 && s.status == 3 {
+            let mut row: USize = 0;
+            let ids: Array<USize,20> = array<Array<USize,20>>(5,30,31,16,17,18,19,26,29,7,27,28,8,20,21,22,23,24,25,9);
+            for i in 0..len(&ids) {
+                let id: USize = ids[i];
+                if s.gpu[id] == 0 { continue; }
+                let col: I32 = x+cast<I32>(row/10)*(w/2);
+                let y: I32 = 36+cast<I32>(row%10)*19;
+                ak_pause_text(h,AkRect(col,y,w/2-51,19),13,3,0xffe6edf8,utf8_bytes(ak_prof_name(true,id)));
+                resize(&mut line,0); ak_prof_label(&mut line,s.gpu[id]);
+                ak_pause_text(h,AkRect(col+w/2-54,y,48,19),13,5,ink,slice(&line,0,len(&line)));
+                row = row+1;
+            }
+            resize(&mut line,0);
+            ak_text_append(&mut line,utf8_bytes("GPU ms"));
+            let rt: AkPerfRays = s.memory.shadows.lighting.rays;
+            if rt.gi.bytes != 0 {
+                ak_prof_value(&mut line,"   History ",cast<U64>(rt.gi.history));
+                ak_prof_value(&mut line,"   SVGF ",cast<U64>(rt.gi.passes));
+            }
+            ak_prof_value(&mut line,"   Indirect ",cast<U64>(s.memory.visibility.indirect));
+            ak_prof_value(&mut line,"   Calls ",cast<U64>(s.memory.visibility.calls));
+            ak_text_append(&mut line,utf8_bytes("   F10 View"));
+            ak_prof_row(h,x,231,w,ink,&line);
+            return;
+        }
         let mut total: U64 = s.work; let mut median: U64 = stats.p50; let mut pct: U64 = stats.p95;
-        let mut times: Array<U64,16> = s.cpu;
+        let mut times: Array<U64,32> = zero<Array<U64,32>>();
+        if !gpu { for i in 0..16 { times[i] = s.cpu[i]; } }
         if gpu { times = s.gpu; total = s.device; median = stats.gpu50; pct = stats.gpu95; }
         if p.tab == 2 {
             ak_prof_mb(&mut line,"RSS  ",s.memory.process.rss); ak_prof_mb(&mut line,"    Peak  ",p.peak.process.peak);
@@ -122,7 +165,7 @@ native {
         } else {
             for j in 0..4 {
                 let mut top: USize = 0;
-                for i in 1..16 { if times[i] > times[top] { top = i; } }
+                for i in 1..32 { if times[i] > times[top] { top = i; } }
                 if times[top] == 0 || total == 0 { break; }
                 let y: I32 = 117+cast<I32>(j)*22;
                 let bar: I32 = cast<I32>(floor(cast<F64>(w-227)*cast<F64>(times[top])/cast<F64>(total)));
@@ -139,21 +182,23 @@ native {
         ak_text_append(&mut line,utf8_bytes("Budget  ")); ak_prof_label(&mut line,p.budget);
         ak_prof_value(&mut line," ms    Over  ",p.slow);
         let ranges: USize = s.memory.jobs.ranges+s.memory.ecs.ranges;
+        if p.tab == 1 && s.status == 3 && s.memory.shadows.lighting.rays.requested == 0 {
+            ak_text_append(&mut line,utf8_bytes("    RT off"));
+        }
         if p.tab == 2 && s.memory.textures.virtual_count != 0 {
             ak_prof_value(&mut line,"    Miss  ",cast<U64>(s.memory.textures.missed));
             ak_prof_value(&mut line,"    Q  ",cast<U64>(s.memory.textures.quality));
         } else if p.tab == 1 && s.memory.shadows.lighting.rays.requested != 0 {
             let rt: AkPerfRays = s.memory.shadows.lighting.rays;
-            ak_prof_value(&mut line,"    RT  ",cast<U64>(rt.mode));
-            ak_prof_value(&mut line,"    BLAS  ",cast<U64>(rt.blas));
-            if rt.gi.bytes != 0 {
-                ak_prof_value(&mut line,"    GI spp  ",cast<U64>(rt.gi.samples));
-                ak_prof_value(&mut line,"    History  ",cast<U64>(rt.gi.history));
-                ak_prof_value(&mut line,"    SVGF  ",cast<U64>(rt.gi.passes));
-            } else {
-                ak_prof_value(&mut line,"    Inst  ",cast<U64>(rt.instances));
-                ak_prof_value(&mut line,"    TLAS  ",cast<U64>(rt.tlas));
-            }
+            resize(&mut line,0);
+            ak_text_append(&mut line,utf8_bytes("RT"));
+            if rt.mode == 0 { ak_text_append(&mut line,utf8_bytes(" off")); }
+            if (rt.mode & 1) != 0 { ak_text_append(&mut line,utf8_bytes(" Shadows")); }
+            if (rt.mode & 2) != 0 { ak_text_append(&mut line,utf8_bytes(" Refl")); }
+            if (rt.mode & 4) != 0 { ak_text_append(&mut line,utf8_bytes(" GI")); }
+            ak_prof_value(&mut line,"   BLAS ",cast<U64>(rt.blas));
+            ak_prof_value(&mut line,"   Inst ",cast<U64>(rt.instances));
+            if rt.gi.bytes != 0 { ak_prof_value(&mut line,"   spp ",cast<U64>(rt.gi.samples)); }
         } else if p.tab == 1 && s.memory.shadows.lighting.probes.count != 0 {
             let gi: AkPerfProbes = s.memory.shadows.lighting.probes;
             ak_prof_value(&mut line,"    Probes  ",cast<U64>(gi.updates));

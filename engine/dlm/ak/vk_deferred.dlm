@@ -1144,6 +1144,7 @@ native {
             }
         }
         state.light_range = 0;
+        state.rt.bound = ak_vk_null();
     }
 
     // Called after retirement. The film chain owns its images independently
@@ -1207,19 +1208,28 @@ native {
 
     fn ak_vk_profile_pass(graph: &AkVkDeferredGraph, id: USize, canvas: Bool, post: &AkVkPostState) -> USize {
         if id == graph.upload || id == graph.feedback { return 0; }
-        if id == graph.coverage || id == graph.seed || id == graph.hiz { return 1; }
+        if id == graph.coverage { return 30; }
+        if id == graph.seed || id == graph.hiz { return 1; }
         if id == graph.cull || id == graph.emit { return 2; }
         if id == graph.shadow || id == graph.gather { return 3; }
         if id == graph.opaque || id == graph.pick { return 4; }
-        if id == graph.lighting || id == graph.volume { return 5; }
-        for i in 0..6 { if graph.indirect.ids[i] == id+1 { return 5; } }
-        for i in 0..4 { if graph.probes.ids[i] == id+1 { return 5; } }
+        if id == graph.lighting { return 5; }
+        if id == graph.volume { return 19; }
+        for i in 0..6 { if graph.indirect.ids[i] == id+1 { return 17; } }
+        for i in 0..4 { if graph.probes.ids[i] == id+1 { return 18; } }
         if id == graph.transparent { return 6; }
         if id == graph.tone { if canvas { return 11; } return 10; }
         if id == graph.download { return 12; }
-        for i in 0..7 { if graph.akari.ids[i] == id+1 { return 7; } }
+        let akari: Array<USize,7> = array<Array<USize,7>>(26,7,7,7,27,28,29);
+        for i in 0..7 { if graph.akari.ids[i] == id+1 { return akari[i]; } }
         for i in 0..len(&post.passes) {
-            if graph.post.ids[i] == id+1 { if post.passes[i].kind < 4 { return 8; } return 9; }
+            if graph.post.ids[i] != id+1 { continue; }
+            let kind: USize = post.passes[i].kind;
+            if kind < 4 { return 8; }
+            if kind <= 7 { return 16+kind; }
+            if kind <= 11 || kind == 15 { return 24; }
+            if kind <= 14 { return 25; }
+            return 9;
         }
         return 13;
     }
@@ -1486,7 +1496,14 @@ native {
         if !state.canvas && ak_vk_post_refresh(&mut state.post) {
             ak_vk_post_bind(api,frame,&state.post,bindings.tone,resource_get(&state.images.hdr).view);
         }
-        ak_vk_timer_begin_auto(api,device,&mut state.timers,cmd,&mut state.perf,len(&graph.schedule.steps),state.quality.target != 0);
+        let steps: USize = len(&graph.schedule.steps);
+        let detail: Bool = state.perf.serial != 0 && steps <= 62;
+        let trace_build: Bool = detail && state.rt.active && (state.rt.stats.tlas != 0 || state.rt.copy.size != 0 || state.rt.prefix);
+        let caustics: Bool = detail && weather.ocean && from_bits<F32>(scene.gpu.words[6301]) > 0.0;
+        let mut stamps: USize = steps;
+        if trace_build { stamps = stamps+1; }
+        if caustics { stamps = stamps+1; }
+        ak_vk_timer_begin_auto(api,device,&mut state.timers,cmd,&mut state.perf,stamps,state.quality.target != 0);
         let view: AkVkViewPush = ak_vk_view_constants(size,camera,library);
         for i in 0..len(&graph.schedule.steps) {
             let step: AkVkGraphStep = graph.schedule.steps[i];
@@ -1500,9 +1517,10 @@ native {
                     if state.perf.serial != 0 { ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,0); }
                     continue;
                 }
-                if state.rt.active { ak_ray_record(api,device,cmd,&state.rt,bindings.lighting); }
                 let copy: VkBufferCopy = VkBufferCopy(plan.lights_offset,0,plan.lights_bytes-cast<U64>(scene.fx_particles)*48-state.sun.stats.lighting.bytes);
                 call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,targets.staging,light_buffer,1,as_raw(borrowed_ptr(&copy)));
+                if trace_build { ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,0); }
+                if state.rt.active { ak_ray_record(api,device,cmd,&mut state.rt,bindings.lighting); }
             } else if step.pass_ == graph.seed {
                 ak_vk_seed_draw(api,cmd,resource_get(&state.seed),size,targets.geometry,plan,scene,library,&state.sets,camera,bindings.lighting);
             } else if step.pass_ == graph.hiz {
@@ -1534,6 +1552,7 @@ native {
                 if weather.clouds { groups = groups+1600; }
                 ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,groups,5);
                 if weather.ocean && from_bits<F32>(scene.gpu.words[6301]) > 0.0 {
+                    if caustics { ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,19); }
                     ak_ray_barrier(api,cmd,0x800,0x800,0x40,0x60);
                     ak_vk_compute_visibility(api,cmd,resource_get(&state.volume),bindings.lighting,size,4096,8);
                 }
@@ -1623,7 +1642,9 @@ native {
                 }
             }
             if state.perf.serial != 0 || state.quality.target != 0 {
-                let group: USize = ak_vk_profile_pass(&graph,step.pass_,state.canvas,&state.post);
+                let mut group: USize = ak_vk_profile_pass(&graph,step.pass_,state.canvas,&state.post);
+                if trace_build && step.pass_ == graph.upload { group = 16; }
+                if caustics && step.pass_ == graph.volume { group = 31; }
                 ak_vk_timer_mark(api,cmd,&state.timers,&mut state.perf.gpu,group);
             }
         }

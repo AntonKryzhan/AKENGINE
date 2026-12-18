@@ -67,6 +67,34 @@ native {
 
     record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; }
 
+    record AkGpuHistory repr(C) {
+        position: AkWorldPosition; view: AkQuat; bounds: Buffer<AkAabb>; rows: Buffer<AkGpuReady>;
+    }
+
+    fn ak_gpu_same_vec(a: AkVec3, b: AkVec3) -> Bool {
+        return bits(a.x) == bits(b.x) && bits(a.y) == bits(b.y) && bits(a.z) == bits(b.z);
+    }
+
+    fn ak_gpu_history_begin(h: &mut AkGpuHistory, camera: AkRasterCamera, meshes: &Buffer<AkMesh>) -> Unit {
+        let a: AkWorldPosition = h.position;
+        let b: AkWorldPosition = camera.position;
+        let q: AkQuat = camera.view;
+        if !ak_world_cells_equal(a.cell,b.cell) || bits(a.x) != bits(b.x) || bits(a.y) != bits(b.y) || bits(a.z) != bits(b.z) ||
+            bits(h.view.x) != bits(q.x) || bits(h.view.y) != bits(q.y) || bits(h.view.z) != bits(q.z) || bits(h.view.w) != bits(q.w) {
+            resize(&mut h.rows,0);
+        }
+        h.position = b; h.view = q;
+        if len(&h.bounds) != len(meshes) { resize(&mut h.rows,0); resize(&mut h.bounds,len(meshes)); }
+        for i in 0..len(meshes) {
+            let next: AkAabb = meshes[i].bounds;
+            let old: AkAabb = h.bounds[i];
+            if !ak_gpu_same_vec(old.minimum,next.minimum) || !ak_gpu_same_vec(old.maximum,next.maximum) {
+                resize(&mut h.rows,0);
+                h.bounds[i] = next;
+            }
+        }
+    }
+
     fn ak_sun_mix(key: U64, word: U64) -> U64 {
         return wrapping_mul(key ^ word,U64(0x9e3779b185ebca87));
     }
@@ -113,6 +141,13 @@ native {
 
     fn ak_gpu_prepare_rotation(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
         bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera, entry: AkMeshRotation) -> AkGpuReady {
+        let empty: AkGpuHistory = zero<AkGpuHistory>();
+        return ak_gpu_prepare_row(entity,slot,meshes,materials,bindings,geometry,camera,entry,&empty,0);
+    }
+
+    fn ak_gpu_prepare_row(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
+        bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera, entry: AkMeshRotation,
+        history: &AkGpuHistory, row: USize) -> AkGpuReady {
         if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) ||
             (entity.components & U32(81)) != U32(17) { return zero<AkGpuReady>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
@@ -126,8 +161,14 @@ native {
             return AkGpuReady(binding,zero<AkGpuObject>(),2);
         }
         if len(&mesh.rig.weights) != 0 { return AkGpuReady(binding,zero<AkGpuObject>(),3); }
-        // The cache only depends on the angles. Position, scale, bounds,
-        // visibility, material, camera and the shadow stamp always stay live.
+        // Check visibility, binding, geometry and pose eligibility before reuse.
+        // Jitter, projection, wind and lighting are applied downstream.
+        if row < len(&history.rows) && slot < 16777214 {
+            let old: &AkGpuReady = &history.rows[row];
+            if old.mode == 1 && old.object.key == cast<U32>(slot+2) && old.binding.mesh == index &&
+                old.binding.material == binding.material && old.object.stamp ==
+                ak_sun_stamp(ak_ecs_position(entity),entity.transform.value,camera.position.cell,binding) { return *old; }
+        }
         if ak_mesh_rotation_matches(entry,entity.transform.value.rotation) {
             return ak_gpu_rotated_object(entity,slot,binding,mesh.bounds,camera,0,entry.q);
         }
@@ -142,24 +183,25 @@ native {
 
     fn ak_gpu_job_rotation(row: USize, world: &AkWorld, order: &Buffer<U32>, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
         bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera,
-        rotations: &Buffer<AkMeshRotation>) -> AkGpuReady guarantees(ThreadSafe) {
+        rotations: &Buffer<AkMeshRotation>, history: &AkGpuHistory) -> AkGpuReady guarantees(ThreadSafe) {
         let slot: USize = cast<USize>(order[row])-1;
-        if slot >= len(rotations) { return ak_gpu_job(row,world,order,meshes,materials,bindings,geometry,camera); }
-        return ak_gpu_prepare_rotation(&world.entities[slot],slot,meshes,materials,bindings,geometry,camera,rotations[slot]);
+        let mut entry: AkMeshRotation = zero<AkMeshRotation>();
+        if slot < len(rotations) { entry = rotations[slot]; }
+        return ak_gpu_prepare_row(&world.entities[slot],slot,meshes,materials,bindings,geometry,camera,entry,history,row);
     }
 
     fn ak_gpu_dispatch(world: &AkWorld, library: &AkMeshLibrary, collector: &AkGpuCollector, camera: AkRasterCamera,
-        jobs: &mut AkJobStats) -> Buffer<AkGpuReady> {
+        jobs: &mut AkJobStats, history: &AkGpuHistory) -> Buffer<AkGpuReady> {
         let count: USize = ak_raster_instance_count(world,&library.selection);
         let grain: USize = ak_jobs_grain(&library.workers,count,64);
         if count < 512 || !ak_jobs_parallel(&library.workers,count,grain) { return zero<Buffer<AkGpuReady>>(); }
         ak_jobs_record(jobs,&library.workers,count,grain);
         if library.selection.enabled {
             return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job_rotation,world,&library.selection.meshes,
-                &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations);
+                &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations,history);
         }
         return parallel_map(&library.workers.pool[0],0,count,grain,ak_gpu_job_rotation,world,&world.order,
-            &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations);
+            &library.meshes,&library.materials,&library.bindings,&collector.geometry,camera,&library.rotations,history);
     }
 
     // Only the owner assigns palette offsets and bucket numbers, in source order.

@@ -784,6 +784,7 @@ native {
                     ak_prof_end(profile,4,composite);
                     let present: U64 = ak_prof_start(&*profile);
                     window_pixels(&window,&frame.pixels,frame.width,frame.height);
+                    if profile.active { ak_prof_present(profile,os_monotonic_ns()); }
                     ak_prof_end(profile,12,present);
                     redraw = false;
                 }

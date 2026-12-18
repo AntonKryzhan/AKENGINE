@@ -246,6 +246,7 @@ native {
                 retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
                 if shown.result == 3 {
                     window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                    if app.perf.active { ak_prof_present(&mut app.perf,os_monotonic_ns()); }
                     retry = immediate;
                     if first_canvas {
                         first_canvas = false;

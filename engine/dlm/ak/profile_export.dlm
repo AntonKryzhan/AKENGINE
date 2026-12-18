@@ -146,9 +146,9 @@ native {
         ak_prof_field(out,"batches",m.batches); ak_prof_field(out,"triangles",m.triangles);
     }
 
-    fn ak_prof_groups(out: &mut Buffer<U8>, device: Bool, times: &Array<U64,16>) -> Unit {
+    fn ak_prof_groups(out: &mut Buffer<U8>, device: Bool, times: Slice<U64>) -> Unit {
         push(out,U8(123));
-        for i in 0..16 {
+        for i in 0..len(times) {
             if i != 0 { push(out,U8(44)); }
             ak_text_quoted(out,utf8_bytes(ak_prof_name(device,i))); push(out,U8(58)); ak_text_unsigned(out,times[i]);
         }
@@ -229,11 +229,12 @@ native {
             else if s.kind == 3 { ak_prof_string(&mut out,"kind","load"); }
             else { ak_prof_string(&mut out,"kind","editor"); }
             ak_prof_field(&mut out,"endNs",s.stamp-p.origin); ak_prof_field(&mut out,"cpuNs",s.work);
+            ak_prof_field(&mut out,"presentFpsTenths",s.fps10);
             ak_prof_string(&mut out,"gpuStatus",ak_prof_state(s.status));
             if s.status == 3 { ak_prof_field(&mut out,"gpuNs",s.device); }
             else { ak_text_append(&mut out,utf8_bytes(",\"gpuNs\":null")); }
-            ak_text_append(&mut out,utf8_bytes(",\"cpu\":")); ak_prof_groups(&mut out,false,&s.cpu);
-            ak_text_append(&mut out,utf8_bytes(",\"gpu\":")); ak_prof_groups(&mut out,true,&s.gpu);
+            ak_text_append(&mut out,utf8_bytes(",\"cpu\":")); ak_prof_groups(&mut out,false,slice(&s.cpu,0,16));
+            ak_text_append(&mut out,utf8_bytes(",\"gpu\":")); ak_prof_groups(&mut out,true,slice(&s.gpu,0,32));
             ak_prof_memory_json(&mut out,s.memory);
             push(&mut out,U8(125));
         }

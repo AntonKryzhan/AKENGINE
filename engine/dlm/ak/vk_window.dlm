@@ -260,6 +260,7 @@ native {
         let present: U64 = ak_prof_clock(serial);
         let shown: AkVkStatus = ak_vk_present(wsi,device.present,chain.handle_,acquired.index,image.rendered);
         ak_prof_draw_end(&mut state.perf,12,present);
+        if serial != 0 && (shown.result == 0 || shown.result == 1000001003) { ak_prof_present(profile,os_monotonic_ns()); }
         if serial != 0 { ak_prof_draw(profile,&state.perf); }
         if shown.result == -1000001004 || shown.result == 1000001003 || acquired.status.result == 1000001003 {
             swap.dirty = true;

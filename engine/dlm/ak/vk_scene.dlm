@@ -18,8 +18,9 @@ native {
         casters: Buffer<AkSunCaster>;
     }
     // Describes the combined device-local buffer owned by one fenced frame.
-    // Only layout and draw ranges live on the host between submissions.
+    // Retain rigid view transforms separately from the device geometry layout.
     record AkVkMeshCache repr(C) {
+        history: AkGpuHistory; grass: Buffer<AkGrassOrder>;
         ready: Bool; generation: U64; epoch: U64; pine: Bool;
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
@@ -393,11 +394,19 @@ native {
                 geometry.ranges[2] = pine;
                 mode = 3;
             }
+            let grass: Bool = index == 8 && mode == 2 && !sections && !library.policy.no_clusters &&
+                len(&bucket.objects) >= 128 && library.materials[material].effect == 1 &&
+                library.materials[material].shader == 0 && library.materials[material].texture.index == 0;
+            if grass {
+                if i >= len(&cache.grass) { resize(&mut cache.grass,i+1); }
+                ak_grass_order(&mut cache.grass[i],bucket,mesh.bounds,camera.position);
+                ak_grass_bounds(&mut scene.gpu,&cache.grass[i],group,camera);
+            }
             let seed: Bool = !library.policy.no_hiz && mode == 1 && geometry.levels == 1 && parts == 1;
             let mut first: USize = 0;
             while first < len(&bucket.objects) {
                 let mut count: USize = len(&bucket.objects)-first;
-                if count > 2048 { count = 2048; }
+                if count > 2048 && (!grass || geometry.levels != 1) { count = 2048; }
                 let mut caster: USize = len(&scene.draws);
                 if !sections && depth_draw != 0 &&
                     ak_vk_shadow_compatible(scene.draws[depth_draw-1],geometry.ranges[0],library.materials[material],material) {
@@ -410,7 +419,9 @@ native {
                 if objects > 268435455 { return AkVkStatus(-1003,"Vulkan instance storage"); }
                 resize(&mut scene.gpu.words,objects+count*16);
                 for k in 0..count {
-                    let item: AkGpuObject = bucket.objects[first+k];
+                    let mut row: USize = first+k;
+                    if grass { row = cache.grass[i].order[row]; }
+                    let item: AkGpuObject = bucket.objects[row];
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
@@ -727,9 +738,12 @@ native {
         let mut batch: Buffer<AkRasterInstance> = buffer<AkRasterInstance>(0);
         let mut collector: AkGpuCollector = zero<AkGpuCollector>();
         let mut ready: Buffer<AkGpuReady> = buffer<AkGpuReady>(0);
+        let remember: Bool = deferred && persistent && count >= 128;
         if deferred {
             collector = ak_gpu_collector(library);
-            ready = ak_gpu_dispatch(world,library,&collector,camera,&mut scene.jobs);
+            if remember { ak_gpu_history_begin(&mut cache.history,camera,&library.meshes); }
+            else { resize(&mut cache.history.rows,0); }
+            ready = ak_gpu_dispatch(world,library,&collector,camera,&mut scene.jobs,&cache.history);
         } else {
             batch = ak_raster_batch(world,library,camera,frustum,view);
             if len(&batch) != 0 { ak_jobs_record(&mut scene.jobs,&library.workers,count,library.workers.grain); }
@@ -739,6 +753,14 @@ native {
             let slot: USize = cast<USize>(id)-1;
             if row < len(&ready) {
                 if ak_gpu_commit(&mut collector,&world.entities[slot],slot,library,camera,ready[row]) { continue; }
+            } else if remember {
+                let mut entry: AkMeshRotation = zero<AkMeshRotation>();
+                if slot < len(&library.rotations) { entry = library.rotations[slot]; }
+                let item: AkGpuReady = ak_gpu_prepare_row(&world.entities[slot],slot,&library.meshes,&library.materials,
+                    &library.bindings,&collector.geometry,camera,entry,&cache.history,row);
+                if row < len(&cache.history.rows) { cache.history.rows[row] = item; }
+                else { push(&mut cache.history.rows,item); }
+                if ak_gpu_commit(&mut collector,&world.entities[slot],slot,library,camera,item) { continue; }
             } else if deferred && ak_gpu_collect(&mut collector,&world.entities[slot],slot,library,camera) { continue; }
             let mut instance: AkRasterInstance = zero<AkRasterInstance>();
             if row < len(&batch) { instance = batch[row]; }
@@ -766,6 +788,9 @@ native {
             }
         }
         if deferred {
+            if remember && len(&ready) != 0 { cache.history.rows = move ready; }
+            if remember && len(&cache.history.rows) > count { resize(&mut cache.history.rows,count); }
+            if len(&cache.grass) > len(&collector.buckets) { resize(&mut cache.grass,len(&collector.buckets)); }
             scene.keep_meshes = persistent && (library.generation != 0 || library.geometry_epoch != 0) &&
                 len(&scene.vertices) == 0 && len(&collector.buckets) != 0 && !library.particles && len(&world.trails) == 0;
             scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights,cache);

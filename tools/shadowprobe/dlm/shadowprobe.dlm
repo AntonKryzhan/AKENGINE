@@ -307,7 +307,46 @@ native {
         return 0;
     }
 
+    fn ray_plants() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = zero<AkWorld>();
+        lib.policy.rays = 7;
+        for j in 0..3 {
+            let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(0.2,0.5,cast<F32>(j)*0.2));
+            m.effect = 1;
+            let mut mesh: USize = 8;
+            if j == 2 { m.effect = 2; mesh = 9; }
+            push(&mut lib.materials,m);
+            for i in 0..64 {
+                let y: F32 = 0.8+cast<F32>(i%4)/64.0+cast<F32>(i)*0.00001;
+                shadow_object(&mut world,&mut lib,AkVec3(cast<F32>(i),0.0,cast<F32>(j)),AkVec3(1.0,y,1.0));
+                lib.bindings[j*64+i] = AkMeshBinding(mesh,j+1);
+            }
+        }
+        let cam: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let scene: AkVkScene = ak_vk_scene(&world,cam,&lib,true);
+        let mut p: AkRayPacket = zero<AkRayPacket>();
+        if ak_ray_pack(&mut p,&scene.ray_objects,&lib,1048576,true).result != 0 || len(&p.shapes) != 8 ||
+            len(&p.objects) != 192 || p.shapes[0].primitives != 33 || p.shapes[4].primitives != 112 ||
+            p.objects[0].reference != p.objects[64].reference || p.objects[0].custom == p.objects[64].custom ||
+            p.objects[0].reference != p.objects[4].reference || p.objects[0].matrix[5] == p.objects[4].matrix[5] ||
+            len(&p.bends) != 48 { return false; }
+        let mut cpu: AkRayPacket = zero<AkRayPacket>();
+        if ak_ray_packet(&mut cpu,&scene.ray_objects,&lib,1048576).result != 0 ||
+            len(&cpu.bends) != 0 || len(&cpu.shapes) != 8 || len(&cpu.objects) != 192 { return false; }
+        // Material addresses differ because only the GPU stores rest vertices.
+        for i in 0..192 {
+            if cpu.objects[i].reference != p.objects[i].reference { return false; }
+            for k in 0..12 { if cpu.objects[i].matrix[k] != p.objects[i].matrix[k] { return false; } }
+        }
+        lib.materials[1].shader = 1;
+        let mut full: AkRayPacket = zero<AkRayPacket>();
+        return ak_ray_pack(&mut full,&scene.ray_objects,&lib,1048576,true).result == 0 &&
+            full.shapes[0].primitives == 55 && len(&full.shapes) == 72;
+    }
+
     fn ray_model() -> Bool {
+        if !ray_plants() { return false; }
         if size_of<AkRayInstance>() != 64 || size_of<VkRtBuildInfo>() != 80 || size_of<VkRtGeometry>() != 96 ||
             size_of<VkRtCreateInfo>() != 64 || size_of<VkRtSizes>() != 40 || size_of<VkRtWrite>() != 32 { return false; }
         let mut lib: AkMeshLibrary = ak_mesh_library();
@@ -384,6 +423,36 @@ native {
             if i == 11 && (r.blas != 0 || r.instances != 0 || r.tlas != 1) { return 97; }
             if i == 14 && (r.tlas != 1 || hash != last) { return 98; }
             last = hash;
+        }
+        // Reuse the live device and material set. Exercise phase sharing,
+        // animated bounds, stationary inputs and one changed instance.
+        let mut stand: AkWorld = zero<AkWorld>();
+        stand.post = world.post;
+        resize(&mut lib.bindings,0);
+        for i in 0..193 {
+            let y: F32 = 0.75+cast<F32>(i%8)/64.0+cast<F32>(i)*0.00001;
+            shadow_object(&mut stand,&mut lib,AkVec3(cast<F32>(i%16)-8.0,0.0,cast<F32>(i/16)+1.0),AkVec3(1.0,y,1.0));
+            lib.bindings[i].mesh = 8;
+        }
+        for j in 0..4 {
+            if j == 1 { lib.canvas_time = 0.7; }
+            if j == 3 { shadow_move(&mut stand,0.4); }
+            let scene: AkVkScene = ak_vk_scene(&stand,camera,&lib,true);
+            if scene.status.result != 0 { return 130; }
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,!state.resident);
+            let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            output.perf = zero<AkPerfDraw>(); output.perf.serial = cast<U64>(j+1);
+            if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,&lib).result != 0 { return 131; }
+            let r: AkPerfRays = state.rt.stats;
+            if r.blas != 8 || r.instances != 193 || r.triangles != 264 { return 132; }
+            if j == 1 && (r.refits != 8 || r.upload != 0 || r.tlas != 2) { return 133; }
+            if j == 2 && (r.refits != 0 || r.upload != 0 || r.tlas != 0) { return 134; }
+            if j == 3 && (r.refits != 0 || r.upload != 193*64 || r.tlas != 2) { return 135; }
+            if output.perf.gpu.status == 3 {
+                let mut marked: Bool = false;
+                for k in 0..output.perf.gpu.count { if output.perf.gpu.ids[k] == 16 { marked = true; } }
+                if marked != (j != 2) { return 136; }
+            }
         }
         return 0;
     }
@@ -491,6 +560,7 @@ native {
                 if status.result == 0 || status.result == 1000001003 { break; }
                 if (status.result != 1 && status.result != 2) || os_monotonic_ns()-start > 20000000000 { return 32; }
             }
+            if !profile.rate.started { return 137; }
             let stats: AkPerfShadows = profile.current.memory.shadows;
             if rays && (stats.lighting.rays.mode != 3 || stats.lighting.rays.instances != 3) { return 99; }
             if indirect {

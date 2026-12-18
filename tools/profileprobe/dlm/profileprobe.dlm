@@ -111,7 +111,7 @@ native {
         let ticks: AkPerfSummary = ak_prof_summary(&p);
         if ticks.count != 240 || ticks.devices != 0 || ticks.p50 != 33 || ticks.hot_cpu != 2 { return 29; }
         let mut hud: AkHud = zero<AkHud>();
-        for i in 0..3 {
+        for i in 0..4 {
             if p.tab != i { return 30; }
             ak_prof_overlay(&mut hud,&p,324,270);
             if hud.layer.bounds.w == 0 || hud.layer.bounds.y+hud.layer.bounds.h > 270 { return 31; }
@@ -148,7 +148,34 @@ native {
         return 0;
     }
 
+    fn presentation() -> Bool {
+        let mut p: AkProfile = zero<AkProfile>();
+        ak_prof_open(&mut p,0);
+        for i in 0..26 {
+            ak_prof_present(&mut p,1000000000+cast<U64>(i)*20000000);
+            ak_prof_commit(&mut p,0);
+        }
+        if p.rate.fps10 != 500 || p.frames != 0 { return false; }
+        p.frozen = true; ak_prof_present(&mut p,2200000000);
+        if p.rate.last != 1500000000 { return false; }
+        p.frozen = false; ak_prof_present(&mut p,4000000000);
+        if p.rate.fps10 != 0 { return false; }
+        ak_prof_present(&mut p,100000000);
+        for i in 1..31 { ak_prof_present(&mut p,100000000+cast<U64>(i)*16666667); }
+        if p.rate.fps10 != 600 { return false; }
+        let mut g: AkPerfGpu = zero<AkPerfGpu>();
+        g.status = 3; g.count = 2; g.ids[0] = 16; g.ids[1] = 31;
+        g.ns[0] = 100; g.ns[1] = 200; g.total = 300;
+        ak_prof_apply(&mut p.current,&g); ak_prof_commit(&mut p,1);
+        let r: AkPerfSummary = ak_prof_summary(&p);
+        p.tab = 3; p.visible = true;
+        let mut hud: AkHud = zero<AkHud>();
+        ak_prof_overlay(&mut hud,&p,540,300);
+        return r.hot_gpu == 31 && r.gpu[16] == 100 && r.gpu[31] == 200 && hud.layer.bounds.w != 0;
+    }
+
     fn main() -> I32 {
+        if !presentation() { return 39; }
         let clock: I32 = timing(); if clock != 0 { return clock; }
         let mem: I32 = memory(); if mem != 0 { return mem; }
         let code: I32 = batches(); if code != 0 { return code; }

@@ -1,5 +1,13 @@
 # AK Engine State
 
+## Vulkan foliage, ray tracing and presentation rate
+
+- Dense built-in grass uses four-metre cells, cached 64-instance bounds and a GPU rejection test. Compatible 2,048-instance jobs share an indirect command array. The single-draw path and object IDs are preserved. Each retired frame slot caches rigid transforms, instance placement and acceleration-structure command storage.
+- From 32 plants of one species, eligible untextured built-ins share ray geometry across tints. Grass retains all blades with 33 triangles per clump. Pines use the first crown LOD with 112 triangles. Only the RT wind input is rounded to 1/64 for heights from 0.125 through 4. Raster meshes, actual transforms, custom shaders, skins and imported assets keep their original geometry. Ray silhouettes and wind can differ slightly.
+- F12 shows the profiler. FPS counts successful Vulkan presents or software window blits over at least 0.5 s of monotonic time. F10 cycles CPU, GPU, memory and GPU FX. The JSON field `presentFpsTenths` is zero during warmup. Timings follow GPU passes. Combined lighting and weather shaders retain combined timings.
+- `gpuprobe --foliage` reproduces the 8,000 grass and 120 pine packet. Against `16fdf4cc`, BLAS count went from 8,120 to 92, stored BLAS triangles from 524,000 to 6,670 and hit-buffer bytes from 29,632,784 to 363,584. On lavapipe at 320×180, indirect draw calls went from 5 to 2 with the same pixel checksum. The 14-frame water scene with 3,072 clumps and 160 pines retained 53 total draw calls and matched RGB and picking IDs.
+- DLM 0.152.1, Vulkan synchronization validation and SPIR-V validation passed. The editor foliage test kept 561 instances in 86 BLAS. All 44 RTGI presentation samples matched their summed GPU groups. Win64 UCRT builds passed PE checks and Wine Safe mode tests, including the 1280×720 player render. Recheck frame pacing and shutdown on a physical Windows GPU.
+
 ## Vulkan scene submission and effects
 
 - The editor and player retain static vertex and index ranges per fenced frame. Library rebuilds, streaming changes and layout changes invalidate them. Dynamic geometry still uses the upload path. Compatible shadow casters share instance lists.

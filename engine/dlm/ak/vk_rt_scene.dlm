@@ -41,6 +41,11 @@ native {
     // Texture content follows descriptor reloads. Hash the mesh itself so an
     // in-place edit with the same vertex/index counts also invalidates the BLAS.
     fn ak_ray_signature(batch: &AkGpuCollector, lib: &AkMeshLibrary) -> U64 {
+        let mut placement: U64 = 1;
+        return ak_ray_keys(batch,lib,&mut placement);
+    }
+
+    fn ak_ray_keys(batch: &AkGpuCollector, lib: &AkMeshLibrary, placement: &mut U64) -> U64 {
         if len(&batch.poses) != 0 { return 0; }
         let mut key: U64 = 1;
         let mut seen: Buffer<Bool> = buffer<Bool>(len(&lib.meshes));
@@ -61,7 +66,7 @@ native {
                     key = ak_sun_mix(ak_sun_mix(key,cast<U64>(r.first)),cast<U64>(r.count));
                 }
                 let m: AkMeshMaterial = lib.materials[slot];
-                key = ak_sun_mix(key,cast<U64>(m.effect));
+                key = ak_sun_mix(ak_sun_mix(key,cast<U64>(m.effect)),cast<U64>(m.shader));
                 if m.effect == 1 || m.effect == 2 { wind = true; }
                 let map: AkTextureMap = m.texture;
                 key = ak_sun_vec(ak_sun_vec(key,m.diffuse),m.surface.emission);
@@ -74,12 +79,20 @@ native {
                 if m.surface.particle || m.surface.blend { flags = flags+2; }
                 key = ak_sun_mix(key,flags);
             }
-            if wind { key = ak_sun_mix(key,cast<U64>(len(&group.objects))); }
+            if wind || k.mesh == 8 || k.mesh == 9 || len(&group.objects) == 0 {
+                key = ak_sun_mix(key,cast<U64>(len(&group.objects)));
+            }
+            let mut h: U64 = ak_sun_mix(*placement,cast<U64>(len(&group.objects)));
             for j in 0..len(&group.objects) {
-                let s: AkVec3 = group.objects[j].scale;
+                let obj: AkGpuObject = group.objects[j];
+                let s: AkVec3 = obj.scale;
+                h = ak_sun_vec(ak_sun_vec(h,obj.position),s);
+                let q: AkQuat = obj.rotation;
+                h = ak_sun_mix(ak_sun_vec(h,AkVec3(q.x,q.y,q.z)),cast<U64>(bits(q.w)));
                 if abs(s.x) < 0.0000001 || abs(s.y) < 0.0000001 || abs(s.z) < 0.0000001 { return 0; }
                 if wind { key = ak_sun_mix(key,cast<U64>(bits(s.y))); }
             }
+            *placement = h;
             if seen[k.mesh] { continue; }
             seen[k.mesh] = true;
             key = ak_sun_mix(ak_sun_mix(key,cast<U64>(len(&mesh.vertices))),cast<U64>(len(&mesh.indices)));
@@ -89,6 +102,10 @@ native {
                 key = ak_sun_mix(key,(cast<U64>(bits(v.u)) << 32) | cast<U64>(bits(v.v)));
             }
             for j in 0..len(&mesh.indices) { key = ak_sun_mix(key,cast<U64>(mesh.indices[j])); }
+            if k.mesh == 8 || k.mesh == 9 { key = ak_sun_mix(key,cast<U64>(len(&mesh.rig.weights))); }
+            if k.mesh == 9 && len(&mesh.levels) != 0 {
+                for j in 0..len(&mesh.levels[0].indices) { key = ak_sun_mix(key,cast<U64>(mesh.levels[0].indices[j])); }
+            }
         }
         return key;
     }
@@ -174,7 +191,7 @@ native {
     }
 
     // Every wind group reads the same immutable rest mesh. Never bend last
-    // frame's output or approximate heights of distinct plant instances.
+    // frame's output. The TLAS keeps the original unquantized transforms.
     fn ak_ray_wind(packet: &mut AkRayPacket, mesh: &AkMesh, id: USize, shape: USize, effect: U32, size: F32) -> Unit {
         let n: USize = len(&mesh.vertices);
         if packet.rest[id] == 0 {
@@ -196,6 +213,52 @@ native {
             push(&mut packet.bends,cast<U32>(count) | (effect << 8));
             push(&mut packet.bends,bits(size));
         }
+    }
+
+    // Dense built-in stands only. Imported meshes, painted alpha cards,
+    // custom shaders, skinned objects and partial ranges keep their exact path.
+    fn ak_ray_stand(bucket: &AkGpuBucket, mesh: &AkMesh, m: AkMeshMaterial) -> Bool {
+        if m.texture.index != 0 || m.shader != 0 || len(&mesh.rig.weights) != 0 { return false; }
+        if bucket.binding.mesh == 8 && m.effect == 1 {
+            if len(&mesh.vertices) != 77 || len(&mesh.indices) != 165 { return false; }
+        } else if bucket.binding.mesh == 9 && m.effect == 2 {
+            if len(&mesh.vertices) != 675 || len(&mesh.indices) != 2100 || len(&mesh.levels) == 0 ||
+                len(&mesh.levels[0].indices) != 336 { return false; }
+            for i in 0..336 { if mesh.levels[0].indices[i] >= 675 { return false; } }
+        } else { return false; }
+        for i in 0..len(&bucket.objects) {
+            let obj: AkGpuObject = bucket.objects[i];
+            if obj.pose != 0 || !(obj.scale.y >= 0.125 && obj.scale.y <= 4.0) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_ray_proxy(mesh: &AkMesh, kind: U32) -> AkMesh {
+        let mut proxy: AkMesh = zero<AkMesh>();
+        if kind == 1 {
+            // Retain every blade, its roots, bend and tip.
+            for j in 0..11 {
+                let k: U32 = cast<U32>(j*5);
+                for i in 0..7 {
+                    if i != 2 && i != 3 { push(&mut proxy.vertices,mesh.vertices[j*7+i]); }
+                }
+                ak_mesh_triangle(&mut proxy,k,k+2,k+1);
+                ak_mesh_triangle(&mut proxy,k+1,k+2,k+3);
+                ak_mesh_triangle(&mut proxy,k+2,k+4,k+3);
+            }
+        } else {
+            // Compact the trunk and all seven crowns of the first pine LOD.
+            let mut remap: Buffer<U32> = buffer<U32>(len(&mesh.vertices));
+            for i in 0..len(&mesh.levels[0].indices) {
+                let k: USize = cast<USize>(mesh.levels[0].indices[i]);
+                if remap[k] == 0 {
+                    push(&mut proxy.vertices,mesh.vertices[k]);
+                    remap[k] = cast<U32>(len(&proxy.vertices));
+                }
+                push(&mut proxy.indices,remap[k]-1);
+            }
+        }
+        return move proxy;
     }
 
     fn ak_ray_packet(packet: &mut AkRayPacket, batch: &AkGpuCollector, lib: &AkMeshLibrary,
@@ -220,7 +283,17 @@ native {
         for k in 0..4 { packet.words[k] = header[k]; }
         packet.images = buffer<USize>(len(&lib.textures));
         packet.shared = buffer<USize>(len(&lib.meshes));
-        if gpu_wind { packet.rest = buffer<USize>(len(&lib.meshes)); }
+        if gpu_wind { packet.rest = buffer<USize>(len(&lib.meshes)+2); }
+        // Terrain tint splits each species across material buckets. Decide
+        // density once per species and share geometry across all its tints.
+        let mut grass: USize = 0; let mut pine: USize = 0;
+        for i in 0..len(&batch.buckets) {
+            let group: &AkGpuBucket = &batch.buckets[i];
+            if group.binding.mesh == 8 { grass = grass+len(&group.objects); }
+            if group.binding.mesh == 9 { pine = pine+len(&group.objects); }
+        }
+        let mut proxies: Buffer<AkMesh> = buffer<AkMesh>(2);
+        let mut variants: Array<USize,514> = zero<Array<USize,514>>();
         for b in 0..len(&batch.buckets) {
             let bucket: &AkGpuBucket = &batch.buckets[b];
             let key: AkMeshBinding = bucket.binding;
@@ -235,15 +308,40 @@ native {
                 if ak_material_blends(m.surface) || m.surface.particle || range.count < 3 { continue; }
                 let wind: Bool = m.effect == 1 || m.effect == 2;
                 let shared: Bool = range.first == 0 && range.count == len(&mesh.indices) && !wind;
+                let dense: Bool = (key.mesh == 8 && grass >= 32) || (key.mesh == 9 && pine >= 32);
+                let stand: Bool = dense && wind && !sections && ak_ray_stand(bucket,mesh,m);
+                let mut lane: USize = 0;
+                let mut materials: Array<USize,257> = zero<Array<USize,257>>();
+                if stand {
+                    lane = cast<USize>(m.effect)-1;
+                    if len(&proxies[lane].vertices) == 0 { proxies[lane] = ak_ray_proxy(mesh,m.effect); }
+                }
                 let mut shape: USize = 0;
                 let mut desc: USize = 0;
                 let mut height: F32 = 0.0;
                 for i in 0..len(&bucket.objects) {
                     let obj: AkGpuObject = bucket.objects[i];
                     if abs(obj.scale.x) < 0.0000001 || abs(obj.scale.y) < 0.0000001 || abs(obj.scale.z) < 0.0000001 { continue; }
-                    if desc == 0 || obj.pose != 0 || (i != 0 && bucket.objects[i-1].pose != 0) || (wind && height != obj.scale.y) {
-                        height = obj.scale.y;
-                        if obj.pose != 0 {
+                    // Quantize only the wind phase driver, by at most 1/128.
+                    let mut size: F32 = obj.scale.y;
+                    if stand { size = floor(size*64.0+0.5)/64.0; }
+                    if desc == 0 || obj.pose != 0 || (i != 0 && bucket.objects[i-1].pose != 0) || (wind && height != size) {
+                        height = size;
+                        let mut phase: USize = 0;
+                        if stand {
+                            phase = cast<USize>(size*64.0);
+                            let slot: USize = lane*257+phase;
+                            if variants[slot] == 0 {
+                                let proxy: &AkMesh = &proxies[lane];
+                                let n: USize = len(&proxy.indices);
+                                if gpu_wind {
+                                    shape = ak_ray_shape(packet,proxy,0,n,0,size,0.0,true);
+                                    ak_ray_wind(packet,proxy,len(&lib.meshes)+lane,shape,m.effect,size);
+                                } else { shape = ak_ray_shape(packet,proxy,0,n,m.effect,size,lib.canvas_time,true); }
+                                variants[slot] = shape+1;
+                            }
+                            shape = variants[slot]-1;
+                        } else if obj.pose != 0 {
                             let skin: AkMesh = ak_mesh_deform(mesh,&batch.poses[obj.pose-1]);
                             shape = ak_ray_shape(packet,&skin,range.first,range.count,m.effect,height,lib.canvas_time,true);
                         } else if shared && packet.shared[key.mesh] != 0 {
@@ -255,8 +353,12 @@ native {
                             shape = ak_ray_shape(packet,mesh,range.first,range.count,m.effect,height,lib.canvas_time,wind);
                             if shared { packet.shared[key.mesh] = shape+1; }
                         }
-                        let geometry: AkRayShape = packet.shapes[shape];
-                        desc = ak_ray_material(packet,geometry,lib,m);
+                        if stand && materials[phase] != 0 { desc = materials[phase]; }
+                        else {
+                            let geometry: AkRayShape = packet.shapes[shape];
+                            desc = ak_ray_material(packet,geometry,lib,m);
+                            if stand { materials[phase] = desc; }
+                        }
                         if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit {
                             return AkVkStatus(-1003,"Vulkan ray hit buffer range");
                         }

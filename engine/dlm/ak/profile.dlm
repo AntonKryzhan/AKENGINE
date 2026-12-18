@@ -66,11 +66,14 @@ native {
         starts: Array<U64,16>; ns: Array<U64,16>; ids: Array<USize,16>; used: USize;
     }
     record AkPerfSample repr(C) {
-        serial: U64; kind: U32; stamp: U64; cpu: Array<U64,16>; gpu: Array<U64,16>;
-        work: U64; device: U64; status: I32; memory: AkPerfMemory;
+        serial: U64; kind: U32; stamp: U64; cpu: Array<U64,16>; gpu: Array<U64,32>;
+        work: U64; device: U64; status: I32; memory: AkPerfMemory; fps10: U64;
+    }
+    record AkPresentRate repr(C) {
+        start: U64; last: U64; frames: U64; fps10: U64; started: Bool;
     }
     record AkProfile repr(C) {
-        active: Bool; visible: Bool; frozen: Bool; tab: USize; selected: USize; origin: U64; total: U64; budget: U64;
+        rate: AkPresentRate; active: Bool; visible: Bool; frozen: Bool; tab: USize; selected: USize; origin: U64; total: U64; budget: U64;
         spans: Buffer<AkPerfSpan>; written: U64; samples: Buffer<AkPerfSample>; current: AkPerfSample;
         rss: AkPerfProcess; next_rss: U64; peak: AkPerfMemory; frames: U64; ticks: U64;
         first_frame: U64; slow: U64; gpu_frames: U64; missed: U64; last_gpu: I32; last_memory: AkPerfMemory;
@@ -78,17 +81,20 @@ native {
     record AkPerfSummary repr(C) {
         count: USize; devices: USize; p50: U64; p95: U64; p99: U64; peak: U64; worst: U64;
         gpu50: U64; gpu95: U64; gpu99: U64; gpu_peak: U64; gpu_worst: U64;
-        cpu: Array<U64,16>; gpu: Array<U64,16>; hot_cpu: USize; hot_gpu: USize;
+        cpu: Array<U64,16>; gpu: Array<U64,32>; hot_cpu: USize; hot_gpu: USize;
         growth: U64; rss_rises: USize; pressure: Bool; stalled: Bool; bound: U32;
     }
 
     fn ak_prof_name(device: Bool, id: USize) -> Utf8 {
-        if id >= 16 { return "Other"; }
         if device {
-            let names: Array<Utf8,16> = array<Array<Utf8,16>>("Upload","Coverage","Cull + VFX","Shadow","GBuffer","Lighting","Transparency",
-                "AKARI","Bloom","Film","Tone + UI","Sprites + UI","Readback","Barrier","Forward","Post");
+            if id >= 32 { return "Other"; }
+            let names: Array<Utf8,32> = array<Array<Utf8,32>>("Upload","Coverage","Cull + VFX","Shadow","GBuffer","Lighting","Transparency",
+                "AKARI","Bloom","Film","Tone + UI","Sprites + UI","Readback","Barrier","Forward","Post",
+                "RT build","RTGI","Probes","Weather","Reflections","TAA","Exposure","Lens","DOF","Glare",
+                "AKARI prepare","AKARI filter","AKARI temporal","AKARI atlas","Light grid","Caustics");
             return names[id];
         }
+        if id >= 16 { return "Other"; }
         let names: Array<Utf8,16> = array<Array<Utf8,16>>("Level","Streaming","Simulation","Audio + Timeline","UI","Scene preparation",
             "Record","Submit","GPU wait","Readback","Raster","Editor","Present","AKARI","Film + grade","Vulkan setup");
         return names[id];
@@ -147,7 +153,25 @@ native {
         return usage;
     }
 
+    // Count intervals between successful presentations using wall time.
+    // Sampling simulation ticks or reciprocal CPU/GPU costs overstates throughput.
+    fn ak_prof_present(p: &mut AkProfile, now: U64) -> Unit {
+        if !p.active || p.frozen { return; }
+        let r: &mut AkPresentRate = &mut p.rate;
+        if !r.started || now < r.last || now-r.last > 2000000000 {
+            *r = AkPresentRate(now,now,0,0,true);
+            return;
+        }
+        r.last = now;
+        r.frames = r.frames+1;
+        let elapsed: U64 = now-r.start;
+        if elapsed < 500000000 { return; }
+        r.fps10 = (r.frames*10000000000+elapsed/2)/elapsed;
+        r.frames = 0; r.start = now;
+    }
+
     fn ak_prof_open(p: &mut AkProfile, budget: U64) -> Unit {
+        if !p.active || p.frozen { p.rate = zero<AkPresentRate>(); }
         p.active = true; p.frozen = false; p.budget = budget;
         if p.budget == 0 { p.budget = 16666667; }
         if p.origin == 0 { p.origin = os_monotonic_ns(); }
@@ -166,7 +190,7 @@ native {
     fn ak_prof_start(p: &AkProfile) -> U64 { return ak_prof_clock(ak_prof_serial(p)); }
 
     fn ak_prof_span(p: &mut AkProfile, span: AkPerfSpan) -> Unit {
-        if span.ns == 0 || span.start < p.origin || span.group >= 16 { return; }
+        if span.ns == 0 || span.start < p.origin || span.group >= 32 || (!span.gpu && span.group >= 16) { return; }
         let at: USize = cast<USize>(p.written%8192);
         if at == len(&p.spans) { push(&mut p.spans,span); }
         else { p.spans[at] = span; }
@@ -198,6 +222,7 @@ native {
         sample.device = gpu.total;
         for i in 0..gpu.count {
             let id: USize = gpu.ids[i];
+            if id >= len(&sample.gpu) { continue; }
             sample.gpu[id] = sample.gpu[id]+gpu.ns[i];
         }
     }
@@ -258,6 +283,7 @@ native {
         }
         p.current.stamp = now; p.current.serial = p.total+1; p.current.kind = kind;
         p.current.memory.process = p.rss;
+        p.current.fps10 = p.rate.fps10;
         if kind == 0 { p.ticks = p.ticks+1; }
         else if kind != 3 {
             if p.frames == 0 { p.first_frame = p.current.serial; }
@@ -322,9 +348,8 @@ native {
                 ak_prof_insert(&mut gpu,r.devices,s.device); r.devices = r.devices+1;
                 if s.device >= r.gpu_peak { r.gpu_peak = s.device; r.gpu_worst = s.serial; }
             }
-            for j in 0..16 {
-                r.cpu[j] = saturating_add(r.cpu[j],s.cpu[j]); r.gpu[j] = saturating_add(r.gpu[j],s.gpu[j]);
-            }
+            for j in 0..16 { r.cpu[j] = saturating_add(r.cpu[j],s.cpu[j]); }
+            for j in 0..32 { r.gpu[j] = saturating_add(r.gpu[j],s.gpu[j]); }
         }
         r.growth = saturating_sub(last,first);
         if r.count != 0 {
@@ -335,6 +360,8 @@ native {
         }
         for i in 1..16 {
             if r.cpu[i] > r.cpu[r.hot_cpu] { r.hot_cpu = i; }
+        }
+        for i in 1..32 {
             if r.gpu[i] > r.gpu[r.hot_gpu] { r.hot_gpu = i; }
         }
         r.stalled = r.hot_cpu == 8 && r.cpu[8] != 0;

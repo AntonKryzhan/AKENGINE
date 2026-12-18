@@ -825,6 +825,7 @@ native {
                 let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                 if !frame.pick.preview || resource_get(&frame.readback).buffer_ != ak_vk_null() || frame.read_map.address_ != ak_vk_null() { return 158; }
             }
+            let previous: U64 = app.perf.rate.last;
             let start: U64 = os_monotonic_ns();
             while true {
                 let status: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
@@ -834,6 +835,7 @@ native {
             }
             if !probe_retire(&mut target,&mut app) { return 160; }
             if target.gpu.presents != cast<U64>(i)+1 { return 169; }
+            if !app.perf.rate.started || app.perf.rate.last <= previous { return 170; }
             if i == 10 || i == 11 || i == 17 {
                 let mut x: I32 = r.viewport.w/2; let mut y: I32 = r.viewport.h/2;
                 let mut expected: U32 = id.index;
@@ -929,12 +931,31 @@ native {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 let state: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                 let stats: AkPerfRays = state.rt.stats;
-                if stats.instances != 561 || stats.blas != 561 || state.rt.groups == 0 { return 174; }
+                // One static terrain plus one shared shape per occupied wind phase.
+                let mut used: Array<Bool,514> = zero<Array<Bool,514>>();
+                let mut grass: USize = 0; let mut pine: USize = 0;
+                for row in 0..len(&app.doc.library.bindings) {
+                    let mesh: USize = app.doc.library.bindings[row].mesh;
+                    if mesh != 8 && mesh != 9 { continue; }
+                    let y: F32 = app.doc.live.scene.world.entities[row].transform.value.scale.y;
+                    let phase: USize = (mesh-8)*257+cast<USize>(floor(y*64.0+0.5));
+                    if used[phase] { continue; }
+                    used[phase] = true;
+                    if mesh == 8 { grass = grass+1; } else { pine = pine+1; }
+                }
+                if i == 0 {
+                    let mut line: Buffer<U8> = buffer<U8>(0);
+                    ak_prof_value(&mut line,"Foliage BLAS with terrain ",cast<U64>(stats.blas));
+                    ak_prof_value(&mut line," grass ",cast<U64>(grass)); ak_prof_value(&mut line," pine ",cast<U64>(pine));
+                    push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+                }
+                if stats.instances != 561 || grass == 0 || pine == 0 || stats.blas != grass+pine+1 ||
+                    state.rt.groups != cast<U32>(grass+2*pine) { return 174; }
                 if (i == 3 && stats.mode != 5) || (i != 3 && stats.mode != 7) || state.post.ray_film != (i != 3) { return 175; }
                 if i == 0 { passes = len(&state.post.passes); }
                 else {
                     let parked: Bool = i == 1 || i == 13 || i == 14;
-                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != 560) { return 176; }
+                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != grass+pine) { return 176; }
                     if stats.upload > 561*64+16 || state.rt.prefix != (i == 3 || i == 4 || i == 13) { return 177; }
                 }
                 if (i == 2 || i == 10 || i == 12 || i >= 14) && stats.gi.history == 0 { return 178; }
