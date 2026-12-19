@@ -221,7 +221,7 @@ native {
         let x: F32 = ak_geo_dot(sun.x,item.center);
         let y: F32 = ak_geo_dot(sun.y,item.center);
         let mut r: F32 = item.radius;
-        if mode == 2 { r = r+0.25*ak_geo_length(item.scale); }
+        if mode >= 2 { r = r+0.25*ak_geo_length(item.scale); }
         if !local_ && (abs(x) > 152.0+r || abs(y) > 152.0+r) { return; }
         let p: AkVec3 = item.center;
         let visible: Bool = p.z+r >= camera.near && p.z-r <= camera.far &&
@@ -277,7 +277,7 @@ native {
 
     fn ak_vk_mesh_reusable(cache: &AkVkMeshCache, collector: &AkGpuCollector, lib: &AkMeshLibrary) -> Bool {
         if !cache.ready || cache.generation != lib.generation || cache.epoch != lib.geometry_epoch ||
-            cache.particles != lib.particles || cache.pine != (len(&lib.pine_atlas) == 7680) || len(&cache.slots) != len(&collector.buckets) ||
+            cache.particles != lib.particles || cache.pine != (len(&lib.pine_atlas) == 186624) || len(&cache.slots) != len(&collector.buckets) ||
             len(&cache.ranges) != len(&lib.meshes) { return false; }
         for i in 0..len(&collector.buckets) {
             let index: USize = collector.buckets[i].binding.mesh;
@@ -330,7 +330,7 @@ native {
                 vertices = vertices+13*10+9*8;
                 indices = indices+(12*9+8*7)*6;
             } else {
-                if index == 9 && len(&lib.pine_atlas) == 7680 { vertices = vertices+4; indices = indices+6; }
+                if index == 9 && len(&lib.pine_atlas) == 186624 { vertices = vertices+4; indices = indices+6; }
                 for j in 0..len(&mesh.levels) {
                     if j >= 2 { break; }
                     indices = indices+len(&mesh.levels[j].indices);
@@ -371,18 +371,18 @@ native {
             }
         } else { ak_vk_reserve_geometry(scene,&*collector,library); }
         let mut pine: AkGpuRange = zero<AkGpuRange>();
-        if len(&library.pine_atlas) == 7680 {
+        if len(&library.pine_atlas) == 186624 {
             for i in 0..len(&collector.buckets) {
                 if collector.buckets[i].binding.mesh != 9 { continue; }
                 // Place the shared table immediately after visibility metadata.
                 let at: USize = len(&scene.gpu.words);
-                resize(&mut scene.gpu.words,at+7680);
-                for k in 0..7680 { scene.gpu.words[at+k] = library.pine_atlas[k]; }
+                resize(&mut scene.gpu.words,at+186624);
+                for k in 0..186624 { scene.gpu.words[at+k] = library.pine_atlas[k]; }
                 pine = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
                 if reuse { break; }
                 for k in 0..4 {
                     let u: F32 = cast<F32>(k%2); let v: F32 = cast<F32>(k/2);
-                    push(&mut scene.vertices,AkVkVertex(AkVec3(3.2*u-1.6,5.44*v-0.28,0.0),AkVec3(0.0,1.0,0.0),u+2.0,v));
+                    push(&mut scene.vertices,AkVkVertex(AkVec3(5.76*u-2.88,5.76*v-0.44,0.0),AkVec3(0.0,1.0,0.0),u+2.0,v));
                 }
                 let ids: Array<U32,6> = array<Array<U32,6>>(0,2,1,1,2,3);
                 for k in 0..6 { push(&mut scene.indices,ids[k]); }
@@ -530,7 +530,7 @@ native {
         }
         if scene.keep_meshes && !reuse {
             cache.generation = library.generation; cache.epoch = library.geometry_epoch;
-            cache.pine = len(&library.pine_atlas) == 7680;
+            cache.pine = len(&library.pine_atlas) == 186624;
             cache.particles = library.particles;
             // The forward shader reads only UVs from this quad. Compute supplies positions and colors.
             if library.particles {

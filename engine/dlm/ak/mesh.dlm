@@ -556,18 +556,29 @@ native {
         }
     }
 
-    // Eight 24 x 40 orthographic views. Each texel stores tangent normal,
-    // height tint (zero for bark), and nearest depth (zero for no coverage).
+    // Full octahedron, including the poles. The four corners share the lower pole.
+    fn ak_pine_view(view: USize) -> AkVec3 {
+        let x: F32 = cast<F32>(view%9)*0.25-1.0;
+        let z: F32 = cast<F32>(view/9)*0.25-1.0;
+        let mut p: AkVec3 = AkVec3(x,1.0-abs(x)-abs(z),z);
+        if p.y < 0.0 {
+            p.x = 1.0-abs(z); p.z = 1.0-abs(x);
+            if x < 0.0 { p.x = -p.x; }
+            if z < 0.0 { p.z = -p.z; }
+        }
+        return ak_geo_normalize(p,AkVec3(0.0,1.0,0.0));
+    }
+
     fn ak_pine_atlas(mesh: &AkMesh) -> Buffer<U32> {
-        let mut pixels: Buffer<U32> = buffer<U32>(7680);
+        let mut pixels: Buffer<U32> = buffer<U32>(186624);
         let mut points: Buffer<AkVec3> = buffer<AkVec3>(len(&mesh.vertices));
-        for view in 0..8 {
-            let angle: F32 = cast<F32>(view)*0.7853981634;
-            let right: AkVec3 = AkVec3(cos(angle),0.0,sin(angle));
-            let toward: AkVec3 = AkVec3(right.z,0.0,-right.x);
+        for view in 0..81 {
+            let toward: AkVec3 = ak_pine_view(view);
+            let right: AkVec3 = ak_geo_normalize(AkVec3(-toward.z,0.0,toward.x),AkVec3(1.0,0.0,0.0));
+            let up: AkVec3 = ak_geo_cross(right,toward);
             for j in 0..len(&mesh.vertices) {
-                let v: AkVec3 = mesh.vertices[j].position;
-                points[j] = AkVec3(12.0+ak_geo_dot(v,right)*7.5,(v.y+0.28)*7.35294118,ak_geo_dot(v,toward));
+                let v: AkVec3 = ak_geo_subtract(mesh.vertices[j].position,AkVec3(0.0,2.44,0.0));
+                points[j] = AkVec3(24.0+ak_geo_dot(v,right)*8.33333333,24.0+ak_geo_dot(v,up)*8.33333333,ak_geo_dot(v,toward));
             }
             for i in 0..len(&mesh.indices)/3 {
                 let ia: USize = cast<USize>(mesh.indices[3*i]);
@@ -577,10 +588,10 @@ native {
                 let u: AkVec3 = ak_geo_subtract(b,a); let v: AkVec3 = ak_geo_subtract(c,a);
                 let det: F32 = u.x*v.y-u.y*v.x;
                 if abs(det) < 0.00001 { continue; }
-                let x0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.x,ak_geo_min_scalar(b.x,c.x))),0.0,24.0));
-                let x1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.x,ak_geo_max_scalar(b.x,c.x))),0.0,24.0));
-                let y0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.y,ak_geo_min_scalar(b.y,c.y))),0.0,40.0));
-                let y1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.y,ak_geo_max_scalar(b.y,c.y))),0.0,40.0));
+                let x0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.x,ak_geo_min_scalar(b.x,c.x))),0.0,48.0));
+                let x1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.x,ak_geo_max_scalar(b.x,c.x))),0.0,48.0));
+                let y0: USize = cast<USize>(ak_math_clamp(floor(ak_geo_min_scalar(a.y,ak_geo_min_scalar(b.y,c.y))),0.0,48.0));
+                let y1: USize = cast<USize>(ak_math_clamp(ceil(ak_geo_max_scalar(a.y,ak_geo_max_scalar(b.y,c.y))),0.0,48.0));
                 let va: AkMeshVertex = mesh.vertices[ia];
                 let vb: AkMeshVertex = mesh.vertices[ib];
                 let vc: AkMeshVertex = mesh.vertices[ic];
@@ -590,13 +601,13 @@ native {
                         let j: F32 = (dx*v.y-dy*v.x)/det; let k: F32 = (u.x*dy-u.y*dx)/det;
                         let h: F32 = 1.0-j-k;
                         if h < -0.00001 || j < -0.00001 || k < -0.00001 { continue; }
-                        let depth: U32 = cast<U32>(floor(ak_math_clamp(128.5+79.0*(a.z+u.z*j+v.z*k),1.0,255.0)));
-                        let at: USize = view*960+y*24+x;
+                        let depth: U32 = cast<U32>(floor(ak_math_clamp(128.5+44.0*(a.z+u.z*j+v.z*k),1.0,255.0)));
+                        let at: USize = view*2304+y*48+x;
                         if depth <= (pixels[at] >> 24) { continue; }
                         let n: AkVec3 = ak_geo_normalize(ak_geo_add(ak_geo_scale(va.normal,h),
                             ak_geo_add(ak_geo_scale(vb.normal,j),ak_geo_scale(vc.normal,k))),toward);
-                        let nx: U32 = cast<U32>(floor(F32(127.5)+F32(127.0)*ak_geo_dot(n,right)));
-                        let ny: U32 = cast<U32>(floor(F32(127.5)+F32(127.0)*n.y));
+                        let nx: U32 = cast<U32>(floor(ak_math_clamp(127.5+127.0*ak_geo_dot(n,right),0.0,254.0)));
+                        let ny: U32 = cast<U32>(floor(ak_math_clamp(127.5+127.0*ak_geo_dot(n,up),0.0,254.0)));
                         let tint: U32 = cast<U32>(floor(ak_math_clamp(1.0+254.0*(va.v*h+vb.v*j+vc.v*k),0.0,255.0)));
                         pixels[at] = nx | (ny << 8) | (tint << 16) | (depth << 24);
                     }

@@ -140,11 +140,9 @@ uint classify(uint at, uint meta, vec2 tangent) {
     float budget = scalar(3113);
     if (levels==3u && scalar(meta+5)>0.0 && scalar(meta+5)*px<=budget) {
         if (word(meta+6)!=3u) return 2u;
-        // A cylindrical impostor has no view from above. Keep the mesh
-        // for overhead shots, mirrored instances and non-uniform scales.
-        vec3 up=rotate(vec4(vector3(at),scalar(at+3)),vec3(0,1,0));
+        // Full spherical coverage. Mirrored and stretched instances keep geometry.
         if (all(greaterThan(vector3(at+8),vec3(.0001))) &&
-            abs(scale.x-scale.z)<.01*scale.x && abs(dot(up,p))<.48*length(p)) return 2u;
+            max(abs(scale.x-scale.z),abs(scale.x-scale.y))<.05*scale.x) return 2u;
     }
     return scalar(meta+4)>0.0 && scalar(meta+4)*px<=budget ? 1u : 0u;
 }

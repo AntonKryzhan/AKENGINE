@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS4 · Octahedral foliage
+
+The built-in pine uses 81 orthographic directions at 48 × 48, with three-view interpolation and per-view depth reprojection. The G-buffer, object IDs and editor picking share the sampling code. The probe checks all directions, coverage and matching poles. Unsupported scale transforms stay on geometry.
+
 ## FPS3 · Imported mesh LOD and sun shadows
 
 Rigid imports without a useful closed-ring reduction use material-local vertex clustering. The error bound is measured in mesh space and feeds projected error selection. Sun pages use at most 1.5 texels of geometric error at the largest instance scale in a batch. Local maps use full geometry. Dynamic rigs and billboard quads are excluded from shadow reductions. The GPU probe covers split vertex grids, material ranges and shadow selection.

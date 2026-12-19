@@ -1,39 +1,61 @@
-// Eight neighboring azimuths share one table, directly after the instance
-// tile headers. Coverage, view rotation and depth parallax also apply to IDs.
+// Unit directions are encoded on an octahedron with Y as the polar axis.
+vec2 akOctFold(vec2 p) {
+    return (1.0-abs(p.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(p,vec2(0)));
+}
+vec3 akOctDirection(vec2 frame) {
+    vec2 xz=frame*.25-1.0;
+    float y=1.0-abs(xz.x)-abs(xz.y);
+    if (y<0.0) xz=akOctFold(xz);
+    return normalize(vec3(xz.x,y,xz.y));
+}
+mat3 akOctBasis(vec3 dir) {
+    vec3 r=dot(dir.xz,dir.xz)<1e-8 ? vec3(1,0,0) : normalize(vec3(-dir.z,0,dir.x));
+    return mat3(r,cross(r,dir),dir);
+}
 #ifdef AK_PINE_VERTEX
-vec2 akPineFace(uint at,inout vec3 p) {
+vec2 akPineFace(uint at,inout vec3 p,inout vec3 n) {
     vec4 q=vec4(instanceVector(at),uintBitsToFloat(data[at+3u]));
     vec3 scale=abs(instanceVector(at+8u));
-    vec3 eye=rotateInstance(vec4(-q.xyz,q.w),-instanceVector(at+4u))/max(scale,vec3(.00001));
-    vec2 dir=eye.xz/max(length(eye.xz),.00001);
-    p.xz=p.x*vec2(-dir.y,dir.x);
-    float turn=atan(dir.x,-dir.y)*1.273239545;
-    return vec2(mod(turn,8.0),clamp((eye.y-2.44)/max(length(eye.xz),.001),-.65,.65));
+    vec3 center=vec3(0,2.44,0);
+    vec3 dir=normalize(rotateInstance(vec4(-q.xyz,q.w),-instanceVector(at+4u))/max(scale,vec3(.00001))-center);
+    mat3 basis=akOctBasis(dir);
+    p=center+basis*vec3(p.x,p.y-center.y,0);
+    n=basis[1];
+    vec2 o=dir.xz/dot(abs(dir),vec3(1));
+    return clamp((dir.y<0.0 ? akOctFold(o) : o)*4.0+4.0,vec2(0),vec2(8));
 }
 #else
-uint akPineRead(uint frame,vec2 uv) {
-    uvec2 cell=uvec2(clamp(uv*vec2(24,40),vec2(0),vec2(23,39)));
+vec4 akPineRead(uint frame,vec2 uv) {
+    if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return vec4(0);
+    uvec2 cell=uvec2(uv*48.0);
     uint base=akWord(3u)+akWord(0u)*16u;
-    return akWord(base+(frame&7u)*960u+cell.y*24u+cell.x);
-}
-vec4 akPineTexel(uint frame,vec2 uv,float pitch) {
-    uint bits=akPineRead(frame,uv);
+    uint bits=akWord(base+frame*2304u+cell.y*48u+cell.x);
     if (bits==0u) return vec4(0);
-    float depth=(float(bits>>24)-128.0)/79.0;
-    vec2 shifted=uv+vec2(0,pitch*depth/5.44);
-    if (shifted.y>0.0 && shifted.y<1.0) {
-        uint next=akPineRead(frame,shifted);
-        if (next!=0u) bits=next;
-    }
-    return vec4((vec2(bits&255u,(bits>>8)&255u)-127.0)/127.0,float((bits>>16)&255u)/255.0,1.0);
+    return vec4((vec2(bits&255u,(bits>>8)&255u)-127.0)/127.0,float((bits>>16)&255u)/255.0,float(bits>>24));
+}
+vec4 akPineTexel(vec2 tile,vec3 origin,mat3 eye) {
+    mat3 basis=akOctBasis(akOctDirection(tile));
+    vec3 p=transpose(basis)*origin;
+    vec3 ray=transpose(basis)*eye[2];
+    uint index=uint(tile.y)*9u+uint(tile.x);
+    vec2 uv=p.xy/5.76+.5;
+    vec4 v=akPineRead(index,uv);
+    if (v.w==0.0) return vec4(0);
+    float travel=((v.w-128.0)/44.0-p.z)/max(ray.z,.05);
+    vec4 second=akPineRead(index,uv+travel*ray.xy/5.76);
+    if (second.w!=0.0) v=second;
+    vec3 n=transpose(eye)*basis*vec3(v.xy,sqrt(max(.001,1.0-dot(v.xy,v.xy))));
+    return vec4(n.xy,v.z,1);
 }
 vec3 akPineResolve(vec2 texcoord,vec2 frame) {
-    vec2 uv=texcoord-vec2(2,0);
-    uint index=uint(frame.x);
-    vec4 sample0=akPineTexel(index,uv,frame.y);
-    vec4 sample1=akPineTexel(index+1u,uv,frame.y);
-    vec4 value=mix(sample0,sample1,smoothstep(.15,.85,fract(frame.x)));
-    if (value.w<.5) discard;
-    return value.xyz/value.w;
+    mat3 eye=akOctBasis(akOctDirection(frame));
+    vec3 p=eye*vec3((texcoord-vec2(2.5,.5))*5.76,0);
+    vec2 f=min(floor(frame),vec2(7));
+    vec2 t=frame-f;
+    vec2 step_=t.x>=t.y ? vec2(1,0) : vec2(0,1);
+    vec3 w=vec3(1.0-max(t.x,t.y),abs(t.x-t.y),min(t.x,t.y));
+    vec4 v=akPineTexel(f,p,eye)*w.x+akPineTexel(f+step_,p,eye)*w.y+akPineTexel(f+1.0,p,eye)*w.z;
+    if (v.w<.47) discard;
+    return v.xyz/v.w;
 }
 #endif

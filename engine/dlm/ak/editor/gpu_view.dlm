@@ -68,12 +68,12 @@ native {
         if pass_.result != 0 { return pass_; }
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(resource_get(&state.commands).set_layout,resource_get(&state.descriptors).layout);
         let program: AkVkProgram = AkVkProgram(size,1,2,true,true,false,state.reversed,17,cast<U32>(size_of<AkVkSurfacePush>()));
-        let vs: Array<U32,2941> = ak_vk_pick_vertex_shader();
+        let vs: Array<U32,3080> = ak_vk_pick_vertex_shader();
         if state.vt.active {
-            let fs: Array<U32,3034> = ak_vk_pick_virtual_shader();
+            let fs: Array<U32,4147> = ak_vk_pick_virtual_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
         }
-        let fs: Array<U32,1059> = ak_vk_pick_fragment_shader();
+        let fs: Array<U32,2959> = ak_vk_pick_fragment_shader();
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
     }
 

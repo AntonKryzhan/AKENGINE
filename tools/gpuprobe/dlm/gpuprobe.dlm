@@ -388,7 +388,24 @@ native {
         return n < 600 && ak_shadow_lod(&sun,draw,0,0.05).count == 600 && ak_shadow_lod(&sun,draw,0,0.13).count == 300;
     }
 
+    fn gpu_oct_views() -> Bool {
+        let tree: AkMesh = ak_mesh_build(9);
+        let pixels: Buffer<U32> = ak_pine_atlas(&tree);
+        if len(&pixels) != 186624 || ak_pine_view(40).y != 1.0 || ak_pine_view(0).y != -1.0 { return false; }
+        for view in 0..81 {
+            if abs(ak_geo_length(ak_pine_view(view))-1.0) > 0.00001 { return false; }
+            let mut coverage: USize = 0;
+            for k in 0..2304 {
+                if (pixels[view*2304+k] >> 24) != 0 { coverage = coverage+1; }
+                if view == 80 && pixels[view*2304+k] != pixels[k] { return false; }
+            }
+            if coverage < 8 { return false; }
+        }
+        return true;
+    }
+
     fn main() -> I32 {
+        if !gpu_oct_views() { return 11; }
         if !gpu_open_lods() { return 10; }
         if os_arg_count() == 1 {
             let mode: Buffer<U8> = os_arg(0);

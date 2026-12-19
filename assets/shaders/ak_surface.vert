@@ -38,7 +38,7 @@ void main() {
     pineFrame=vec2(-1,0);
     if (list != 0) {
         uint at=data[1]+data[data[1]+list+gl_InstanceIndex];
-        if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p);
+        if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p,n);
         instanceTransform(at,p,n);
         uint key=data[at+11]>>8;
 #ifdef AK_OBJECT_ID
