@@ -315,7 +315,8 @@ native {
         if bytes.status != 0 { return ak_edit_fail(&mut app.doc,"Cannot read terrain image",path,bytes.status); }
         let data_: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
         let mut image: AkImage = zero<AkImage>();
-        if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(data_); }
+        if ak_composite_path(path) { image = ak_image_composite(data_); }
+        else if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(data_); }
         else if ak_asset_has_extension(path,utf8_bytes(".bmp")) { image = ak_image_bmp(data_); }
         else { image = ak_image_tga(data_); }
         if !image.valid { return ak_edit_fail(&mut app.doc,"Invalid terrain image",path,0); }

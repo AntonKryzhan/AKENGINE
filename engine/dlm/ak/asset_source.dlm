@@ -41,6 +41,16 @@ native {
         return move normalized;
     }
 
+    // Foreign drive and UNC paths in authoring exports are metadata, never filesystem authority.
+    fn ak_model_reference(owner: Slice<U8>, ref_: Slice<U8>) -> Buffer<U8> {
+        if len(ref_) != 0 && (ref_[0] == 47 || ref_[0] == 92 || (len(ref_) > 1 && ref_[1] == 58)) {
+            let mut start: USize = 0;
+            for i in 0..len(ref_) { if ref_[i] == 47 || ref_[i] == 92 { start = i+1; } }
+            return ak_asset_reference(owner,slice(&ref_,start,len(ref_)-start));
+        }
+        return ak_asset_reference(owner,ref_);
+    }
+
     fn ak_asset_has_extension(path: Slice<U8>, extension: Slice<U8>) -> Bool {
         if len(extension) > len(path) { return false; }
         let start: USize = len(path) - len(extension);
@@ -48,6 +58,11 @@ native {
             if ak_asset_lower(path[start + i]) != extension[i] { return false; }
         }
         return true;
+    }
+
+    fn ak_composite_path(path: Slice<U8>) -> Bool {
+        return ak_asset_has_extension(path,utf8_bytes(".jpg")) || ak_asset_has_extension(path,utf8_bytes(".jpeg")) ||
+            ak_asset_has_extension(path,utf8_bytes(".psd"));
     }
 
     fn ak_asset_source_read(source: &mut AkAssetSource, path: Slice<U8>, limit: USize) -> OsRead {

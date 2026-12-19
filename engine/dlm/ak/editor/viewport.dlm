@@ -19,9 +19,26 @@ native {
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+        lighting: Buffer<Resource<AkBootThread,ak_boot_drop>>; volume: AkVolumeQueue;
         tex_jobs: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         tex_assets: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         background: Bool; first_submit: Bool; startup: Buffer<Resource<AkBootThread,ak_boot_drop>>;
+    }
+
+    fn ak_view_light_ready(target: &mut AkViewport) -> Bool {
+        if len(&target.lighting) == 0 { return false; }
+        unsafe {
+            let thread: &mut AkBootThread = resource_get_mut(&mut target.lighting[0]);
+            if !ak_boot_poll(thread) { return false; }
+            let work: AkBootWork = ak_boot_result(thread);
+            let data_: AkVolumeInput = move work.lighting[0];
+            target.volume.timing = work.timing;
+            push(&mut target.volume.ready,move data_.g);
+        }
+        resize(&mut target.lighting,0);
+        target.volume.pending = false;
+        target.stamp.valid = false;
+        return true;
     }
 
     fn ak_view_starting(target: &AkViewport) -> Bool {
@@ -223,7 +240,16 @@ native {
                 }
                 if result.result == 0 {
                     result = ak_view_gpu_render(&mut target.gpu,&mut target.frame,&mut target.pass_.ids,
-                        world,camera,library,pick,target.mode == 2);
+                        world,camera,library,pick,target.mode == 2,&mut target.volume);
+                    if len(&target.volume.request) != 0 {
+                        if result.result == 0 {
+                            ak_volume_launch(&mut target.volume,&mut target.lighting);
+                            if target.volume.disabled { target.gpu.refine = true; }
+                        } else {
+                            resize(&mut target.volume.request,0);
+                            target.volume.pending = false;
+                        }
+                    }
                 }
                 // Drivers can defer shader compilation until first use. Keep the
                 // CPU canvas and its picking buffer live until the fence signals.
@@ -512,6 +538,7 @@ native {
     }
 
     fn ak_view_layers(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize, batch: Bool) -> Bool {
+        ak_view_light_ready(target);
         let stamp: AkViewStamp = ak_view_stamp(app,target.mode);
         let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp) &&
             (!ak_view_direct(&*target) || target.frame.paint.active == batch);

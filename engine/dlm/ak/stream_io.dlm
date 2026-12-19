@@ -30,6 +30,7 @@ native {
         if ak_asset_has_extension(path,utf8_bytes(".png")) { return 1; }
         if ak_asset_has_extension(path,utf8_bytes(".bmp")) { return 2; }
         if ak_asset_has_extension(path,utf8_bytes(".tga")) { return 3; }
+        if ak_composite_path(path) { return 4; }
         return 0;
     }
 
@@ -74,6 +75,7 @@ native {
         if format == 1 { image = ak_image_png(input); }
         else if format == 2 { image = ak_image_bmp(input); }
         else if format == 3 { image = ak_image_tga(input); }
+        else if format == 4 { image = ak_image_composite(input); }
         if !image.valid { return zero<AkTexture>(); }
         let linear: Array<F32,256> = ak_texture_linear();
         return ak_texture_build_mode(move image,&linear,raw);

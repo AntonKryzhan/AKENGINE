@@ -33,7 +33,7 @@ native {
 
     fn ak_render_texture_mode(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>, raw: Bool) -> USize {
-        let logical: Buffer<U8> = ak_asset_reference(owner,reference);
+        let logical: Buffer<U8> = ak_model_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.textures) {
@@ -44,14 +44,15 @@ native {
         let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
         let bmp: Bool = ak_asset_has_extension(path,utf8_bytes(".bmp"));
         let tga: Bool = ak_asset_has_extension(path,utf8_bytes(".tga"));
-        if !png && !bmp && !tga { return ak_render_fail(store_,path,0,-20); }
+        if !png && !bmp && !tga && !ak_composite_path(path) { return ak_render_fail(store_,path,0,-20); }
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
         if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
         let content: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
         let mut image: AkImage = zero<AkImage>();
         if png { image = ak_image_png(content); }
         else if bmp { image = ak_image_bmp(content); }
-        else { image = ak_image_tga(content); }
+        else if tga { image = ak_image_tga(content); }
+        else { image = ak_image_composite(content); }
         if !image.valid { return ak_render_fail(store_,path,0,-19); }
         let index: USize = len(&store_.library.textures);
         let loaded: AkTexture = ak_texture_build_mode(move image,&store_.library.linear,raw);
@@ -62,7 +63,7 @@ native {
 
     fn ak_render_material_file(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>) -> USize {
-        let logical: Buffer<U8> = ak_asset_reference(owner,reference);
+        let logical: Buffer<U8> = ak_model_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.materials) {

@@ -61,20 +61,49 @@ native {
         serial: U64; anchor: U64; status: I32; count: USize;
         ids: Array<USize,64>; ns: Array<U64,64>; total: U64;
     }
+    // Children of CPU group 5. They share the parent's clock and never add to work.
+    record AkPrepWorker repr(C) { start: U64; geometry: U64; direct: U64; links: U64; finish: U64; }
+    record AkPerfPrep repr(C) {
+        starts: Array<U64,16>; ns: Array<U64,16>; worker: AkPrepWorker;
+        grid: USize; voxels: USize; action: USize; probe_build: Bool; scroll: Bool;
+        view: U32; selection: U32; play: Bool;
+    }
+    fn ak_prep_name(i: USize) -> Utf8 {
+        let names: Array<Utf8,16> = array<Array<Utf8,16>>("Camera","Scene collection","LOD","DDGI inputs",
+            "DDGI voxels","DDGI schedule","AKARI state","AKARI geometry","AKARI direct","AKARI links",
+            "AKARI solve","AKARI pack","Film","Order + upload","RT structures","RTGI history");
+        return names[i];
+    }
+    fn ak_prep_action(i: USize) -> Utf8 {
+        let actions: Array<Utf8,8> = array<Array<Utf8,8>>("Off","Cached","Rebuild","Recenter","Relight","Queued","Pending","Adopted");
+        return actions[i];
+    }
+    fn ak_prep_end(p: &mut AkPerfPrep, i: USize, start: U64) -> U64 {
+        if start == 0 { return 0; }
+        let now: U64 = os_monotonic_ns();
+        p.starts[i] = start; p.ns[i] = saturating_sub(now,start);
+        return now;
+    }
+
     record AkPerfDraw repr(C) {
+        prep: AkPerfPrep;
         serial: U64; gpu: AkPerfGpu; memory: AkPerfMemory;
         starts: Array<U64,16>; ns: Array<U64,16>; ids: Array<USize,16>; used: USize;
     }
     record AkPerfSample repr(C) {
+        prep: AkPerfPrep;
+        parents: Array<AkPerfSpan,2>; parent_ids: Array<U64,2>;
         serial: U64; kind: U32; stamp: U64; cpu: Array<U64,16>; gpu: Array<U64,32>;
         work: U64; device: U64; status: I32; memory: AkPerfMemory; fps10: U64;
         present_ns: U64; present95: U64;
+        pacing: Array<U64,5>; acquire_retries: U64; limit_ns: U64;
     }
     record AkPresentRate repr(C) {
         start: U64; last: U64; frames: U64; fps10: U64; started: Bool;
         interval: U64; p95: U64; intervals: Array<U64,240>;
     }
     record AkProfile repr(C) {
+        export_id: U64; export_failed: Bool;
         rate: AkPresentRate; active: Bool; visible: Bool; frozen: Bool; tab: USize; selected: USize; origin: U64; total: U64; budget: U64;
         spans: Buffer<AkPerfSpan>; written: U64; samples: Buffer<AkPerfSample>; current: AkPerfSample;
         rss: AkPerfProcess; next_rss: U64; peak: AkPerfMemory; frames: U64; ticks: U64;
@@ -95,6 +124,10 @@ native {
                 "RT build","RTGI","Probes","Weather","Reflections","TAA","Exposure","Lens","DOF","Glare",
                 "AKARI prepare","AKARI filter","AKARI temporal","AKARI atlas","Light grid","Caustics");
             return names[id];
+        }
+        if id >= 16 && id < 21 {
+            let details: Array<Utf8,5> = array<Array<Utf8,5>>("Fence wait","Frame limiter","Event wait","Acquire","Queue present");
+            return details[id-16];
         }
         if id >= 16 { return "Other"; }
         let names: Array<Utf8,16> = array<Array<Utf8,16>>("Level","Streaming","Simulation","Audio + Timeline","UI","Scene preparation",
@@ -201,18 +234,52 @@ native {
     fn ak_prof_start(p: &AkProfile) -> U64 { return ak_prof_clock(ak_prof_serial(p)); }
 
     fn ak_prof_span(p: &mut AkProfile, span: AkPerfSpan) -> Unit {
-        if span.ns == 0 || span.start < p.origin || span.group >= 32 || (!span.gpu && span.group >= 16) { return; }
+        if span.ns == 0 || span.start < p.origin || span.group >= 32 || (!span.gpu && span.group >= 21) { return; }
         let at: USize = cast<USize>(p.written%8192);
         if at == len(&p.spans) { push(&mut p.spans,span); }
         else { p.spans[at] = span; }
         p.written = p.written+1;
     }
 
+    // Pacing events overlap Present or occur outside CPU work. Never sum
+    // them into work. Deferred queue calls belong to their submitted sample.
+    fn ak_prof_pacing(p: &mut AkProfile, serial: U64, kind: USize, start: U64) -> Unit {
+        if serial == 0 || !p.active || p.frozen || start == 0 || kind >= 5 { return; }
+        let elapsed: U64 = saturating_sub(os_monotonic_ns(),start);
+        if serial == p.total+1 {
+            p.current.pacing[kind] = saturating_add(p.current.pacing[kind],elapsed);
+        } else {
+            let i: USize = cast<USize>((serial-1)%240);
+            if i >= len(&p.samples) || p.samples[i].serial != serial { return; }
+            p.samples[i].pacing[kind] = saturating_add(p.samples[i].pacing[kind],elapsed);
+        }
+        if elapsed >= 50000 { ak_prof_span(p,AkPerfSpan(start,elapsed,serial,16+kind,false)); }
+    }
+
+    fn ak_prof_deferred_present(p: &mut AkProfile, serial: U64, now: U64) -> Unit {
+        ak_prof_present(p,now);
+        if serial == 0 || !p.active || p.frozen { return; }
+        let i: USize = cast<USize>((serial-1)%240);
+        if i >= len(&p.samples) || p.samples[i].serial != serial { return; }
+        p.samples[i].present_ns = p.rate.interval;
+        p.samples[i].present95 = p.rate.p95;
+        p.samples[i].fps10 = p.rate.fps10;
+    }
+
     fn ak_prof_cpu(p: &mut AkProfile, group: USize, start: U64, ns: U64) -> Unit {
         if start == 0 || ns == 0 || group >= 16 || !p.active || p.frozen { return; }
         p.current.cpu[group] = saturating_add(p.current.cpu[group],ns);
         p.current.work = saturating_add(p.current.work,ns);
-        let serial: U64 = p.total+1; ak_prof_span(p,AkPerfSpan(start,ns,serial,group,false));
+        let item: AkPerfSpan = AkPerfSpan(start,ns,p.total+1,group,false);
+        ak_prof_span(p,item);
+        // A busy GPU can wrap the span ring before the frame history wraps.
+        if group == 5 && start >= p.origin {
+            for i in 0..2 {
+                if p.current.parent_ids[i] != 0 { continue; }
+                p.current.parents[i] = item; p.current.parent_ids[i] = p.written;
+                break;
+            }
+        }
     }
     fn ak_prof_end(p: &mut AkProfile, group: USize, start: U64) -> Unit {
         if start != 0 { ak_prof_cpu(p,group,start,saturating_sub(os_monotonic_ns(),start)); }
@@ -271,6 +338,7 @@ native {
 
     fn ak_prof_draw(p: &mut AkProfile, d: &AkPerfDraw) -> Unit {
         if d.serial == 0 || d.serial != ak_prof_serial(&*p) { return; }
+        p.current.prep = d.prep;
         for i in 0..d.used { ak_prof_cpu(p,d.ids[i],d.starts[i],d.ns[i]); }
         {
             let m: &mut AkPerfMemory = &mut p.current.memory;

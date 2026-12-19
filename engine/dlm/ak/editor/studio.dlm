@@ -308,7 +308,7 @@ native {
                         let key: USize = app.browser.selected-1; let point: AkWorldPosition = app.view.focus;
                         ak_studio_use(app,key,point,0);
                     }
-                    if i == 1 { ak_editor_begin_text(app,278); }
+                    if i == 1 { ak_editor_import_dialog(app); }
                     if i == 2 { ak_editor_scan(app); }
                 } else if ak_command_enabled(&app.doc,17) && len(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].prefab) != 0 &&
                     ak_prefab_action(&mut app.doc,i) {
@@ -590,6 +590,10 @@ native {
                 cursor = d.starts[i]+d.ns[i];
             }
             ak_prof_draw(&mut app.perf,d);
+            app.perf.current.prep.selection = app.doc.live.selected.index;
+            app.perf.current.prep.play = app.play.active;
+            app.perf.current.prep.view = 1;
+            if app.desk.game { app.perf.current.prep.view = 2; }
             ak_prof_end(&mut app.perf,11,cursor);
             if !ak_view_direct(&*target) { ak_prof_commit(&mut app.perf,2); }
         }

@@ -129,10 +129,21 @@ native {
         return true;
     }
 
+    fn ak_editor_import_dialog(app: &mut AkEditor) -> Bool {
+        if app.play.active { return false; }
+        let choice: AkFileChoice = ak_file_pick(app.native_window,slice(&app.doc.path,0,len(&app.doc.path)),false,5);
+        ak_control_reset(&mut app.play.controls,&mut app.input);
+        app.play.previous = os_monotonic_ns();
+        if choice.error != 0 { return ak_edit_fail(&mut app.doc,"Import dialog failed",utf8_bytes(""),cast<I32>(choice.error)); }
+        if len(&choice.path) == 0 { return true; }
+        return ak_editor_browser(app,utf8_bytes("import"),slice(&choice.path,0,len(&choice.path)));
+    }
+
     fn ak_editor_browser(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
         if app.play.active { return false; }
         if ak_text_equal(key,utf8_bytes("import")) {
             if !ak_browser_import(&mut app.doc,&app.browser,arg) { return false; }
+            app.browser.selected = 0;
             app.scanned = false; app.desk.attempted = false;
         }
         if !app.scanned && !ak_editor_scan(app) { return false; }
@@ -899,7 +910,7 @@ native {
             app.project_panel = true;
             app.project_row = ak_project_current(&app.project,&app.doc);
             if app.project_row >= len(&app.project.levels) { app.project_row = app.project.start; }
-        } else if id == 63 { return ak_editor_begin_text(app,278); }
+        } else if id == 63 { return ak_editor_import_dialog(app); }
         else if id == 64 { return ak_editor_begin_text(app,277); }
         else if id == 65 { let child: AkEntityId = app.doc.live.selected; return ak_family_parent(&mut app.doc,child,zero<AkEntityId>()); }
         else if id == 66 || id == 67 {

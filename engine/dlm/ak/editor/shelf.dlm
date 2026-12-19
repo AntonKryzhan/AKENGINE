@@ -387,7 +387,7 @@ native {
             if i == 1 { app.browser.sort = (app.browser.sort+1)%4; ak_browser_order(&mut app.browser,&app.manifest); }
             if i == 2 { app.desk.menu = 10; app.desk.x = x; app.desk.y = y; app.desk.item = 0; }
             if i == 3 { ak_editor_command(app,8,utf8_bytes(""),true); }
-            if i == 4 { ak_editor_begin_text(app,278); }
+            if i == 4 { ak_editor_import_dialog(app); }
             if i == 5 && app.browser.selected != 0 {
                 let key: USize = app.browser.selected-1; let point: AkWorldPosition = app.view.focus;
                 ak_studio_use(app,key,point,0);

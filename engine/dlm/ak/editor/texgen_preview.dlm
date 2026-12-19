@@ -61,7 +61,10 @@ native {
 
     unsafe fn ak_tex_job_windows(user: OpaqueHandle) -> U32 {
         let work: Ptr<AkTexGen> = handle_ptr<AkTexGen>(user);
+        let trace: Bool = (*work).browser.request == 0;
+        if trace { ak_editor_event("TEXGEN worker begin",cast<I32>(len(&(*work).graph.nodes))); }
         ak_tex_preview_build(&mut *work);
+        if trace { ak_editor_event("TEXGEN worker returned, width",cast<I32>((*work).width)); }
         return 0;
     }
 
@@ -123,6 +126,7 @@ native {
             let started: AkVkStatus = ak_worker_launch(pending,buffer<AkBootWork>(0),move data_,
                 fn_ptr(ak_tex_job_windows),fn_ptr(ak_tex_job_linux));
             if started.result == 0 { t.preview_current = true; return; }
+            ak_editor_event(started.operation,started.result);
             os_console(utf8_bytes(started.operation),true);
         }
         if t.tab == 2 {
@@ -161,9 +165,13 @@ native {
                     t.thumb_channel = t.channel+1; t.thumb_port = ak_tex_thumb_port(&*work);
                 } else if !t.board && t.width == 0 && t.preview_node == work.preview_node &&
                     (!t.preview_node || (t.selected == work.selected && t.port == work.port)) {
-                    t.image = ak_tex_take_pixels(&mut work.image);
-                    t.width = work.width;
-                    if t.width == 0 { t.width = 1; }
+                    if work.width == 256 && len(&work.image) == 65536 {
+                        t.image = ak_tex_take_pixels(&mut work.image);
+                        t.width = work.width;
+                    } else {
+                        t.width = 1; resize(&mut t.image,0);
+                        ak_editor_event("TEXGEN preview rejected",cast<I32>(work.width));
+                    }
                 }
             }
         }

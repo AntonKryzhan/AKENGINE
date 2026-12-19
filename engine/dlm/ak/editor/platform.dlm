@@ -84,7 +84,10 @@ native {
             } else if kind == 3 {
                 caption = "Bake texture"; pattern = "TGA image (*.tga)|*.tga|"; suffix = "tga";
             } else if kind == 4 {
-                caption = "TEXGEN source image"; pattern = "Texture (*.png, *.bmp, *.tga)|*.png;*.bmp;*.tga|"; suffix = "png";
+                caption = "TEXGEN source image"; pattern = "Texture (*.png, *.jpg, *.jpeg, *.bmp, *.tga, *.psd)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|"; suffix = "png";
+            } else if kind == 5 {
+                caption = "Import into Assets";
+                pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB)|*.obj;*.fbx;*.gltf;*.glb|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";
             }
             let proc_: RawFnPtr = os_library_procedure(&gui,utf8_bytes(symbol));
             let detail: RawFnPtr = os_library_procedure(&gui,utf8_bytes("CommDlgExtendedError"));
@@ -107,6 +110,7 @@ native {
             req.size = cast<U32>(size_of<AkFileRequest>()); req.owner = owner;
             req.filter = data(&mut filter); req.index = 1; req.file = data(&mut file); req.limit = 32768;
             req.title = data(&mut title); req.suffix = data(&mut ext);
+            if kind == 5 { req.suffix = null<U16>(); }
             if len(&dir) > 0 { req.folder = data(&mut dir); }
             req.flags = 0x88180c;
             let mut ok: I32 = 0;
