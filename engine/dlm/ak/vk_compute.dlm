@@ -6,12 +6,12 @@ import ak.vk_volume_shader
 
 native {
     unsafe fn ak_vk_compute_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,10483> = ak_vk_visibility_shader();
+        let code: Array<U32,11869> = ak_vk_visibility_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
     unsafe fn ak_vk_volume_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,15260> = ak_vk_volume_shader();
+        let code: Array<U32,15301> = ak_vk_volume_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 

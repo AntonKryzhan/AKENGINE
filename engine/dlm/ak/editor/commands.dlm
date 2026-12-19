@@ -41,6 +41,7 @@ native {
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
         sky_panel: Bool; sky_page: USize;
+        fx_solo: USize; fx_saved: Array<F32,82>;
         tex: AkTexGen; land: AkLandTools;
         terrain: AkLandStudio;
         number: AkNumberDrag;
@@ -129,10 +130,21 @@ native {
         return true;
     }
 
+    fn ak_editor_import_dialog(app: &mut AkEditor) -> Bool {
+        if app.play.active { return false; }
+        let choice: AkFileChoice = ak_file_pick(app.native_window,slice(&app.doc.path,0,len(&app.doc.path)),false,5);
+        ak_control_reset(&mut app.play.controls,&mut app.input);
+        app.play.previous = os_monotonic_ns();
+        if choice.error != 0 { return ak_edit_fail(&mut app.doc,"Import dialog failed",utf8_bytes(""),cast<I32>(choice.error)); }
+        if len(&choice.path) == 0 { return true; }
+        return ak_editor_browser(app,utf8_bytes("import"),slice(&choice.path,0,len(&choice.path)));
+    }
+
     fn ak_editor_browser(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
         if app.play.active { return false; }
         if ak_text_equal(key,utf8_bytes("import")) {
             if !ak_browser_import(&mut app.doc,&app.browser,arg) { return false; }
+            app.browser.selected = 0;
             app.scanned = false; app.desk.attempted = false;
         }
         if !app.scanned && !ak_editor_scan(app) { return false; }
@@ -418,7 +430,7 @@ native {
         if app.field_ == 0 { return true; }
         if app.field_ == 36 { app.field_ = 0; return true; }
         ak_editor_reset_message(app);
-        if app.field_ >= 710 && app.field_ < 759 {
+        if app.field_ >= 710 && app.field_ < 762 {
             let i: USize = app.field_-710;
             let value: Slice<U8> = slice(&app.text,0,len(&app.text));
             let mut n: U64 = ak_settings_unsigned(value,65536,65537);
@@ -899,7 +911,7 @@ native {
             app.project_panel = true;
             app.project_row = ak_project_current(&app.project,&app.doc);
             if app.project_row >= len(&app.project.levels) { app.project_row = app.project.start; }
-        } else if id == 63 { return ak_editor_begin_text(app,278); }
+        } else if id == 63 { return ak_editor_import_dialog(app); }
         else if id == 64 { return ak_editor_begin_text(app,277); }
         else if id == 65 { let child: AkEntityId = app.doc.live.selected; return ak_family_parent(&mut app.doc,child,zero<AkEntityId>()); }
         else if id == 66 || id == 67 {
@@ -976,6 +988,7 @@ native {
     }
 
     fn ak_editor_command(app: &mut AkEditor, id: U32, argument: Slice<U8>, interactive: Bool) -> Bool {
+        ak_editor_event("Editor command",cast<I32>(id));
         if id >= 95 { return false; }
         if id == 0 && app.graphics.open {
             app.graphics.open = false; app.graphics.draft = app.graphics.stored; app.field_ = 0;
@@ -1070,11 +1083,15 @@ native {
     }
 
     fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
+        ak_editor_event("Play action 0=start/pause 1=step 2=restore 3=apply",cast<I32>(button));
+        ak_editor_event("Play selected",cast<I32>(app.doc.live.selected.index));
+        ak_editor_event("Play entity slots",cast<I32>(len(&app.doc.live.scene.world.entities)));
         if app.drag.button != 0 || !ak_editor_commit_text(app) { return false; }
         ak_editor_reset_message(app);
         ak_control_reset(&mut app.play.controls,&mut app.input);
         if button < 2 && !app.play.active {
-            if !ak_editor_play_start(app) { return false; }
+            if !ak_editor_play_start(app) { ak_editor_event("Play start rejected",-1); return false; }
+            ak_editor_event("Play snapshot ready",cast<I32>(app.play.flow.mode));
             ak_editor_media_panel(app,0);
             if button == 0 { return true; }
         }
@@ -1094,7 +1111,10 @@ native {
             if !app.play.active || (button == 3 && app.play.ticks == 0) { return false; }
             ak_input_finish(&mut app.input);
             app.ui.hud = zero<AkHud>();
-            return ak_play_stop(&mut app.play,&mut app.doc,button == 3);
+            let restored: Bool = ak_play_stop(&mut app.play,&mut app.doc,button == 3);
+            if restored { ak_editor_event("Play stopped",cast<I32>(button)); }
+            else { ak_editor_event("Play stop failed",-1); }
+            return restored;
         }
         return false;
     }

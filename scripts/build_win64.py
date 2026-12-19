@@ -1,5 +1,6 @@
 """Build the standalone DLM editor and player with a single MinGW-w64 UCRT toolchain."""
 import argparse
+import asset_codecs
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -31,6 +32,10 @@ def texgen_resources(args, folder):
     if args.texgen_previews:
         shutil.copyfile(args.texgen_previews, folder / "previews.bin")
         lines.append('462 RCDATA "previews.bin"')
+    first = getattr(args, "texgen_first", None)
+    if first:
+        shutil.copyfile(first, folder / "first.bin")
+        lines.append('463 RCDATA "first.bin"')
     (folder / "texgen.rc").write_text("\n".join(lines) + "\n", encoding="ascii")
     subprocess.run([windres, "-i", "texgen.rc", "-O", "coff", "-o", "texgen.o"], cwd=folder, check=True)
     return folder / "texgen.o"
@@ -40,10 +45,25 @@ def build(args, folder, name):
     base = folder / name
     subprocess.run([args.dlm, "build", "--c-only", "--allow-unsafe", "--lib", ROOT / "engine/dlm",
                     "--lib", args.lib, "--target", "executable", ROOT / PROGRAMS[name], "-o", base], check=True)
-    resources = [texgen_resources(args, folder)] if name == "ak_editor" else []
-    subprocess.run([args.cc, "-std=gnu11", "-O2", "-ffp-contract=off", "-fno-fast-math",
+    # DLM 0.152.1 keeps the innermost checked call in thread-local storage.
+    # Only instrument the temporary C translation, retaining the normal unwind.
+    diagnostic_flags = []
+    if name in ("ak_editor", "ak_workflows"):
+        translation = base.with_suffix(".c")
+        source = translation.read_bytes()
+        marker = b"static _Noreturn void dn_fail(const char *s){dn_error_site=dn_current?dn_current->site:NULL;dn_error=s;dn_raise();}"
+        if source.count(marker) == 1:
+            hooks = (b"extern void ak_editor_dlm_failure(const char *,const char *);\n"
+                     b"const char *ak_editor_dlm_site(void){return dn_current?dn_current->site:dn_error_site;}\n")
+            translation.write_bytes(source.replace(marker, hooks + marker.replace(
+                b"dn_raise();", b"ak_editor_dlm_failure(dn_error_site,s);dn_raise();")))
+            diagnostic_flags.append("-DAK_DLM_SITES")
+    resources = [texgen_resources(args, folder)] if name in ("ak_editor", "ak_workflows") else []
+    if name in ("ak_editor", "ak_workflows", "ak_worldprobe"):
+        resources.append(ROOT / "engine/dlm/native/editor_log.c")
+    subprocess.run([args.cc, "-std=gnu11", "-O2", *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
                     "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
-                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *resources,
+                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *asset_codecs.sources(folder), *resources,
                     "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]], check=True)
     verify(base.with_suffix(".exe"), args.objdump)
 
@@ -55,10 +75,17 @@ def main():
     parser.add_argument("--cc", default="gcc" if os.name == "nt" else "x86_64-w64-mingw32ucrt-gcc")
     parser.add_argument("--objdump")
     parser.add_argument("--windres")
+    parser.add_argument("--texgen-first", type=Path, help="Exact 256px default preview from texgenpreview --first")
     parser.add_argument("--texgen-previews", type=Path, help="Embed the AKP1 file baked by texgenpreview")
     parser.add_argument("--output", type=Path, default=ROOT / "build/Win64")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--workflows", action="store_true", help="Also build the editor workflow test")
+    parser.add_argument("--world", action="store_true", help="Also build the Landscape Graph and streaming test")
     args = parser.parse_args()
+    if args.world:
+        PROGRAMS["ak_worldprobe"] = "tools/worldprobe/dlm/worldprobe.dlm"
+    if args.workflows:
+        PROGRAMS["ak_workflows"] = "tools/transitionprobe/dlm/transitionprobe.dlm"
     if not args.objdump:
         args.objdump = subprocess.check_output([args.cc, "-print-prog-name=objdump"], text=True).strip()
     if args.verify_only:
@@ -80,10 +107,16 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output) as directory:
         folder = Path(directory).resolve()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda name: build(args, folder, name), PROGRAMS))
+            list(pool.map(lambda name: build(args, folder, name), ("ak_editor", "ak_player")))
+        if args.workflows:
+            # Reuse the editor's resource names only once windres has finished.
+            build(args, folder, "ak_workflows")
+        if args.world:
+            build(args, folder, "ak_worldprobe")
+            shutil.copyfile(ROOT / "tools/worldprobe/Check-World.cmd", args.output / "Check-World.cmd")
         for path in (ROOT / "assets/TexGen.aktlib", ROOT / "scripts/Start-Editor-Safe.cmd"):
             shutil.copyfile(path, folder / path.name)
-        for filename in ("ak_editor.exe", "ak_player.exe", "TexGen.aktlib", "Start-Editor-Safe.cmd"):
+        for filename in [name + ".exe" for name in PROGRAMS] + ["TexGen.aktlib", "Start-Editor-Safe.cmd"]:
             os.replace(folder / filename, args.output / filename)
 
 

@@ -11,7 +11,7 @@ modules = {}
 akari = []
 
 
-def emit(source, name, caller, module=None, define=None, collection=None, ray=False):
+def emit(source, name, caller, module=None, define=None, collection=None, ray=False, extra_defines=()):
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / "shader.spv"
         flags = ["-D" + define, "-g0"] if define else ["-Os"]
@@ -20,6 +20,7 @@ def emit(source, name, caller, module=None, define=None, collection=None, ray=Fa
             flags = ["--target-env", "vulkan1.2", "--glsl-version", "460", variant, "-g0"]
             if define:
                 flags.append("-D" + define)
+        flags.extend("-D" + flag for flag in extra_defines)
         subprocess.run(["glslangValidator", "-V", *flags, source, "-o", str(binary)],
                        cwd=root / "assets/shaders", check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2" if ray else "vulkan1.0", str(binary)], check=True)

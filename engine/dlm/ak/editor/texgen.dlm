@@ -16,11 +16,18 @@ native {
     record AkTexEntry repr(C) {
         start: USize; name: USize; offset: USize; count: USize; nodes: USize; category: USize;
     }
+    record AkTexMaterialPreview repr(C) {
+        id: USize; albedo: AkTexture; normal: AkTexture; mra: AkTexture; emission: AkTexture;
+    }
     record AkTexBrowser repr(C) {
         bank: Buffer<U8>; state: USize; key: U64; path: Buffer<U8>; stars: Buffer<U8>; recent: Buffer<USize>;
         filter: USize; sort: USize; group: USize; menu: Bool; list: Bool; saved: Buffer<U8>;
-        focus: USize; first: USize; clicked: USize; time: U64; replace: Bool; last: USize;
+        focus: USize; first: USize; replace: Bool; last: USize;
         shape: USize; zoom: I32; yaw: F32; pitch: F32; capture: USize; x: I32; y: I32;
+        initialized: Bool; pan_x: F32; pan_y: F32; light_yaw: F32; light_pitch: F32;
+        key_light: F32; ambient: F32; tint: USize; applied: USize; apply_error: Bool;
+        material: AkTexMaterialPreview;
+        raster: Buffer<U32>; raster_id: USize; raster_shape: USize; raster_pbr: Bool; raster_size: USize;
         save: Bool; write_error: Bool; error: Bool; hover: USize;
         tiles: Buffer<Buffer<U32>>; request: USize; offline: Bool;
     }
@@ -358,12 +365,30 @@ native {
         t.cursor = len(&t.history);
     }
 
+    fn ak_tex_recipe(g: &mut AkTexGraph, bytes: Slice<U8>) -> Bool {
+        if !ak_tex_decode(g,bytes) || g.fallback != 0 { return false; }
+        for j in 0..len(&g.nodes) { if g.nodes[j].source != 0 { return false; } }
+        return true;
+    }
+
+    // Exact 256x256 RGBA result of the shipped initial recipe, never a thumbnail.
+    // Consume only during initial selection. Every edit still invalidates the preview.
+    fn ak_tex_first_image(t: &mut AkTexGen, bank: &Buffer<U8>) -> Bool {
+        if len(bank) != 24+65536*4 || read_le<U32>(bank,0) != U32(0x31464b41) ||
+            read_le<U32>(bank,4) != 256 || read_le<U64>(bank,8) != t.browser.key || t.index != 1 ||
+            t.board || t.preview_node || t.channel != 0 || t.tab == 2 ||
+            read_le<U64>(bank,16) != ak_asset_hash(slice(bank,24,65536*4),U64(14695981039346656037)) { return false; }
+        resize(&mut t.image,65536);
+        for i in 0..65536 { t.image[i] = read_le<U32>(bank,24+4*i); }
+        t.width = 256;
+        return true;
+    }
+
     fn ak_tex_select(t: &mut AkTexGen, id: USize) -> Bool {
         if !ak_tex_catalog(t) || id >= len(&t.entries) { return false; }
         let item: AkTexEntry = t.entries[id];
         let mut next: AkTexGraph = zero<AkTexGraph>();
-        if !ak_tex_decode(&mut next,slice(&t.catalog,item.offset,item.count)) || next.fallback != 0 { return false; }
-        for j in 0..len(&next.nodes) { if next.nodes[j].source != 0 { return false; } }
+        if !ak_tex_recipe(&mut next,slice(&t.catalog,item.offset,item.count)) { return false; }
         t.graph = move next;
         t.wire = 0; t.offset = 0; t.drag = 0; t.grip = 0; t.pan_x = 0; t.pan_y = 0; t.zoom = 0;
         t.selected = 0; t.channel = 0; t.port = 0; t.pin = 0; t.scroll = 0;

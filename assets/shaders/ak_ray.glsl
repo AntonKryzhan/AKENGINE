@@ -75,6 +75,30 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
 #ifndef AK_OPAQUE_GEOMETRY
 // Secondary hits can be outside every screen cluster. Evaluate their
 // local illumination at the actual surface and keep the key sun shadowed.
+// Angular disk sampling gives a widening penumbra with receiver distance.
+// Fixed world-space basis avoids a rotating sample pattern when orbiting.
+float akSunQuery(vec3 p,vec3 n,vec3 light) {
+    uint mrad=rt[0]>>8u;
+    if (mrad==0u) return akRayVisibility(p,n,light,akRayRange());
+    if (dot(n,light)<=0.0) return 0.0;
+    vec4 rotation=vec4(akFloat(6292u),akFloat(6293u),akFloat(6294u),akFloat(6295u));
+    vec3 up=vec3(0,1,0);
+    up+=2.0*cross(-rotation.xyz,cross(-rotation.xyz,up)+rotation.w*up);
+    if (abs(dot(light,up))>.99) {
+        up=vec3(1,0,0);
+        up+=2.0*cross(-rotation.xyz,cross(-rotation.xyz,up)+rotation.w*up);
+    }
+    vec3 u=normalize(cross(up,light)),v=cross(light,u);
+    vec2 dir=vec2(1,0);
+    float vis=0.0;
+    for (int i=0;i<12;i++) {
+        float r=.001*float(mrad)*sqrt((float(i)+.5)/12.0);
+        vis+=akRayVisibility(p,n,normalize(light+r*(dir.x*u+dir.y*v)),akRayRange());
+        dir=mat2(-.7373689,.6754903,-.6754903,-.7373689)*dir;
+    }
+    return vis/12.0;
+}
+
 vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
     vec3 base=akRtVector(m+4u)*akRtSample(rt[m+2],uv,rt[m+16]!=0u).rgb;
     float metal=uintBitsToFloat(rt[m+7]);

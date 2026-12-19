@@ -11,7 +11,7 @@ float akShadowDepth(ivec2 base, vec2 uv, vec2 slope, vec2 offset, float scale) {
     return z - dot(slope,vec2(pixel)+.5-uv)*scale;
 }
 
-float akTileFilter(uint slot, vec2 local, float z, vec2 slope, float pitch, bool soft, int taps) {
+float akTileFilter(uint slot, vec2 local, float z, vec2 slope, float pitch, bool soft, int taps, float angle) {
     ivec2 base = ivec2(slot&15u,slot>>4u)*128;
     vec2 uv = local*112.0+8.0;
     float texel = pitch/112.0;
@@ -25,7 +25,7 @@ float akTileFilter(uint slot, vec2 local, float z, vec2 slope, float pitch, bool
             if (depth < ref) { sum += ref-depth; count++; }
         }
         // Blocker distance in metres times the angular radius of the sun.
-        float radius = min(6.8,.009*sum/max(scale*count,1.e-10));
+        float radius = min(6.8,angle*sum/max(scale*count,1.e-10));
         if (radius > 1.1) {
             float lit = 0.0;
             for (int k=0;k<taps;k++)
@@ -126,7 +126,8 @@ float akSunVisibility(vec3 position, vec3 n, vec3 direction) {
                 visibility=step(loc.z-.001*akFloat(20u),texelFetch(shadowAtlas,pixel,0).r);
 #else
                 float receiver=loc.z-curvature*(grid.z/112.0)*akFloat(20u);
-                visibility = akTileFilter(address-1u,fract(tile),receiver,slope,grid.z,(flags&1u)!=0u,int(akWord(table+18u)));
+                visibility = akTileFilter(address-1u,fract(tile),receiver,slope,grid.z,(flags&1u)!=0u,int(akWord(table+18u)),
+                    (flags>>8u)==0u ? .009 : .001*float(flags>>8u));
 #endif
             }
             float blend = smoothstep(.08,1.15,edge);

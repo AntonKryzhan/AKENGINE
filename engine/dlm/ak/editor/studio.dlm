@@ -120,13 +120,21 @@ native {
             return ak_studio_use(app,drag.key,point,0);
         }
         if app.media.panel != 0 || app.desk.game { return false; }
-        if app.land.open && !app.ui.open && ak_land_selected(&app.doc) && ak_browser_texture(slice(&asset,0,len(&asset))) {
+        if app.land.open && !app.ui.open && ak_land_selected(&app.doc) && app.terrain.page == 3 &&
+            ak_rect_hit(AkRect(vp.x+258,vp.y+104,181,107),x,y) {
+            return ak_land_scatter_asset(&mut app.doc,slice(&asset,0,len(&asset)));
+        }
+        if app.land.open && !app.ui.open && ak_land_selected(&app.doc) &&
+            (ak_browser_texture(slice(&asset,0,len(&asset))) || ak_asset_has_extension(slice(&asset,0,len(&asset)),utf8_bytes(".mtl"))) {
             if app.terrain.page == 1 {
+                for i in 0..8 {
+                    if ak_rect_hit(ak_layer_rect(vp,i),x,y) { return ak_land_import(app,drag.key,i+4); }
+                }
                 for i in 0..4 {
                     if ak_rect_hit(ak_land_row(vp,i/2,i%2,2),x,y) { return ak_land_import(app,drag.key,i); }
                 }
             }
-            if app.terrain.page == 3 && ak_rect_hit(ak_land_row(vp,5,0,1),x,y) { return ak_land_import(app,drag.key,4); }
+            if app.terrain.page == 3 && ak_rect_hit(ak_land_row(vp,5,0,1),x,y) { return ak_land_import(app,drag.key,12); }
         }
         if app.ui.open {
             let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
@@ -308,7 +316,7 @@ native {
                         let key: USize = app.browser.selected-1; let point: AkWorldPosition = app.view.focus;
                         ak_studio_use(app,key,point,0);
                     }
-                    if i == 1 { ak_editor_begin_text(app,278); }
+                    if i == 1 { ak_editor_import_dialog(app); }
                     if i == 2 { ak_editor_scan(app); }
                 } else if ak_command_enabled(&app.doc,17) && len(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].prefab) != 0 &&
                     ak_prefab_action(&mut app.doc,i) {
@@ -590,6 +598,10 @@ native {
                 cursor = d.starts[i]+d.ns[i];
             }
             ak_prof_draw(&mut app.perf,d);
+            app.perf.current.prep.selection = app.doc.live.selected.index;
+            app.perf.current.prep.play = app.play.active;
+            app.perf.current.prep.view = 1;
+            if app.desk.game { app.perf.current.prep.view = 2; }
             ak_prof_end(&mut app.perf,11,cursor);
             if !ak_view_direct(&*target) { ak_prof_commit(&mut app.perf,2); }
         }

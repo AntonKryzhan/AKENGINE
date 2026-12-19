@@ -9,12 +9,44 @@ native {
         resize(&mut batch.atlas,0);
         resize(&mut batch.glyphs,2048);
         for i in 0..2048 { batch.glyphs[i] = 0; }
+        if view.paint.active {
+            let offset: U32 = cast<U32>(vp.x+vp.y*65536);
+            let count: USize = len(&view.paint.draws);
+            resize(&mut batch.draws,count);
+            for i in 0..count {
+                batch.draws[i] = view.paint.draws[i];
+                if i%4 == 0 { batch.draws[i] = batch.draws[i]+offset; }
+            }
+            return;
+        }
         for j in 0..len(&view.paint.rows) {
             let span: U32 = view.paint.rows[j];
             if span == 0 { continue; }
             let x: USize = cast<USize>(span & 65535);
             let width: USize = cast<USize>(span >> 16)-x;
             ak_paint_image(batch,cast<USize>(vp.x)+x,cast<USize>(vp.y)+j,width,1,&view.pixels,j*view.width+x,view.width);
+        }
+    }
+
+    // During live splitter resize, materialize the last viewport overlay once.
+    // Its local commands are solid rectangles and strokes, with no atlas.
+    fn ak_paint_freeze(view: &mut AkFrameBuffer) -> Unit {
+        view.paint.active = false;
+        let area: AkRect = AkRect(0,0,cast<I32>(view.width),cast<I32>(view.height));
+        ak_rect(view,area,0);
+        for i in 0..(len(&view.paint.draws)/4) {
+            let xy: U32 = view.paint.draws[i*4];
+            let wh: U32 = view.paint.draws[i*4+1];
+            let color: U32 = view.paint.draws[i*4+2];
+            let code: U32 = view.paint.draws[i*4+3];
+            let x: U32 = xy & 65535;
+            let y: U32 = xy >> 16;
+            if code == 0 {
+                ak_rect(view,AkRect(cast<I32>(x),cast<I32>(y),cast<I32>(wh & 65535),cast<I32>(wh >> 16)),color);
+            } else {
+                ak_line(view,cast<F32>(x+(code & 31)),cast<F32>(y+((code >> 5) & 31)),
+                    cast<F32>(x+((code >> 10) & 31)),cast<F32>(y+((code >> 15) & 31)),color);
+            }
         }
     }
 

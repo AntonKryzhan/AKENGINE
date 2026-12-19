@@ -33,7 +33,18 @@ native {
 
     fn ak_vk_akari_pack(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: VkExtent2D, g: &mut AkAkariVolume, h: &mut AkAkariHistory) -> Unit {
-        if camera.canvas || !ak_akari_enabled(world.post) { return; }
+        let mut q: AkVolumeQueue = zero<AkVolumeQueue>();
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_vk_akari_timed(words,world,camera,lib,size,g,h,&mut q,false,&mut prep,0);
+    }
+
+    fn ak_vk_akari_timed(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
+        size: VkExtent2D, g: &mut AkAkariVolume, h: &mut AkAkariHistory, q: &mut AkVolumeQueue, interactive: Bool,
+        prep: &mut AkPerfPrep, begin: U64) -> U64 {
+        if camera.canvas || !ak_akari_enabled(world.post) {
+            q.obsolete = true; resize(&mut q.ready,0);
+            return begin;
+        }
         let p: AkPost = world.post;
         let w: USize = cast<USize>(size.width);
         let height: USize = cast<USize>(size.height);
@@ -56,7 +67,10 @@ native {
         ak_vk_akari_append(words,AkVec3(prev.x,prev.y,prev.z),bits(prev.w));
         let delta: AkVec3 = ak_world_relative(camera.position,h.previous.position,1024.0);
         ak_vk_akari_append(words,ak_geo_rotate(prev,delta),0);
-        ak_akari_volume_update(g,world,camera,lib);
+        let smooth: Bool = interactive && h.frame != 0 && h.previous.cut == camera.cut &&
+            ak_geo_length_squared(delta) < 64.0 && abs(ak_geo_quat_multiply(h.previous.view,inv).w) >= 0.8660254;
+        let mark: U64 = ak_volume_update(g,world,camera,lib,q,smooth,prep,begin);
+        prep.grid = g.size; prep.voxels = len(&g.voxels);
         let corner: AkVec3 = ak_geo_add(g.start,ak_world_relative(g.anchor,camera.position,1024.0));
         ak_vk_akari_append(words,corner,0);
         resize(words,start+48);
@@ -68,40 +82,41 @@ native {
         ak_vk_akari_append(words,shift,0);
         words[start+44] = cast<U32>(g.size);
         words[start+45] = cast<U32>(start+60);
-        if g.size != 0 {
-            let base: USize = start+60+len(&g.index);
-            resize(words,base);
-            for i in 0..len(&g.index) {
-                let id: USize = cast<USize>(g.index[i]);
-                if id != 0 { words[start+60+i] = cast<U32>(base+(id-1)*9); }
-            }
-            for i in 0..len(&g.voxels) {
-                let v: AkAkariVoxel = g.voxels[i];
-                ak_vk_akari_append(words,v.point,ak_vk_akari_oct(v.normal));
-                let mask: U32 = cast<U32>(floor(v.sky*65535.0+0.5)) | (cast<U32>(floor(v.visibility*65535.0+0.5)) << 16);
-                ak_vk_akari_append(words,v.incident,mask);
-                push(words,v.directions);
-            }
+        // Voxelization owns exactly one point per occupied cell. Scatter
+        // its address while writing the payload, leaving empty cells zero.
+        let base: USize = start+60+len(&g.index);
+        let tables: USize = base+9*len(&g.voxels);
+        let motion: USize = tables+1146;
+        resize(words,motion+8*len(&h.motion));
+        for i in 0..len(&g.voxels) {
+            let v: AkAkariVoxel = g.voxels[i];
+            let at: USize = base+i*9;
+            words[start+60+ak_akari_index(v.point,g.size)] = cast<U32>(at);
+            words[at] = bits(v.point.x); words[at+1] = bits(v.point.y); words[at+2] = bits(v.point.z);
+            words[at+3] = ak_vk_akari_oct(v.normal);
+            words[at+4] = bits(v.incident.x); words[at+5] = bits(v.incident.y); words[at+6] = bits(v.incident.z);
+            words[at+7] = cast<U32>(floor(v.sky*65535.0+0.5)) | (cast<U32>(floor(v.visibility*65535.0+0.5)) << 16);
+            words[at+8] = v.directions;
         }
-        let tables: USize = len(&*words);
         words[start+46] = cast<U32>(tables);
         let disc: AkAkariNet = ak_akari_disc_net();
         let screen: AkAkariNet = ak_akari_screen_net();
-        resize(words,tables+1146);
         for i in 0..573 {
             words[tables+i] = bits(disc.weights[i]);
             words[tables+573+i] = bits(screen.weights[i]);
         }
-        let motion: USize = len(&*words);
         words[start+47] = cast<U32>(motion);
         for i in 0..len(&h.motion) {
             let m: AkAkariMotion = h.motion[i];
-            ak_vk_akari_append(words,AkVec3(m.q.x,m.q.y,m.q.z),bits(m.q.w));
+            let at: USize = motion+i*8;
+            words[at] = bits(m.q.x); words[at+1] = bits(m.q.y); words[at+2] = bits(m.q.z); words[at+3] = bits(m.q.w);
             let mut active: F32 = 0.0;
             if m.valid { active = 1.0; }
             if m.stable { active = 2.0; }
-            ak_vk_akari_append(words,m.offset,bits(active));
+            words[at+4] = bits(m.offset.x); words[at+5] = bits(m.offset.y); words[at+6] = bits(m.offset.z);
+            words[at+7] = bits(active);
         }
+        return ak_prep_end(prep,11,mark);
     }
 
     unsafe fn ak_vk_akari_pipeline(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkAkari, binding: OpaqueHandle,
@@ -132,7 +147,7 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut state.field),state.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,17681> = ak_vk_akari_prepare_shader();
+            let code: Array<U32,17760> = ak_vk_akari_prepare_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }

@@ -5,12 +5,12 @@ import ak.vk_probe_shader
 
 native {
     unsafe fn ak_probe_pipeline(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,14030> = ak_vk_probes_shader();
+        let code: Array<U32,14483> = ak_vk_probes_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
     record AkProbeCache repr(C) {
-        rebuild: Bool; capacity: USize;
+        rebuild: Bool; capacity: USize; occupied: AkAabb;
         center: AkWorldPosition; pitch: F32; frame: USize; cursor: USize;
         geometry: U64; lighting: U64; stats: AkPerfProbes;
     }
@@ -57,14 +57,11 @@ native {
 
     // Hash only participating surfaces. Camera rotations, jitter, light edits
     // and screen-space LOD must not cause another geometry upload.
-    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, box_: AkFrustum) -> U64 {
-        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
+    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, items: &Buffer<AkVoxelItem>) -> U64 {
         let mut hash: U64 = 1;
-        for row in 0..ak_raster_instance_count(world,&lib.selection) {
-            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            let e: &AkEntity = &world.entities[slot];
-            let item: AkRasterInstance = ak_raster_instance(e,slot,camera,lib,box_,view);
-            if !item.visible { continue; }
+        for row in 0..len(items) {
+            let e: &AkEntity = &world.entities[items[row].slot];
+            let item: AkRasterInstance = items[row].instance;
             let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
             hash = ak_sun_mix(hash,ak_sun_stamp(ak_ecs_position(e),e.transform.value,camera.position.cell,item.binding));
             hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(len(&mesh.indices))),cast<U64>(len(&mesh.vertices)));
@@ -86,34 +83,35 @@ native {
         return hash;
     }
 
-    fn ak_probe_build(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
-        box_: AkFrustum, pitch: F32) -> USize {
+    fn ak_probe_build(words: &mut Buffer<U32>, items: &Buffer<AkVoxelItem>, lib: &AkMeshLibrary,
+        box_: AkFrustum, pitch: F32, bounds: &mut AkAabb) -> USize {
         let mut g: AkAkariVolume = zero<AkAkariVolume>();
         g.size = 80;
         g.cell = pitch*0.125;
         g.start = ak_akari_grey(-5.0*pitch);
         g.index = buffer<U32>(512000);
-        let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
-        for row in 0..ak_raster_instance_count(world,&lib.selection) {
-            let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            let e: &AkEntity = &world.entities[slot];
-            let item: AkRasterInstance = ak_raster_instance(e,slot,camera,lib,box_,view);
-            if !item.visible { continue; }
-            let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
-            let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
-            let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,box_,view,e.playback,lib.canvas_time);
-            if pose.filtered { ak_akari_voxelize(&mut g,&pose.data_,m,item.binding.material,lib); }
-            else { ak_akari_voxelize(&mut g,mesh,m,item.binding.material,lib); }
-        }
+        ak_voxel_fill(&mut g,items,lib,box_);
         let start: USize = len(&*words);
         words[6345] = cast<U32>(start);
-        resize(words,start+512000);
-        for i in 0..512000 { words[start+i] = g.index[i]; }
+        // DLM resize grows to the exact requested length. Leave room for all
+        // 256 update tags and the film header so the first push does not
+        // allocate and copy the entire occupancy grid on each probe scroll.
+        let end: USize = start+512000+12*len(&g.voxels);
+        resize(words,end+320);
+        resize(words,end);
+        // The newly extended words are zeroed. Scatter only occupied cells
+        // in the original order, without copying all 512000 indices.
+        *bounds = AkAabb(ak_akari_grey(80.0),zero<AkVec3>());
         for i in 0..len(&g.voxels) {
             let v: AkAkariVoxel = g.voxels[i];
-            ak_vk_akari_append(words,v.point,ak_vk_akari_oct(v.normal));
-            ak_vk_akari_append(words,v.rho,0);
-            ak_vk_akari_append(words,v.direct,0);
+            bounds.minimum = ak_geo_min(bounds.minimum,v.point);
+            bounds.maximum = ak_geo_max(bounds.maximum,v.point);
+            let at: USize = start+512000+12*i;
+            words[start+ak_akari_index(v.point,g.size)] = cast<U32>(i+1);
+            words[at] = bits(v.point.x); words[at+1] = bits(v.point.y); words[at+2] = bits(v.point.z);
+            words[at+3] = ak_vk_akari_oct(v.normal);
+            words[at+4] = bits(v.rho.x); words[at+5] = bits(v.rho.y); words[at+6] = bits(v.rho.z);
+            words[at+8] = bits(v.direct.x); words[at+9] = bits(v.direct.y); words[at+10] = bits(v.direct.z);
         }
         return len(&g.voxels);
     }
@@ -221,10 +219,16 @@ native {
 
     fn ak_probe_pack(words: &mut Buffer<U32>, cache: &mut AkProbeCache, world: &AkWorld, eye: AkRasterCamera,
         lib: &AkMeshLibrary, quality: USize) -> Unit {
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_probe_pack_timed(words,cache,world,eye,lib,quality,&mut prep,0);
+    }
+
+    fn ak_probe_pack_timed(words: &mut Buffer<U32>, cache: &mut AkProbeCache, world: &AkWorld, eye: AkRasterCamera,
+        lib: &AkMeshLibrary, quality: USize, prep: &mut AkPerfPrep, begin: U64) -> U64 {
         let policy: AkGpuPolicy = lib.policy;
         if eye.canvas || policy.probes == 0 {
             *cache = zero<AkProbeCache>();
-            return;
+            return ak_prep_end(prep,3,begin);
         }
         let pitch: F32 = ak_probe_pitch(policy);
         let center: AkWorldPosition = ak_probe_center(eye.position,pitch);
@@ -235,7 +239,8 @@ native {
         camera.position = center;
         camera.view = ak_geo_quat_identity();
         let box_: AkFrustum = ak_vis_orthographic(ak_akari_grey(-5.0*pitch),ak_akari_grey(5.0*pitch));
-        let geometry: U64 = ak_probe_geometry(world,camera,lib,box_);
+        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,box_);
+        let geometry: U64 = ak_probe_geometry(world,camera,lib,&items);
         let start: USize = len(&*words);
         let lighting: U64 = ak_probe_lights(words,world,center,lib,pitch);
         let cold: Bool = cache.frame == 0 || cache.pitch != pitch || cache.stats.mode != policy.probes ||
@@ -256,7 +261,12 @@ native {
             resize(words,start);
             words[6347] = 0; words[6348] = 0;
         }
-        if rebuild { stats.voxels = ak_probe_build(words,world,camera,lib,box_,pitch); }
+        prep.probe_build = rebuild; prep.scroll = scroll;
+        let mut mark: U64 = ak_prep_end(prep,3,begin);
+        if rebuild {
+            stats.voxels = ak_probe_build(words,&items,lib,box_,pitch,&mut cache.occupied);
+            mark = ak_prep_end(prep,4,mark);
+        }
         cache.rebuild = rebuild;
         if cache.capacity < 4096 { cache.capacity = 4096; }
         while stats.voxels > cache.capacity {
@@ -276,6 +286,9 @@ native {
         if cold { cache.frame = 0; cache.cursor = 0; }
         words[6344] = cast<U32>(cache.frame%65536);
         words[6346] = cast<U32>(stats.voxels);
+        // A one-voxel guard includes the entire cell of each refined surfel.
+        ak_vk_akari_append(words,cache.occupied.minimum,0);
+        ak_vk_akari_append(words,cache.occupied.maximum,0);
         words[6349] = cast<U32>(len(&*words));
         if !stats.relight { words[6350] = 1; }
         let mut budget: USize = policy.probe_budget;
@@ -302,5 +315,6 @@ native {
         cache.geometry = geometry; cache.lighting = lighting;
         stats.uploaded = cast<U64>(len(&*words)-start)*4;
         cache.stats = stats;
+        return ak_prep_end(prep,5,mark);
     }
 }

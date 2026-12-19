@@ -1,5 +1,6 @@
 module ak.editor
 import ak.editor.interaction
+import ak.frame_wait
 import std.native_os
 
 native {
@@ -167,6 +168,8 @@ native {
     fn ak_editor_loop(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport, window: &Window) -> I32 {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
         let windows: Bool = os_path_separator(U8(92));
+        let frame_wait: AkFrameWait = ak_frame_wait_open();
+        ak_editor_event("Editor window ready",cast<I32>(target.mode));
         let mut first_canvas: Bool = true;
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
@@ -180,13 +183,33 @@ native {
         let mut cursor: USize = 0;
         let mut deadline: U64 = 0;
         let mut period: U64 = 0;
+        let mut report_at: U64 = 0;
+        let mut mode: U32 = 0xffffffff;
+        let mut detail: USize = 0;
         while !app.quit {
             let now: U64 = os_monotonic_ns();
             if ak_view_boot_poll(target) { redraw = true; }
             let tex: Bool = app.tex.open && !app.play.active;
+            let mut path: U32 = 0;
+            if tex { path = 10+cast<U32>(app.tex.tab); }
+            if app.play.active { path = 20+app.play.flow.mode; }
+            if mode != path {
+                mode = path; detail = 4; report_at = 0;
+                ak_editor_event("View 0=edit 10+=tex 20+=play",cast<I32>(path));
+                ak_editor_event("Frame slots",cast<I32>(len(&target.gpu.live)));
+                ak_editor_event("RT flags",cast<I32>(target.policy.rays));
+            }
+            if now >= report_at {
+                report_at = now+2000000000;
+                ak_editor_event("Present count",cast<I32>(target.gpu.presents%2147483647));
+                ak_editor_event("Active entities",cast<I32>(len(&app.doc.live.scene.world.order)));
+                ak_editor_event("Play ticks",cast<I32>(app.play.ticks%2147483647));
+                ak_editor_event("TEXGEN queued",cast<I32>(len(&target.tex_jobs)+len(&target.tex_assets)));
+            }
             if ak_tex_poll(&mut target.tex_jobs,&mut app.tex) && tex { redraw = true; }
             if ak_tex_bank_poll(&mut target.tex_assets,&mut app.tex) && tex { redraw = true; }
             if app.tex.browser.save && app.tex.browser.state == 2 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
+            let switching: Bool = tex || tex_canvas || app.play.active || detail != 0;
             let priming: Bool = target.first_submit;
             // Keep the CPU canvas while the scene starts. Once a swapchain
             // owns the window, present the same pixels through that surface.
@@ -199,12 +222,12 @@ native {
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
             if ready.result == -1000001004 { retry = true; busy = true; }
             else if !busy && ready.result != 0 {
-                if !ak_view_failed(target,ready) { return 1; }
+                if !ak_editor_present_failed(target,app,ready,switching) { return 1; }
                 reading = false; refresh = waiting; redraw = true;
             }
             // Esc must be able to restore the scene while an older submission
             // is still in flight. Use the same CPU preview as at startup.
-            if busy && tex_canvas && !tex && !reading && !waiting && redraw {
+            if busy && target.gpu.chains == 0 && tex_canvas && !tex && !reading && !waiting && redraw {
                 target.first_submit = true; target.stamp.valid = false; target.active = false;
                 busy = false; retry = false; deadline = 0;
             }
@@ -214,6 +237,7 @@ native {
                 waiting = false; reading = false; redraw = true;
             }
             if ak_editor_autosave(app,now) { redraw = true; }
+            if !tex && visible && !busy && !waiting && !retry && ak_view_light_ready(target) { redraw = true; }
             if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
             if !tex && target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
@@ -224,15 +248,28 @@ native {
                 app.fx.last != 0 || ak_view_navigating(&*app));
             if !running || waiting || retry || target.resize_at != 0 || period != target.policy.target_ns ||
                 !ak_view_direct(&*target) { deadline = 0; }
-            let available: Bool = !busy || (target.gpu.ahead && !waiting && !retry && !reading);
-            // A long scene or composite fence cannot prevent Library from
-            // painting. Replay only the latest canvas once the slot is free.
-            let immediate: Bool = tex && redraw && !available && !reading && !waiting;
+            let available: Bool = !busy || (detail == 0 && target.gpu.ahead && !waiting && !retry && !reading);
+            // Never write GDI pixels into the HWND while WSI owns that window.
+            // Keep pumping input and retire old composites before switching views.
+            let immediate: Bool = tex && !surface && redraw && !available && !reading && !waiting;
             if (available || immediate) && visible && now >= deadline && ((redraw && (!waiting || refresh)) || retry) {
                 // Retry a busy swapchain with the same canvas unless input superseded it.
                 if redraw && (!waiting || refresh) {
                     layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
-                    if !ak_studio_draw(canvas,target,app,layout) { return 1; }
+                    if detail != 0 { ak_editor_event("Draw begin",cast<I32>(detail)); }
+                    if !ak_studio_draw(canvas,target,app,layout) {
+                        ak_editor_event("Editor draw failed",target.gpu.failure.result);
+                        if target.gpu.failure.result == 0 || !target.gpu.disabled || target.mode != 2 { return 1; }
+                        ak_editor_event(target.gpu.failure.operation,target.gpu.failure.result);
+                        target.mode = 1; target.stamp.valid = false; target.active = false;
+                        app.doc.error = ak_text_copy(utf8_bytes("Vulkan draw failed. CPU view active. See AKEditor logs in Temp."));
+                        redraw = true; retry = false; reading = false; waiting = false;
+                        continue;
+                    }
+                    if tex != tex_canvas {
+                        if tex { ak_editor_event("TEXGEN first canvas",cast<I32>(app.tex.width)); }
+                        else { ak_editor_event("TEXGEN returned to scene",0); }
+                    }
                     tex_canvas = tex;
                     if first_canvas { os_console(utf8_bytes("AK startup: presenting workspace\n"),false); }
                 }
@@ -241,11 +278,14 @@ native {
                     let deferred: Bool = target.gpu.defer_present;
                     if tex { target.gpu.defer_present = true; }
                     shown = ak_view_present(target,app,&canvas.frame);
+                    if detail != 0 { ak_editor_event("Present result",shown.result); }
                     if tex { target.gpu.defer_present = deferred; }
                 }
+                if detail != 0 { detail = detail-1; }
                 retry = false; refresh = false; redraw = !waiting && app.desk.pending_thumb;
                 if shown.result == 3 {
                     window_pixels(window,&canvas.frame.pixels,canvas.frame.width,canvas.frame.height);
+                    if app.perf.active { ak_prof_present(&mut app.perf,os_monotonic_ns()); }
                     retry = immediate;
                     if first_canvas {
                         first_canvas = false;
@@ -254,7 +294,7 @@ native {
                 } else if shown.result == 1 || shown.result == 2 || shown.result == -1000001004 {
                     retry = true; busy = true;
                 } else if shown.result != 0 && shown.result != 1000001003 {
-                    if !ak_view_failed(target,shown) { return 1; }
+                    if !ak_editor_present_failed(target,app,shown,switching) { return 1; }
                     refresh = waiting; redraw = true; busy = true;
                 } else {
                     busy = true;
@@ -266,7 +306,7 @@ native {
                 if ak_view_needs_id(&*target,&*app,layout,&click) {
                     let pick: AkVkStatus = ak_view_request_id(target,cast<I32>(click[1])-layout.viewport.x,cast<I32>(click[2])-layout.viewport.y);
                     if pick.result != 0 {
-                        if !ak_view_failed(target,pick) { return 1; }
+                        if !ak_editor_present_failed(target,app,pick,switching) { return 1; }
                         refresh = true; redraw = true;
                     } else { reading = true; busy = true; }
                 } else {
@@ -277,20 +317,49 @@ native {
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
-            if ((!tex && ak_view_starting(&*target)) || (tex && (len(&target.tex_jobs) != 0 ||
+            if ((!tex && (ak_view_starting(&*target) || len(&target.lighting) != 0)) || (tex && (len(&target.tex_jobs) != 0 ||
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
+            let mut wake: U64 = 0;
+            if !busy && !waiting && running {
+                if redraw && deadline > now { wake = deadline; }
+                if app.play.active && !app.play.paused && !app.input.unfocused && app.play.flow.mode == 0 {
+                    let tick: U64 = ak_frame_tick_deadline(app.play.previous,app.play.timing,app.play.flow.rate);
+                    if wake == 0 || (tick != 0 && tick < wake) { wake = tick; }
+                }
+            }
             let mut motion: Array<U64,4> = zero<Array<U64,4>>();
             for batch in 0..64 {
                 let mut event: Array<U64,4> = zero<Array<U64,4>>();
                 if !waiting && cursor < len(&queue) {
                     event = queue[cursor]; cursor = cursor+1;
                     if cursor == len(&queue) { resize(&mut queue,0); cursor = 0; }
-                } else { event = window_poll(window,timeout); }
+                } else if busy && timeout != 0 && !retry {
+                    event = window_poll(window,0);
+                    if event[0] == 0 {
+                        if ak_view_wait(&*target,&mut app.perf) { event = window_poll(window,0); }
+                        else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
+                    }
+                } else {
+                    let start: U64 = ak_prof_start(&app.perf);
+                    event = ak_frame_poll(window,&frame_wait,timeout,wake);
+                    if timeout != 0 {
+                        let mut kind: USize = 2;
+                        if redraw && deadline > now && wake == deadline { kind = 1; }
+                        let serial: U64 = ak_prof_serial(&app.perf);
+                        ak_prof_pacing(&mut app.perf,serial,kind,start);
+                    }
+                }
                 timeout = 0;
                 let kind: U64 = event[0];
                 if kind == 0 { break; }
+                if kind == 2 || kind == 6 || kind == 8 {
+                    ak_editor_event("Input 2=down 6=resize 8=wheel",cast<I32>(kind));
+                    ak_editor_event("x",cast<I32>(event[1]));
+                    ak_editor_event("y",cast<I32>(event[2]));
+                    ak_editor_event("selection",cast<I32>(app.doc.live.selected.index));
+                }
                 if waiting && kind == 1 {
                     // Closing a minimized or out-of-date surface cannot depend on a future acquire.
                     waiting = false; reading = false; retry = false;
@@ -362,6 +431,7 @@ native {
     }
 
     fn main() -> I32 {
+        if ak_tex_preview_host() { return ak_tex_preview_slave(); }
         if os_arg_count() == 2 {
             let command: Buffer<U8> = os_arg(0);
             if ak_edit_equal(&command,utf8_bytes("--verify-build")) {
@@ -448,7 +518,10 @@ native {
             }
         }
         let mut status: I32 = 0;
-        if !args.headless && !app.quit { status = ak_editor_window(&mut app,&mut canvas,&mut target); }
+        if !args.headless && !app.quit {
+            status = ak_editor_window(&mut app,&mut canvas,&mut target);
+            ak_editor_event("Editor window closed",status);
+        }
         if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
         if status == 0 && !ak_prof_save(&app.perf,slice(&args.trace,0,len(&args.trace))) { return 1; }
         return status;

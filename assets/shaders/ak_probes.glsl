@@ -76,23 +76,49 @@ vec4 akProbeLookup(uint index,vec3 d,int band) {
                mix(akProbeTap(index,p+ivec2(0,1),band),akProbeTap(index,p+ivec2(1),band),k.x),k.y);
 }
 
-vec3 akProbeReflection(uint id,vec3 delta,vec3 ray,float roughness) {
-    // Intersect the reflected ray with the measured depth shell, then
-    // resample from the capture center to correct local reflection parallax.
-    vec4 sharp=akProbeLookup(id,ray,2);
-    float b=dot(delta,ray);
-    float t=sqrt(max(0.0,b*b+sharp.a*sharp.a-dot(delta,delta)))-b;
-    vec3 hit=akUnit(delta+ray*max(.05,t),ray);
-    vec3 corrected=mix(hit,ray,smoothstep(8.0,12.0,sharp.a));
-    if (sharp.a<12.0) sharp=akProbeLookup(id,corrected,2);
-    vec3 broad=akProbeLookup(id,corrected,1).rgb;
-    vec3 diffuse=akProbeLookup(id,ray,0).rgb;
-    return mix(mix(sharp.rgb,broad,smoothstep(.04,.53,roughness)),diffuse,smoothstep(.45,1.0,roughness));
+// Direction-only taps are shared by all eight cells. Only the parallax
+// correction and the visibility lookup need per-cell octahedral addresses.
+struct AkFootprint { ivec4 taps; vec2 k; };
+AkFootprint akFootprint(vec2 oct,int side) {
+    vec2 uv=oct*float(side)-.5;
+    ivec2 p=ivec2(floor(uv));
+    return AkFootprint(ivec4(akOctTap(p,side),akOctTap(p+ivec2(1,0),side),
+                             akOctTap(p+ivec2(0,1),side),akOctTap(p+1,side)),fract(uv));
 }
 
-vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughness,float metal,float ao,vec4 screenGI) {
+vec4 akFiltered(uint id,AkFootprint f,bool sharp) {
+    vec4 taps[4];
+    for (int j=0;j<4;j++) {
+        if (sharp) taps[j]=akUnpackProbe(probes[id].sharp[f.taps[j]]);
+        else taps[j]=akUnpackProbe(probes[id].diffuse[f.taps[j]].xy);
+    }
+    return mix(mix(taps[0],taps[1],f.k.x),mix(taps[2],taps[3],f.k.x),f.k.y);
+}
+
+vec3 akProbeReflection(uint id,vec3 delta,vec3 ray,float roughness,AkFootprint narrow,AkFootprint wide) {
+    if (roughness>=1.0) return akFiltered(id,wide,false).rgb;
+    vec4 sharp=akFiltered(id,narrow,true);
+    vec3 corrected=ray;
+    if (sharp.a<12.0) {
+        float b=dot(delta,ray);
+        float t=sqrt(max(0.0,b*b+sharp.a*sharp.a-dot(delta,delta)))-b;
+        vec3 hit=akUnit(delta+ray*max(.05,t),ray);
+        corrected=mix(hit,ray,smoothstep(8.0,12.0,sharp.a));
+        if (roughness<.53) sharp=akProbeLookup(id,corrected,2);
+    }
+    if (roughness<=.04) return sharp.rgb;
+    vec3 broad=akProbeLookup(id,corrected,1).rgb;
+    vec3 result=mix(sharp.rgb,broad,smoothstep(.04,.53,roughness));
+    if (roughness<=.45) return result;
+    return mix(result,akFiltered(id,wide,false).rgb,smoothstep(.45,1.0,roughness));
+}
+
+vec3 akProbeLighting(out vec3 environment,vec3 color,vec3 position,vec3 normal,vec3 base,float roughness,float metal,float ao,vec4 screenGI) {
     uint flags=akWord(6338u);
-    if (flags==0u) return color;
+    environment=vec3(0);
+    bool doDiffuse=(flags&1u)!=0u && screenGI.a<1.0;
+    bool doSpecular=(flags&2u)!=0u && ao>0.0;
+    if (!doDiffuse && !doSpecular) return color;
     vec4 rot=vec4(akFloat(6292u),akFloat(6293u),akFloat(6294u),akFloat(6295u));
     vec3 center=vec3(akFloat(6340u),akFloat(6341u),akFloat(6342u));
     vec3 p=(akWorldRay(rot,position)-center)/akFloat(6339u);
@@ -103,6 +129,13 @@ vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughnes
     vec3 n=akUnit(akWorldRay(rot,normal),v);
     if (dot(n,v)<0.0) n=-n;
     vec3 ray=reflect(-v,n);
+    AkFootprint hemi,narrow,wide;
+    if (doDiffuse) hemi=akFootprint(akOctUV(n),8);
+    if (doSpecular) {
+        vec2 oct=akOctUV(ray);
+        narrow=akFootprint(oct,16);
+        wide=akFootprint(oct,8);
+    }
     vec3 bias=p+.075*n+.025*v;
     vec3 coord=clamp(bias+probeHalf,vec3(0),vec3(probeExtent-1));
     ivec3 low=min(ivec3(coord),probeExtent-2);
@@ -126,8 +159,8 @@ vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughnes
         if (w<1.e-6) continue;
         w*=akProbeWeight(dist,akProbeLookup(id,d,3).xy);
         if (w<1.e-6) continue;
-        if ((flags&1u)!=0u && screenGI.a<1.0) irradiance+=w*akProbeLookup(id,n,0).rgb;
-        if ((flags&2u)!=0u) specular+=w*akProbeReflection(id,p-origin,ray,roughness);
+        if (doDiffuse) irradiance+=w*akFiltered(id,hemi,false).rgb;
+        if (doSpecular) specular+=w*akProbeReflection(id,p-origin,ray,roughness,narrow,wide);
         total+=w;
     }
     if (total<1.e-5) return color;
@@ -142,21 +175,25 @@ vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughnes
     if ((flags&2u)!=0u) {
         float grazing=pow(1.0-clamp(dot(n,v),0.0,1.0),5.0);
         vec3 fresnel=mix(f0,max(f0,vec3(1.0-roughness)),grazing);
-        color+=specular*(fade*ao/total)*fresnel*(1.0-.45*roughness);
+        environment=specular*(fade*ao/total)*fresnel*(1.0-.45*roughness);
+        color+=environment;
     }
     return clamp(color,0.0,65504.0);
+}
+
+vec3 akApplyProbes(vec3 color,vec3 position,vec3 normal,vec3 base,float roughness,float metal,float ao,vec4 screenGI) {
+    vec3 env;
+    return akProbeLighting(env,color,position,normal,base,roughness,metal,ao,screenGI);
 }
 #endif
 
 #if defined(AK_RAY) && !defined(AK_OPAQUE_GEOMETRY)
 // Replace the environment contribution only where the triangle trace is
 // reliable. Keep diffuse DDGI intact and preserve probe misses.
-vec3 akRayBlend(vec3 color,vec3 p,vec3 n,vec3 base,float rough,float metal,float ao,out float confidence) {
+vec3 akRayBlend(vec3 env,vec3 color,vec3 p,vec3 n,vec3 base,float rough,float metal,float ao,out float confidence) {
     vec4 hit=akRaySpecular(p,n,base,rough,metal,ao);
     confidence=hit.a;
     if (hit.a==0.0) return color;
-    vec3 env=vec3(0);
-    if ((akWord(6338u)&2u)!=0u) env=akApplyProbes(env,p,n,base,rough,metal,ao,vec4(0,0,0,1));
     return clamp(color+hit.a*(hit.rgb-env),0.0,65504.0);
 }
 #endif

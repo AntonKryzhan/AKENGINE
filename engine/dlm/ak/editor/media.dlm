@@ -67,6 +67,7 @@ native {
     }
 
     fn ak_media_default_key(e: &AkEntity, lane: U32, tick: U64) -> F64 {
+        if lane == 5 && ak_sprite_opacity_track(e) { return ak_key_sample(&e.keys,5,tick,cast<F64>(e.sprite.opacity)); }
         let u: AkWidget = e.widget;
         let v: Array<F64,17> = array<Array<F64,17>>(0.0,cast<F64>(u.x),cast<F64>(u.y),cast<F64>(u.w),cast<F64>(u.h),
             cast<F64>(u.opacity),cast<F64>(u.value),cast<F64>(u.radius),cast<F64>(u.size),cast<F64>(u.background),
@@ -102,8 +103,15 @@ native {
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         if next.scene.world.sequence.duration == 0 { next.scene.world.sequence = AkSequence(240000,1); }
         let at: USize = cast<USize>(next.selected.index)-1;
-        if (!remove && !ak_key_valid(k,next.scene.world.sequence,next.scene.world.entities[at].widget,len(&next.scene.world.entities[at].clip) != 0)) ||
-            !ak_key_edit(&mut next.scene.world.entities[at].keys,k,remove) { return ak_edit_fail(doc,"Invalid Timeline key or track",utf8_bytes(ak_lane_name(k.lane)),0); }
+        if !remove && !ak_entity_key_valid(&next.scene.world.entities[at],k,next.scene.world.sequence) {
+            let mut message: Utf8 = "Check key time, curve and value";
+            if k.lane <= 10 && next.scene.world.entities[at].widget.kind == 0 { message = "Select a UI widget or use Sprite Opacity / Event"; }
+            if k.lane == 5 && (k.value < 0.0 || k.value > 1.0) { message = "Opacity requires a value from 0 to 1"; }
+            if k.lane >= 11 && k.lane <= 15 && len(&next.scene.world.entities[at].clip) == 0 { message = "Select an audio source with a project WAV"; }
+            if k.lane == 16 { message = "Event requires Step and an unsigned integer"; }
+            return ak_edit_fail(doc,message,utf8_bytes(ak_lane_name(k.lane)),0);
+        }
+        if !ak_key_edit(&mut next.scene.world.entities[at].keys,k,remove) { return ak_edit_fail(doc,"Invalid Timeline key or track",utf8_bytes(ak_lane_name(k.lane)),0); }
         if !ak_edit_apply(doc,move next,false,false) { return false; }
         view.lane = k.lane; view.tick = k.tick; view.curve = k.curve; view.hud.invalid = true;
         return true;

@@ -1,13 +1,12 @@
 module ak.editor.land_graph
-import ak.editor.land_biomes
-import ak.editor.land_paths
+import ak.editor.land_preview
 
 native {
     record AkLandTools repr(C) { open: Bool; brush: U32; radius: F32; strength: F32; }
-    record AkLandMaps repr(C) { side: USize; data: Buffer<F32>; ready: Array<Bool,193>; height: USize; }
     record AkLandNeighbor repr(C) { slot: USize; offset: AkVec3; stroke: AkTerrain; }
     record AkLandSnapshot repr(C) { nodes: Buffer<AkLandNode>; selected: USize; seed: F32; }
     record AkLandStudio repr(C) {
+        points: Buffer<AkGrovePoint>; tree: AkMesh; atlas: Buffer<U32>; image: Buffer<U32>; yaw: F32; display: USize; tree_id: USize;
         omitted: USize; history: Buffer<AkLandSnapshot>; cursor: USize; focused: Bool; copied: AkLandNode; category: USize;
         initialized: Bool; page: USize; values: Array<F32,17>; layer: USize; square: Bool; trees: Bool;
         nodes: Buffer<AkLandNode>; selected: USize; wire: USize; preview: AkLandMaps;
@@ -224,7 +223,7 @@ native {
     }
 
     fn ak_land_add_node(s: &mut AkLandStudio, kind: USize, x: I32, y: I32) -> Bool {
-        if kind == 0 || kind > 70 || len(&s.nodes) >= 192 { return false; }
+        if kind == 0 || kind > 118 || len(&s.nodes) >= 192 { return false; }
         let defaults: Array<F32,71> = array<Array<F32,71>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
             8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5,
             0.5,0.0,45.0,0.0,0.6,0.8,1.0,0.48,0.52,12.0,12.0,22.0,3.0,3.0,0.6,6.0,4.0,12.0,0.02,0.5,0.45,5.0,3.0,0.15,0.7,3.0,0.25,0.45,
@@ -234,11 +233,16 @@ native {
             0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.12,0.12,0.65,0.65,0.45,1.0,1.0,0.5,0.6,0.3,0.8,0.1,1.0,0.55,0.8,0.035,0.2,0.7,0.6,320.0,64.0,
             0.5,0.01,0.01,1.2,1.5,0.55,0.45,0.5,0.3,0.0,0.0,1.0,0.7,0.8,0.0,1.0);
         let mut input: USize = 0;
-        if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && ak_land_compatible(kind,s.nodes[s.selected-1].kind) { input = s.selected; }
-        if kind == 12 {
+        if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && ak_world_port(kind,s.nodes[s.selected-1].kind,false) { input = s.selected; }
+        if kind == 12 || kind == 81 {
             for i in 0..len(&s.nodes) { if s.nodes[i].kind == kind { ak_land_select_node(s,i+1); return false; } }
         }
-        push(&mut s.nodes,AkLandNode(kind,input,0,defaults[kind],details[kind],x,y));
+        if kind >= 71 {
+            let mut detail_: F32 = ak_world_detail_default(kind);
+            if kind == 81 { detail_ = s.values[14]; if input == 0 { input = s.preview.height; } }
+            if kind == 71 && input == 0 { input = s.preview.height; }
+            push(&mut s.nodes,AkLandNode(kind,input,0,ak_world_amount_default(kind),detail_,x,y));
+        } else { push(&mut s.nodes,AkLandNode(kind,input,0,defaults[kind],details[kind],x,y)); }
         let id: USize = len(&s.nodes);
         ak_land_select_node(s,id); s.wire = 0;
         return true;
@@ -621,11 +625,7 @@ native {
 
     fn ak_land_base_value(t: &AkTerrain, n: AkLandNode, at: USize) -> F32 {
         if n.kind == 69 { return ak_math_saturate(0.5+(t.heights[at]-n.detail)/n.amount); }
-        let mut rgb: U32 = 0;
-        if at < len(&t.paint) { rgb = t.paint[at]; }
-        let layer: USize = cast<USize>(n.detail);
-        if layer == 0 { return n.amount*ak_math_saturate(1.0-cast<F32>((rgb&255)+((rgb>>8)&255)+((rgb>>16)&255))/255.0); }
-        return n.amount*cast<F32>((rgb >> cast<U32>(8*(layer-1)))&255)/255.0;
+        return n.amount*ak_land_mask_weight(t,at,cast<USize>(n.detail));
     }
 
     fn ak_land_sample_graph(nodes: &Buffer<AkLandNode>, cells: USize, seed: U32, domain: AkVec3, base: &AkTerrain) -> AkLandMaps {
@@ -660,7 +660,12 @@ native {
             let id: USize = order[index]+1;
             let n: AkLandNode = nodes[id-1];
             let k: USize = n.kind;
-            if (ak_land_ports(k) > 0 && !result.ready[n.a]) || (ak_land_ports(k) > 1 && !result.ready[n.b]) { continue; }
+            if (ak_land_ports(k) > 0 && !result.ready[n.a]) || (ak_land_ports(k) > 1 && !result.ready[n.b] &&
+                !((k == 78 || k == 89) && n.b == 0)) { continue; }
+            if k >= 71 {
+                ak_land_world_map(&mut result.data,nodes,id,side,domain,base,seed);
+                result.ready[id] = true; continue;
+            }
             let off: USize = id*count;
             let a: USize = n.a*count;
             let b: USize = n.b*count;
@@ -930,9 +935,30 @@ native {
         return file.status == 0 && ak_land_decode(s,slice(&file.bytes,0,len(&file.bytes)));
     }
 
+    fn ak_land_tree_view(s: &mut AkLandStudio) -> Unit {
+        let mut chosen: USize = 0;
+        for i in 0..len(&s.nodes) {
+            if s.nodes[i].kind != 109 || !s.preview.ready[i+1] { continue; }
+            if chosen == 0 || s.tree_id == i+1 { chosen = i+1; }
+            let mut at: USize = i+1;
+            while at != 0 && at != s.selected { at = s.nodes[at-1].a; }
+            if at != 0 { chosen = i+1; break; }
+        }
+        s.tree_id = chosen;
+        if chosen == 0 { resize(&mut s.image,0); s.tree = zero<AkMesh>(); return; }
+        let g: AkSpecies = ak_grove_species(&s.nodes,chosen);
+        s.tree = ak_grove_build(&g); s.atlas = ak_grove_atlas(&g,&s.base,0);
+        ak_grove_view(&mut s.image,&s.tree,&s.atlas,s.yaw);
+    }
+
     fn ak_land_preview(s: &mut AkLandStudio) -> Unit {
+        for i in 0..len(&s.nodes) {
+            if s.nodes[i].kind == 81 && s.nodes[i].a != 0 { s.values[14] = s.nodes[i].detail; }
+        }
         ak_land_checkpoint(s);
         s.preview = ak_land_sample_graph(&s.nodes,31,cast<U32>(s.values[14]),s.domain,&s.base);
+        ak_world_layout(&mut s.points,&s.nodes,&s.preview,s.domain,s.base.span,cast<U32>(s.values[14]));
+        ak_land_tree_view(s);
     }
 
     fn ak_land_parameter(s: &mut AkLandStudio, tools: &mut AkLandTools, i: USize, n: F32) -> Bool {
@@ -946,6 +972,10 @@ native {
         s.values[i] = value;
         if i == 0 { tools.radius = value; }
         if i == 1 { tools.strength = value; }
+        if i == 14 {
+            for j in 0..len(&s.nodes) { if s.nodes[j].kind == 81 { s.nodes[j].detail = value; } }
+        }
+        if i == 16 && s.selected != 0 && s.nodes[s.selected-1].kind == 81 { s.values[14] = value; }
         if i >= 14 { ak_land_preview(s); }
         return true;
     }

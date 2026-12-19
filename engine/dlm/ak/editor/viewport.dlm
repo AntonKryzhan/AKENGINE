@@ -8,6 +8,7 @@ import ak.editor.colliders
 
 native {
     record AkViewStamp repr(C) {
+        solo: USize;
         valid: Bool; mode: U32; revision: U64; generation: U64; time: F64;
         view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
     }
@@ -19,9 +20,26 @@ native {
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
         preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
+        lighting: Buffer<Resource<AkBootThread,ak_boot_drop>>; volume: AkVolumeQueue;
         tex_jobs: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         tex_assets: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         background: Bool; first_submit: Bool; startup: Buffer<Resource<AkBootThread,ak_boot_drop>>;
+    }
+
+    fn ak_view_light_ready(target: &mut AkViewport) -> Bool {
+        if len(&target.lighting) == 0 { return false; }
+        unsafe {
+            let thread: &mut AkBootThread = resource_get_mut(&mut target.lighting[0]);
+            if !ak_boot_poll(thread) { return false; }
+            let work: AkBootWork = ak_boot_result(thread);
+            let data_: AkVolumeInput = move work.lighting[0];
+            target.volume.timing = work.timing;
+            push(&mut target.volume.ready,move data_.g);
+        }
+        resize(&mut target.lighting,0);
+        target.volume.pending = false;
+        target.stamp.valid = false;
+        return true;
     }
 
     fn ak_view_starting(target: &AkViewport) -> Bool {
@@ -44,7 +62,7 @@ native {
         let rebuild: Bool = last.virtual_mode != policy.virtual_mode || last.texture_mb != policy.texture_mb ||
             last.upload_kb != policy.upload_kb || last.shadow_pages != policy.shadow_pages || last.no_shadows != policy.no_shadows ||
             (last.rays == 0) != (policy.rays == 0) || (last.rays & 4) != (policy.rays & 4) ||
-            (last.forward_plus && (last.rays & 1) != 0) != (policy.forward_plus && (policy.rays & 1) != 0);
+            (last.rays & 1) != (policy.rays & 1) || (last.forward_plus != policy.forward_plus && (policy.rays & 1) != 0);
         target.graphics = g;
         let mut reopen: Bool = target.gpu.disabled && rebuild;
         if len(&target.gpu.live) != 0 {
@@ -89,12 +107,14 @@ native {
         // Orbit and pan are fully described by the view. A transform or property
         // drag can mutate the scene before its revision changes on release.
         let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || ak_view_navigating(app));
-        return AkViewStamp(eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
+        let mut solo: USize = 0;
+        if app.sky_panel && app.sky_page != 0 { solo = app.fx_solo; }
+        return AkViewStamp(solo,eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
             app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
     }
 
     fn ak_view_same(a: AkViewStamp, b: AkViewStamp) -> Bool {
-        if !a.valid || !b.valid || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
+        if !a.valid || !b.valid || a.solo != b.solo || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
             a.time != b.time || a.selected.index != b.selected.index || a.selected.generation != b.selected.generation ||
             a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.game != b.game { return false; }
         let p: AkView = a.view;
@@ -143,6 +163,7 @@ native {
     fn ak_view_cpu(target: &mut AkViewport, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary) -> Bool {
         let w: USize = target.frame.width;
         let h: USize = target.frame.height;
+        target.frame.paint.active = false;
         resize(&mut target.frame.paint.rows,0);
         let mut budget: USize = w*h;
         let starting: Bool = ak_view_starting(&*target);
@@ -222,7 +243,16 @@ native {
                 }
                 if result.result == 0 {
                     result = ak_view_gpu_render(&mut target.gpu,&mut target.frame,&mut target.pass_.ids,
-                        world,camera,library,pick,target.mode == 2);
+                        world,camera,library,pick,target.mode == 2,&mut target.volume);
+                    if len(&target.volume.request) != 0 {
+                        if result.result == 0 {
+                            ak_volume_launch(&mut target.volume,&mut target.lighting);
+                            if target.volume.disabled { target.gpu.refine = true; }
+                        } else {
+                            resize(&mut target.volume.request,0);
+                            target.volume.pending = false;
+                        }
+                    }
                 }
                 // Drivers can defer shader compilation until first use. Keep the
                 // CPU canvas and its picking buffer live until the fence signals.
@@ -507,8 +537,14 @@ native {
     }
 
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
+        return ak_view_layers(target,app,width,height,false);
+    }
+
+    fn ak_view_layers(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize, batch: Bool) -> Bool {
+        ak_view_light_ready(target);
         let stamp: AkViewStamp = ak_view_stamp(app,target.mode);
-        let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp);
+        let same: Bool = width == target.frame.width && height == target.frame.height && ak_view_same(stamp,target.stamp) &&
+            (!ak_view_direct(&*target) || target.frame.paint.active == batch);
         let settle: Bool = same && target.detail_at != 0 && os_monotonic_ns() >= target.detail_at;
         if same && !target.gpu.refine && !settle { return true; }
         if !same { target.passes = 0; }
@@ -517,6 +553,8 @@ native {
         target.detail_at = 0;
         target.stamp.valid = false;
         if !ak_frame_resize(&mut target.frame,width,height) { return false; }
+        target.frame.paint.active = batch;
+        resize(&mut target.frame.paint.draws,0);
         let world: &AkWorld = &app.doc.live.scene.world;
         target.renders = target.renders+1;
         let game: Bool = app.desk.game && app.media.panel == 0;

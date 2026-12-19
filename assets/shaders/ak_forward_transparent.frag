@@ -60,10 +60,11 @@ void main() {
     akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     if (alpha <= 0.0) discard;
     vec3 radiance = akRadiance(viewPosition, s.n, base, s.roughness, s.metallic, s.ao, s.emission);
-    radiance=akApplyProbes(radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,vec4(0));
+    vec3 probeEnvironment;
+    radiance=akProbeLighting(probeEnvironment,radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,vec4(0));
 #ifdef AK_RAY
     float confidence;
-    radiance=akRayBlend(radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,confidence);
+    radiance=akRayBlend(probeEnvironment,radiance,viewPosition,s.n,base,s.roughness,s.metallic,s.ao,confidence);
 #endif
     if (akWord(6290u)!=0u) {
         AkAtmosphere f=akWeather();

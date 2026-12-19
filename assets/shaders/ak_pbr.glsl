@@ -65,7 +65,7 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
     if (lightHeader.w!=0u) {
         uint at = (lightHeader.w-1u)*16u;
 #ifdef AK_RAY
-        if (akRayShadows()) sun=akRayVisibility(position,n,-akRead4(at+4u).xyz,akRayRange());
+        if (akRayShadows()) sun=akSunQuery(position,n,-akRead4(at+4u).xyz);
         else
 #endif
         sun = akSunVisibility(position,n,-akRead4(at+4u).xyz);
@@ -92,9 +92,11 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
         float attenuation=akIncident(light,position,direction);
         if (attenuation<=0.0 || dot(n,direction)<=0.0) continue;
 #ifdef AK_RAY
-        if (light.directionKind.w!=0.0 && akRayShadows() && rt[3]==0u && light.cones.z>0.0 &&
-            distance(light.positionRange.xyz,position)<=akRayRange())
-            attenuation*=akRayVisibility(position,n,direction,distance(light.positionRange.xyz,position));
+        if (akRayShadows()) {
+            if (light.directionKind.w!=0.0 && rt[3]==0u && light.cones.z>0.0 &&
+                distance(light.positionRange.xyz,position)<=akRayRange())
+                attenuation*=akRayVisibility(position,n,direction,distance(light.positionRange.xyz,position));
+        }
         else
 #endif
         if (light.cones.z>0.0) attenuation*=akLocalVisibility(light,position,n,direction);

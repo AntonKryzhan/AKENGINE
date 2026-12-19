@@ -33,6 +33,7 @@ void main() {
 #endif
     if(post.film.z>0.0) {
         vec3 glow=0.4*tent(glow0,uv)+0.3*tent(glow1,uv)+0.2*tent(glow2,uv)+0.1*tent(glow3,uv);
+        if(post.offset.w>0.0) hdr=vec3(0);
         hdr+=post.film.z*glow;
     }
     float radius=2.0*dot(uv-0.5,uv-0.5);

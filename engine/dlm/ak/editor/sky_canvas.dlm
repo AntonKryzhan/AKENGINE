@@ -27,6 +27,130 @@ native {
         return p.akari[k-17];
     }
 
+    fn ak_fx_key(i: USize) -> USize {
+        let keys: Array<USize,18> = array<Array<USize,18>>(2,7,8,10,20,11,13,15,38,39,43,51,65,69,73,77,46,54);
+        return keys[i];
+    }
+
+    fn ak_fx_seed(i: USize) -> F32 {
+        let v: Array<F32,18> = array<Array<F32,18>>(0.12,0.12,1.0,1.0,1.0,0.65,0.9,4.0,0.5,1.0,1.0,0.2,0.12,0.55,0.32,0.65,16.67,1.0);
+        return v[i];
+    }
+
+    fn ak_fx_reset(app: &mut AkEditor, page: USize) -> Bool {
+        let d: AkPost = ak_post_defaults();
+        let mut p: AkPost = app.doc.live.scene.world.post;
+        if !ak_post_valid(p) { p = d; }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        if page == 8 {
+            if !ak_shot_available(&app.doc) { return false; }
+            next.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].shot = zero<AkShot>();
+        } else if page == 0 {
+            p.enabled = d.enabled; p.values[0] = d.values[0]; p.values[1] = d.values[1];
+        } else {
+            for i in 0..8 {
+                let k: USize = ak_post_control_key(page,i);
+                // Common shortcuts in SSR, Lens and Halo do not own these settings.
+                if (page == 7 && i >= 4) || (page == 11 && i >= 5) || (page == 5 && k == 11) { continue; }
+                if k < 16 { p.values[k] = d.values[k]; }
+                else if k < 37 { p.akari[k-17] = d.akari[k-17]; }
+                else if k < 54 { p.film[k-38] = d.film[k-38]; }
+                else if k >= 62 { p.optics[k-62] = d.optics[k-62]; }
+                app.fx_saved[k] = 0.0;
+            }
+            if page == 9 { p.optics[1] = d.optics[1]; }
+            if page == 7 { p.values[11] = d.values[11]; p.values[12] = d.values[12]; }
+        }
+        app.fx_solo = 0;
+        next.scene.world.post = p;
+        return ak_post_valid(p) && ak_edit_apply(&mut app.doc,move next,false,false);
+    }
+
+    fn ak_fx_isolate(p: AkPost, key: USize) -> AkPost {
+        let mut t: AkPost = p;
+        if key == 0 || !t.enabled { return t; }
+        t.akari[7] = 0.0;
+        for i in 0..17 {
+            let k: USize = ak_fx_key(i);
+            if k == key || (key == 20 && k == 10) { continue; }
+            t = ak_post_adjust(t,k,0.0);
+        }
+        if key == 2 || key == 69 || key == 73 || key == 77 || key == 11 || key == 15 { t.inspect = cast<U32>(key); }
+        return t;
+    }
+
+    fn ak_fx_cell(v: AkRect, i: USize) -> AkRect {
+        return AkRect(v.x+283+cast<I32>(i/9)*166,v.y+79+cast<I32>(i%9)*29,160,26);
+    }
+
+    fn ak_fx_switches(c: &mut AkCanvas, app: &AkEditor, vp: AkRect, p: AkPost) -> Unit {
+        let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+        let actual: AkPost = ak_graphics_post(&g,p);
+        let names: Array<Utf8,18> = array<Array<Utf8,18>>("Bloom","Vignette","GTAO","Indirect","Voxel GI","SSR","TAA","DOF","Motion",
+            "Auto EV","Color LUT","Sharpen","Barrel","Eye glare","Streak","Halation","Adaptive","Shot");
+        ak_rect(&mut c.frame,AkRect(vp.x+277,vp.y+39,338,312),0xff101b26);
+        ak_ui_button(c,AkRect(vp.x+283,vp.y+45,102,28),"Reset tab",false,true);
+        ak_ui_button(c,AkRect(vp.x+388,vp.y+45,103,28),"Reset HDR",false,true);
+        ak_ui_button(c,AkRect(vp.x+494,vp.y+45,115,28),"Full result",app.fx_solo==0,true);
+        for i in 0..18 {
+            let r: AkRect = ak_fx_cell(vp,i);
+            let k: USize = ak_fx_key(i);
+            let saved: Bool = ak_post_control_value(&app.doc,p,k)>0.0;
+            let mut on: Bool = actual.enabled && ak_post_control_value(&app.doc,actual,k)>0.0;
+            if k == 54 { on = saved; }
+            if k == 20 && actual.values[10] == 0.0 { on = false; }
+            if k == 43 && app.doc.live.scene.world.lut.edge < 2 { on = false; }
+            if k == 65 && !app.desk.game { on = false; }
+            let mut title: Utf8 = "Off";
+            if on { title = "On"; }
+            if saved && !on { title = "Held"; }
+            if !saved && on { title = "Force"; }
+            ak_ui_text(c,AkRect(r.x,r.y,74,26),utf8_bytes(names[i]),14,0xffd0e4f6);
+            ak_ui_button(c,AkRect(r.x+75,r.y,46,26),title,on,true);
+            if i < 17 {
+                let mut view: Utf8 = "Solo";
+                if k == 11 || k == 15 || k == 69 || k == 73 || k == 77 || k == 2 { view = "Buf"; }
+                ak_ui_button(c,AkRect(r.x+123,r.y,37,26),view,app.fx_solo==k,on);
+            }
+        }
+    }
+
+    fn ak_fx_switch_click(app: &mut AkEditor, p: AkPost, vp: AkRect, x: I32, y: I32) -> Bool {
+        if y < vp.y+77 {
+            if x < vp.x+388 { let page: USize = app.sky_page; ak_fx_reset(app,page); }
+            else if x < vp.x+494 { ak_fx_reset(app,0); }
+            else { app.fx_solo = 0; }
+            return true;
+        }
+        for i in 0..18 {
+            let r: AkRect = ak_fx_cell(vp,i);
+            if !ak_rect_hit(r,x,y) { continue; }
+            let k: USize = ak_fx_key(i);
+            let value: F32 = ak_post_control_value(&app.doc,p,k);
+            if x >= r.x+123 && i < 17 {
+                if app.fx_solo == k { app.fx_solo = 0; }
+                else if value > 0.0 && p.enabled { app.fx_solo = k; }
+                return true;
+            }
+            if k == 54 && !ak_shot_available(&app.doc) { ak_edit_fail(&mut app.doc,"Select a perspective camera",utf8_bytes(""),0); return true; }
+            if k == 43 && app.doc.live.scene.world.lut.edge < 2 && value == 0.0 {
+                app.sky_page = 5; ak_edit_fail(&mut app.doc,"Load a .cube LUT in Lens",utf8_bytes(""),0); return true;
+            }
+            app.fx_solo = 0;
+            let mut n: F32 = app.fx_saved[k];
+            if n <= 0.0 { n = ak_fx_seed(i); }
+            if value > 0.0 && (p.enabled || k == 54) { app.fx_saved[k] = value; n = 0.0; }
+            else if value > 0.0 { n = value; }
+            if k == 20 && n > 0.0 && p.values[10] <= 0.0 {
+                let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+                next.scene.world.post = ak_post_adjust(ak_post_adjust(p,10,1.0),20,n);
+                ak_edit_apply(&mut app.doc,move next,false,false);
+            } else { ak_post_edit(&mut app.doc,k,n); }
+            return true;
+        }
+        return true;
+    }
+
     fn ak_post_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
         if app.sky_page == 0 || app.sky_page > 11 { return; }
         let mut p: AkPost = app.doc.live.scene.world.post;
@@ -34,6 +158,7 @@ native {
         let x: I32 = vp.x+8;
         let y: I32 = vp.y+39;
         ak_rect(&mut canvas.frame,AkRect(x,y,269,312),0xff101b26);
+        ak_fx_switches(canvas,app,vp,p);
         ak_ui_button(canvas,AkRect(x+6,y+6,53,28),"HDR",p.enabled,true);
         let tabs: Array<Utf8,12> = array<Array<Utf8,12>>("Color","AKARI","Light","World","Lens","Auto","SSR","Shot","Optics","Eye","Halo","< FX");
         let mut first: USize = 0;
@@ -114,9 +239,10 @@ native {
 
     fn ak_post_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32) -> Bool {
         if app.sky_page == 0 || app.sky_page > 11 { return false; }
-        if !ak_rect_hit(AkRect(vp.x+8,vp.y+39,269,312),x,y) { return false; }
+        if !ak_rect_hit(AkRect(vp.x+8,vp.y+39,607,312),x,y) { return false; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
+        if x >= vp.x+277 { return ak_fx_switch_click(app,p,vp,x,y); }
         if y < vp.y+77 {
             if x < vp.x+70 {
                 let mut value: F32 = 1.0;
@@ -230,6 +356,7 @@ native {
             if ak_rect_hit(ak_post_button(vp),x,y) { page = 1; }
             app.sky_panel = !app.sky_panel || (app.sky_page == 0) != (page == 0);
             app.sky_page = page;
+            app.fx_solo = 0;
             app.land.open = false;
             app.material_panel = false;
             app.graph.open = false;

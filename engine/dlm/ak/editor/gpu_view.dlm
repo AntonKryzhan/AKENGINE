@@ -57,12 +57,9 @@ native {
 
     unsafe fn ak_view_pick_setup(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame) -> AkVkStatus {
         let size: VkExtent2D = state.size;
-        let mut usage: U32 = 0x11;
-        if state.pick.preview { usage = 0x15; }
-        let result: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut state.pick.image),VkExtent3D(size.width,size.height,1),98,1,usage,1);
-        if result.result != 0 { return result; }
+        // Blended objects can update the opaque IDs after all depth consumers.
         let attachments: Array<VkAttachmentDescription,2> = array<Array<VkAttachmentDescription,2>>(
-            ak_vk_color_attachment(98),VkAttachmentDescription(0,device.adapter.depth_format,1,1,1,2,1,3,3));
+            VkAttachmentDescription(0,98,1,0,0,2,1,2,2),VkAttachmentDescription(0,device.adapter.depth_format,1,0,1,2,1,3,3));
         let views: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(
             resource_get(&state.pick.image).view,resource_get(&state.images.depth).view);
         let target: &mut AkVkRenderTarget = resource_get_mut(&mut state.pick.target);
@@ -119,7 +116,7 @@ native {
     }
 
     unsafe fn ak_view_gpu_render(gpu: &mut AkViewGpu, output: &mut AkFrameBuffer, ids: &mut Buffer<U32>, world: &AkWorld,
-        source: AkRasterCamera, library: &AkMeshLibrary, pick: Bool, force: Bool) -> AkVkStatus {
+        source: AkRasterCamera, library: &AkMeshLibrary, pick: Bool, force: Bool, q: &mut AkVolumeQueue) -> AkVkStatus {
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
         let startup: U64 = ak_prof_clock(output.perf.serial);
         if len(&gpu.live) == 0 {
@@ -177,15 +174,23 @@ native {
         let start: U64 = ak_prof_draw_end(&mut output.perf,15,startup);
         let camera: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,source,cast<USize>(state.size.width),
             cast<USize>(state.size.height),library.canvas_time);
-        let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+        let mut mark: U64 = ak_prep_end(&mut output.perf.prep,0,start);
+        state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
+        let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
+        mark = ak_prep_end(&mut output.perf.prep,1,mark);
         if scene.status.result != 0 { return scene.status; }
         ak_quality_lod(state.quality,library.policy,&mut scene.gpu);
-        ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);
-        ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+        mark = ak_prep_end(&mut output.perf.prep,2,mark);
+        mark = ak_probe_pack_timed(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level,
+            &mut output.perf.prep,mark);
+        mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
+            q,pick && state.pick.preview,&mut output.perf.prep,mark);
         ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
+        mark = ak_prep_end(&mut output.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
         if ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
+        ak_prep_end(&mut output.perf.prep,13,mark);
         ak_prof_draw_end(&mut output.perf,5,start);
         if state.pick.preview {
             let queued: AkVkStatus = ak_vk_deferred_kick(api,device,state,output,&scene,&order,&plan,camera,library,false);
@@ -202,7 +207,9 @@ native {
         if gi.bytes != 0 && gi.history < 4 && gi.history+1 < gi.limit { gpu.refine = true; }
         if state.pick.preview {
             resize(ids,0);
-            // The scene stays on the device. Only software gizmos touch these rows.
+            // In Direct mode the paint pass consumes geometry, without a pixel atlas.
+            if output.paint.active { resize(&mut output.paint.rows,0); return ak_vk_ok(); }
+            // Mixed panels still composite software gizmos over the scene.
             if len(&output.paint.rows) != output.height {
                 let clear: Simd<U32,16> = simd_splat(U32(0));
                 let count: USize = len(&output.pixels);

@@ -235,6 +235,30 @@ native {
         ak_prof_span(p,AkPerfSpan(started,ns,serial,12,false));
     }
 
+    // Wait on the oldest outstanding work for at most one input slice.
+    // The regular poll remains the sole owner of retirement, errors and Present.
+    fn ak_screen_wait(gpu: &AkViewGpu) -> Bool {
+        if gpu.native_[0] == 0 || len(&gpu.live) == 0 { return false; }
+        unsafe {
+            let session: &AkViewSession = resource_get(&gpu.live[0]);
+            let mut fence: OpaqueHandle = ak_vk_null();
+            if len(&session.screens) != 0 {
+                let screen: &AkEditorScreen = &session.screens[0];
+                if screen.reading { fence = resource_get(&screen.commands).fence; }
+                else if screen.count != 0 { fence = resource_get(&screen.ring[screen.head].commands).fence; }
+            }
+            if fence == ak_vk_null() && len(&session.frames) != 0 {
+                let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                if frame.pending { fence = resource_get(&frame.commands).fence; }
+            }
+            if fence == ak_vk_null() { return false; }
+            let host: &AkVkWindow = resource_get(&session.host[0]);
+            let device: &AkVkDevice = resource_get(&host.device);
+            call_trusted(vkWaitForFences,host.loader.api.waitForFences,device.logical,1,as_raw(borrowed_ptr(&fence)),1,1000000);
+            return true;
+        }
+    }
+
     unsafe fn ak_screen_poll(gpu: &mut AkViewGpu, profile: &mut AkProfile) -> AkVkStatus {
         gpu.ahead = false;
         if gpu.native_[0] == 0 || len(&gpu.live) == 0 { return ak_vk_ok(); }
@@ -283,10 +307,12 @@ native {
                     let semaphore: OpaqueHandle = resource_get(&screen.images[cast<USize>(slot.index)]).rendered;
                     let started: U64 = ak_prof_clock(slot.serial);
                     let shown: AkVkStatus = ak_vk_present(host.wsi,resource_get(&host.device).present,chain,slot.index,semaphore);
+                    ak_prof_pacing(profile,slot.serial,4,started);
                     ak_screen_time(profile,slot.serial,started);
                     screen.dirty = screen.dirty || shown.result == -1000001004 || shown.result == 1000001003;
                     if shown.result != 0 && shown.result != 1000001003 { return shown; }
                     gpu.presents = gpu.presents+1;
+                    if profile.active { ak_prof_deferred_present(profile,slot.serial,os_monotonic_ns()); }
                 }
             }
         }
@@ -356,7 +382,7 @@ native {
             desc.extent.width,desc.extent.height,0,0);
     }
 
-    unsafe fn ak_screen_show(gpu: &mut AkViewGpu, canvas: &AkFrameBuffer, vp: AkRect, view: AkView, grid: Bool, selected: U32, serial: U64) -> AkVkStatus {
+    unsafe fn ak_screen_show(gpu: &mut AkViewGpu, canvas: &AkFrameBuffer, vp: AkRect, view: AkView, grid: Bool, selected: U32, serial: U64, profile: &mut AkProfile) -> AkVkStatus {
         let session: &mut AkViewSession = resource_get_mut(&mut gpu.live[0]);
         let host: &AkVkWindow = resource_get(&session.host[0]);
         let size: VkExtent2D = VkExtent2D(cast<U32>(canvas.width),cast<U32>(canvas.height));
@@ -385,7 +411,12 @@ native {
         let reserved: AkVkStatus = ak_screen_reserve(api,device,slot,bytes);
         if reserved.result != 0 { return reserved; }
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut screen.chain);
+        let acquire_start: U64 = ak_prof_start(&*profile);
         let acquired: AkVkAcquiredImage = ak_vk_acquire(api,host.wsi,chain);
+        ak_prof_pacing(profile,serial,3,acquire_start);
+        if acquire_start != 0 && (acquired.status.result == 1 || acquired.status.result == 2) {
+            profile.current.acquire_retries = profile.current.acquire_retries+1;
+        }
         if acquired.status.result == -1000001004 { screen.dirty = true; }
         if acquired.status.result != 0 && acquired.status.result != 1000001003 { return acquired.status; }
         let index: USize = cast<USize>(acquired.index);
@@ -461,17 +492,18 @@ native {
             chain.available = chain.spare; chain.spare = used;
         }
         screen.count = screen.count+1;
-        slot.index = acquired.index;
+        slot.index = acquired.index; slot.serial = serial;
         screen.dirty = acquired.status.result == 1000001003;
         // Most drivers queue the semaphore wait. Some WSI implementations
         // block the caller until rendering completes. Poll the fence first there.
         if gpu.defer_present || gpu.presents == 0 || screen.count > 1 {
-            slot.queued = true; slot.serial = serial;
+            slot.queued = true;
             return ak_vk_ok();
         }
         let started: U64 = os_monotonic_ns();
         let shown: AkVkStatus = ak_vk_present(host.wsi,device.present,chain.handle_,acquired.index,image.rendered);
         screen.dirty = screen.dirty || shown.result == -1000001004 || shown.result == 1000001003;
+        ak_prof_pacing(profile,serial,4,started);
         if os_monotonic_ns()-started > 2000000 { gpu.defer_present = true; }
         if shown.result == 0 || shown.result == 1000001003 { gpu.presents = gpu.presents+1; }
         return shown;

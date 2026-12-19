@@ -12,7 +12,11 @@ native {
     record AkSunBatch repr(C) { first: USize; count: USize; list: USize; instances: U32; next: USize; }
     record AkSunSaved repr(C) { key: U64; slot: USize; }
     record AkSunBox repr(C) { left: USize; right: USize; top: USize; bottom: USize; }
+    record AkSunProjection repr(C) {
+        x: F32; y: F32; radius: F32; boxes: Array<U32,4>;
+    }
     record AkSunCache repr(C) {
+        projected: Buffer<AkSunProjection>;
         initialized: Bool; trace: Bool; refine: Bool; cell: AkWorldCell; basis: U64;
         grid: Array<AkSunGrid,4>; previous: Array<AkSunGrid,4>;
         saved: Buffer<AkSunSaved>; feedback: Array<U32,24>; source: U64; destination: U64;
@@ -166,6 +170,12 @@ native {
         for j in item.first..item.first+item.count {
             let draw: AkVkDraw = scene.draws[j];
             stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
+            // Wind depends on the submitted clock. A paused scene has the
+            // exact same deformed blades even when the camera is orbiting.
+            if draw.material.effect != 0 {
+                stamp.key = ak_sun_mix(stamp.key,cast<U64>(draw.material.effect));
+                stamp.key = ak_sun_mix(stamp.key,cast<U64>(scene.gpu.words[6289]));
+            }
             let index: USize = draw.material.texture.index;
             if vt.active && index != 0 {
                 stamp.key = ak_sun_mix(stamp.key,cast<U64>(vt.words[2]));
@@ -180,6 +190,14 @@ native {
     fn ak_shadow_bins(c: &mut AkSunCache, scene: &AkVkScene, vt: &AkVkTiles) -> Unit {
         let mut last: USize = len(&scene.draws);
         let mut material: AkShadowMaterial = zero<AkShadowMaterial>();
+        let prior: USize = len(&c.projected);
+        let mut stable: Bool = true;
+        for level in 0..4 {
+            let g: AkSunGrid = c.grid[level];
+            let old: AkSunGrid = c.previous[level];
+            if g.x != old.x || g.y != old.y || g.side != old.side || g.pitch != old.pitch { stable = false; }
+        }
+        resize(&mut c.projected,len(&scene.sun.casters));
         for i in 0..len(&scene.sun.casters) {
             let item: AkSunCaster = scene.sun.casters[i];
             if item.first != last {
@@ -187,12 +205,31 @@ native {
                 material = ak_shadow_stamp(scene,item,vt);
             }
             let key: U64 = ak_sun_mix(item.stamp,material.key);
+            // Only cache projection math. Rebuild keys, visibility and animation
+            // flags in source order even for a stationary view.
+            let x0: F32 = item.x+scene.sun.eye_x;
+            let y0: F32 = item.y+scene.sun.eye_y;
+            if !stable || i >= prior || c.projected[i].x != x0 || c.projected[i].y != y0 || c.projected[i].radius != item.radius {
+                let mut entry: AkSunProjection = zero<AkSunProjection>();
+                entry.x = x0; entry.y = y0; entry.radius = item.radius;
+                for level in 0..4 {
+                    let box: AkSunBox = ak_shadow_box(c.grid[level],&scene.sun,item);
+                    if box.left >= box.right || box.top >= box.bottom { continue; }
+                    entry.boxes[level] = cast<U32>(box.left | (box.right << 8) | (box.top << 16) | (box.bottom << 24));
+                }
+                c.projected[i] = entry;
+            }
             for level in 0..4 {
-                let g: AkSunGrid = c.grid[level];
-                let box: AkSunBox = ak_shadow_box(g,&scene.sun,item);
-                for y in box.top..box.bottom {
-                    let row: USize = level*256+y*g.side;
-                    for x in box.left..box.right {
+                let packed: U32 = c.projected[i].boxes[level];
+                if packed == 0 { continue; }
+                let side: USize = c.grid[level].side;
+                let left: USize = cast<USize>(packed & 255);
+                let right: USize = cast<USize>((packed >> 8) & 255);
+                let top: USize = cast<USize>((packed >> 16) & 255);
+                let bottom: USize = cast<USize>(packed >> 24);
+                for y in top..bottom {
+                    let row: USize = level*256+y*side;
+                    for x in left..right {
                         let t: &mut AkSunTile = &mut c.tiles[row+x];
                         t.key = ak_sun_mix(t.key,key);
                         t.objects = t.objects+1;
@@ -208,7 +245,7 @@ native {
     // pages seen in the last depth pass precede speculative prefetch.
     fn ak_shadow_select(c: &mut AkSunCache, reuse: Bool, cache: Bool) -> USize {
         let mut heads: Array<U32,65> = zero<Array<U32,65>>();
-        let mut next: Buffer<U32> = buffer<U32>(832);
+        let mut next: Array<U32,832> = zero<Array<U32,832>>();
         let mut owners: Array<Bool,256> = zero<Array<Bool,256>>();
         for i in 0..832 {
             let page: USize = 831-i;
@@ -294,14 +331,31 @@ native {
     // range reuse this list, including skinned and morphed vertex data.
     fn ak_shadow_lists(c: &mut AkSunCache, scene: &AkVkScene) -> Unit {
         let base: USize = len(&scene.gpu.words);
+        let mut rows: Array<U32,64> = zero<Array<U32,64>>();
+        let mut active: Array<Bool,4> = zero<Array<Bool,4>>();
+        for j in 0..len(&c.dirty) {
+            let page: USize = cast<USize>(c.dirty[j]);
+            let level: USize = page/256;
+            let side: USize = c.grid[level].side;
+            let row: USize = level*16+(page%256)/side;
+            rows[row] = rows[row] | (U32(1) << cast<U32>(page%side));
+            active[level] = true;
+        }
         for i in 0..len(&scene.sun.casters) {
             let item: AkSunCaster = scene.sun.casters[i];
             for level in 0..4 {
-                let g: AkSunGrid = c.grid[level];
-                let box: AkSunBox = ak_shadow_box(g,&scene.sun,item);
-                for y in box.top..box.bottom {
-                    let row: USize = level*256+y*g.side;
-                    for x in box.left..box.right {
+                let packed: U32 = c.projected[i].boxes[level];
+                if packed == 0 || !active[level] { continue; }
+                let left: USize = cast<USize>(packed & 255);
+                let right: USize = cast<USize>((packed >> 8) & 255);
+                let columns: U32 = (U32(1) << cast<U32>(right))-(U32(1) << cast<U32>(left));
+                let top: USize = cast<USize>((packed >> 16) & 255);
+                let bottom: USize = cast<USize>(packed >> 24);
+                for y in top..bottom {
+                    let pending: U32 = rows[level*16+y] & columns;
+                    if pending == 0 { continue; }
+                    let row: USize = level*256+y*c.grid[level].side;
+                    for x in left..right {
                         let t: &mut AkSunTile = &mut c.tiles[row+x];
                         if !t.update { continue; }
                         if t.end == 0 || c.batches[t.end-1].first != item.first {
@@ -351,7 +405,7 @@ native {
             c.words[i*4+2] = bits(g.pitch);
             c.words[i*4+3] = bits(F32(1.0)/g.pitch);
         }
-        c.words[16] = c.stats.flags;
+        c.words[16] = c.stats.flags | (policy.penumbra << 8);
         c.words[17] = 4;
         // Variable loop bounds keep nested resolve paths compact on drivers
         // that otherwise unroll all cascades, light samples and screen rays.

@@ -177,8 +177,8 @@ native {
                 if g.nodes[k].y < top { top = g.nodes[k].y; }
             }
             for k in first..len(&g.nodes) {
-                g.nodes[k].x = ak_desk_clamp(g.nodes[k].x-left-7400+(band%5)*3050,-8192,8192);
-                g.nodes[k].y = ak_desk_clamp(g.nodes[k].y-top-7400+(band/5)*2360,-8192,8192);
+                g.nodes[k].x = cast<I32>(ak_math_clamp(cast<F32>(g.nodes[k].x-left-7400+(band%5)*3050),-8192.0,8192.0));
+                g.nodes[k].y = cast<I32>(ak_math_clamp(cast<F32>(g.nodes[k].y-top-7400+(band/5)*2360),-8192.0,8192.0));
             }
             tree.files[at].active = true;
             let valid: Bool = ak_map_calls(child,&sub,g,path,relief,tree,depth+1);

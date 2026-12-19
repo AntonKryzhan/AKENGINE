@@ -44,7 +44,7 @@ native {
             let item: &AkPakEntry = &pak.entries[i];
             if (item.flags & U32(8)) != 0 { continue; }
             let name: Slice<U8> = slice(&item.source,0,len(&item.source));
-            if ak_asset_has_extension(name,utf8_bytes(".wav")) || ak_asset_has_extension(name,utf8_bytes(".png")) ||
+            if ak_composite_path(name) || ak_asset_has_extension(name,utf8_bytes(".wav")) || ak_asset_has_extension(name,utf8_bytes(".png")) ||
                 ak_asset_has_extension(name,utf8_bytes(".bmp")) || ak_asset_has_extension(name,utf8_bytes(".tga")) {
                 push(&mut job.media,ak_level_range(pak,i));
             }
@@ -137,7 +137,8 @@ native {
         if file.status != 0 { return file.status; }
         let bytes: Slice<U8> = slice(&file.bytes,0,len(&file.bytes));
         let mut image: AkImage = zero<AkImage>();
-        if ak_asset_has_extension(name,utf8_bytes(".png")) { image = ak_image_png(bytes); }
+        if ak_composite_path(name) { image = ak_image_composite(bytes); }
+        else if ak_asset_has_extension(name,utf8_bytes(".png")) { image = ak_image_png(bytes); }
         else if ak_asset_has_extension(name,utf8_bytes(".bmp")) { image = ak_image_bmp(bytes); }
         else if ak_asset_has_extension(name,utf8_bytes(".tga")) { image = ak_image_tga(bytes); }
         else { return -20; }

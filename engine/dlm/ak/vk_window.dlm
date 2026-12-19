@@ -221,18 +221,27 @@ native {
         let image: &AkVkPresentImage = resource_get(&swap.images[index]);
 
         let scene_start: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
+        let mut queue: AkVolumeQueue = zero<AkVolumeQueue>();
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
-        let mut scene: AkVkScene = ak_vk_scene(world,camera,library,true);
+        let mut mark: U64 = ak_prep_end(&mut state.perf.prep,0,scene_start);
+        state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
+        let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
+        mark = ak_prep_end(&mut state.perf.prep,1,mark);
         if scene.status.result != 0 { return scene.status; }
         if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
-        ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);
-        ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+        mark = ak_prep_end(&mut state.perf.prep,2,mark);
+        mark = ak_probe_pack_timed(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level,
+            &mut state.perf.prep,mark);
+        mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
+            &mut queue,false,&mut state.perf.prep,mark);
         if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); }
+        mark = ak_prep_end(&mut state.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
+        ak_prep_end(&mut state.perf.prep,13,mark);
         ak_prof_draw_end(&mut state.perf,5,scene_start);
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
             image.image,image.framebuffer,false);
@@ -260,6 +269,7 @@ native {
         let present: U64 = ak_prof_clock(serial);
         let shown: AkVkStatus = ak_vk_present(wsi,device.present,chain.handle_,acquired.index,image.rendered);
         ak_prof_draw_end(&mut state.perf,12,present);
+        if serial != 0 && (shown.result == 0 || shown.result == 1000001003) { ak_prof_present(profile,os_monotonic_ns()); }
         if serial != 0 { ak_prof_draw(profile,&state.perf); }
         if shown.result == -1000001004 || shown.result == 1000001003 || acquired.status.result == 1000001003 {
             swap.dirty = true;

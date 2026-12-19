@@ -25,9 +25,19 @@ uint traceVolume(vec3 start,vec3 ray,float limit,uint skip,out float distance_) 
     ivec3 cell=ivec3(floor(start));
     ivec3 step_=ivec3(sign(ray));
     vec3 stride=1.0/max(abs(ray),vec3(1.e-8));
+    // Clip only the empty tail. Advancing the entry point by a fractional
+    // step would change DDA tie ordering at grazing angles.
+    distance_=limit;
+    if (akWord(6346u)==0u) return 0u;
+    uint tag=akWord(6349u);
+    vec3 lo=vec3(akFloat(tag-8u),akFloat(tag-7u),akFloat(tag-6u))-1.01;
+    vec3 hi=vec3(akFloat(tag-4u),akFloat(tag-3u),akFloat(tag-2u))+1.01;
+    vec3 exitT=mix(start-lo,hi-start,greaterThanEqual(ray,vec3(0)))*stride;
+    float stop=min(limit,min(exitT.x,min(exitT.y,exitT.z)));
+    if (stop<=0.0) return 0u;
     vec3 next=mix(fract(start),1.0-fract(start),greaterThanEqual(ray,vec3(0)))*stride;
     float t=0.0;
-    for (int n=0;n<240 && t<limit && inGrid(cell);n++) {
+    for (int n=0;n<240 && t<stop && inGrid(cell);n++) {
         uint hit=voxelAt(cell);
         float end=min(next.x,min(next.y,next.z));
         if (hit!=0u && hit!=skip) {
@@ -211,6 +221,7 @@ vec4 filterRay(uint id,uint i,bool valid) {
 }
 
 void integrateProbe(uint lane,uint id,bool history) {
+    bool glossy=(akWord(6338u)&2u)!=0u;
     for (uint j=lane;j<256u;j+=64u) {
         vec3 d=sampleDir(j,id);
         float a=1.0/dot(abs(d),vec3(1));
@@ -224,7 +235,7 @@ void integrateProbe(uint lane,uint id,bool history) {
     for (uint j=0u;j<4u;j++) {
         uint at=lane+64u*j;
         incoming[at]=samples[j];
-        probes[id].sharp[at]=encodeSample(samples[j]);
+        if ((akWord(6338u)&6u)!=0u) probes[id].sharp[at]=encodeSample(samples[j]);
     }
     if (lane==0u) probes[id].offset=relocated[id];
     barrier();
@@ -242,7 +253,7 @@ void integrateProbe(uint lane,uint id,bool history) {
         vec4 v=incoming[j];
         float d=min(v.a,2.0);
         irradiance+=v.rgb*w.x;
-        rough+=v.rgb*w.y;
+        if (glossy) rough+=v.rgb*w.y;
         moments+=vec2(d,d*d)*w.z;
         sum+=w;
     }

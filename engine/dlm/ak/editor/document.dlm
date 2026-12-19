@@ -214,7 +214,19 @@ native {
         let mut source: AkAssetSource = ak_asset_source_open(slice(root,0,len(root)),utf8_bytes(""));
         let loaded: AkRenderStore = ak_render_load(world,&mut source);
         if loaded.issue.status != 0 {
-            *error = ak_text_copy(utf8_bytes("Cannot load asset "));
+            let code: I32 = loaded.issue.status;
+            let mut reason: Utf8 = "Cannot load asset ";
+            if code == 2 || code == 3 { reason = "Missing dependency in Assets. Reimport with its siblings "; }
+            if code == -14 { reason = "Invalid or external asset path "; }
+            if code == -15 { reason = "Invalid OBJ geometry "; }
+            if code == -16 { reason = "Invalid MTL syntax "; }
+            if code == -17 { reason = "No matching newmtl for usemtl "; }
+            if code == -19 { reason = "Cannot decode image or validate mesh "; }
+            if code == -20 { reason = "Unsupported texture. Export to PNG "; }
+            if code == -45 { reason = "Unsupported or malformed FBX "; }
+            if code == -46 { reason = "Check FBX base color textures "; }
+            if code == -47 { reason = "Invalid FBX geometry "; }
+            *error = ak_text_copy(utf8_bytes(reason));
             ak_text_append(error,slice(&loaded.issue.path,0,len(&loaded.issue.path)));
             ak_text_append(error,utf8_bytes(" ("));
             ak_text_signed(error,cast<I64>(loaded.issue.status));

@@ -58,7 +58,8 @@ vec3 akUnit(vec3 v,vec3 fallback) { return dot(v,v)>1.e-12 ? normalize(v) : fall
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
     vec3 base=source(pixel);
-    result=vec4(base,1.0);
+    bool inspect=filmWord(27u)==11u;
+    result=vec4(inspect ? vec3(0) : base,1.0);
 #ifdef AK_RAY_COMPOSITE
     // Opaque confidence is in HDR alpha. Premultiplied transparent layers
     // consume their share of the remaining screen-space contribution.
@@ -113,6 +114,11 @@ void main() {
 #ifdef AK_RAY_COMPOSITE
         weight*=available;
 #endif
+        if (inspect) {
+            // Red = accepted hit strength, green = thickness budget consumed.
+            result=vec4(weight,clamp(gap/max(setting(9u),1.e-5),0.0,1.0),gloss*.25,1);
+            return;
+        }
         vec4 mat=texelFetch(baseMap,pixel,0);
         vec3 f0=mix(vec3(0.04),mat.rgb,mat.a);
         vec3 spec=mix(f0,vec3(1),pow(1.0-nv,5.0));
@@ -346,12 +352,26 @@ vec3 resolveLens(vec2 xy,float z) {
     vec4 front=tent(nearMap,uv);
     float radius=coc(z);
     float defocus=smoothstep(0.25,1.5,abs(radius));
-    if(defocus>0.0) {
+    if(filmWord(27u)==15u) return vec3(front.a,0.0,max(radius,0.0)/max(1.0,setting(12u)));
+    // A mixed half-res quad straddles the silhouette. Reconstruct the same
+    // uncovered plate on both sides instead of switching at full-res depth.
+    float edge=smoothstep(.001,.09,front.a)*(1.0-smoothstep(.92,1.0,front.a));
+    // Attenuate only the far blur at focus. Multiplying the composite
+    // weight here would punch sharp one-pixel holes in foreground coverage.
+    if(radius>=0.0) defocus*=smoothstep(.25,.9,radius);
+    float replace=max(defocus,edge);
+    if(replace>0.0) {
         vec4 back=tent(farMap,uv);
-        // No hidden color is available behind a solid foreground. Fade the fill through partial coverage.
-        vec3 fill=radius<0.0 && front.a>0.001 ? front.rgb/front.a : rgb;
-        float valid=smoothstep(0.0,0.12,back.a);
-        rgb=mix(rgb,mix(fill,back.rgb/max(back.a,0.0001),valid),defocus);
+        if(radius<-.25 && back.a<.04 && front.a<.995) {
+            vec2 stepUV=vec2(max(1.0,-radius*.35))/vec2(textureSize(farMap,0));
+            vec4 ring=textureLod(farMap,uv+vec2(stepUV.x,0),0.0)+textureLod(farMap,uv-vec2(stepUV.x,0),0.0)
+                     +textureLod(farMap,uv+vec2(0,stepUV.y),0.0)+textureLod(farMap,uv-vec2(0,stepUV.y),0.0);
+            back+=ring*(.25*(1.0-smoothstep(.0,.04,back.a)));
+        }
+        vec3 fill=front.a>.0001 ? front.rgb/front.a : rgb;
+        float valid=smoothstep(0.0,.035,back.a);
+        vec3 plate=mix(radius<-.25 ? fill : rgb,back.rgb/max(back.a,.0001),valid);
+        rgb=mix(rgb,plate,replace);
     }
     return front.rgb+rgb*(1.0-clamp(front.a,0.0,1.0));
 }
@@ -476,6 +496,8 @@ void main() {
 void main() {
     vec2 uv=gl_FragCoord.xy*0.25/vec2(textureSize(historyMap,0));
     vec3 glow=textureLod(historyMap,uv,0.0).rgb;
-    result=vec4(min(source(ivec2(gl_FragCoord.xy))+glow,vec3(65504)),1.0);
+    bool inspect=filmWord(27u)==77u || filmWord(27u)==69u || filmWord(27u)==73u;
+    vec3 base=inspect ? vec3(0) : source(ivec2(gl_FragCoord.xy));
+    result=vec4(min(base+glow,vec3(65504)),1.0);
 }
 #endif

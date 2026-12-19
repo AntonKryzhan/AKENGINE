@@ -1,12 +1,9 @@
 module ak.gltf
 import ak.gltf_morph
-import ak.gltf_material
+import ak.fbx
 import ak.mesh_opt
 
 native {
-    record AkGlModel repr(C) {
-        mesh: AkMesh; materials: AkGlMaterials; dependencies: Buffer<AkGlBlob>; status: I32; offset: USize;
-    }
     record AkGlAttributes repr(C) {
         position: AkGlAccess; normal: AkGlAccess; uv: AkGlAccess; joints: AkGlAccess; weights: AkGlAccess;
         joints1: AkGlAccess; weights1: AkGlAccess;
@@ -193,6 +190,7 @@ native {
     }
 
     fn ak_gl_load(source: &mut AkAssetSource, path: Slice<U8>, input: Slice<U8>) -> AkGlModel {
+        if ak_asset_has_extension(path,utf8_bytes(".fbx")) { return ak_fbx_load(source,path,input); }
         let mut file: AkGlFile = zero<AkGlFile>();
         let mut out: AkGlModel = zero<AkGlModel>();
         out.status = -41;

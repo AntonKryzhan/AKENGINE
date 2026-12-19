@@ -50,7 +50,7 @@ native {
             let key: AkSettingsRange = ak_settings_trim(raw,start,eq);
             if at < len(raw) { at = at+1; }
             if key.count >= 9 && ak_text_equal(slice(&raw,key.at,9),utf8_bytes("graphics.")) &&
-                ak_graphics_index(slice(&raw,key.at+9,key.count-9)) < 49 { continue; }
+                ak_graphics_index(slice(&raw,key.at+9,key.count-9)) < 52 { continue; }
             ak_text_append(&mut out,slice(&raw,start,at-start));
         }
         if len(&out) == 0 { ak_text_append(&mut out,utf8_bytes("AKSETTINGS 1\n")); }
@@ -120,6 +120,8 @@ native {
         if !ak_graphics_valid(i,n) { return false; }
         if !g.configured { *g = ak_graphics_defaults(); g.configured = true; }
         g.values[i] = cast<U32>(n);
+        if i == 12 && n != 0 { g.values[24] = 0; }
+        if i == 24 && n != 0 { g.values[12] = 0; }
         return true;
     }
 

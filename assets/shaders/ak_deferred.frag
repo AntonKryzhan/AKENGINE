@@ -61,8 +61,9 @@ vec3 akOpaque(ivec2 pixel,vec3 position) {
     screenGI.a=mix(screenGI.a,1.0,gi.a);
 #endif
 #ifdef AK_RAY
-    light=akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);
-    light=akRayBlend(light,position,n,albedo.rgb,material.z,albedo.a,material.w,akConfidence);
+    vec3 probeEnvironment;
+    light=akProbeLighting(probeEnvironment,light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);
+    light=akRayBlend(probeEnvironment,light,position,n,albedo.rgb,material.z,albedo.a,material.w,akConfidence);
     return light;
 #else
     return akApplyProbes(light,position,n,albedo.rgb,material.z,albedo.a,material.w,screenGI);

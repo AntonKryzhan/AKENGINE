@@ -809,6 +809,10 @@ native {
         } else if (app.desk.split != 0 || target.resize_at != 0) && target.active && target.frame.width != 0 && target.frame.height != 0 {
             if ak_view_direct(&*target) { target.region = vp; }
             // Defer image and pipeline recreation until the layout settles.
+            if target.frame.paint.active {
+                ak_paint_freeze(&mut target.frame);
+                target.stamp.valid = false;
+            }
             let w: USize = cast<USize>(vp.w);
             let h: USize = cast<USize>(vp.h);
             for y in 0..h {
@@ -833,10 +837,20 @@ native {
                 target.stamp.valid = false;
             }
             app.doc.live.scene.world.post = ak_graphics_post(&target.graphics,effect);
+            if app.sky_panel && app.sky_page != 0 && !app.play.active && app.fx_solo != 0 {
+                app.doc.live.scene.world.post = ak_fx_isolate(app.doc.live.scene.world.post,app.fx_solo);
+            }
             // Scene gizmos, picking and the construction grid share a rectilinear projection.
             if !app.desk.game || app.media.panel != 0 { app.doc.live.scene.world.post.optics[3] = 0.0; }
             app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,sky);
-            let rendered: Bool = ak_view_render(target,app,cast<USize>(vp.w),cast<USize>(vp.h));
+            if app.desk.game && app.media.panel == 0 {
+                let cam: AkRasterCamera = ak_shot_camera(&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),true,app.doc.library.canvas_time);
+                if ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,cam.position,!cam.canvas) { target.stamp.valid = false; }
+                if app.play.active {
+                    ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters);
+                }
+            } else if app.doc.library.ground.active { app.doc.library.ground.active = false; target.stamp.valid = false; }
+            let rendered: Bool = ak_view_layers(target,app,cast<USize>(vp.w),cast<USize>(vp.h),batch);
             if preview { target.stamp.valid = false; }
             app.doc.live.scene.world.post = post;
             app.doc.live.scene.world.weather = weather;

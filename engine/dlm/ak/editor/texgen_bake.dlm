@@ -138,6 +138,104 @@ native {
         }
     }
 
+    trust "ak.texgen.graph.v1";
+    extern "C" fn ak_editor_graph_v1(op: I32, words: Ptr<U32>, n: USize, out: Ptr<U32>, capacity: USize) -> I32 from "ak.texgen.graph.v1" guarantees(NoUnwind);
+
+    // Preserve parameter bits and source sampling exactly. The worker compiles
+    // its own validated graph. No GPU addresses, commands or paths are shared.
+    fn ak_tex_packet(t: &AkTexGen, plan: &AkTexPlan, size: USize) -> Buffer<U32> {
+        let count: USize = len(&t.graph.nodes);
+        let inputs: USize = len(&plan.sources);
+        let start: USize = 24+532*count;
+        let mut w: Buffer<U32> = buffer<U32>(start+inputs*size*size);
+        w[0] = cast<U32>(count); w[1] = cast<U32>(size); w[2] = cast<U32>(t.channel);
+        if t.preview_node { w[3] = 1; }
+        if plan.tiles { w[3] = 2; }
+        w[4] = cast<U32>(count);
+        if t.selected < count {
+            w[4] = cast<U32>(t.selected);
+            if w[3] != 0 { w[5] = cast<U32>(t.port); }
+        }
+        w[6] = cast<U32>(inputs); w[7] = cast<U32>(cast<I64>(t.graph.seed)+2147483648);
+        if t.graph.tinted { w[8] = 1; }
+        for j in 0..9 { w[9+j] = cast<U32>(t.graph.outputs[j]); }
+        for j in 0..3 { w[18+j] = bits(t.graph.defaults[j]); w[21+j] = bits(t.graph.tint[j]); }
+        for i in 0..count {
+            let at: USize = 24+i*532;
+            let node: &AkTexNode = &t.graph.nodes[i];
+            w[at] = cast<U32>(node.kind); w[at+1] = cast<U32>(node.count);
+            for j in 0..inputs {
+                if node.source == plan.sources[j] { w[at+2] = cast<U32>(j+1); break; }
+            }
+            for j in 0..ak_tex_pins(node.kind) { w[at+3+j] = cast<U32>(node.pins[j]); }
+            for j in 0..68+node.count { w[at+16+j] = bits(node.p[j]); }
+        }
+        for i in 0..inputs {
+            let src: &AkImage = &t.images[plan.sources[i]-1];
+            for y in 0..size {
+                let row: USize = (y*src.height/size)*src.width;
+                for x in 0..size { w[start+(i*size+y)*size+x] = src.pixels[row+x*src.width/size]; }
+            }
+        }
+        return move w;
+    }
+
+    fn ak_tex_packet_read(t: &mut AkTexGen, w: &Buffer<U32>) -> Bool {
+        if len(&*w) < 24 { return false; }
+        let count: USize = cast<USize>((*w)[0]);
+        let size: USize = cast<USize>((*w)[1]);
+        let inputs: USize = cast<USize>((*w)[6]);
+        if count == 0 || count > 256 || inputs > count || size < 8 || size > 2048 || (*w)[2] > 8 ||
+            (*w)[3] > 2 || ((*w)[3] == 2 && size != 48) || (*w)[4] > (*w)[0] || (*w)[5] > 7 { return false; }
+        let start: USize = 24+532*count;
+        if len(&*w) != start+inputs*size*size { return false; }
+        t.size = size; t.channel = cast<USize>((*w)[2]);
+        t.preview_node = (*w)[3] == 1; t.board = (*w)[3] == 2;
+        t.selected = cast<USize>((*w)[4]); t.port = cast<USize>((*w)[5]);
+        t.graph.seed = cast<I32>(cast<I64>((*w)[7])-2147483648);
+        t.graph.tinted = (*w)[8] != 0;
+        for j in 0..9 { t.graph.outputs[j] = cast<USize>((*w)[9+j]); }
+        for j in 0..3 {
+            t.graph.defaults[j] = from_bits<F32>((*w)[18+j]); t.graph.tint[j] = from_bits<F32>((*w)[21+j]);
+            if !is_finite(t.graph.defaults[j]) || !is_finite(t.graph.tint[j]) { return false; }
+        }
+        resize(&mut t.graph.nodes,count);
+        for i in 0..count {
+            let at: USize = 24+i*532;
+            let node: &mut AkTexNode = &mut t.graph.nodes[i];
+            node.kind = cast<USize>((*w)[at]); node.count = cast<USize>((*w)[at+1]);
+            node.source = cast<USize>((*w)[at+2]);
+            if node.kind > 91 || node.count > 448 || node.source > inputs { return false; }
+            for j in 0..ak_tex_pins(node.kind) { node.pins[j] = cast<USize>((*w)[at+3+j]); }
+            for j in 0..68+node.count {
+                node.p[j] = from_bits<F32>((*w)[at+16+j]);
+                if !is_finite(node.p[j]) { return false; }
+            }
+        }
+        if !ak_tex_valid(&t.graph) || (t.selected < count && t.port >= ak_tex_ports(t.graph.nodes[t.selected].kind)) { return false; }
+        resize(&mut t.images,inputs);
+        for i in 0..inputs {
+            let dst: &mut AkImage = &mut t.images[i];
+            dst.valid = true; dst.width = size; dst.height = size;
+            resize(&mut dst.pixels,size*size);
+            for j in 0..size*size { dst.pixels[j] = (*w)[start+i*size*size+j]; }
+        }
+        return true;
+    }
+
+    unsafe fn ak_tex_remote(t: &mut AkTexGen, plan: &AkTexPlan, size: USize) -> AkVkStatus {
+        let mut packet: Buffer<U32> = ak_tex_packet(&*t,plan,size);
+        let mut n: USize = size*size;
+        if plan.tiles { n = n*len(&t.graph.nodes); }
+        let mut result: Buffer<U32> = buffer<U32>(n);
+        let count: USize = len(&packet);
+        let rc: I32 = ak_editor_graph_v1(1,data(&mut packet),count,data(&mut result),n);
+        if rc != 1 { return AkVkStatus(-1,"TEXGEN graph worker failed, see AKEditor log"); }
+        if plan.tiles { t.thumbs = move result; }
+        else { t.image = move result; t.width = size; }
+        return ak_vk_ok();
+    }
+
     unsafe fn ak_tex_open_gpu(t: &mut AkTexGen) -> AkVkStatus {
         if len(&t.gpu) != 0 { return ak_vk_ok(); }
         let loader: AkVkLoader = ak_vk_loader();
@@ -159,6 +257,9 @@ native {
         let first: USize = len(&plan.passes)*552;
         let count: USize = first+plan.slots*size*size;
         if count > 33554432 { return AkVkStatus(-1,"TEXGEN exceeds 128 MiB scratch budget"); }
+        if os_path_separator(U8(92)) && ak_editor_graph_v1(0,null<U32>(),0,null<U32>(),0) == 1 {
+            return ak_tex_remote(t,plan,size);
+        }
         let mut status: AkVkStatus = ak_tex_open_gpu(t);
         if status.result != 0 { return status; }
         let api: &AkVkApi = &t.gpu[0].loader.api;

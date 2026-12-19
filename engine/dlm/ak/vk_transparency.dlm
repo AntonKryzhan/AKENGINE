@@ -6,6 +6,10 @@ native {
     record AkVkDrawOrder repr(C) { opaque: Buffer<USize>; transparent: Buffer<USize>; }
 
     fn ak_vk_draw_depth(scene: &AkVkScene, draw: AkVkDraw) -> F32 {
+        // GPU emitters share a resident quad. Their current view-space z is in the job's position row.
+        if scene.keep_meshes && draw.material.surface.particle && draw.gpu.visible != 0 {
+            return from_bits<F32>(scene.gpu.words[draw.gpu.visible+38]);
+        }
         let start: USize = cast<USize>(draw.first);
         let base: USize = cast<USize>(draw.base);
         let mut nearest: F32 = infinity<F32>();

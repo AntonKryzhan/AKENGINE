@@ -229,7 +229,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 30 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 31 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -240,7 +240,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 30 { return result; }
+        if start > count || version < 1 || version > 31 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -503,11 +503,11 @@ native {
                 let mut order: Array<USize,192> = zero<Array<USize,192>>();
                 if !ak_land_order(&nodes,&mut order) { return false; }
                 let tiles: USize = cast<USize>(ak_scene_u32(input,cursor));
-                if !cursor.valid || tiles > 4 { return false; }
-                let mut used: Array<Bool,4> = zero<Array<Bool,4>>();
+                if !cursor.valid || tiles > 12 || (version < 31 && tiles > 4) { return false; }
+                let mut used: Array<Bool,12> = zero<Array<Bool,12>>();
                 for i in 0..tiles {
                     let channel: USize = cast<USize>(ak_scene_u32(input,cursor));
-                    if !cursor.valid || channel > 3 || used[channel] { return false; }
+                    if !cursor.valid || channel >= 12 || (version < 31 && channel > 3) || used[channel] { return false; }
                     used[channel] = true;
                     let mut pixels: Buffer<U32> = buffer<U32>(16384);
                     for j in 0..16384 {
@@ -515,10 +515,40 @@ native {
                         if !cursor.valid || rgb > 16777215 { return false; }
                         pixels[j] = rgb;
                     }
-                    push(&mut layers,AkLandLayer(channel,move pixels));
+                    let mut tile: AkLandLayer = AkLandLayer(channel,move pixels,4,buffer<U8>(0),buffer<U32>(0));
+                    if version >= 31 {
+                        tile.repeats = cast<USize>(ak_scene_u32(input,cursor));
+                        let extra: U32 = ak_scene_u32(input,cursor);
+                        if !cursor.valid || tile.repeats < 1 || tile.repeats > 64 || extra > 1 { return false; }
+                        if channel >= 4 {
+                            resize(&mut tile.mask,len(&field));
+                            for j in 0..len(&field) {
+                                let v: U32 = ak_scene_u32(input,cursor);
+                                if !cursor.valid || v > 255 { return false; }
+                                tile.mask[j] = cast<U8>(v);
+                            }
+                        }
+                        if extra == 1 {
+                            resize(&mut tile.pbr,49152);
+                            for j in 0..49152 {
+                                let v: U32 = ak_scene_u32(input,cursor);
+                                if !cursor.valid || v > 16777215 { return false; }
+                                tile.pbr[j] = v;
+                            }
+                        }
+                    }
+                    push(&mut layers,move tile);
                 }
             }
-            entity.terrain = AkTerrain(cells,size,seed,move field,move paint,move nodes,move layers);
+            let mut stream: U32 = 0;
+            let mut scatter: U32 = 0;
+            let mut scatter_generation: U32 = 0;
+            if version >= 31 {
+                stream = ak_scene_u32(input,cursor); scatter = ak_scene_u32(input,cursor);
+                scatter_generation = ak_scene_u32(input,cursor);
+                if !cursor.valid || stream > 1 { return false; }
+            }
+            entity.terrain = AkTerrain(cells,size,seed,move field,move paint,move nodes,move layers,stream==1,scatter,scatter_generation);
             return true;
         }
         if kind == 23 {
@@ -1207,12 +1237,12 @@ native {
                     ak_scene_emit_signed(output,cast<I64>(n.x));
                     ak_scene_emit_signed(output,cast<I64>(n.y));
                 }
-                if len(&t.layers) > 4 { return false; }
-                let mut used: Array<Bool,4> = zero<Array<Bool,4>>();
+                if len(&t.layers) > 12 { return false; }
+                let mut used: Array<Bool,12> = zero<Array<Bool,12>>();
                 ak_scene_emit_signed(output,cast<I64>(len(&t.layers)));
                 for i in 0..len(&t.layers) {
                     let layer: &AkLandLayer = &t.layers[i];
-                    if layer.channel > 3 || used[layer.channel] || len(&layer.pixels) != 16384 { return false; }
+                    if layer.channel >= 12 || used[layer.channel] || len(&layer.pixels) != 16384 { return false; }
                     used[layer.channel] = true;
                     ak_scene_emit_signed(output,cast<I64>(layer.channel));
                     for j in 0..16384 {
@@ -1220,7 +1250,30 @@ native {
                         if layer.pixels[j] > 16777215 { return false; }
                         ak_scene_emit_signed(output,cast<I64>(layer.pixels[j]));
                     }
+                    if version >= 31 {
+                        if layer.repeats < 1 || layer.repeats > 64 || (len(&layer.pbr) != 0 && len(&layer.pbr) != 49152) { return false; }
+                        ak_scene_emit_signed(output,cast<I64>(layer.repeats));
+                        ak_scene_emit_signed(output,cast<I64>(len(&layer.pbr)/49152));
+                        if layer.channel >= 4 {
+                            if len(&layer.mask) != len(&t.heights) { return false; }
+                            for j in 0..len(&layer.mask) {
+                                if j%128 == 0 { push(output,U8(10)); }
+                                ak_scene_emit_signed(output,cast<I64>(layer.mask[j]));
+                            }
+                        }
+                        for j in 0..len(&layer.pbr) {
+                            if j%128 == 0 { push(output,U8(10)); }
+                            ak_scene_emit_signed(output,cast<I64>(layer.pbr[j]));
+                        }
+                    }
                 }
+            }
+            if version >= 31 {
+                let mut stream: I64 = 0;
+                if t.streaming { stream = 1; }
+                ak_scene_emit_signed(output,stream);
+                ak_scene_emit_signed(output,cast<I64>(t.scatter));
+                ak_scene_emit_signed(output,cast<I64>(t.scatter_generation));
             }
             push(output,U8(10));
         }
@@ -1532,6 +1585,13 @@ native {
         }
         let optics: Bool = ak_post_valid(scene.world.post) && ak_optics_custom(scene.world.post);
         if optics { version = 30; }
+        for i in 0..len(&scene.world.order) {
+            let t: &AkTerrain = &scene.world.entities[cast<USize>(scene.world.order[i])-1].terrain;
+            if t.streaming || t.scatter != 0 { version = 31; break; }
+            for j in 0..len(&t.layers) {
+                if t.layers[j].channel >= 4 || t.layers[j].repeats != 4 || len(&t.layers[j].pbr) != 0 { version = 31; break; }
+            }
+        }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));

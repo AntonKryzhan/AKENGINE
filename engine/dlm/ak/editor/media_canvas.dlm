@@ -117,6 +117,7 @@ native {
             let first: USize = ak_key_lower(&e.keys,lane,0);
             let last: USize = ak_key_lower(&e.keys,lane+1,0);
             ak_text_append(&mut status,utf8_bytes("     Keys  ")); ak_text_unsigned(&mut status,cast<U64>(last-first));
+            if lane == 5 && ak_sprite_opacity_track(e) { ak_text_append(&mut status,utf8_bytes("   Sprite alpha 0..1   + Key creates track")); }
             if last > first {
                 let limits: Array<F64,2> = ak_track_limits(&e.keys,first,last);
                 let low: F64 = limits[0]; let high: F64 = limits[1];
@@ -234,6 +235,7 @@ native {
                 if lane == 16 || app.doc.live.selected.index == 0 { break; }
                 let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
                 if lane >= 11 && len(&e.clip) != 0 { break; }
+                if lane == 5 && ak_sprite_opacity_track(e) { break; }
                 if lane <= 10 && (e.widget.kind > 1 || (e.widget.kind == 1 && lane > 4)) { break; }
             }
             app.media.lane = lane;

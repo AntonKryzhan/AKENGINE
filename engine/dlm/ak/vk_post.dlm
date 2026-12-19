@@ -13,6 +13,7 @@ native {
     }
     record AkVkPostState repr(C) {
         settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>; ray_film: Bool;
+        bound: U32;
     }
     record AkVkPostPlan repr(C) { ids: Array<USize,18>; }
     record AkVkPostPush repr(C) {
@@ -30,6 +31,7 @@ native {
             p.params[0] = 1.0; p.params[5] = 1.0; p.params[6] = 1.0;
         }
         p.offset[0] = camera.near;
+        if state.settings.inspect == 2 { p.offset[3] = 1.0; }
         if kind == 4 && state.ray_film { p.offset[1] = 1.0; }
         p.projection = ak_vk_camera_projection(camera);
         p.size = array<Array<F32,4>>(1.0/cast<F32>(size.width),1.0/cast<F32>(size.height),cast<F32>(kind),camera.far);
@@ -37,6 +39,7 @@ native {
     }
 
     unsafe fn ak_vk_post_allocate(api: &AkVkApi, frame: &AkVkFrame, state: &mut AkVkPostState) -> AkVkStatus {
+        state.bound = 0;
         for i in 0..len(&state.passes) {
             let code: I32 = ak_vk_one_descriptor_set(api,frame,frame.set_layout,&mut state.passes[i].set);
             if code != 0 { return AkVkStatus(code,"vkAllocateDescriptorSets post"); }
@@ -68,7 +71,7 @@ native {
         if world.post.film[5] > 0.0 { edge = world.lut.edge; }
         push(words,cast<U32>(edge)); push(words,cast<U32>(len(&clock.history.motion)));
         ak_vk_akari_append(words,world.lut.low,0);
-        ak_vk_akari_append(words,world.lut.high,0);
+        ak_vk_akari_append(words,world.lut.high,world.post.inspect);
         for i in 0..len(&clock.history.motion) {
             let m: AkAkariMotion = clock.history.motion[i];
             ak_vk_akari_append(words,AkVec3(m.q.x,m.q.y,m.q.z),bits(m.q.w));
@@ -98,6 +101,38 @@ native {
         return i+1;
     }
 
+    fn ak_vk_use_bloom(settings: AkPost) -> Bool {
+        return settings.enabled && settings.values[2] > 0.0 && settings.akari[7] <= 1.0;
+    }
+
+    // Set lifetime is local to one retired frame slot. Only history images
+    // alternate. The layout and all image views are fixed until allocation.
+    fn ak_vk_post_refresh(post: &mut AkVkPostState) -> Bool {
+        let mut key: U32 = 1;
+        if post.settings.akari[7] > 1.0 { key = key | U32(2); }
+        if ak_film_active(post.settings) && (post.settings.values[13] > 0.0 || post.settings.film[1] > 0.0) {
+            if post.clock.valid { key = key | U32(4); }
+            if post.clock.history.frame%2 != 0 { key = key | U32(8); }
+        }
+        if key == post.bound { return false; }
+        post.bound = key;
+        return true;
+    }
+
+    // Bindings 0..4 are consecutive fragment samplers. Binding 5, when
+    // present, holds the virtual texture table and must stay untouched.
+    unsafe fn ak_vk_post_images(api: &AkVkApi, frame: &AkVkFrame, set: OpaqueHandle, views: Array<OpaqueHandle,5>) -> Unit {
+        let mut images: Array<VkDescriptorImageInfo,5> = zero<Array<VkDescriptorImageInfo,5>>();
+        for i in 0..5 { images[i] = VkDescriptorImageInfo(frame.clamp_sampler,views[i],5); }
+        let mut write_: VkWriteDescriptorSet = zero<VkWriteDescriptorSet>();
+        write_.sType = 35;
+        write_.dstSet = set;
+        write_.descriptorCount = 5;
+        write_.descriptorType = 1;
+        write_.pImageInfo = data(&images);
+        call_trusted(vkUpdateDescriptorSets,api.updateDescriptorSets,frame.logical,1,as_raw(borrowed_ptr(&write_)),0,null<U8>());
+    }
+
     unsafe fn ak_vk_post_bind(api: &AkVkApi, frame: &AkVkFrame, post: &AkVkPostState, tone: OpaqueHandle,
         hdr: OpaqueHandle) -> Unit {
         let mut main: OpaqueHandle = hdr;
@@ -110,12 +145,14 @@ native {
             let pass_: &AkVkPostPass = &post.passes[i];
             let out: OpaqueHandle = resource_get(&pass_.image).view;
             let k: USize = pass_.kind;
+            if k < 4 && !ak_vk_use_bloom(post.settings) { continue; }
             let mut source: OpaqueHandle = main;
             if k > 0 && k < 4 { source = prev; }
             let mut old: OpaqueHandle = source;
             if (k == 5 || k == 6) && post.clock.valid {
                 old = resource_get(&post.passes[ak_vk_post_other(post,i)].image).view;
             }
+            let mut views: Array<OpaqueHandle,5> = zero<Array<OpaqueHandle,5>>();
             for j in 0..5 {
                 let mut image: OpaqueHandle = source;
                 if j == 1 { image = old; }
@@ -126,18 +163,16 @@ native {
                 if k == 7 && post.settings.values[15] > 0.0 && j >= 3 { image = aux[j-1]; }
                 if k == 13 && j == 0 { image = aux[4]; }
                 if k == 14 && j == 1 { image = aux[5]; }
-                ak_vk_write_image_descriptor(api,frame.logical,pass_.set,cast<U32>(j),frame.clamp_sampler,image,5);
+                views[j] = image;
             }
+            ak_vk_post_images(api,frame,pass_.set,views);
             if k < 4 { glow[k] = out; prev = out; }
             else if k == 6 { meter = out; }
             else if k >= 8 && k <= 13 { aux[k-8] = out; }
             else if k == 15 { aux[6] = out; }
             else { main = out; }
         }
-        ak_vk_write_image_descriptor(api,frame.logical,tone,0,frame.clamp_sampler,main,5);
-        for i in 0..4 {
-            ak_vk_write_image_descriptor(api,frame.logical,tone,cast<U32>(i+1),frame.clamp_sampler,glow[i],5);
-        }
+        ak_vk_post_images(api,frame,tone,array<Array<OpaqueHandle,5>>(main,glow[0],glow[1],glow[2],glow[3]));
     }
 
     fn ak_vk_post_plan(graph: &mut AkVkGraph, post: &AkVkPostState, hdr: USize, base: USize, normal: USize,
@@ -155,6 +190,7 @@ native {
             if ak_vk_post_bank(post,i) != i { continue; }
             let layer: &AkVkPostPass = &post.passes[i];
             let k: USize = layer.kind;
+            if k < 4 && !ak_vk_use_bloom(post.settings) { continue; }
             let out: USize = ak_vk_graph_image(graph,resource_get(&layer.image).image,1,1);
             result.ids[i] = ak_vk_graph_pass(graph)+1;
             if k > 0 && k < 4 { ak_vk_graph_use(graph,prev,sampled); }
@@ -191,7 +227,7 @@ native {
         *tone = ak_vk_graph_pass(graph);
         ak_vk_graph_use(graph,main,sampled);
         if ak_film_active(post.settings) { ak_vk_graph_use(graph,lights,storage); }
-        if post.settings.enabled && post.settings.values[2] > 0.0 {
+        if ak_vk_use_bloom(post.settings) {
             for i in 0..4 { ak_vk_graph_use(graph,glow[i],sampled); }
         }
         ak_vk_graph_use(graph,display,color);

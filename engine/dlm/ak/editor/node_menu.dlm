@@ -35,12 +35,12 @@ native {
                 (k >= 75 && k <= 79) || (k >= 81 && k <= 83) || k == 86 || k == 89 || k == 90;
         }
         let s: &AkLandStudio = &app.terrain;
-        if k == 0 || k > 70 || len(&s.nodes) >= 192 || q.source > len(&s.nodes) || q.dest > len(&s.nodes) { return false; }
-        if k == 12 { for j in 0..len(&s.nodes) { if s.nodes[j].kind == 12 { return false; } } }
-        if q.source != 0 && (ak_land_ports(k) == 0 || !ak_land_compatible(k,s.nodes[q.source-1].kind)) { return false; }
+        if k == 0 || k > 118 || len(&s.nodes) >= 192 || q.source > len(&s.nodes) || q.dest > len(&s.nodes) { return false; }
+        if k == 12 || k == 81 { for j in 0..len(&s.nodes) { if s.nodes[j].kind == k { return false; } } }
+        if q.source != 0 && (ak_land_ports(k) == 0 || !ak_world_port(k,s.nodes[q.source-1].kind,false)) { return false; }
         if q.dest != 0 {
             let n: AkLandNode = s.nodes[q.dest-1];
-            if q.pin >= ak_land_ports(n.kind) || !ak_land_compatible(n.kind,k) || (q.pin == 0 && n.a != q.source) ||
+            if q.pin >= ak_land_ports(n.kind) || !ak_world_port(n.kind,k,q.pin == 1) || (q.pin == 0 && n.a != q.source) ||
                 (q.pin == 1 && n.b != q.source) { return false; }
         }
         return true;
@@ -56,7 +56,7 @@ native {
         }
         let query: Slice<U8> = slice(&key,0,len(&key));
         for pass_ in 0..3 {
-            for k in 0..92 {
+            for k in 0..119 {
                 if !ak_nodes_allowed(&*app,k) { continue; }
                 let name: Slice<U8> = utf8_bytes(ak_nodes_name(mode,k));
                 let mut label: Buffer<U8> = buffer<U8>(0);

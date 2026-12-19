@@ -10,7 +10,7 @@ native {
     fn ak_graphics_policy(g: &AkGraphics, cli: AkGpuPolicy) -> AkGpuPolicy {
         let mut p: AkGpuPolicy = cli;
         if !g.configured { return p; }
-        let v: Array<U32,49> = g.values;
+        let v: Array<U32,52> = g.values;
         p.forward_plus = cli.forward_plus || v[0] != 0;
         p.no_grid = cli.no_grid || v[1] == 0;
         p.no_volume = cli.no_volume || v[2] == 0;
@@ -23,7 +23,8 @@ native {
         if p.texture_mb == 0 { p.texture_mb = cast<USize>(v[9]); }
         if p.upload_kb == 0 { p.upload_kb = cast<USize>(v[10]); }
         if p.target_ns == 0 && v[11] != 0 { p.target_ns = U64(1000000000)/cast<U64>(v[11]); }
-        p.no_shadows = cli.no_shadows || v[12] == 0;
+        p.no_shadows = cli.no_shadows || (v[12] == 0 && v[24] == 0 && (cli.rays & 1) == 0);
+        p.rt_soft = v[49] != 0; p.rt_penumbra = v[50]; p.penumbra = v[51];
         if p.shadow_pages == 0 { p.shadow_pages = cast<USize>(v[13]); }
         p.no_pcss = cli.no_pcss || v[14] == 0;
         p.no_contact = cli.no_contact || v[15] == 0;
@@ -35,6 +36,7 @@ native {
         if p.probe_spacing == 0 { p.probe_spacing = cast<USize>(v[22]); }
         if p.probe_budget == 0 { p.probe_budget = cast<USize>(v[23]); }
         p.rays = cli.rays | v[24] | (v[25] << 1) | (v[26] << 2);
+        if p.no_shadows { p.rays = p.rays & 6; }
         if p.ray_range == 0 { p.ray_range = cast<USize>(v[27]); }
         if p.gi_rays == 0 { p.gi_rays = v[28]; }
         if p.gi_history == 0 { p.gi_history = v[29]; }
@@ -52,7 +54,7 @@ native {
     fn ak_graphics_weather(g: &AkGraphics, source: AkWeather) -> AkWeather {
         if !g.configured { return source; }
         let mut w: AkWeather = source;
-        let v: Array<U32,49> = g.values;
+        let v: Array<U32,52> = g.values;
         if v[32] == 1 { w.enabled = false; return w; }
         if v[32] == 2 || v[33] == 2 || v[34] == 2 || v[35] == 2 {
             if !ak_weather_valid(w) { w = ak_weather_default(); }
@@ -67,7 +69,7 @@ native {
     fn ak_graphics_post(g: &AkGraphics, source: AkPost) -> AkPost {
         if !g.configured { return source; }
         let mut p: AkPost = source;
-        let v: Array<U32,49> = g.values;
+        let v: Array<U32,52> = g.values;
         if v[36] == 1 { p.enabled = false; return p; }
         let mut enable: Bool = v[48] != 0;
         for i in 36..48 { if v[i] == 2 { enable = true; } }

@@ -14,6 +14,10 @@ native {
             let id: AkEntityId = state.targets[i];
             if ak_ecs_row(&*world,id) == 0 { continue; }
             let e: &mut AkEntity = &mut world.entities[cast<USize>(id.index)-1];
+            if ak_sprite_opacity_track(&*e) {
+                e.sprite.opacity = cast<F32>(ak_key_sample(&e.keys,5,state.cursor,cast<F64>(e.sprite.opacity)));
+                continue;
+            }
             let u: AkWidget = e.widget;
             let v: AkWidget = ak_widget_pose(&e.keys,state.cursor,u);
             if u.x != v.x || u.y != v.y || u.w != v.w || u.h != v.h || u.opacity != v.opacity || u.value != v.value ||

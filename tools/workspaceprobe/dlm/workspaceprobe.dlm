@@ -296,19 +296,22 @@ native {
         desk_click(&mut app,r,ak_gfx_button(l,14));
         if app.graphics.tab != 4 { return 122; }
         l = ak_gfx_layout(r,&app.graphics);
-        for i in 0..3 { desk_click(&mut app,r,ak_gfx_row(l,i)); }
-        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,4),28,1));
+        desk_click(&mut app,r,ak_gfx_row(l,0));
+        desk_click(&mut app,r,ak_gfx_row(l,1));
+        if app.graphics.draft[0].values[12] != 0 || app.graphics.draft[0].values[49] != 1 { return 141; }
+        desk_click(&mut app,r,ak_gfx_row(l,3)); desk_click(&mut app,r,ak_gfx_row(l,4));
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,6),28,1));
         if app.field_ != 738 { return 123; }
         app.text = ak_text_copy(utf8_bytes("9"));
         if !ak_editor_commit_text(&mut app) || app.field_ != 0 || app.graphics.draft[0].values[28] != 8 { return 124; }
-        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,4),28,1));
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,6),28,1));
         app.text = ak_text_copy(utf8_bytes("5"));
         desk_key(&mut app,r,0x1ff0d);
         if app.field_ != 0 || !ak_graphics_dirty(&app.graphics,0) || ak_graphics_dirty(&app.graphics,1) { return 125; }
         let mut cli: AkGpuPolicy = zero<AkGpuPolicy>();
         cli.gi_history = 9; cli.no_restir = true;
         let p: AkGpuPolicy = ak_graphics_policy(&app.graphics.draft[0],cli);
-        if p.rays != 7 || p.gi_rays != 5 || p.gi_history != 9 || !p.no_restir || p.no_svgf { return 126; }
+        if !p.rt_soft || p.rt_penumbra != 5 || p.rays != 7 || p.gi_rays != 5 || p.gi_history != 9 || !p.no_restir || p.no_svgf { return 126; }
         desk_key(&mut app,r,0x1ff09);
         if app.graphics.scope != 1 || app.graphics.draft[1].values[24] != 0 { return 127; }
         desk_click(&mut app,r,ak_gfx_button(l,5));
@@ -321,7 +324,7 @@ native {
         ak_menu_open(&mut app,2,70,25);
         desk_key(&mut app,small,0x1ff52); desk_key(&mut app,small,0x1ff0d);
         if !app.graphics.open { return 131; }
-        let mut seen: Array<Bool,49> = zero<Array<Bool,49>>();
+        let mut seen: Array<Bool,52> = zero<Array<Bool,52>>();
         for tab in 0..8 {
             l = ak_gfx_layout(small,&app.graphics);
             desk_click(&mut app,small,ak_gfx_button(l,10+tab));
@@ -330,14 +333,14 @@ native {
             if l.visible == 0 || l.first != 0 { return 133; }
             for j in 0..l.count {
                 let i: USize = ak_gfx_order(tab,j);
-                if i < 49 { seen[i] = true; }
+                if i < 52 { seen[i] = true; }
             }
             if l.count > l.visible {
                 desk_pointer(&mut app,small,8,l.rows.x,l.rows.y,2);
                 if app.graphics.first == 0 { return 134; }
             }
         }
-        for i in 0..49 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
+        for i in 0..52 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
         for j in 0..5 {
             let mut cfg: AkProjectSettings = ak_settings_default();
             cfg.graphics = ak_graphics_preset(j);
@@ -399,6 +402,114 @@ native {
             if id != 0 && cast<USize>(id) > len(&app.doc.live.scene.world.slots) { return false; }
         }
         return hits > 64;
+    }
+
+    fn probe_volume_ready(target: &mut AkViewport) -> Bool {
+        if len(&target.lighting) != 1 { return false; }
+        let start: U64 = os_monotonic_ns();
+        while os_monotonic_ns()-start < 10000000000 {
+            if ak_view_light_ready(target) { return true; }
+        }
+        return false;
+    }
+
+    fn probe_volume_scroll() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        let mut target: AkViewport = zero<AkViewport>();
+        let origin: AkWorldPosition = zero<AkWorldPosition>();
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,32.0,32,5.0,17) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,512,8,19.0,-32768.0,32768.0,0.6,1.3)) { return 141; }
+        ak_jobs_prepare(&mut app.doc.library.workers,5,512);
+        let lib: &AkMeshLibrary = &app.doc.library;
+        let world: &mut AkWorld = &mut app.doc.live.scene.world;
+        world.post = ak_post_defaults(); world.post.values[10] = 1.0; world.post.akari[3] = 1.0;
+        let mut cam: AkRasterCamera = ak_view_camera(ak_view_default());
+        cam.position = origin;
+        let mut g: AkAkariVolume = zero<AkAkariVolume>();
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 2 || len(&g.voxels) == 0 { return 142; }
+        cam.position.x = 4.25;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 5 || g.anchor.x != 0.0 { return 143; }
+        unsafe { ak_volume_launch(&mut target.volume,&mut target.lighting); }
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 6 || len(&target.volume.request) != 0 || !probe_volume_ready(&mut target) { return 144; }
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 7 || g.anchor.x != cam.position.x || prep.worker.finish <= prep.worker.start { return 145; }
+        // The published field must be bit-identical to a blocking build at the same anchor.
+        let mut reference: AkAkariVolume = zero<AkAkariVolume>();
+        let mut h1: AkAkariHistory = zero<AkAkariHistory>();
+        let mut h2: AkAkariHistory = zero<AkAkariHistory>();
+        let mut a: Buffer<U32> = buffer<U32>(6352); let mut b: Buffer<U32> = buffer<U32>(6352);
+        ak_vk_akari_pack(&mut a,&*world,cam,lib,VkExtent2D(320,180),&mut g,&mut h1);
+        ak_vk_akari_pack(&mut b,&*world,cam,lib,VkExtent2D(320,180),&mut reference,&mut h2);
+        if len(&a) != len(&b) { return 146; }
+        for i in 0..len(&a) { if a[i] != b[i] { return 147; } }
+        cam.position.x = 8.5;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 5 { return 148; }
+        unsafe { ak_volume_launch(&mut target.volume,&mut target.lighting); }
+        world.entities[1].light.intensity = world.entities[1].light.intensity+1.0;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 2 || !probe_volume_ready(&mut target) { return 149; }
+        let stamp: U64 = g.stamp;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 1 || g.stamp != stamp || len(&target.volume.ready) != 0 { return 150; }
+        cam.position.x = 22.0;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 3 || g.anchor.x != 22.0 || target.volume.pending { return 151; }
+        return 0;
+    }
+
+    fn probe_gpu_cache() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default();
+        app.view.aspect = 256.0/144.0;
+        app.desk.no_gizmos = true;
+        let origin: AkWorldPosition = zero<AkWorldPosition>();
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,64.0,64,8.0,17) { return 201; }
+        ak_editor_frame_scene(&mut app);
+        let mut view: AkViewport = zero<AkViewport>();
+        view.mode = 2;
+        let mut cold: U64 = 0;
+        let mut vertices: U64 = 0;
+        let mut saved: U64 = 0;
+        for i in 0..6 {
+            if i == 2 && !ak_land_sculpt(&mut app.doc,1,0.0,0.0,9.0,4.0) { return 202; }
+            if i == 4 { app.doc.library.geometry_epoch = os_monotonic_ns(); }
+            view.stamp.valid = false;
+            view.frame.perf = zero<AkPerfDraw>();
+            view.frame.perf.serial = cast<U64>(i+1);
+            if !probe_view(&mut view,&app,256) { return 203; }
+            let perf: AkPerfMemory = view.frame.perf.memory;
+            let mut image: U64 = 0;
+            for j in 0..len(&view.pass_.ids) {
+                image = ak_sun_mix(image,cast<U64>(view.frame.pixels[j]) | (cast<U64>(view.pass_.ids[j]) << 32));
+            }
+            if i == 0 { cold = perf.upload; vertices = perf.vertices; }
+            if vertices == 0 || vertices != perf.vertices { return 204; }
+            if i%2 == 0 {
+                if perf.upload < cold/2 || (i == 2 && image == saved) || (i == 4 && image != saved) { return 205; }
+                saved = image;
+            } else if perf.upload >= cold/2 || image != saved { return 206; }
+        }
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,2,origin,utf8_bytes("builtin:cube")) { return 207; }
+        ak_editor_frame_scene(&mut app);
+        let selected: U32 = app.doc.live.selected.index;
+        let slot: USize = app.doc.library.bindings[cast<USize>(selected)-1].material;
+        let mut post: AkPost = ak_post_defaults();
+        for i in 0..4 {
+            if i == 1 { app.doc.library.materials[slot].surface.opacity = 0.45; }
+            if i == 2 { app.doc.library.materials[slot].surface.opacity = 1.0; post.akari[7] = 2.0; }
+            if i == 3 { post.akari[7] = 0.0; }
+            if ak_vk_use_bloom(post) == (i == 2) { return 208; }
+            app.doc.live.scene.world.post = post;
+            view.stamp.valid = false;
+            if !probe_view(&mut view,&app,256) || view.pass_.ids[72*256+128] != selected { return 209; }
+        }
+        os_console(utf8_bytes("Vulkan geometry reuse, sculpt, streaming, blended picking and bloom passed\n"),false);
+        return 0;
     }
 
     fn probe_viewport(mode: U32) -> I32 {
@@ -531,8 +642,56 @@ native {
             let status: AkVkStatus = ak_view_ready(target,&mut app.perf);
             if status.result == 0 { return true; }
             if status.result != 1 && status.result != 2 { ak_view_failed(target,status); return false; }
+            if !ak_screen_wait(&target.gpu) { return false; }
         }
         return false;
+    }
+
+    fn probe_scene_motion(terrain: Bool) -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.view.aspect = 320.0/180.0;
+        app.scanned = true; app.workers = 5;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,64.0,64,10.0,17) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,4000,8,38.0,-32768.0,32768.0,0.6,1.3)) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,4000,22,38.0,-32768.0,32768.0,0.6,1.3)) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(true,120,9,32.0,-32768.0,32768.0,0.65,1.35)) { return 171; }
+        ak_editor_frame_scene(&mut app);
+        app.view.distance = 9.0; app.view.focus = origin;
+        ak_jobs_prepare(&mut app.doc.library.workers,5,8120);
+        app.doc.live.scene.world.weather = ak_weather_default(); app.doc.live.scene.world.weather.water = true;
+        app.doc.live.scene.world.post = ak_post_defaults();
+        app.doc.live.scene.world.post.values[10] = 1.0; app.doc.live.scene.world.post.akari[3] = 1.0;
+        app.doc.live.scene.world.post.akari[13] = 1.0;
+        app.gpu.probes = 3;
+        if !terrain { app.doc.live.selected = AkEntityId(1,1); }
+
+        if app.play.active || app.desk.game || app.doc.live.selected.index == 0 { return 173; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        let surface: Array<USize,5> = array<Array<USize,5>>(3,0,0,1000,620);
+        ak_view_attach(&mut target,surface);
+        let r: AkWorkspace = ak_workspace(1000,620);
+        if !ak_frame_resize(&mut canvas.frame,1000,620) { return 182; }
+        ak_prof_open(&mut app.perf,0);
+        for i in 0..24 {
+            app.view.yaw = app.view.yaw+2.5; app.view.focus.x = app.view.focus.x-0.52;
+            if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || !ak_view_direct(&target) || !target.active { return 184; }
+            let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+            if (result.result != 0 && result.result != 1000001003) || !probe_retire(&mut target,&mut app) { return 198; }
+            if app.perf.total != cast<U64>(i+1) || app.perf.samples[i].cpu[5] == 0 { return 199; }
+            let s: &AkPerfSample = &app.perf.samples[i];
+            if s.prep.view != 1 || s.prep.play || s.prep.selection != app.doc.live.selected.index ||
+                s.prep.grid != 96 || s.prep.voxels == 0 { return 200; }
+            let mut sum: U64 = 0;
+            for k in 0..16 { sum = sum+s.prep.ns[k]; }
+            if sum == 0 || sum > s.cpu[5] { return 201; }
+        }
+        let name: Buffer<U8> = ak_prof_filename(os_monotonic_ns());
+        os_console(slice(&name,0,len(&name)),false); os_console(utf8_bytes("\n"),false);
+        if !ak_prof_save(&app.perf,slice(&name,0,len(&name))) { return 202; }
+        return 0;
     }
 
     fn probe_startup(resize_: Bool, fallback: Bool) -> I32 {
@@ -644,6 +803,8 @@ native {
                 app.view.yaw = app.view.yaw+0.9;
                 if i == 1 { target.resize_at = 1; } else { target.resize_at = 0; }
                 if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || canvas.frame.paint.active == (i == 1) { return 184; }
+                if target.frame.paint.active != canvas.frame.paint.active || len(&target.frame.paint.rows) != 0 ||
+                    (i != 1 && len(&target.frame.paint.draws) == 0) { return 210; }
                 let start: U64 = os_monotonic_ns();
                 while true {
                     let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
@@ -773,6 +934,7 @@ native {
                 let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                 if !frame.pick.preview || resource_get(&frame.readback).buffer_ != ak_vk_null() || frame.read_map.address_ != ak_vk_null() { return 158; }
             }
+            let previous: U64 = app.perf.rate.last;
             let start: U64 = os_monotonic_ns();
             while true {
                 let status: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
@@ -782,6 +944,7 @@ native {
             }
             if !probe_retire(&mut target,&mut app) { return 160; }
             if target.gpu.presents != cast<U64>(i)+1 { return 169; }
+            if !app.perf.rate.started || app.perf.rate.last <= previous { return 170; }
             if i == 10 || i == 11 || i == 17 {
                 let mut x: I32 = r.viewport.w/2; let mut y: I32 = r.viewport.h/2;
                 let mut expected: U32 = id.index;
@@ -877,12 +1040,31 @@ native {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 let state: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                 let stats: AkPerfRays = state.rt.stats;
-                if stats.instances != 561 || stats.blas != 561 || state.rt.groups == 0 { return 174; }
+                // One static terrain plus one shared shape per occupied wind phase.
+                let mut used: Array<Bool,514> = zero<Array<Bool,514>>();
+                let mut grass: USize = 0; let mut pine: USize = 0;
+                for row in 0..len(&app.doc.library.bindings) {
+                    let mesh: USize = app.doc.library.bindings[row].mesh;
+                    if mesh != 8 && mesh != 9 { continue; }
+                    let y: F32 = app.doc.live.scene.world.entities[row].transform.value.scale.y;
+                    let phase: USize = (mesh-8)*257+cast<USize>(floor(y*64.0+0.5));
+                    if used[phase] { continue; }
+                    used[phase] = true;
+                    if mesh == 8 { grass = grass+1; } else { pine = pine+1; }
+                }
+                if i == 0 {
+                    let mut line: Buffer<U8> = buffer<U8>(0);
+                    ak_prof_value(&mut line,"Foliage BLAS with terrain ",cast<U64>(stats.blas));
+                    ak_prof_value(&mut line," grass ",cast<U64>(grass)); ak_prof_value(&mut line," pine ",cast<U64>(pine));
+                    push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+                }
+                if stats.instances != 561 || grass == 0 || pine == 0 || stats.blas != grass+pine+1 ||
+                    state.rt.groups != cast<U32>(grass+2*pine) { return 174; }
                 if (i == 3 && stats.mode != 5) || (i != 3 && stats.mode != 7) || state.post.ray_film != (i != 3) { return 175; }
                 if i == 0 { passes = len(&state.post.passes); }
                 else {
                     let parked: Bool = i == 1 || i == 13 || i == 14;
-                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != 560) { return 176; }
+                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != grass+pine) { return 176; }
                     if stats.upload > 561*64+16 || state.rt.prefix != (i == 3 || i == 4 || i == 13) { return 177; }
                 }
                 if (i == 2 || i == 10 || i == 12 || i >= 14) && stats.gi.history == 0 { return 178; }
@@ -1626,6 +1808,96 @@ native {
         return t.browser.state == 2 && !t.browser.write_error;
     }
 
+    fn probe_tex_photo(c: &mut AkCanvas, t: &mut AkTexGen, r: AkRect) -> U64 {
+        let choice: USize = ak_tex_choice(&*t);
+        if choice == 0 || !ak_tex_has_tile(&*t,choice-1) { return 0; }
+        ak_tex_prepare_surface(&mut t.browser,choice,cast<USize>(r.w));
+        ak_rect(&mut c.frame,r,0xff131b25);
+        ak_tex_photo(c,&*t,choice-1,r,t.browser.shape+1);
+        let mut hash: U64 = 14695981039346656037;
+        for y in 0..cast<USize>(r.h) {
+            let line: USize = (cast<USize>(r.y)+y)*c.frame.width+cast<USize>(r.x);
+            for x in 0..cast<USize>(r.w) {
+                hash = wrapping_mul(hash ^ cast<U64>(c.frame.pixels[line+x]),U64(1099511628211));
+            }
+        }
+        return hash;
+    }
+
+    fn probe_tex_surfaces(a: &mut AkEditor, r: AkWorkspace, c: &mut AkCanvas, target: &mut AkViewport) -> I32 {
+        let p: AkTexShelf = ak_tex_shelf(&a.tex,r.viewport);
+        let small: AkTexShelf = ak_tex_shelf(&a.tex,AkRect(0,0,630,340));
+        if small.photo.w < 64 || small.ambient.y+small.ambient.h > small.open.y ||
+            small.shapes[3].x+small.shapes[3].w > small.detail.x+small.detail.w { return 239; }
+        desk_click(a,r,p.filters[0]);
+        // At 86 px and 50% zoom a one-pixel pan puts row 65 just below V=0.
+        // Exercise wrapping on the thumbnail path before full maps are ready.
+        desk_click(a,r,p.shapes[0]);
+        let narrow: AkRect = AkRect(0,0,630,343);
+        let tiny: AkTexShelf = ak_tex_shelf(&a.tex,narrow);
+        for j in 0..4 { desk_click(a,r,p.zoom_out); }
+        a.tex.browser.capture = 2; a.tex.browser.x = 0; a.tex.browser.y = 0;
+        ak_tex_motion(&mut a.tex.browser,tiny,0,1); a.tex.browser.capture = 0;
+        if tiny.photo.w != 86 || probe_tex_photo(c,&mut a.tex,tiny.photo) == 0 { return 239; }
+        desk_click(a,r,p.reset_view); desk_click(a,r,p.shapes[1]);
+        // Select a different recipe before collecting the first material job.
+        if !ak_studio_draw(c,target,a,r) || a.tex.browser.request != 2 { return 240; }
+        desk_click(a,r,ak_tex_card(p,0));
+        if !probe_tex_wait(target,&mut a.tex) || a.tex.browser.material.id != 0 || ak_tex_choice(&a.tex) != 1 { return 241; }
+        desk_click(a,r,ak_tex_card(p,1)); desk_click(a,r,p.reset_view);
+        if !ak_studio_draw(c,target,a,r) || !probe_tex_wait(target,&mut a.tex) || a.tex.browser.material.id != 2 ||
+            len(&a.tex.browser.material.albedo.pixels) != 65536 || len(&a.tex.browser.material.mra.pixels) != 65536 ||
+            len(&a.tex.browser.material.normal.pixels) != 65536 { return 242; }
+        let x: I32 = p.photo.x+p.photo.w/2; let y: I32 = p.photo.y+p.photo.h/2;
+        let mut photos: Array<U64,4> = zero<Array<U64,4>>();
+        for i in 0..4 {
+            desk_click(a,r,p.shapes[i]);
+            photos[i] = probe_tex_photo(c,&mut a.tex,p.photo);
+            for j in 0..i { if photos[j] == photos[i] { return 243; } }
+            let yaw: F32 = a.tex.browser.yaw; let light: F32 = a.tex.browser.light_yaw;
+            desk_pointer(a,r,2,x,y,3); desk_pointer(a,r,4,x+63,y-24,0);
+            desk_pointer(a,r,3,x+63,y-24,1);
+            if i != 0 && (a.tex.browser.capture != 3 || probe_tex_photo(c,&mut a.tex,p.photo) == photos[i] ||
+                a.tex.browser.raster_size != 144) { return 244; }
+            desk_pointer(a,r,3,x+63,y-24,3);
+            if a.tex.browser.yaw != yaw || a.tex.browser.capture != 0 ||
+                (a.tex.browser.light_yaw == light) != (i == 0) ||
+                (probe_tex_photo(c,&mut a.tex,p.photo) == photos[i]) != (i == 0) { return 245; }
+            if a.tex.browser.raster_size != cast<USize>(p.photo.w) { return 245; }
+            let moved: F32 = a.tex.browser.light_yaw;
+            desk_pointer(a,r,2,x,y,1); desk_pointer(a,r,3,x+42,y+14,1);
+            if a.tex.browser.light_yaw != moved || (a.tex.browser.yaw == yaw) != (i == 0) { return 246; }
+            desk_click(a,r,p.zoom_in); desk_click(a,r,p.zoom_out);
+            if a.tex.browser.zoom != 0 { return 247; }
+            desk_click(a,r,p.reset_view);
+            if photos[i] != probe_tex_photo(c,&mut a.tex,p.photo) { return 248; }
+        }
+        desk_pointer(a,r,2,x,y,3); desk_pointer(a,r,4,x,799,0);
+        desk_key(a,r,0x1ff1b);
+        if a.tex.tab != 2 || a.tex.browser.capture != 0 || abs(a.tex.browser.light_pitch) > 1.484 { return 249; }
+        desk_click(a,r,p.tint); desk_click(a,r,p.key); desk_click(a,r,p.ambient);
+        if a.tex.browser.tint != 1 || abs(a.tex.browser.key_light-2.0) > 0.05 ||
+            abs(a.tex.browser.ambient-0.5) > 0.02 { return 250; }
+        desk_click(a,r,p.reset_view);
+        let before: U64 = a.doc.live.revision;
+        desk_click(a,r,p.apply);
+        if a.doc.live.revision != before || a.tex.browser.applied != 0 { return 251; }
+        a.doc.root = ak_text_copy(utf8_bytes(".akcache"));
+        if !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 252; }
+        let slot: USize = cast<USize>(a.doc.live.selected.index)-1;
+        // The editable graph intentionally differs from the Library selection.
+        a.tex.graph.seed = 321; ak_tex_changed(&mut a.tex);
+        let cursor: USize = a.tex.cursor; a.tex.size = 128;
+        desk_click(a,r,p.apply);
+        if a.tex.browser.applied != 2 || a.tex.browser.apply_error || a.tex.tab != 2 || !a.tex.open ||
+            !a.tex.dirty || a.tex.cursor != cursor || a.tex.graph.seed != 321 || ak_tex_choice(&a.tex) != 2 ||
+            len(&a.doc.live.scene.world.entities[slot].maps) != 5 ||
+            len(&a.doc.live.scene.world.entities[slot].maps[0].path) == 0 { return 253; }
+        if !ak_edit_history(&mut a.doc,false) || len(&a.doc.live.scene.world.entities[slot].maps) != 0 ||
+            !ak_edit_history(&mut a.doc,true) || len(&a.doc.live.scene.world.entities[slot].maps) != 5 { return 254; }
+        return 0;
+    }
+
     fn probe_tex_library() -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let r: AkWorkspace = ak_workspace(1280,800);
@@ -1663,7 +1935,8 @@ native {
         } else { ak_text_append(&mut log_,utf8_bytes("   live fallback")); }
         push(&mut log_,U8(10)); os_console(slice(&log_,0,len(&log_)),false);
         let p: AkTexShelf = ak_tex_shelf(&a.tex,v);
-        desk_click(&mut a,r,ak_tex_card(p,1));
+        if a.tex.browser.shape != 1 { return 219; }
+        desk_click(&mut a,r,ak_tex_card(p,1)); desk_click(&mut a,r,ak_tex_card(p,1));
         if a.tex.tab != 2 || ak_tex_choice(&a.tex) != 2 || a.tex.index != 1 || a.tex.cursor != 1 { return 219; }
         desk_click(&mut a,r,p.star); desk_click(&mut a,r,p.filters[1]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 220; }
@@ -1696,7 +1969,7 @@ native {
             desk_pointer(&mut a,r,8,p.photo.x+8,p.photo.y+8,1);
             if a.tex.browser.shape != i || a.tex.browser.zoom != 1 || a.tex.browser.yaw == 0.0 ||
                 !ak_studio_draw(&mut canvas,&mut target,&mut a,r) { return 228; }
-            desk_pointer(&mut a,r,2,p.photo.x+3,p.photo.y+3,3);
+            desk_click(&mut a,r,p.reset_view);
         }
         probe_tex_type(&mut a,r,"vent Laboratory");
         if ak_tex_choice(&a.tex) != 2 { return 229; }
@@ -1708,6 +1981,8 @@ native {
         desk_key(&mut a,r,0x1ff1b); desk_click(&mut a,r,p.filters[2]);
         if len(&a.tex.matches) != 1 || ak_tex_choice(&a.tex) != 2 { return 232; }
         desk_click(&mut a,r,ak_tex_card(p,0)); desk_click(&mut a,r,ak_tex_card(p,0));
+        if a.tex.tab != 2 || a.tex.cursor != 1 || ak_tex_choice(&a.tex) != 2 { return 233; }
+        desk_click(&mut a,r,p.open);
         if a.tex.tab != 0 || a.tex.index != 2 || len(&a.tex.browser.recent) != 1 { return 233; }
         ak_tex_bank_start(&mut target.tex_assets,&mut a.tex);
         if !probe_tex_assets(&mut target,&mut a.tex) { return 234; }
@@ -1720,6 +1995,8 @@ native {
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || !probe_tex_wait(&mut target,&mut a.tex) ||
                 len(&a.tex.browser.tiles[1]) != 9216 { return 236; }
         }
+        let surfaces: I32 = probe_tex_surfaces(&mut a,r,&mut canvas,&mut target);
+        if surfaces != 0 { return surfaces; }
         for i in 0..50 {
             desk_click(&mut a,r,p.shapes[i%4]);
             if !ak_studio_draw(&mut canvas,&mut target,&mut a,r) || a.tex.tab != 2 { return 237; }
@@ -1796,6 +2073,7 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--graphics")) { return probe_graphics(); }
             if ak_edit_equal(&mode,utf8_bytes("--node-ui")) {
                 let result: I32 = probe_node_ui();
                 if result != 0 { return result; }
@@ -1824,6 +2102,13 @@ native {
                 os_console(utf8_bytes("Async startup, live edit, resize, picking and failed WSI fallback passed\n"),false);
                 return 0;
             }
+            if ak_edit_equal(&mode,utf8_bytes("--scene-volume")) { return probe_volume_scroll(); }
+            if ak_edit_equal(&mode,utf8_bytes("--scene-motion")) {
+                let result: I32 = probe_scene_motion(false);
+                if result != 0 { return result; }
+                return probe_scene_motion(true);
+            }
+            if ak_edit_equal(&mode,utf8_bytes("--gpu-cache")) { return probe_gpu_cache(); }
             if ak_edit_equal(&mode,utf8_bytes("--pipeline")) {
                 let single: I32 = probe_pipeline(1);
                 if single != 0 { return single; }

@@ -16,6 +16,11 @@ native {
     }
     record AkMeshMaterial repr(C) { diffuse: AkVec3; texture: AkTextureMap; surface: AkMaterialSurface; maps: AkPbrMaps; shader: U32; effect: U32; }
     record AkMeshBinding repr(C) { mesh: USize; material: USize; }
+    record AkMeshRotation repr(C) { valid: Bool; angles: AkVec3; q: AkQuat; }
+
+    fn ak_mesh_rotation_matches(entry: AkMeshRotation, v: AkVec3) -> Bool {
+        return entry.valid && bits(entry.angles.x) == bits(v.x) && bits(entry.angles.y) == bits(v.y) && bits(entry.angles.z) == bits(v.z);
+    }
     record AkMeshlet repr(C) { first: USize; count: USize; vertices: USize; section: USize; bounds: AkAabb; }
     record AkMeshLod repr(C) {
         indices: Buffer<U32>; ranges: Buffer<AkMeshRange>; error: F32;
@@ -31,11 +36,27 @@ native {
         probes: U32; probe_spacing: USize; probe_budget: USize; raw_probes: Bool;
         forward_plus: Bool; local_faces: USize; no_local: Bool; no_grid: Bool; no_volume: Bool; volume_slices: USize;
         shadow_pages: USize; no_shadows: Bool; no_pcss: Bool; no_contact: Bool; no_shadow_cache: Bool;
+        rt_soft: Bool; rt_penumbra: U32; penumbra: U32;
         virtual_mode: U32; texture_mb: USize; upload_kb: USize; target_ns: U64;
         no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
     }
+    record AkGroundItem repr(C) { binding: AkMeshBinding; position: AkWorldPosition; rotation: AkVec3; scale: AkVec3; }
+    record AkGrovePoint repr(C) {
+        p: AkVec3; asset: USize; angle: F32; scale: AkVec3; lot: F32;
+    }
+    record AkGroundSeed repr(C) { x: I32; z: I32; valid: Bool; data: AkTerrain; plants: Buffer<AkVec3>; points: Buffer<AkGrovePoint>; }
+    record AkGroundTile repr(C) {
+        x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
+    }
+    record AkGroundField repr(C) {
+        checked: Bool; active: Bool; owner: USize; generation: U64; x: I32; z: I32; foliage: USize;
+        assets: Array<AkMeshBinding,193>; stems: Array<AkVec3,193>; grass: USize; blades: Array<USize,4>; explicit: Bool;
+        seeds: Buffer<AkGroundSeed>; tiles: Buffer<AkGroundTile>;
+    }
     record AkMeshLibrary repr(C) {
-        policy: AkGpuPolicy; generation: U64;
+        ground: AkGroundField;
+        soil_maps: Buffer<USize>;
+        policy: AkGpuPolicy; generation: U64; geometry_epoch: U64;
         ui_images: Buffer<USize>;
         meshes: Buffer<AkMesh>; materials: Buffer<AkMeshMaterial>; bindings: Buffer<AkMeshBinding>;
         textures: Buffer<AkTexture>; linear: Array<F32,256>; selection: AkMeshSelection;
@@ -43,6 +64,7 @@ native {
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
         overrides: Buffer<AkMeshBinding>;
         programs: Buffer<U32>; pine_atlas: Buffer<U32>; pine_default: USize;
+        rotations: Buffer<AkMeshRotation>;
     }
 
     fn ak_mesh_deform(mesh: &AkMesh, pose: &AkPose) -> AkMesh {
@@ -92,12 +114,47 @@ native {
         return AkVec3(cast<F32>(mask & 255)/255.0,cast<F32>((mask >> 8) & 255)/255.0,cast<F32>((mask >> 16) & 255)/255.0);
     }
 
+    fn ak_land_has_pbr(t: &AkTerrain) -> Bool {
+        for i in 0..len(&t.layers) { if len(&t.layers[i].pbr) != 0 { return true; } }
+        return false;
+    }
+
+    fn ak_soil_weight(l: &AkLandLayer, cells: USize, x: USize, z: USize) -> F32 {
+        let stride: USize = cells+1;
+        if len(&l.mask) != stride*stride { return 0.0; }
+        let a: USize = x*cells; let b: USize = z*cells;
+        let dx: F32 = cast<F32>(a%512)/512.0; let dz: F32 = cast<F32>(b%512)/512.0;
+        let k: USize = a/512+b/512*stride;
+        let mut h: USize = 1; let mut v: USize = stride;
+        if x == 512 { h = 0; }
+        if z == 512 { v = 0; }
+        let top: F32 = cast<F32>(l.mask[k])*(1.0-dx)+cast<F32>(l.mask[k+h])*dx;
+        let bottom: F32 = cast<F32>(l.mask[k+v])*(1.0-dx)+cast<F32>(l.mask[k+h+v])*dx;
+        return (top*(1.0-dz)+bottom*dz)/255.0;
+    }
+
+    fn ak_soil_pack(v: AkVec3, raw: Bool) -> U32 {
+        if raw { return ak_texture_byte(v.x) | (ak_texture_byte(v.y)<<8) | (ak_texture_byte(v.z)<<16); }
+        return ak_texture_srgb(v.x) | (ak_texture_srgb(v.y)<<8) | (ak_texture_srgb(v.z)<<16);
+    }
+
     fn ak_mesh_land_texture(lib: &mut AkMeshLibrary, t: &AkTerrain, base: AkVec3) -> USize {
+        return ak_mesh_land_bake(lib,t,base,0);
+    }
+
+    fn ak_mesh_land_bake(lib: &mut AkMeshLibrary, t: &AkTerrain, base: AkVec3, reuse: USize) -> USize {
         if t.cells == 0 || (len(&t.paint) == 0 && len(&t.layers) == 0) { return 0; }
         let grid: USize = t.cells+1;
         if len(&t.paint) != 0 && len(&t.paint) != grid*grid { return 0; }
         let mut side: USize = grid;
         if len(&t.layers) != 0 { side = 513; }
+        let pbr: Bool = ak_land_has_pbr(t);
+        let mut normals: Buffer<U32> = buffer<U32>(0);
+        let mut packed: Buffer<U32> = buffer<U32>(0);
+        let mut glow: Buffer<U32> = buffer<U32>(0);
+        if pbr {
+            resize(&mut normals,side*side); resize(&mut packed,side*side); resize(&mut glow,side*side);
+        }
         let mut pixels: Buffer<U32> = buffer<U32>(side*side);
         for i in 0..len(&pixels) {
             let x: USize = i%side;
@@ -121,20 +178,80 @@ native {
                 ak_geo_scale(AkVec3(0.31,0.294,0.275),1.0+grain*0.42),
                 ak_geo_scale(AkVec3(0.69,0.48,0.26),1.0+grain*0.16),
                 ak_geo_scale(AkVec3(0.82,0.89,0.96),1.0+grain*0.06));
+            let mut weights: Array<F32,4> = array<Array<F32,4>>(ak_math_saturate(1.0-w.x-w.y-w.z),w.x,w.y,w.z);
+            let mut remain: F32 = 1.0;
+            let mut c: AkVec3 = zero<AkVec3>();
+            let mut norm: AkVec3 = zero<AkVec3>(); let mut orm: AkVec3 = zero<AkVec3>(); let mut emit: AkVec3 = zero<AkVec3>();
+            let mut filled: F32 = 0.0;
             for j in 0..len(&t.layers) {
-                let rgb: U32 = t.layers[j].pixels[(z%128)*128+x%128];
-                colors[t.layers[j].channel] = ak_texture_unpack(rgb | U32(0xff000000),&lib.linear).color;
+                let l: &AkLandLayer = &t.layers[j];
+                if l.channel >= 4 { remain = remain-ak_soil_weight(l,t.cells,x,z); }
             }
-            let mut c: AkVec3 = ak_geo_scale(colors[0],ak_math_saturate(1.0-w.x-w.y-w.z));
-            c = ak_geo_add(c,ak_geo_scale(colors[1],w.x));
-            c = ak_geo_add(c,ak_geo_scale(colors[2],w.y));
-            c = ak_geo_add(c,ak_geo_scale(colors[3],w.z));
+            remain = ak_math_saturate(remain);
+            for j in 0..len(&t.layers) {
+                let l: &AkLandLayer = &t.layers[j];
+                let mut mix_: F32 = 0.0;
+                if l.channel < 4 { mix_ = remain*weights[l.channel]; weights[l.channel] = 0.0; }
+                else { mix_ = ak_soil_weight(l,t.cells,x,z); }
+                if mix_ <= 0.0 { continue; }
+                let at: USize = ((z*l.repeats/4)%128)*128+(x*l.repeats/4)%128;
+                let tex: U32 = l.pixels[at] | U32(0xff000000);
+                c = ak_geo_add(c,ak_geo_scale(ak_texture_unpack(tex,&lib.linear).color,mix_));
+                if len(&l.pbr) != 49152 { continue; }
+                filled = filled+mix_;
+                norm = ak_geo_add(norm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at] | U32(0xff000000)).color,mix_));
+                orm = ak_geo_add(orm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at+16384] | U32(0xff000000)).color,mix_));
+                emit = ak_geo_add(emit,ak_geo_scale(ak_texture_unpack(l.pbr[at+32768] | U32(0xff000000),&lib.linear).color,mix_));
+            }
+            for j in 0..4 { c = ak_geo_add(c,ak_geo_scale(colors[j],weights[j]*remain)); }
+            if pbr {
+                norm = ak_geo_add(norm,ak_geo_scale(AkVec3(0.5,0.5,1.0),1.0-filled));
+                orm = ak_geo_add(orm,ak_geo_scale(AkVec3(1.0,0.84,0.0),1.0-filled));
+                normals[i] = U32(0xff000000) | ak_soil_pack(norm,true);
+                packed[i] = U32(0xff000000) | ak_soil_pack(orm,true);
+                glow[i] = U32(0xff000000) | ak_soil_pack(emit,false);
+            }
             pixels[i] = U32(0xff000000) | ak_texture_srgb(c.x) | (ak_texture_srgb(c.y) << 8) | (ak_texture_srgb(c.z) << 16);
         }
         let tex: AkTexture = ak_texture_build(AkImage(side,side,move pixels,true),&lib.linear);
-        let index: USize = len(&lib.textures);
-        push(&mut lib.textures,move tex);
+        let mut index: USize = reuse;
+        if index == 0 {
+            index = len(&lib.textures); push(&mut lib.textures,move tex);
+        } else { lib.textures[index] = move tex; }
+        if pbr {
+            let n: AkTexture = ak_texture_build_mode(AkImage(side,side,move normals,true),&lib.linear,true);
+            let mr: AkTexture = ak_texture_build_mode(AkImage(side,side,move packed,true),&lib.linear,true);
+            let em: AkTexture = ak_texture_build(AkImage(side,side,move glow,true),&lib.linear);
+            if reuse == 0 {
+                push(&mut lib.textures,move n); push(&mut lib.textures,move mr); push(&mut lib.textures,move em);
+                push(&mut lib.soil_maps,index);
+            } else {
+                lib.textures[index+1] = move n; lib.textures[index+2] = move mr; lib.textures[index+3] = move em;
+            }
+        }
         return index;
+    }
+
+    // A Base Color map with no texel reaching the cutout threshold would
+    // discard the entire ground. Keep intentional holes and sprite alpha intact.
+    fn ak_mesh_land_opaque(lib: &mut AkMeshLibrary, slot: USize) -> Unit {
+        if slot >= len(&lib.bindings) { return; }
+        let binding: AkMeshBinding = lib.bindings[slot];
+        if binding.mesh == 0 || binding.material >= len(&lib.materials) { return; }
+        let mut mat: AkMeshMaterial = lib.materials[binding.material];
+        let image: USize = mat.texture.index;
+        if image == 0 || image >= len(&lib.textures) || len(&lib.textures[image].levels) == 0 || mat.surface.blend { return; }
+        let top: AkTextureLevel = lib.textures[image].levels[0];
+        let n: USize = top.width*top.height;
+        if n == 0 || n > len(&lib.textures[image].pixels) { return; }
+        for i in 0..n { if (lib.textures[image].pixels[i]>>24) >= 128 { return; } }
+        let mut pixels: Buffer<U32> = buffer<U32>(n);
+        for i in 0..n { pixels[i] = lib.textures[image].pixels[i] | U32(0xff000000); }
+        let texture: AkTexture = ak_texture_build(AkImage(top.width,top.height,move pixels,true),&lib.linear);
+        mat.texture.index = len(&lib.textures);
+        push(&mut lib.textures,move texture);
+        lib.bindings[slot].material = len(&lib.materials);
+        push(&mut lib.materials,mat);
     }
 
     fn ak_mesh_land_material(lib: &mut AkMeshLibrary, binding: AkMeshBinding, texture: USize) -> Unit {
@@ -142,6 +259,13 @@ native {
         let m: &mut AkMeshMaterial = &mut lib.materials[binding.material];
         m.diffuse = AkVec3(1.0,1.0,1.0);
         m.texture = AkTextureMap(texture,1.0,1.0,0.0,0.0,true);
+        for j in 0..len(&lib.soil_maps) {
+            if lib.soil_maps[j] != texture { continue; }
+            m.maps.images = array<Array<USize,4>>(texture+1,texture+2,texture+2,texture+3);
+            m.maps.clamp_mask = 15; m.maps.normal_scale = 1.0; m.maps.occlusion = 1.0;
+            m.surface.roughness = 1.0; m.surface.metallic = 1.0;
+            m.surface.emission = AkVec3(1.0,1.0,1.0);
+        }
     }
 
     fn ak_mesh_terrain(t: &AkTerrain) -> AkMesh {
@@ -326,17 +450,21 @@ native {
     }
 
     fn ak_mesh_grass(mesh: &mut AkMesh) -> Unit {
-        for j in 0..11 {
+        ak_mesh_meadow(mesh,11,0.26,0.19,0.036,7);
+    }
+
+    fn ak_mesh_meadow(mesh: &mut AkMesh, blades: USize, spread: F32, bend: F32, width_: F32, seed: U32) -> Unit {
+        for j in 0..blades {
             let angle: F32 = cast<F32>(j)*2.39996323;
-            let r: F32 = 0.26*sqrt(cast<F32>(j)/11.0);
+            let r: F32 = spread*sqrt(cast<F32>(j)/cast<F32>(blades));
             let dir: AkVec3 = AkVec3(cos(angle),0.0,sin(angle));
             let right: AkVec3 = AkVec3(dir.z,0.0,-dir.x);
-            let height: F32 = 0.38+ak_shader_hash(cast<I32>(j),1,7)*0.46;
+            let height: F32 = 0.38+ak_shader_hash(cast<I32>(j),1,seed)*0.46;
             let base: U32 = cast<U32>(len(&mesh.vertices));
             for i in 0..4 {
                 let t: F32 = cast<F32>(i)/3.0;
-                let center: AkVec3 = ak_geo_add(ak_geo_scale(dir,r+0.19*t*t),AkVec3(0.0,t*height-0.045,0.0));
-                let width: AkVec3 = ak_geo_scale(right,0.036*(1.0-t*t));
+                let center: AkVec3 = ak_geo_add(ak_geo_scale(dir,r+bend*t*t),AkVec3(0.0,t*height-0.045,0.0));
+                let width: AkVec3 = ak_geo_scale(right,width_*(1.0-t*t));
                 let n: AkVec3 = ak_geo_normalize(AkVec3(-dir.x,0.28+t,-dir.z),AkVec3(0.0,1.0,0.0));
                 ak_mesh_vertex(mesh,ak_geo_subtract(center,width),n,0.0,t);
                 if i < 3 { ak_mesh_vertex(mesh,ak_geo_add(center,width),n,1.0,t); }

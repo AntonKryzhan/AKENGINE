@@ -3,11 +3,26 @@ import ak.shader_graph
 import ak.transform
 
 native {
+    record AkTrunkObstacle repr(C) { pos: AkWorldPosition; radius: F32; height: F32; }
     record AkLandNode repr(C) { kind: USize; a: USize; b: USize; amount: F32; detail: F32; x: I32; y: I32; }
-    record AkLandLayer repr(C) { channel: USize; pixels: Buffer<U32>; }
+    record AkLandLayer repr(C) {
+        channel: USize; pixels: Buffer<U32>; repeats: USize;
+        mask: Buffer<U8>; pbr: Buffer<U32>;
+    }
+
+    fn ak_land_layer_copy(src: &AkLandLayer) -> AkLandLayer {
+        let mut dst: AkLandLayer = zero<AkLandLayer>();
+        dst.channel = src.channel; dst.repeats = src.repeats;
+        resize(&mut dst.pixels,len(&src.pixels)); resize(&mut dst.mask,len(&src.mask)); resize(&mut dst.pbr,len(&src.pbr));
+        for i in 0..len(&src.pixels) { dst.pixels[i] = src.pixels[i]; }
+        for i in 0..len(&src.mask) { dst.mask[i] = src.mask[i]; }
+        for i in 0..len(&src.pbr) { dst.pbr[i] = src.pbr[i]; }
+        return move dst;
+    }
     record AkTerrain repr(C) {
         cells: USize; span: F32; seed: U32; heights: Buffer<F32>;
         paint: Buffer<U32>; nodes: Buffer<AkLandNode>; layers: Buffer<AkLandLayer>;
+        streaming: Bool; scatter: U32; scatter_generation: U32;
     }
     record AkTerrainPoint repr(C) { p: AkVec3; n: AkVec3; hit: Bool; }
 
@@ -29,7 +44,7 @@ native {
                 h[z*side+x] = gain*((base-0.5)*1.5+0.38*(ridge*ridge-0.5));
             }
         }
-        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0));
+        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0),false,0,0);
     }
 
     fn ak_terrain_copy(t: &AkTerrain) -> AkTerrain {
@@ -41,11 +56,9 @@ native {
         for i in 0..len(&nodes) { nodes[i] = t.nodes[i]; }
         let mut layers: Buffer<AkLandLayer> = buffer<AkLandLayer>(0);
         for i in 0..len(&t.layers) {
-            let mut pixels: Buffer<U32> = buffer<U32>(len(&t.layers[i].pixels));
-            for j in 0..len(&pixels) { pixels[j] = t.layers[i].pixels[j]; }
-            push(&mut layers,AkLandLayer(t.layers[i].channel,move pixels));
+            push(&mut layers,ak_land_layer_copy(&t.layers[i]));
         }
-        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers);
+        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers,t.streaming,t.scatter,t.scatter_generation);
     }
 
     fn ak_terrain_at(t: &AkTerrain, x: USize, z: USize) -> AkVec3 {
@@ -75,9 +88,106 @@ native {
         return AkTerrainPoint(AkVec3(x,h,z),normal,true);
     }
 
-    fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54; }
+    fn ak_world_sockets(k: USize) -> USize {
+        if k < 71 || k > 118 { return 0; }
+        let items: Array<USize,48> = array<Array<USize,48>>(
+            1,1,1,1,1,1,0,2,
+            2,1,1,1,1,1,1,1,
+            1,1,2,2,1,2,0,1,
+            1,0,1,1,0,1,1,1,
+            1,1,1,1,1,1,1,1,
+            1,1,1,1,1,1,2,2);
+        return items[k-71];
+    }
+
+    fn ak_world_integral(k: USize) -> USize {
+        if k < 71 || k > 118 { return 0; }
+        let items: Array<USize,48> = array<Array<USize,48>>(
+            0,0,1,2,0,0,3,0,
+            2,3,3,0,1,1,2,0,
+            0,1,0,0,2,0,0,0,
+            0,1,0,0,1,0,0,1,
+            0,0,3,0,0,0,1,3,
+            0,1,0,0,0,3,0,0);
+        return items[k-71];
+    }
+
+    fn ak_world_amount_default(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            0.15,0.0,1.0,1.5,0.75,-180.0,0.0,1.0,
+            0.0,1.0,1.0,-100.0,5.0,2.0,65.0,0.0,
+            24.0,2.0,1.0,0.8,0.85,0.1,0.0,12.0,
+            0.5,3.0,6.0,0.5,777.0,4.0,0.15,9.0,
+            53.0,1.0,6.0,0.38,14.0,7.0,6000.0,0.0,
+            0.23,1.0,0.36,137.5,0.12,5.0,4.0,0.0);
+        return items[k-71];
+    }
+
+    fn ak_world_amount_min(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            -8192.0,0.0,1.0,0.0,0.01,-360.0,0.0,0.001,
+            0.0,1.0,0.0,-8192.0,1.0,1.0,1.0,-65536.0,
+            4.0,1.0,0.001,0.0,0.0,0.0,-65536.0,0.01,
+            0.0,1.0,0.01,0.0,0.0,0.1,0.01,1.0,
+            0.0,0.05,0.0,0.005,1.0,1.0,128.0,0.0,
+            0.0,0.0,0.01,-360.0,0.01,2.0,0.05,-360.0);
+        return items[k-71];
+    }
+
+    fn ak_world_amount_max(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            8192.0,90.0,12.0,256.0,100.0,360.0,16777215.0,1000.0,
+            0.99,4.0,1.0,8192.0,12.0,12.0,16384.0,65536.0,
+            512.0,8.0,1000.0,1.0,1.0,1.0,65536.0,16384.0,
+            32.0,9.0,200.0,100.0,16777215.0,64.0,1.0,64.0,
+            160.0,3.0,48.0,3.0,80.0,32.0,24000.0,12.0,
+            1.0,1.0,1.0,360.0,1.0,12.0,512.0,360.0);
+        return items[k-71];
+    }
+
+    fn ak_world_detail_default(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            8000.0,34.0,0.2,17.0,1.25,180.0,0.0,1.0,
+            64.0,450.0,17.0,100.0,1.0,0.85,31.0,0.0,
+            4.0,1.0,1.0,0.0,2.0,0.2,0.0,2.0,
+            1.0,1.0,7.0,1.0,0.17,0.18,0.14,0.4,
+            18.0,0.6,1.0,0.2,0.5,0.3,0.2,0.0,
+            0.98,1.0,0.16,30.0,0.1,8.0,0.6,4.0);
+        return items[k-71];
+    }
+
+    fn ak_world_detail_min(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            -8192.0,0.0,0.0,0.0,0.01,-360.0,0.0,0.01,
+            1.0,1.0,0.0,-8192.0,0.0,0.0,0.0,-65536.0,
+            0.25,0.0,0.05,-360.0,1.0,0.0,-65536.0,0.0,
+            0.0,0.01,0.01,0.0,0.0,0.005,-1.0,0.02,
+            0.0,-1.0,1.0,0.002,0.0,0.0,0.01,0.0,
+            0.0,0.0,-1.0,0.0,-1.0,3.0,0.01,0.05);
+        return items[k-71];
+    }
+
+    fn ak_world_detail_max(k: USize) -> F32 {
+        if k < 71 || k > 118 { return 0.0; }
+        let items: Array<F32,48> = array<Array<F32,48>>(
+            8192.0,90.0,1.0,16777215.0,100.0,360.0,16777215.0,200.0,
+            4096.0,4096.0,16777215.0,8192.0,1.0,1.0,16777215.0,65536.0,
+            64.0,16.0,100.0,360.0,12.0,1.0,65536.0,4096.0,
+            4.0,64.0,200.0,4.0,0.9,3.0,1.0,1.5,
+            90.0,1.0,4.0,2.0,1.0,1.0,20.0,12.0,
+            1.0,5.0,1.0,180.0,1.0,16.0,64.0,512.0);
+        return items[k-71];
+    }
+
+    fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54 || k == 79 || k == 80 || k == 81 || k == 83 || k == 84 || k == 91 || k == 118; }
 
     fn ak_land_ports(kind: USize) -> USize {
+        if kind >= 71 { return ak_world_sockets(kind); }
         if kind == 69 || kind == 70 { return 0; }
         if kind >= 55 && kind <= 68 {
             let extra: Array<USize,14> = array<Array<USize,14>>(0,1,2,1,1,2,1,1,1,1,2,2,2,0);
@@ -99,9 +209,12 @@ native {
         }
         if kind == 70 {
             if !high { return 0.0; }
-            if detail { return 3.0; } return 1.0;
+            if detail { return 11.0; } return 1.0;
         }
-        if kind > 70 { return 0.0; }
+        if kind >= 71 {
+            if detail { if high { return ak_world_detail_max(kind); } return ak_world_detail_min(kind); }
+            if high { return ak_world_amount_max(kind); } return ak_world_amount_min(kind);
+        }
         if kind >= 55 {
             let lo: Array<F32,14> = array<Array<F32,14>>(0.0,1.0,1.0,0.0,1.0,0.0,1.0,1.0,0.001,-1.0,0.0,0.0,0.0,1.0);
             let hi: Array<F32,14> = array<Array<F32,14>>(1.0,32.0,128.0,8.0,6.0,64.0,16.0,16.0,1.0,1.0,1.0,4.0,1.0,4096.0);
@@ -152,8 +265,36 @@ native {
     }
 
     fn ak_land_integer(k: USize, detail: Bool) -> Bool {
+        if k >= 71 {
+            if detail { return (ak_world_integral(k) & 2) != 0; }
+            return (ak_world_integral(k) & 1) != 0;
+        }
         if detail { return k <= 2 || k == 13 || k == 14 || k == 53 || k == 54 || k == 70; }
         return (k >= 5 && k <= 7) || (k >= 36 && k <= 40) || k == 42 || k == 43 || k == 57 || k == 59 || k == 61 || k == 62 || k == 68;
+    }
+
+    fn ak_world_source(k: USize) -> Bool {
+        return k == 77 || k == 78 || k == 89 || k == 96 || k == 97 || k == 109;
+    }
+
+    fn ak_world_port(k: USize, source: USize, second: Bool) -> Bool {
+        if (k == 79 || k == 90) && second { return ak_world_source(source); }
+        if k == 78 || k == 89 || k == 97 { return ak_world_source(source); }
+        if k == 117 { return source == 93; }
+        if k == 118 { if second { return ak_world_source(source); } return source == 93; }
+        if k >= 99 { return source >= 99 && source <= 116 && source != 109; }
+        if k == 71 || k == 81 { return source == 12; }
+        if k == 86 { return source == 85; }
+        if k == 87 { return source == 85 || source == 86; }
+        if k == 88 || k == 95 { return source == 87; }
+        if k == 90 || k == 98 { return source == 88; }
+        if k == 91 { return source == 90; }
+        if k == 94 { return source == 93; }
+        if k == 82 && source == 12 { return true; }
+        if k == 72 && source == 12 { return true; }
+        if k == 93 || k == 96 || k == 77 { return false; }
+        if source == 93 || (source >= 99 && source <= 116) || ak_world_source(source) { return false; }
+        return ak_land_compatible(k,source);
     }
 
     fn ak_land_compatible(k: USize, source: USize) -> Bool {
@@ -168,6 +309,7 @@ native {
         let count: USize = len(nodes);
         if count > 192 { return false; }
         let mut done: Array<Bool,193> = zero<Array<Bool,193>>();
+        let mut infinite: Bool = false;
         let mut height: Bool = false;
         done[0] = true;
         let mut at: USize = 0;
@@ -177,14 +319,23 @@ native {
                 if done[i+1] { continue; }
                 let n: AkLandNode = nodes[i];
                 let k: USize = n.kind;
-                if k < 1 || k > 70 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                if k < 1 || k > 118 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
                     !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
                     !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
                 if (ak_land_integer(k,false) && n.amount != floor(n.amount)) ||
                     (ak_land_integer(k,true) && n.detail != floor(n.detail)) { return false; }
-                if (n.a != 0 && (ak_land_ports(k) == 0 || !ak_land_compatible(k,nodes[n.a-1].kind))) ||
-                    (n.b != 0 && (ak_land_ports(k) != 2 || !ak_land_compatible(k,nodes[n.b-1].kind))) { return false; }
+                if (n.a != 0 && (ak_land_ports(k) == 0 || !ak_world_port(k,nodes[n.a-1].kind,false))) ||
+                    (n.b != 0 && (ak_land_ports(k) != 2 || !ak_world_port(k,nodes[n.b-1].kind,true))) { return false; }
+                if k == 73 {
+                    let mut pending: Bool = false;
+                    for j in 0..count {
+                        if !done[j+1] && ((nodes[j].kind == 13 && nodes[j].detail+1.0 == n.amount) ||
+                            (nodes[j].kind == 83 && nodes[j].amount == n.amount)) { pending = true; }
+                    }
+                    if pending { continue; }
+                }
                 if !done[n.a] || !done[n.b] { continue; }
+                if k == 81 { if infinite { return false; } infinite = true; }
                 if k == 12 { if height { return false; } height = true; }
                 order[at] = i; at = at+1; done[i+1] = true;
             }
@@ -218,9 +369,16 @@ native {
         hardness: F32, opacity: F32, layer: USize, square: Bool) -> Bool {
         if !ak_terrain_valid(t.cells,t.span) || kind < 1 || kind > 5 || !(radius > 0.0 && radius <= 32768.0) ||
             !is_finite(value) || !(hardness >= 0.0 && hardness <= 1.0) || !(opacity > 0.0 && opacity <= 1.0) ||
-            !(abs(x) <= t.span*0.5+radius && abs(z) <= t.span*0.5+radius) || layer > 3 { return false; }
+            !(abs(x) <= t.span*0.5+radius && abs(z) <= t.span*0.5+radius) || layer >= 12 { return false; }
         let side: USize = t.cells+1;
         if len(&t.heights) != side*side || (len(&t.paint) != 0 && len(&t.paint) != side*side) { return false; }
+        if kind == 4 && layer >= 4 {
+            let mut found: Bool = false;
+            for j in 0..len(&t.layers) {
+                if t.layers[j].channel == layer && len(&t.layers[j].mask) == side*side { found = true; }
+            }
+            if !found { return false; }
+        }
         let scale: F32 = cast<F32>(t.cells)/t.span;
         let u: F32 = (x+t.span*0.5)*scale;
         let v: F32 = (z+t.span*0.5)*scale;
@@ -257,9 +415,19 @@ native {
                 let fall: F32 = ak_math_saturate((1.0-d)/ak_geo_max_scalar(0.00001,1.0-hardness*hardness));
                 let w: F32 = fall*fall*opacity;
                 if kind == 4 {
-                    if len(&t.paint) == 0 { resize(&mut t.paint,side*side); }
-                    let color: U32 = ak_terrain_tint(t.paint[i],layer,w);
-                    if color != t.paint[i] { changed = true; t.paint[i] = color; }
+                    if layer < 4 {
+                        if len(&t.paint) == 0 { resize(&mut t.paint,side*side); }
+                        let color: U32 = ak_terrain_tint(t.paint[i],layer,w);
+                        if color != t.paint[i] { changed = true; t.paint[i] = color; }
+                    }
+                    for layer_index in 0..len(&t.layers) {
+                        if len(&t.layers[layer_index].mask) != side*side { continue; }
+                        let prior: U8 = t.layers[layer_index].mask[i];
+                        let mut target: F32 = 0.0;
+                        if layer == t.layers[layer_index].channel { target = 255.0; }
+                        let new_weight: U8 = cast<U8>(floor(cast<F32>(prior)*(F32(1.0)-w)+target*w+0.5));
+                        if new_weight != prior { t.layers[layer_index].mask[i] = new_weight; changed = true; }
+                    }
                 } else {
                     let y: F32 = t.heights[i];
                     let mut delta: F32 = value;

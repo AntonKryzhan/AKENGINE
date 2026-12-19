@@ -33,7 +33,7 @@ native {
 
     fn ak_render_texture_mode(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>, raw: Bool) -> USize {
-        let logical: Buffer<U8> = ak_asset_reference(owner,reference);
+        let logical: Buffer<U8> = ak_model_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.textures) {
@@ -44,14 +44,15 @@ native {
         let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
         let bmp: Bool = ak_asset_has_extension(path,utf8_bytes(".bmp"));
         let tga: Bool = ak_asset_has_extension(path,utf8_bytes(".tga"));
-        if !png && !bmp && !tga { return ak_render_fail(store_,path,0,-20); }
+        if !png && !bmp && !tga && !ak_composite_path(path) { return ak_render_fail(store_,path,0,-20); }
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
         if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
         let content: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
         let mut image: AkImage = zero<AkImage>();
         if png { image = ak_image_png(content); }
         else if bmp { image = ak_image_bmp(content); }
-        else { image = ak_image_tga(content); }
+        else if tga { image = ak_image_tga(content); }
+        else { image = ak_image_composite(content); }
         if !image.valid { return ak_render_fail(store_,path,0,-19); }
         let index: USize = len(&store_.library.textures);
         let loaded: AkTexture = ak_texture_build_mode(move image,&store_.library.linear,raw);
@@ -62,7 +63,7 @@ native {
 
     fn ak_render_material_file(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>) -> USize {
-        let logical: Buffer<U8> = ak_asset_reference(owner,reference);
+        let logical: Buffer<U8> = ak_model_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.materials) {
@@ -218,12 +219,19 @@ native {
         return move store_;
     }
 
+    fn ak_render_rotation(library: &mut AkMeshLibrary, slot: USize, angles: AkVec3) -> Unit {
+        if !ak_mesh_rotation_matches(library.rotations[slot],angles) {
+            library.rotations[slot] = AkMeshRotation(true,angles,ak_transform_quat_from_euler(angles));
+        }
+    }
+
     fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = ak_render_ui(world,source);
         store_.library.generation = os_monotonic_ns();
         if store_.issue.status != 0 { return move store_; }
         if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));
+        resize(&mut store_.library.rotations,len(&world.entities));
         for row in 0..len(&world.order) {
             let slot: USize = cast<USize>(world.order[row])-1;
             let entity: &AkEntity = &world.entities[slot];
@@ -258,6 +266,11 @@ native {
             ak_mesh_land_material(&mut store_.library,binding,paint);
             let shaded: AkMeshBinding = ak_mesh_shader(&mut store_.library,binding,&entity.shader);
             store_.library.bindings[slot] = shaded;
+            ak_render_rotation(&mut store_.library,slot,entity.transform.value.rotation);
+        }
+        for row in 0..len(&world.order) {
+            let slot: USize = cast<USize>(world.order[row])-1;
+            if world.entities[slot].terrain.cells != 0 { ak_mesh_land_opaque(&mut store_.library,slot); }
         }
         ak_mesh_workers(&mut store_.library,len(&world.order),64);
         if !ak_mesh_prepare(&mut store_.library) {

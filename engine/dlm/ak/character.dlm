@@ -20,7 +20,14 @@ native {
     }
     record AkCharacterInput repr(C) { direction: AkVec3; jump: Bool; active: Bool; }
     record AkCharacterStats repr(C) { updated: USize; grounded: USize; sliding: USize; sweeps: U64; hits: U64; steps: U64; }
-    record AkCharacterSystem repr(C) { controllers: Buffer<AkCharacterController>; stats: AkCharacterStats; }
+    // Derived from the active Game ring. Never written into scene terrain or save data.
+    record AkCharacterField repr(C) {
+        trunks: Buffer<AkTrunkObstacle>;
+        owner: AkEntityId; generation: U64; x: I32; z: I32; height: AkTerrain;
+    }
+    record AkCharacterSystem repr(C) {
+        controllers: Buffer<AkCharacterController>; stats: AkCharacterStats; field: AkCharacterField;
+    }
     record AkCharacterContext repr(C) { collider: AkPhysicsCollider; config: AkCharacterConfig; up: AkVec3; slope: F32; }
     record AkCharacterMove repr(C) {
         position: AkWorldPosition; velocity: AkVec3; ground: AkPhysicsHit; state: U32; collisions: U32;
@@ -289,6 +296,12 @@ native {
 
     fn ak_character_land(entities: &AkWorld, physics: &AkPhysicsWorld, controller: AkCharacterController,
         move_: &mut AkCharacterMove) -> Unit {
+        let empty: AkCharacterField = zero<AkCharacterField>();
+        ak_character_land_field(entities,physics,controller,move_,&empty);
+    }
+
+    fn ak_character_land_field(entities: &AkWorld, physics: &AkPhysicsWorld, controller: AkCharacterController,
+        move_: &mut AkCharacterMove, field: &AkCharacterField) -> Unit {
         if (move_.collisions & U32(16)) != 0 { return; }
         let ctx: AkCharacterContext = ak_character_context(physics,controller);
         let body: AkPhysicsBody = physics.bodies[controller.body];
@@ -306,7 +319,14 @@ native {
             let q: AkQuat = ak_transform_quat_from_euler(tr.rotation);
             let rel: AkVec3 = ak_world_relative(axis,ak_ecs_position(ground),1024.0);
             let local: AkVec3 = ak_geo_rotate(AkQuat(-q.x,-q.y,-q.z,q.w),rel);
-            let sample: AkTerrainPoint = ak_terrain_sample(&ground.terrain,local.x/tr.scale.x,local.z/tr.scale.z);
+            let mut sample: AkTerrainPoint = zero<AkTerrainPoint>();
+            if ground.terrain.streaming && field.owner.index == entities.order[row] &&
+                field.owner.generation == ak_ecs_id_at(entities,row).generation && field.height.cells != 0 {
+                sample = ak_terrain_sample(&field.height,local.x/tr.scale.x-cast<F32>(field.x)*ground.terrain.span,
+                    local.z/tr.scale.z-cast<F32>(field.z)*ground.terrain.span);
+            } else {
+                sample = ak_terrain_sample(&ground.terrain,local.x/tr.scale.x,local.z/tr.scale.z);
+            }
             if !sample.hit { continue; }
             let n: AkVec3 = ak_geo_normalize(ak_geo_rotate(q,AkVec3(sample.n.x/tr.scale.x,
                 sample.n.y/tr.scale.y,sample.n.z/tr.scale.z)),ctx.up);
@@ -348,7 +368,24 @@ native {
             if (c.flags & U32(1)) == 0 || !ak_physics_enabled(world.bodies[c.body]) { continue; }
             if command.active && command.jump && (c.flags & U32(2)) != 0 { c.queued = 0.14; }
             let mut moved: AkCharacterMove = ak_character_move(&*world,c,command,dt,&mut system.stats);
-            ak_character_land(entities,&*world,c,&mut moved);
+            ak_character_land_field(entities,&*world,c,&mut moved,&system.field);
+            if len(&system.field.trunks) != 0 {
+                let ctx: AkCharacterContext = ak_character_context(&*world,c);
+                let half: F32 = ctx.collider.radius+ctx.collider.half_height;
+                let center: AkVec3 = ak_geo_rotate(world.bodies[c.body].rotation,ctx.collider.center);
+                for j in 0..len(&system.field.trunks) {
+                    let obstacle: AkTrunkObstacle = system.field.trunks[j];
+                    let delta: AkVec3 = ak_geo_add(ak_world_relative(moved.position,obstacle.pos,1024.0),center);
+                    if delta.y+half <= 0.0 || delta.y-half >= obstacle.height { continue; }
+                    let r: F32 = ctx.collider.radius+obstacle.radius;
+                    let d: F32 = delta.x*delta.x+delta.z*delta.z;
+                    if d >= r*r { continue; }
+                    let normal: AkVec3 = ak_geo_normalize(AkVec3(delta.x,0.0,delta.z),AkVec3(1.0,0.0,0.0));
+                    moved.position = ak_world_add_offset(moved.position,ak_geo_scale(normal,r-sqrt(d)),1024.0);
+                    let approach: F32 = ak_geo_dot(normal,moved.velocity);
+                    if approach < 0.0 { moved.velocity = ak_geo_subtract(moved.velocity,ak_geo_scale(normal,approach)); }
+                }
+            }
             if !ak_world_is_finite(moved.position) || !ak_geo_vec_finite(moved.velocity) { return false; }
             world.bodies[c.body].position = moved.position;
             world.bodies[c.body].velocity = moved.velocity;
