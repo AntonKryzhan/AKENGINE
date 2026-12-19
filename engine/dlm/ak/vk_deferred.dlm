@@ -155,17 +155,17 @@ native {
         let vs: Array<U32,3704> = ak_vk_id_vertex_shader();
         if rays {
             if virtual_ {
-                let fs: Array<U32,22109> = ak_vk_id_ray_tiles_shader();
+                let fs: Array<U32,23161> = ak_vk_id_ray_tiles_shader();
                 return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
             }
-            let fs: Array<U32,20542> = ak_vk_id_rays_shader();
+            let fs: Array<U32,21594> = ak_vk_id_rays_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
         }
         if virtual_ {
-            let fs: Array<U32,19365> = ak_vk_id_tiles_shader();
+            let fs: Array<U32,20417> = ak_vk_id_tiles_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
         }
-        let fs: Array<U32,15892> = ak_vk_id_opaque_shader();
+        let fs: Array<U32,22635> = ak_vk_id_opaque_shader();
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
     }
 
@@ -179,17 +179,17 @@ native {
         if pass_.result != 0 { return pass_; }
         if rays {
             if virtual_ {
-                let fs: Array<U32,22073> = ak_vk_ray_tiles_shader();
+                let fs: Array<U32,23125> = ak_vk_ray_tiles_shader();
                 return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fs,0,len(&fs)),3);
             }
-            let fs: Array<U32,20506> = ak_vk_ray_gbuffer_shader();
+            let fs: Array<U32,21558> = ak_vk_ray_gbuffer_shader();
             return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fs,0,len(&fs)),3);
         }
         if virtual_ {
-            let fragment: Array<U32,19329> = ak_vk_vt_gbuffer_shader();
+            let fragment: Array<U32,20381> = ak_vk_vt_gbuffer_shader();
             return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
         }
-        let fragment: Array<U32,15846> = ak_vk_gbuffer_fragment_shader();
+        let fragment: Array<U32,22589> = ak_vk_gbuffer_fragment_shader();
         return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
     }
 

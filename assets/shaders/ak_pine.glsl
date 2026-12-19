@@ -25,10 +25,34 @@ vec2 akPineFace(uint at,inout vec3 p,inout vec3 n) {
     return clamp((dir.y<0.0 ? akOctFold(o) : o)*4.0+4.0,vec2(0),vec2(8));
 }
 #else
+// BC3 carries tint and coverage/depth. BC5 stores tangent-space normal XY.
+float akBC4(uint at,uint i) {
+    uint lo=akWord(at),hi=akWord(at+1u);
+    uint bit=i*3u;
+    uint k=bit<16u ? ((lo>>16u)|(hi<<16u))>>bit : hi>>(bit-16u);
+    k&=7u;
+    float a=float(lo&255u),b=float((lo>>8u)&255u);
+    if(k==0u) return a;
+    if(k==1u) return b;
+    if(a<=b && k>5u) return k==6u ? 0.0 : 255.0;
+    return mix(a,b,float(k-1u)/(a>b ? 7.0 : 5.0));
+}
 vec4 akPineRead(uint frame,vec2 uv) {
     if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return vec4(0);
     uvec2 cell=uvec2(uv*48.0);
     uint base=akWord(3u)+akWord(0u)*16u;
+    uint words=akWord(base);
+    base++;
+    if(words==93312u) {
+        uint at=base+(frame*144u+cell.y/4u*12u+cell.x/4u)*8u;
+        uint i=(cell.y%4u)*4u+cell.x%4u;
+        float depth=akBC4(at,i);
+        if(depth==0.) return vec4(0);
+        uint c=akWord(at+2u),k=(akWord(at+3u)>>(2u*i))&3u;
+        vec2 t=vec2((c>>5u)&63u,(c>>21u)&63u)/63.;
+        float tint=k==0u ? t.x : (k==1u ? t.y : mix(t.x,t.y,float(k-1u)/3.));
+        return vec4((vec2(akBC4(at+4u,i),akBC4(at+6u,i))-127.)/127.,tint,depth);
+    }
     uint bits=akWord(base+frame*2304u+cell.y*48u+cell.x);
     if (bits==0u) return vec4(0);
     return vec4((vec2(bits&255u,(bits>>8)&255u)-127.0)/127.0,float((bits>>16)&255u)/255.0,float(bits>>24));

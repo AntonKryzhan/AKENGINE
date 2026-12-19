@@ -3,6 +3,7 @@ import ak.raster
 import ak.vk_pipeline
 import ak.vk_clusters
 import ak.vk_lights
+import ak.vk_impostor
 
 native {
     record AkVkLight repr(C) {
@@ -25,7 +26,7 @@ native {
     record AkVkMeshCache repr(C) {
         ray_shadows: Bool;
         history: AkGpuHistory; grass: Buffer<AkGrassOrder>;
-        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool;
+        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; atlas: Buffer<U32>;
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
     }
@@ -237,7 +238,8 @@ native {
     // DLM resize grows to the requested length. Reserve the complete static
     // packet before filling it so every indirect group keeps its original offsets.
     fn ak_vk_packet_words(collector: &AkGpuCollector, lib: &AkMeshLibrary) -> USize {
-        let mut words: USize = 6352+collector.groups*16+len(&lib.pine_atlas);
+        let mut words: USize = 6352+collector.groups*16;
+        if lib.pine_enabled { words = words+186625; }
         let mut remaining: USize = 2097152;
         for i in 0..len(&collector.buckets) {
             let bucket: &AkGpuBucket = &collector.buckets[i];
@@ -277,7 +279,7 @@ native {
 
     fn ak_vk_mesh_reusable(cache: &AkVkMeshCache, collector: &AkGpuCollector, lib: &AkMeshLibrary) -> Bool {
         if !cache.ready || cache.generation != lib.generation || cache.epoch != lib.geometry_epoch ||
-            cache.particles != lib.particles || cache.pine != (len(&lib.pine_atlas) == 186624) || len(&cache.slots) != len(&collector.buckets) ||
+            cache.particles != lib.particles || cache.pine != lib.pine_enabled || len(&cache.slots) != len(&collector.buckets) ||
             len(&cache.ranges) != len(&lib.meshes) { return false; }
         for i in 0..len(&collector.buckets) {
             let index: USize = collector.buckets[i].binding.mesh;
@@ -330,7 +332,7 @@ native {
                 vertices = vertices+13*10+9*8;
                 indices = indices+(12*9+8*7)*6;
             } else {
-                if index == 9 && len(&lib.pine_atlas) == 186624 { vertices = vertices+4; indices = indices+6; }
+                if index == 9 && lib.pine_enabled { vertices = vertices+4; indices = indices+6; }
                 for j in 0..len(&mesh.levels) {
                     if j >= 2 { break; }
                     indices = indices+len(&mesh.levels[j].indices);
@@ -371,13 +373,17 @@ native {
             }
         } else { ak_vk_reserve_geometry(scene,&*collector,library); }
         let mut pine: AkGpuRange = zero<AkGpuRange>();
-        if len(&library.pine_atlas) == 186624 {
+        if library.pine_enabled {
             for i in 0..len(&collector.buckets) {
                 if collector.buckets[i].binding.mesh != 9 { continue; }
                 // Place the shared table immediately after visibility metadata.
                 let at: USize = len(&scene.gpu.words);
-                resize(&mut scene.gpu.words,at+186624);
-                for k in 0..186624 { scene.gpu.words[at+k] = library.pine_atlas[k]; }
+                if len(&cache.atlas) == 0 || cache.generation != library.generation || cache.epoch != library.geometry_epoch {
+                    cache.atlas = ak_oct_atlas(&library.meshes[9]);
+                }
+                resize(&mut scene.gpu.words,at+1+len(&cache.atlas));
+                scene.gpu.words[at] = cast<U32>(len(&cache.atlas));
+                for k in 0..len(&cache.atlas) { scene.gpu.words[at+1+k] = cache.atlas[k]; }
                 pine = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
                 if reuse { break; }
                 for k in 0..4 {
@@ -530,7 +536,7 @@ native {
         }
         if scene.keep_meshes && !reuse {
             cache.generation = library.generation; cache.epoch = library.geometry_epoch;
-            cache.pine = len(&library.pine_atlas) == 186624;
+            cache.pine = library.pine_enabled;
             cache.particles = library.particles;
             // The forward shader reads only UVs from this quad. Compute supplies positions and colors.
             if library.particles {

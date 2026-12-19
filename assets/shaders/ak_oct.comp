@@ -1,0 +1,89 @@
+#version 450
+// One invocation per triangle/view. A second dispatch packs each 4x4 block.
+layout(local_size_x=64) in;
+layout(std430,binding=0) buffer Bake { uint d[]; };
+layout(push_constant) uniform Job { uint triangles; uint raw; uint blocks; uint passIndex; } job;
+vec3 read3(uint a) { return uintBitsToFloat(uvec3(d[a],d[a+1],d[a+2])); }
+void raster(uint id) {
+    uint face=id/job.triangles;
+    if (face>=81u) return;
+    uint i=21u*(id%job.triangles);
+    vec2 o=vec2(face%9u,face/9u)*.25-1.;
+    float y=1.-abs(o.x)-abs(o.y);
+    if (y<0.) o=(1.-abs(o.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(o,vec2(0)));
+    vec3 dir=normalize(vec3(o.x,y,o.y));
+    vec3 r=dot(dir.xz,dir.xz)<1e-8 ? vec3(1,0,0) : normalize(vec3(-dir.z,0,dir.x));
+    mat3 m=transpose(mat3(r,cross(r,dir),dir));
+    vec3 center=vec3(0,2.44,0);
+    vec3 a=m*(read3(i)-center), b=m*(read3(i+7)-center), c=m*(read3(i+14)-center);
+    a.xy=a.xy*(48./5.76)+24.; b.xy=b.xy*(48./5.76)+24.; c.xy=c.xy*(48./5.76)+24.;
+    vec3 u=b-a,v=c-a;
+    float det=u.x*v.y-u.y*v.x;
+    if (abs(det)<.00001) return;
+    ivec2 lo=max(ivec2(floor(min(a.xy,min(b.xy,c.xy)))),ivec2(0));
+    ivec2 hi=min(ivec2(ceil(max(a.xy,max(b.xy,c.xy)))),ivec2(48));
+    for(int y0=lo.y;y0<hi.y;++y0) for(int x=lo.x;x<hi.x;++x) {
+        vec2 p=vec2(x,y0)+.5-a.xy;
+        vec2 jk=vec2(p.x*v.y-p.y*v.x,u.x*p.y-u.y*p.x)/det;
+        vec3 w=vec3(1.-jk.x-jk.y,jk);
+        if (min(w.x,min(w.y,w.z))<-.00001) continue;
+        vec3 n=m*(mat3(read3(i+3),read3(i+10),read3(i+17))*w);
+        n=dot(n,n)<1e-10 ? vec3(0,0,1) : normalize(n);
+        uint depth=uint(clamp(128.5+44.*dot(w,vec3(a.z,b.z,c.z)),1.,255.));
+        uint tint=uint(clamp(1.+254.*dot(w,uintBitsToFloat(uvec3(d[i+6],d[i+13],d[i+20]))),0.,255.));
+        uvec2 normal=uvec2(clamp(n.xy*127.+127.5,0.,254.));
+        atomicMax(d[job.raw+face*2304u+uint(y0*48+x)],normal.x|(normal.y<<8u)|(tint<<16u)|(depth<<24u));
+    }
+}
+// BC4 UNORM. Six interpolated entries leave exact 0 and 255 for the coverage channel.
+uvec2 bc4(uint v[16],bool coverage) {
+    uint a=255u,b=0u;
+    for(int i=0;i<16;++i) if(!coverage || v[i]!=0u) { a=min(a,v[i]); b=max(b,v[i]); }
+    if(a>b) return uvec2(0);
+    uvec2 bits=uvec2(coverage ? a|(b<<8u) : b|(a<<8u),0u);
+    for(uint i=0u;i<16u;++i) {
+        uint k=0u;
+        if(coverage && v[i]==0u) k=6u;
+        else if(a!=b) {
+            uint steps=coverage ? 5u : 7u;
+            uint q=((coverage ? v[i]-a : b-v[i])*steps+(b-a)/2u)/(b-a);
+            k=q==0u ? 0u : (q==steps ? 1u : q+1u);
+        }
+        uint pos=16u+3u*i;
+        if(pos<32u) { bits.x|=k<<pos; if(pos>29u) bits.y|=k>>(32u-pos); }
+        else bits.y|=k<<(pos-32u);
+    }
+    return bits;
+}
+uint grey565(uint v) {
+    uint r=(v*31u+127u)/255u;
+    return (r<<11u)|(((v*63u+127u)/255u)<<5u)|r;
+}
+void compress(uint id) {
+    if(id>=11664u) return;
+    uint origin=job.raw+(id/144u)*2304u+((id%144u)/12u)*192u+(id%12u)*4u;
+    uint nx[16],ny[16],t[16],z[16];
+    uint low=255u,high=0u;
+    for(uint i=0u;i<16u;++i) {
+        uint v=d[origin+(i/4u)*48u+i%4u];
+        nx[i]=v&255u; ny[i]=(v>>8u)&255u; t[i]=(v>>16u)&255u; z[i]=v>>24u;
+        if(v!=0u) { low=min(t[i],low); high=max(t[i],high); }
+        else { nx[i]=127u; ny[i]=127u; }
+    }
+    if(high<low) low=0u;
+    uint mask=0u;
+    for(uint i=0u;i<16u;++i) {
+        if(z[i]==0u || high==low) continue;
+        uint q=((high-t[i])*3u+(high-low)/2u)/(high-low);
+        mask|=(q==0u ? 0u : (q==3u ? 1u : q+1u))<<(2u*i);
+    }
+    uvec2 alpha=bc4(z,true),x=bc4(nx,false),y=bc4(ny,false);
+    uint at=job.blocks+id*8u;
+    d[at]=alpha.x; d[at+1]=alpha.y;
+    d[at+2]=grey565(high)|(grey565(low)<<16u); d[at+3]=mask;
+    d[at+4]=x.x; d[at+5]=x.y; d[at+6]=y.x; d[at+7]=y.y;
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(job.passIndex==0u) raster(id); else compress(id);
+}

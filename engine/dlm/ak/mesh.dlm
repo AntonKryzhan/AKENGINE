@@ -63,7 +63,7 @@ native {
         workers: AkFrameWorkers;
         sprite_slots: Buffer<USize>; animated: Bool; canvas_time: F64; particles: Bool;
         overrides: Buffer<AkMeshBinding>;
-        programs: Buffer<U32>; pine_atlas: Buffer<U32>; pine_default: USize;
+        programs: Buffer<U32>; pine_enabled: Bool; pine_default: USize;
         rotations: Buffer<AkMeshRotation>;
     }
 
@@ -718,7 +718,7 @@ native {
         if emitter.mode != 0 { library.animated = true; library.particles = true; }
         let mut mode: U32 = 0;
         if mesh == 8 || mesh == 9 { mode = cast<U32>(mesh-7); library.animated = true; }
-        if mesh == 9 && len(&library.pine_atlas) == 0 { library.pine_atlas = ak_pine_atlas(&library.meshes[9]); }
+        if mesh == 9 { library.pine_enabled = true; }
         if !edit.enabled && mode == 0 { return AkMeshBinding(mesh,material); }
         let standard: Bool = mesh == 9 && !edit.enabled && material == 0 &&
             (images[0] | images[1] | images[2] | images[3] | images[4]) == 0;

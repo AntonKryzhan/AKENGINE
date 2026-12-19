@@ -404,7 +404,30 @@ native {
         return true;
     }
 
+    fn gpu_oct_bake() -> Bool {
+        let tree: AkMesh = ak_mesh_build(9);
+        let input: Buffer<U32> = ak_oct_input(&tree);
+        let mut packed: Buffer<U32> = buffer<U32>(0);
+        unsafe {
+            let status: AkVkStatus = ak_oct_bake(&input,&mut packed);
+            if status.result != 0 || len(&packed) != 93312 { return false; }
+        }
+        for i in 0..81 {
+            let mut covered: USize = 0;
+            for j in 0..144 { if (packed[(144*i+j)*8] & 65535) != 0 { covered = covered+1; } }
+            if covered == 0 || covered >= 144 { return false; }
+        }
+        let key: U64 = ak_oct_key(&input);
+        let mut bytes: Buffer<U8> = ak_oct_encode(&packed,key);
+        let restored: Buffer<U32> = ak_oct_decode(&bytes,key);
+        if len(&restored) != len(&packed) || ak_oct_key(&restored) != ak_oct_key(&packed) { return false; }
+        bytes[16384] = bytes[16384] ^ U8(1);
+        let bad: Buffer<U32> = ak_oct_decode(&bytes,key);
+        return len(&bad) == 0;
+    }
+
     fn main() -> I32 {
+        if os_arg_count() != 0 && !gpu_oct_bake() { return 12; }
         if !gpu_oct_views() { return 11; }
         if !gpu_open_lods() { return 10; }
         if os_arg_count() == 1 {

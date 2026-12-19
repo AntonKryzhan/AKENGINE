@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS5 · Vulkan atlas bake
+
+The pine atlas is baked on first Vulkan packet use. A triangle dispatch and a separate 4 × 4 block encoder produce interleaved BC3 tint/depth and BC5 normals. The shaders decode the storage-buffer blocks directly. The .akcache/oct entry is keyed by geometry and format revision and checked before reuse. Unavailable compute falls back to the CPU rasterizer. The Vulkan probe checks every view, cache round-trip and rejection of a damaged payload.
+
 ## FPS4 · Octahedral foliage
 
 The built-in pine uses 81 orthographic directions at 48 × 48, with three-view interpolation and per-view depth reprojection. The G-buffer, object IDs and editor picking share the sampling code. The probe checks all directions, coverage and matching poles. Unsupported scale transforms stay on geometry.
