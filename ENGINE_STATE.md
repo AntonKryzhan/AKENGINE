@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS2 · Incremental DDGI and AKARI
+
+DDGI and AKARI retain sparse surfaces in ordered runs. Animated poses are sampled independently. Movement, selection, mesh generation and material changes revalidate each run. Grid scrolls invalidate local coordinates. AKARI reuses ray links only for identical ordered points, normals, sample count and reach. The AKARI probe compares all grid entries with a full rebuild and exercises an isolated edit.
+
 ## Vulkan geometry reuse on R4
 
 - The deferred renderer reserves vertex and index capacity once per geometry upload. Each fenced frame can reuse the base meshes of animated objects and one shared UV quad for GPU emitters. Poses, morph data, emitter depth and particle state are refreshed per frame. CPU billboards, ribbons and direct geometry keep the original upload path.

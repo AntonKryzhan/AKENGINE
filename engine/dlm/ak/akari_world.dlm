@@ -8,10 +8,15 @@ native {
         point: AkVec3; normal: AkVec3; rho: AkVec3; emission: AkVec3; direct: AkVec3; incident: AkVec3;
         sky: F32; visibility: F32; directions: U32; error: F32;
     }
+    record AkVoxelBlock repr(C) { first: USize; key: U64; surfaces: Buffer<AkAkariVoxel>; }
+    record AkVoxelCache repr(C) {
+        blocks: Buffer<AkVoxelBlock>; hits: USize; misses: USize;
+    }
     record AkAkariVolume repr(C) {
         anchor: AkWorldPosition; size: USize; cell: F32; start: AkVec3; seconds: F64; stamp: U64;
         index: Buffer<U32>; voxels: Buffer<AkAkariVoxel>;
         links: Buffer<U32>; animated: Bool; sky_key: U64;
+        geometry: AkVoxelCache; link_limit: F32;
     }
     record AkAkariCache repr(C) { light: AkVec3; sky: F32; open: F32; weight: F32; }
 

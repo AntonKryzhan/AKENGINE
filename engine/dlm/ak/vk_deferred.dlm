@@ -1801,7 +1801,7 @@ native {
             state.canvas = camera.canvas;
             state.post.settings = world.post;
             state.post.clock = move clock;
-            state.probes.cache = probes;
+            state.probes.cache = move probes;
             state.akari.volume = move volume;
             state.akari.history = move history;
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,state,library);

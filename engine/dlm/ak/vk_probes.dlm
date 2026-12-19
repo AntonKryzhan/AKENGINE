@@ -12,7 +12,7 @@ native {
     record AkProbeCache repr(C) {
         rebuild: Bool; capacity: USize; occupied: AkAabb;
         center: AkWorldPosition; pitch: F32; frame: USize; cursor: USize;
-        geometry: U64; lighting: U64; stats: AkPerfProbes;
+        geometry: U64; lighting: U64; stats: AkPerfProbes; surfaces: AkVoxelCache;
     }
 
     record AkVkProbes repr(C) {
@@ -58,7 +58,7 @@ native {
     // Hash only participating surfaces. Camera rotations, jitter, light edits
     // and screen-space LOD must not cause another geometry upload.
     fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, items: &Buffer<AkVoxelItem>) -> U64 {
-        let mut hash: U64 = 1;
+        let mut hash: U64 = ak_sun_mix(lib.generation,lib.geometry_epoch);
         for row in 0..len(items) {
             let e: &AkEntity = &world.entities[items[row].slot];
             let item: AkRasterInstance = items[row].instance;
@@ -84,13 +84,15 @@ native {
     }
 
     fn ak_probe_build(words: &mut Buffer<U32>, items: &Buffer<AkVoxelItem>, lib: &AkMeshLibrary,
-        box_: AkFrustum, pitch: F32, bounds: &mut AkAabb) -> USize {
+        box_: AkFrustum, pitch: F32, bounds: &mut AkAabb, cache: &mut AkVoxelCache, world: &AkWorld) -> USize {
         let mut g: AkAkariVolume = zero<AkAkariVolume>();
         g.size = 80;
         g.cell = pitch*0.125;
         g.start = ak_akari_grey(-5.0*pitch);
         g.index = buffer<U32>(512000);
-        ak_voxel_fill(&mut g,items,lib,box_);
+        g.geometry = ak_voxel_pop(cache);
+        ak_voxel_incremental(&mut g,items,lib,box_,world);
+        *cache = move g.geometry;
         let start: USize = len(&*words);
         words[6345] = cast<U32>(start);
         // DLM resize grows to the exact requested length. Leave room for all
@@ -264,7 +266,10 @@ native {
         prep.probe_build = rebuild; prep.scroll = scroll;
         let mut mark: U64 = ak_prep_end(prep,3,begin);
         if rebuild {
-            stats.voxels = ak_probe_build(words,&items,lib,box_,pitch,&mut cache.occupied);
+            if cold || scroll { cache.surfaces = zero<AkVoxelCache>(); }
+            let mut bounds: AkAabb = zero<AkAabb>();
+            stats.voxels = ak_probe_build(words,&items,lib,box_,pitch,&mut bounds,&mut cache.surfaces,world);
+            cache.occupied = bounds;
             mark = ak_prep_end(prep,4,mark);
         }
         cache.rebuild = rebuild;

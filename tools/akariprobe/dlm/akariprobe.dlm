@@ -225,6 +225,34 @@ native {
         assert(!ak_post_valid(invalid));
     }
 
+    fn ak_probe_sparse(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        let mut g: AkAkariVolume = zero<AkAkariVolume>();
+        let frustum: AkFrustum = ak_akari_grid(&mut g,camera,32,0.5,16.0);
+        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,frustum);
+        assert(len(&items) >= 2);
+        let mut batch: Buffer<AkVoxelItem> = buffer<AkVoxelItem>(0);
+        for i in 0..129 { push(&mut batch,items[1]); }
+        for i in 0..3 {
+            if i == 2 { batch[128].instance.object.translation.x = 3.0; }
+            g.index = buffer<U32>(32768);
+            resize(&mut g.voxels,0);
+            ak_voxel_incremental(&mut g,&batch,lib,frustum,world);
+            if i == 0 { assert(g.geometry.misses == 2); }
+            if i == 1 { assert(g.geometry.hits == 2 && g.geometry.misses == 0); }
+            if i == 2 { assert(g.geometry.hits == 1 && g.geometry.misses == 1); }
+            let mut ref_: AkAkariVolume = zero<AkAkariVolume>();
+            ref_.size = 32; ref_.start = g.start; ref_.cell = 0.5;
+            ref_.index = buffer<U32>(32768);
+            ak_voxel_fill(&mut ref_,&batch,lib,frustum);
+            assert(len(&ref_.voxels) == len(&g.voxels) && len(&g.voxels) != 0);
+            for cell in 0..32768 { assert(ref_.index[cell] == g.index[cell]); }
+            for k in 0..len(&g.voxels) {
+                assert(g.voxels[k].error == ref_.voxels[k].error);
+                assert(ak_geo_length_squared(ak_geo_subtract(g.voxels[k].normal,ref_.voxels[k].normal)) == 0.0);
+            }
+        }
+    }
+
     fn main() -> I32 {
         let loaded: AkSceneLoad = ak_scene_parse(utf8_bytes("AKSCENE 18\nname \"Probe\"\npost 0 1 0.12 1 0.5 1 1 0.12 0 1.2 0 0 32 0 8 0\nentity 1 1 \"Eye\" 0 1.6 -4 0 0 0 1 1 1\ncamera 1 1 55 0.05 150 1\nentity 2 1 \"Floor\" 0 -0.1 2 0 0 0 9 0.2 10\nmesh 2 1 \"builtin:cube\" \"builtin:default\"\nentity 3 1 \"Box\" 0 0.95 1 0 21 0 1.9 1.9 1.9\nmesh 3 1 \"builtin:cube\" \"builtin:default\"\nentity 4 1 \"Key\" -2 3.8 0 0 0 0 1 1 1\nlight 4 1 point 55 1 0.7 0.3 12 20 35\n"));
         assert(loaded.status == 0);
@@ -237,6 +265,7 @@ native {
         let mut state: AkResidency = ak_residency_create(&scene.world,&settings);
         let camera: AkRasterCamera = ak_raster_camera(&scene.world,161,93,true);
         ak_residency_drain(&mut state,&source,&scene.world,camera.position);
+        ak_probe_sparse(&scene.world,camera,&state.library);
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
         assert(ak_frame_resize(&mut frame,161,93));
         ak_raster_scene(&mut frame,&scene.world,camera,&state.library);

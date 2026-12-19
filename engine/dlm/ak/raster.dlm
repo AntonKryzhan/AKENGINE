@@ -1139,15 +1139,7 @@ native {
             for j in 0..13 { item = wrapping_mul(item ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
             stamp = wrapping_mul(stamp ^ item,U64(1099511628211));
         }
-        for i in 0..len(&library.materials) {
-            let m: AkMeshMaterial = library.materials[i];
-            let data_: Array<F32,12> = array<Array<F32,12>>(m.diffuse.x,m.diffuse.y,m.diffuse.z,m.surface.emission.x,m.surface.emission.y,
-                m.surface.emission.z,m.surface.opacity,m.surface.metallic,m.texture.scale_u,m.texture.scale_v,m.texture.offset_u,m.texture.offset_v);
-            for j in 0..12 { stamp = wrapping_mul(stamp ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
-            stamp = wrapping_mul(stamp ^ cast<U64>(m.texture.index),U64(1099511628211));
-            if m.texture.clamp_ { stamp = stamp ^ U64(1); }
-            if ak_material_blends(m.surface) || m.surface.particle { stamp = stamp ^ U64(2); }
-        }
+        stamp = ak_voxel_materials(library,stamp);
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[0])),U64(1099511628211));
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[2])),U64(1099511628211));
         return stamp ^ cast<U64>(bits(world.post.values[12]));
@@ -1437,13 +1429,148 @@ native {
         }
     }
 
+    fn ak_voxel_materials(library: &AkMeshLibrary, seed: U64) -> U64 {
+        let mut stamp: U64 = seed;
+        for i in 0..len(&library.materials) {
+            let m: AkMeshMaterial = library.materials[i];
+            let data_: Array<F32,12> = array<Array<F32,12>>(m.diffuse.x,m.diffuse.y,m.diffuse.z,m.surface.emission.x,m.surface.emission.y,
+                m.surface.emission.z,m.surface.opacity,m.surface.metallic,m.texture.scale_u,m.texture.scale_v,m.texture.offset_u,m.texture.offset_v);
+            for j in 0..12 { stamp = wrapping_mul(stamp ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
+            stamp = wrapping_mul(stamp ^ cast<U64>(m.texture.index),U64(1099511628211));
+            if m.texture.clamp_ { stamp = stamp ^ U64(1); }
+            if ak_material_blends(m.surface) || m.surface.particle { stamp = stamp ^ U64(2); }
+        }
+        return stamp;
+    }
+
+    fn ak_voxel_key(key: U64, row: AkVoxelItem, mesh: &AkMesh) -> U64 {
+        let item: AkRasterInstance = row.instance;
+        let t: AkRasterObject = item.object;
+        let data_: Array<F32,10> = array<Array<F32,10>>(t.translation.x,t.translation.y,t.translation.z,
+            t.rotation.x,t.rotation.y,t.rotation.z,t.rotation.w,t.scale.x,t.scale.y,t.scale.z);
+        let mut stamp: U64 = wrapping_mul(key ^ cast<U64>(row.slot),U64(1099511628211));
+        stamp = wrapping_mul(stamp ^ cast<U64>(item.binding.mesh),U64(1099511628211));
+        stamp = wrapping_mul(stamp ^ cast<U64>(item.binding.material),U64(1099511628211));
+        stamp = wrapping_mul(stamp ^ cast<U64>(len(&mesh.vertices)),U64(1099511628211));
+        stamp = wrapping_mul(stamp ^ cast<U64>(len(&mesh.indices)),U64(1099511628211));
+        for j in 0..10 { stamp = wrapping_mul(stamp ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
+        return stamp;
+    }
+
+    fn ak_voxel_take(block: &mut AkVoxelBlock) -> AkVoxelBlock { return move *block; }
+    fn ak_voxel_parts(data_: &mut Buffer<AkAkariVoxel>) -> Buffer<AkAkariVoxel> { return move *data_; }
+    fn ak_voxel_pop(data_: &mut AkVoxelCache) -> AkVoxelCache { return move *data_; }
+
+    // Keep contiguous runs so ties are resolved exactly as in the serial voxelizer.
+    // A moving rigid object invalidates its run. Skinned poses are always evaluated.
+    fn ak_voxel_incremental(g: &mut AkAkariVolume, items: &Buffer<AkVoxelItem>, lib: &AkMeshLibrary,
+        box_: AkFrustum, world: &AkWorld) -> Unit {
+        if len(items) < 8 || g.size > 128 {
+            g.geometry = zero<AkVoxelCache>();
+            ak_voxel_fill(g,items,lib,box_);
+            return;
+        }
+        let grid: AkVoxelGrid = AkVoxelGrid(g.size,g.cell,g.start,box_,lib.canvas_time);
+        let seed: U64 = ak_voxel_materials(lib,wrapping_mul(lib.generation,U64(1099511628211)) ^ lib.geometry_epoch);
+        let mut old: Buffer<AkVoxelBlock> = move g.geometry.blocks;
+        g.geometry.blocks = buffer<AkVoxelBlock>(0);
+        g.geometry = zero<AkVoxelCache>();
+        let mut ranges: Buffer<AkVoxelRange> = buffer<AkVoxelRange>(0);
+        let mut dest: Buffer<USize> = buffer<USize>(0);
+        let mut row: USize = 0;
+        while row < len(items) {
+            let first: USize = row;
+            let mut key: U64 = seed;
+            let mut skin: Bool = false;
+            while row < len(items) && row-first < 128 {
+                let mesh: &AkMesh = &lib.meshes[items[row].instance.binding.mesh];
+                let animated: Bool = len(&mesh.rig.weights) != 0;
+                let dynamic: Bool = animated || world.entities[items[row].slot].script.kind != 0;
+                if dynamic && first != row { break; }
+                key = ak_voxel_key(key,items[row],mesh);
+                skin = animated;
+                if skin { g.animated = true; }
+                row = row+1;
+                if dynamic { break; }
+            }
+            let slot: USize = len(&g.geometry.blocks);
+            if !skin && slot < len(&old) && old[slot].key == key && old[slot].first == items[first].slot {
+                push(&mut g.geometry.blocks,ak_voxel_take(&mut old[slot]));
+                g.geometry.hits = g.geometry.hits+1;
+            } else {
+                push(&mut g.geometry.blocks,AkVoxelBlock(items[first].slot,key,buffer<AkAkariVoxel>(0)));
+                push(&mut ranges,AkVoxelRange(first,row));
+                push(&mut dest,slot);
+            }
+        }
+        g.geometry.misses = len(&ranges);
+        let mut at: USize = 0;
+        while at < len(&ranges) {
+            let mut end: USize = at+4;
+            if end > len(&ranges) { end = len(&ranges); }
+            if end-at > 1 && len(&lib.workers.pool) != 0 && lib.workers.lanes > 1 {
+                let mut parts: Buffer<Buffer<AkAkariVoxel>> = parallel_map(&lib.workers.pool[0],at,end,1,ak_voxel_job,
+                    &ranges,grid,items,&lib.meshes,&lib.materials,&lib.textures,&lib.linear);
+                for k in at..end { g.geometry.blocks[dest[k]].surfaces = ak_voxel_parts(&mut parts[k-at]); }
+            } else {
+                for k in at..end {
+                    g.geometry.blocks[dest[k]].surfaces = ak_voxel_job(k,&ranges,grid,items,&lib.meshes,&lib.materials,&lib.textures,&lib.linear);
+                }
+            }
+            at = end;
+        }
+        let mut retained: USize = 0;
+        for k in 0..len(&g.geometry.blocks) {
+            let block: &AkVoxelBlock = &g.geometry.blocks[k];
+            retained = retained+len(&block.surfaces);
+            for j in 0..len(&block.surfaces) {
+                let v: AkAkariVoxel = block.surfaces[j];
+                let id: USize = ak_akari_index(v.point,g.size);
+                let prev: USize = cast<USize>(g.index[id]);
+                if prev == 0 {
+                    push(&mut g.voxels,v);
+                    g.index[id] = cast<U32>(len(&g.voxels));
+                } else if v.error < g.voxels[prev-1].error { g.voxels[prev-1] = v; }
+            }
+        }
+        if retained > 524288 { g.geometry = zero<AkVoxelCache>(); }
+    }
+
     fn ak_akari_geometry(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: USize, cell: F32, span: F32) -> Unit {
-        let frustum: AkFrustum = ak_akari_grid(g,camera,size,cell,span);
+        let mut view: AkRasterCamera = camera;
+        let same: Bool = g.size == size && g.cell == cell &&
+            ak_geo_length_squared(ak_world_relative(camera.position,g.anchor,1024.0)) < span*span*0.015625;
+        if same { view.position = g.anchor; }
+        else { g.geometry = zero<AkVoxelCache>(); }
+        let previous: Buffer<AkAkariVoxel> = move g.voxels;
+        let links: Buffer<U32> = move g.links;
+        g.links = buffer<U32>(0);
+        g.voxels = buffer<AkAkariVoxel>(0);
+        let frustum: AkFrustum = ak_akari_grid(g,view,size,cell,span);
         g.index = buffer<U32>(size*size*size);
-        resize(&mut g.voxels,0);
-        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,frustum);
-        ak_voxel_fill(g,&items,lib,frustum);
+        let items: Buffer<AkVoxelItem> = ak_voxel_items(world,view,lib,frustum);
+        ak_voxel_incremental(g,&items,lib,frustum,world);
+        let limit: F32 = world.post.values[12];
+        let mut keep: Bool = same && g.link_limit == limit && len(&previous) == len(&g.voxels) &&
+            len(&links) == len(&g.voxels)*(8+cast<USize>(world.post.akari[0])*6);
+        g.link_limit = limit;
+        if keep {
+            for i in 0..len(&g.voxels) {
+                let a: AkAkariVoxel = previous[i];
+                let b: AkAkariVoxel = g.voxels[i];
+                if a.point.x != b.point.x || a.point.y != b.point.y || a.point.z != b.point.z ||
+                    a.normal.x != b.normal.x || a.normal.y != b.normal.y || a.normal.z != b.normal.z { keep = false; break; }
+            }
+        }
+        if keep {
+            g.links = move links;
+            for i in 0..len(&g.voxels) {
+                g.voxels[i].directions = previous[i].directions;
+                g.voxels[i].sky = previous[i].sky;
+                g.voxels[i].visibility = previous[i].visibility;
+            }
+        }
     }
 
     fn ak_akari_grid(g: &mut AkAkariVolume, camera: AkRasterCamera, size: USize, cell: F32, span: F32) -> AkFrustum {
