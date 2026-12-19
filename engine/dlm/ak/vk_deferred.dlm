@@ -650,11 +650,13 @@ native {
             let viewport: VkViewport = VkViewport(cast<F32>(rect.offset.x),cast<F32>(rect.offset.y),side,side,0.0,1.0);
             call_trusted(vkCmdSetViewport,api.cmdSetViewport,cmd,0,1,as_raw(borrowed_ptr(&viewport)));
             call_trusted(vkCmdSetScissor,api.cmdSetScissor,cmd,0,1,as_raw(borrowed_ptr(&rect)));
+            let mut tolerance: F32 = 0.0;
             if page >= 832 {
                 constants.projection = array<Array<F32,4>>(0.0,0.0,0.0,cast<F32>(page-831));
             } else {
                 let level: USize = page/256;
                 let grid: AkSunGrid = c.grid[level];
+                tolerance = 1.5*grid.pitch/side;
                 let x: F32 = cast<F32>(page%grid.side)+0.5;
                 let y: F32 = cast<F32>((page%256)/grid.side)+0.5;
                 constants.projection = array<Array<F32,4>>(from_bits<F32>(c.words[level*4])+x*grid.pitch,
@@ -678,7 +680,8 @@ native {
                     }
                     call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,17,0,cast<U32>(size_of<AkVkSurfacePush>()),
                         handle_ptr<U8>(handle(as_raw(borrowed_ptr(&constants)))));
-                    call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,cmd,draw.count,batch.instances,draw.first,draw.base,0);
+                    let range: AkGpuRange = ak_shadow_lod(&scene.sun,draw,j,tolerance);
+                    call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,cmd,range.count,batch.instances,range.first,range.base,0);
                 }
             }
         }

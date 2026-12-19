@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS3 · Imported mesh LOD and sun shadows
+
+Rigid imports without a useful closed-ring reduction use material-local vertex clustering. The error bound is measured in mesh space and feeds projected error selection. Sun pages use at most 1.5 texels of geometric error at the largest instance scale in a batch. Local maps use full geometry. Dynamic rigs and billboard quads are excluded from shadow reductions. The GPU probe covers split vertex grids, material ranges and shadow selection.
+
 ## FPS2 · Incremental DDGI and AKARI
 
 DDGI and AKARI retain sparse surfaces in ordered runs. Animated poses are sampled independently. Movement, selection, mesh generation and material changes revalidate each run. Grid scrolls invalidate local coordinates. AKARI reuses ray links only for identical ordered points, normals, sample count and reach. The AKARI probe compares all grid entries with a full rebuild and exercises an isolated edit.

@@ -161,7 +161,81 @@ native {
         return true;
     }
 
+    // Open cards and split-normal imports can have no closed ring to collapse.
+    // A cell owns an existing vertex, separately for every material section.
+    fn ak_lod_cluster(mesh: &AkMesh, radius: F32, bins: USize) -> AkMeshLod {
+        let mut result: AkMeshLod = zero<AkMeshLod>();
+        let cells: USize = bins*bins*bins;
+        let mut owners: Buffer<U32> = buffer<U32>(cells);
+        let mut touched: Buffer<USize> = buffer<USize>(0);
+        let step: F32 = cast<F32>(bins)/(radius*2.0);
+        let top: F32 = cast<F32>(bins-1);
+        let mut error: F32 = 0.0;
+        for j in 0..ak_mesh_sections(mesh) {
+            let part: AkMeshRange = ak_mesh_section(mesh,j);
+            let first: USize = len(&result.indices);
+            for k in 0..part.count/3 {
+                let at: USize = part.first+3*k;
+                let mut tri: Array<U32,3> = zero<Array<U32,3>>();
+                let mut src: Array<AkVec3,3> = zero<Array<AkVec3,3>>();
+                let mut dst: Array<AkVec3,3> = zero<Array<AkVec3,3>>();
+                for v in 0..3 {
+                    let id: U32 = mesh.indices[at+v];
+                    let a: AkMeshVertex = mesh.vertices[cast<USize>(id)];
+                    let q: AkVec3 = ak_geo_scale(ak_geo_subtract(a.position,mesh.bounds.minimum),step);
+                    let cell: USize = cast<USize>(floor(ak_math_clamp(q.x,0.0,top)))+bins*(cast<USize>(floor(ak_math_clamp(q.y,0.0,top)))+
+                        bins*cast<USize>(floor(ak_math_clamp(q.z,0.0,top))));
+                    if owners[cell] == 0 { owners[cell] = id+1; push(&mut touched,cell); }
+                    let b: AkMeshVertex = mesh.vertices[cast<USize>(owners[cell]-1)];
+                    tri[v] = id;
+                    src[v] = a.position; dst[v] = a.position;
+                    if ak_geo_dot(a.normal,b.normal) > 0.55 && abs(a.u-b.u) < 0.48 && abs(a.v-b.v) < 0.48 {
+                        tri[v] = owners[cell]-1;
+                        dst[v] = b.position;
+                        error = ak_geo_max_scalar(error,ak_geo_length_squared(ak_geo_subtract(a.position,b.position)));
+                    }
+                }
+                if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] { continue; }
+                let before: AkVec3 = ak_geo_cross(ak_geo_subtract(src[1],src[0]),ak_geo_subtract(src[2],src[0]));
+                let after: AkVec3 = ak_geo_cross(ak_geo_subtract(dst[1],dst[0]),ak_geo_subtract(dst[2],dst[0]));
+                if ak_geo_dot(before,after) <= 0.0 {
+                    for v in 0..3 { tri[v] = mesh.indices[at+v]; }
+                }
+                for v in 0..3 { push(&mut result.indices,tri[v]); }
+            }
+            if first == len(&result.indices) {
+                for k in 0..part.count { push(&mut result.indices,mesh.indices[part.first+k]); }
+            }
+            push(&mut result.ranges,AkMeshRange(first,len(&result.indices)-first,part.material));
+            for k in 0..len(&touched) { owners[touched[k]] = 0; }
+            resize(&mut touched,0);
+        }
+        result.error = sqrt(error);
+        return move result;
+    }
+
     fn ak_mesh_lods(mesh: &mut AkMesh) -> Unit {
+        if len(&mesh.rig.weights) != 0 || len(&mesh.levels) != 0 { return; }
+        ak_mesh_ring_lods(mesh);
+        if len(&mesh.levels) == 2 || len(&mesh.indices) < 96 || len(&mesh.indices) > 4294967294 { return; }
+        let radius: F32 = ak_geo_length(ak_geo_extents(mesh.bounds));
+        if !is_finite(radius) || radius <= 0.000001 { return; }
+        let bins: Array<USize,5> = array<Array<USize,5>>(32,20,12,8,5);
+        for i in 0..5 {
+            let n: USize = len(&mesh.levels);
+            let mut last: USize = len(&mesh.indices);
+            if n != 0 { last = len(&mesh.levels[n-1].indices); }
+            let mut level: AkMeshLod = ak_lod_cluster(&*mesh,radius,bins[i]);
+            if !is_finite(level.error) || len(&level.indices)*10 > last*9 ||
+                len(&level.indices)*12 < len(&mesh.indices) || level.error > radius*0.48 { continue; }
+            if n != 0 { level.error = ak_geo_max_scalar(level.error,mesh.levels[n-1].error); }
+            level.error = ak_geo_max_scalar(level.error,0.00001);
+            push(&mut mesh.levels,move level);
+            if len(&mesh.levels) == 2 { break; }
+        }
+    }
+
+    fn ak_mesh_ring_lods(mesh: &mut AkMesh) -> Unit {
         let n: USize = len(&mesh.vertices);
         let count: USize = len(&mesh.indices);
         if n < 48 || count < 192 || count > 4294967294 || len(&mesh.levels) != 0 { return; }

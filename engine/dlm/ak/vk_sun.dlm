@@ -170,6 +170,13 @@ native {
         for j in item.first..item.first+item.count {
             let draw: AkVkDraw = scene.draws[j];
             stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
+            if j < len(&scene.sun.levels) {
+                let lod: AkShadowLods = scene.sun.levels[j];
+                for l in 0..2 {
+                    stamp.key = ak_sun_mix(stamp.key,cast<U64>(lod.ranges[l].count));
+                    stamp.key = ak_sun_mix(stamp.key,cast<U64>(bits(lod.errors[l])));
+                }
+            }
             // Wind depends on the submitted clock. A paused scene has the
             // exact same deformed blades even when the camera is orbiting.
             if draw.material.effect != 0 {

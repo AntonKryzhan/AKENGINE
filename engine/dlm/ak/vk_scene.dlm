@@ -13,9 +13,12 @@ native {
         pose: AkCasterPose; center: AkVec3; x: F32; y: F32; radius: F32; stamp: U64; animated: Bool; visible: Bool;
         object: USize; first: USize; count: USize;
     }
+    record AkShadowLods repr(C) {
+        ranges: Array<AkGpuRange,2>; errors: Array<F32,2>;
+    }
     record AkSunFrame repr(C) {
         x: AkVec3; y: AkVec3; eye_x: F32; eye_y: F32; basis: U64;
-        casters: Buffer<AkSunCaster>;
+        casters: Buffer<AkSunCaster>; levels: Buffer<AkShadowLods>;
     }
     // Describes the combined device-local buffer owned by one fenced frame.
     // Retain rigid view transforms separately from the device geometry layout.
@@ -293,6 +296,16 @@ native {
 
     // Depth depends on the shape, wind and opacity mask, never on the
     // color variation used by different patches of the same grass or tree.
+    fn ak_shadow_lod(sun: &AkSunFrame, draw: AkVkDraw, slot: USize, budget: F32) -> AkGpuRange {
+        if slot < len(&sun.levels) && budget > 0.0 {
+            let lod: AkShadowLods = sun.levels[slot];
+            for j in 0..2 {
+                if lod.ranges[1-j].count != 0 && lod.errors[1-j] <= budget { return lod.ranges[1-j]; }
+            }
+        }
+        return AkGpuRange(draw.first,draw.count,draw.base);
+    }
+
     fn ak_vk_shadow_compatible(a: AkVkDraw, shape: AkGpuRange, m: AkMeshMaterial, slot: USize) -> Bool {
         if a.first != shape.first || a.count != shape.count || a.base != shape.base ||
             a.material.effect != m.effect { return false; }
@@ -457,6 +470,7 @@ native {
                     depth_draw = caster+1;
                     if sections { depth_draw = 0; }
                 }
+                let mut largest: F32 = 0.0;
                 let objects: USize = len(&scene.gpu.words);
                 if objects > 268435455 { return AkVkStatus(-1003,"Vulkan instance storage"); }
                 resize(&mut scene.gpu.words,objects+count*16);
@@ -464,6 +478,7 @@ native {
                     let mut row: USize = first+k;
                     if grass { row = cache.grass[i].order[row]; }
                     let item: AkGpuObject = bucket.objects[row];
+                    largest = ak_geo_max_scalar(largest,ak_geo_max_scalar(abs(item.scale.x),ak_geo_max_scalar(abs(item.scale.y),abs(item.scale.z))));
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
@@ -494,6 +509,20 @@ native {
                     let split: Bool = mode == 1 && !library.policy.no_clusters;
                     let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices);
                     if gpu.command == 0 { return AkVkStatus(-1003,"Vulkan indirect storage"); }
+                    if mode != 0 && geometry.levels > 1 && !library.policy.no_shadows {
+                        let id: USize = caster+j;
+                        if id >= len(&scene.sun.levels) { resize(&mut scene.sun.levels,id+1); }
+                        for l in 1..geometry.levels {
+                            // Shadow maps never use camera-facing geometry.
+                            if l == 2 && mode == 3 { break; }
+                            let lod: AkGpuRange = ak_gpu_section(geometry,mesh,section,l);
+                            let err: F32 = ak_gpu_lod_error(mesh,index,l)*largest;
+                            if lod.count >= range.count || err <= 0.0 { continue; }
+                            let old: F32 = scene.sun.levels[id].errors[l-1];
+                            scene.sun.levels[id].ranges[l-1] = lod;
+                            scene.sun.levels[id].errors[l-1] = ak_geo_max_scalar(old,err);
+                        }
+                    }
                     push(&mut scene.draws,AkVkDraw(range.first,range.count,range.base,library.materials[slot],gpu,slot));
                 }
                 first = first+count;

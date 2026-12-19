@@ -351,7 +351,45 @@ native {
         return 0;
     }
 
+    fn gpu_open_lods() -> Bool {
+        let mut mesh: AkMesh = zero<AkMesh>();
+        for y in 0..10 {
+            for x in 0..10 {
+                for k in 0..6 {
+                    let mut i: USize = x; if k == 1 || k == 4 || k == 5 { i = i+1; }
+                    let mut j: USize = y; if k == 2 || k == 3 || k == 5 { j = j+1; }
+                    let u: F32 = cast<F32>(i)*0.1;
+                    let v: F32 = cast<F32>(j)*0.1;
+                    push(&mut mesh.indices,cast<U32>(len(&mesh.vertices)));
+                    ak_mesh_vertex(&mut mesh,AkVec3(u,v,0.0),AkVec3(0.0,0.0,1.0),u,v);
+                }
+            }
+        }
+        push(&mut mesh.ranges,AkMeshRange(0,300,3));
+        push(&mut mesh.ranges,AkMeshRange(300,300,4));
+        ak_mesh_lods(&mut mesh);
+        let mut n: USize = 600;
+        for i in 0..len(&mesh.levels) {
+            let level: &AkMeshLod = &mesh.levels[i];
+            if level.error <= 0.0 || len(&level.indices) >= n || len(&level.ranges) != 2 { return false; }
+            n = len(&level.indices);
+            for k in 0..2 {
+                let r: AkMeshRange = level.ranges[k];
+                if r.material != k+3 || r.count == 0 || r.count%3 != 0 { return false; }
+                for j in r.first..r.first+r.count { if cast<USize>(level.indices[j])/300 != k { return false; } }
+            }
+        }
+        let mut sun: AkSunFrame = zero<AkSunFrame>();
+        let mut draw: AkVkDraw = zero<AkVkDraw>();
+        draw.count = 600;
+        let mut lod: AkShadowLods = zero<AkShadowLods>();
+        lod.ranges[0] = AkGpuRange(600,300,0); lod.errors[0] = 0.12;
+        push(&mut sun.levels,lod);
+        return n < 600 && ak_shadow_lod(&sun,draw,0,0.05).count == 600 && ak_shadow_lod(&sun,draw,0,0.13).count == 300;
+    }
+
     fn main() -> I32 {
+        if !gpu_open_lods() { return 10; }
         if os_arg_count() == 1 {
             let mode: Buffer<U8> = os_arg(0);
             if ak_text_equal(slice(&mode,0,len(&mode)),utf8_bytes("--foliage")) { return gpu_forest(); }
