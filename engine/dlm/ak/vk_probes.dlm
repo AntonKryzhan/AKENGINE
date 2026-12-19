@@ -93,7 +93,12 @@ native {
         ak_voxel_fill(&mut g,items,lib,box_);
         let start: USize = len(&*words);
         words[6345] = cast<U32>(start);
-        resize(words,start+512000+12*len(&g.voxels));
+        // DLM resize grows to the exact requested length. Leave room for all
+        // 256 update tags and the film header so the first push does not
+        // allocate and copy the entire occupancy grid on each probe scroll.
+        let end: USize = start+512000+12*len(&g.voxels);
+        resize(words,end+320);
+        resize(words,end);
         // The newly extended words are zeroed. Scatter only occupied cells
         // in the original order, without copying all 512000 indices.
         for i in 0..len(&g.voxels) {

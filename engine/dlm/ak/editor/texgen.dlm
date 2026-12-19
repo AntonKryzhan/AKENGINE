@@ -371,6 +371,19 @@ native {
         return true;
     }
 
+    // Exact 256x256 RGBA result of the shipped initial recipe, never a thumbnail.
+    // Consume only during initial selection. Every edit still invalidates the preview.
+    fn ak_tex_first_image(t: &mut AkTexGen, bank: &Buffer<U8>) -> Bool {
+        if len(bank) != 24+65536*4 || read_le<U32>(bank,0) != U32(0x31464b41) ||
+            read_le<U32>(bank,4) != 256 || read_le<U64>(bank,8) != t.browser.key || t.index != 1 ||
+            t.board || t.preview_node || t.channel != 0 || t.tab == 2 ||
+            read_le<U64>(bank,16) != ak_asset_hash(slice(bank,24,65536*4),U64(14695981039346656037)) { return false; }
+        resize(&mut t.image,65536);
+        for i in 0..65536 { t.image[i] = read_le<U32>(bank,24+4*i); }
+        t.width = 256;
+        return true;
+    }
+
     fn ak_tex_select(t: &mut AkTexGen, id: USize) -> Bool {
         if !ak_tex_catalog(t) || id >= len(&t.entries) { return false; }
         let item: AkTexEntry = t.entries[id];

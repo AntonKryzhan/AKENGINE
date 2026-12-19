@@ -116,7 +116,8 @@ native {
         if file.status != 0 { return false; }
         let bytes: Slice<U8> = slice(&file.bytes,0,len(&file.bytes));
         let mut image: AkImage = zero<AkImage>();
-        if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(bytes); }
+        if ak_composite_path(path) { image = ak_image_composite(bytes); }
+        else if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(bytes); }
         else if ak_asset_has_extension(path,utf8_bytes(".bmp")) { image = ak_image_bmp(bytes); }
         else if ak_asset_has_extension(path,utf8_bytes(".tga")) { image = ak_image_tga(bytes); }
         if !image.valid { return false; }
@@ -182,6 +183,13 @@ native {
         return ak_tex_file(t,path,action == 1);
     }
 
+    trust "ak.editor.log.v1";
+    extern "C" fn ak_editor_event_v1(event: Ptr<U8>, n: USize, code: I32) -> Unit from "ak.editor.log.v1" guarantees(NoUnwind);
+    fn ak_editor_event(label: Utf8, code: I32) -> Unit {
+        let text: Slice<U8> = utf8_bytes(label);
+        unsafe { ak_editor_event_v1(data(text),len(text),code); }
+    }
+
     fn ak_tex_begin(t: &mut AkTexGen) -> Bool {
         if !t.open {
             if t.width == 1 { t.width = 0; }
@@ -190,7 +198,15 @@ native {
         t.open = true;
         if t.size == 0 { t.size = 512; }
         if len(&t.graph.nodes) != 0 { return true; }
-        if ak_tex_select(t,0) { t.dirty = false; return true; }
+        ak_editor_event("TEXGEN first catalog selection",0);
+        if ak_tex_select(t,0) {
+            t.dirty = false;
+            let first: Buffer<U8> = ak_tex_embedded(463,24+65536*4);
+            if ak_tex_first_image(t,&first) { ak_editor_event("TEXGEN first RGBA preview ready",256); }
+            else { ak_editor_event("TEXGEN cache unavailable, generating preview",0); }
+            return true;
+        }
+        ak_editor_event("TEXGEN catalog unavailable",-1);
         let mut n: AkTexNode = ak_tex_node(21);
         t.graph.outputs[0] = 1; t.graph.defaults[1] = 0.62; t.graph.defaults[2] = 1.0;
         ak_tex_add(t,n);
@@ -221,6 +237,7 @@ native {
     fn ak_tex_line(t: &mut AkTexGen, doc: &mut AkDocument, action: Slice<U8>, arg: Slice<U8>) -> Bool {
         if t.size == 0 { t.size = 512; }
         t.open = true;
+        if ak_text_equal(action,utf8_bytes("begin")) { return ak_tex_begin(t); }
         if ak_text_equal(action,utf8_bytes("board")) { t.board = true; return true; }
         if ak_text_equal(action,utf8_bytes("open")) { return ak_tex_file(t,arg,false); }
         if ak_text_equal(action,utf8_bytes("save")) { return ak_tex_file(t,arg,true); }

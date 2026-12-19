@@ -117,19 +117,26 @@ native {
             let x1: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(high,x)+1.0,0.0,extent)));
             let y0: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(low,y),0.0,extent)));
             let y1: USize = cast<USize>(floor(ak_math_clamp(ak_akari_axis(high,y)+1.0,0.0,extent)));
+            let px: F32 = ak_akari_axis(p,x);
+            let py: F32 = ak_akari_axis(p,y);
+            let ux: F32 = ak_akari_axis(u,x); let uy: F32 = ak_akari_axis(u,y);
+            let vx: F32 = ak_akari_axis(v,x); let vy: F32 = ak_akari_axis(v,y);
             for j in y0..y1 {
+                let dy: F32 = cast<F32>(j)+0.5-py;
+                let bx: F32 = dy*vx; let cx: F32 = dy*ux;
                 for i in x0..x1 {
-                    let dx: F32 = cast<F32>(i)+0.5-ak_akari_axis(p,x);
-                    let dy: F32 = cast<F32>(j)+0.5-ak_akari_axis(p,y);
-                    let mut b: F32 = ak_geo_max_scalar(0.0,(dx*ak_akari_axis(v,y)-dy*ak_akari_axis(v,x))*inv);
-                    let mut c: F32 = ak_geo_max_scalar(0.0,(dy*ak_akari_axis(u,x)-dx*ak_akari_axis(u,y))*inv);
+                    let dx: F32 = cast<F32>(i)+0.5-px;
+                    let mut b: F32 = ak_geo_max_scalar(0.0,(dx*vy-bx)*inv);
+                    let mut c: F32 = ak_geo_max_scalar(0.0,(cx-dx*uy)*inv);
                     let scale: F32 = 1.0/ak_geo_max_scalar(1.0,b+c);
                     b = b*scale; c = c*scale;
                     let hit: AkVec3 = ak_geo_add(p,ak_geo_add(ak_geo_scale(u,b),ak_geo_scale(v,c)));
-                    if !ak_akari_inside(hit,extent) || cast<USize>(floor(ak_akari_axis(hit,x))) != i || cast<USize>(floor(ak_akari_axis(hit,y))) != j { continue; }
-                    let local: AkVec3 = AkVec3(hit.x-floor(hit.x)-0.5,hit.y-floor(hit.y)-0.5,hit.z-floor(hit.z)-0.5);
+                    if !ak_akari_inside(hit,extent) { continue; }
+                    let cell: AkVec3 = AkVec3(floor(hit.x),floor(hit.y),floor(hit.z));
+                    if cast<USize>(ak_akari_axis(cell,x)) != i || cast<USize>(ak_akari_axis(cell,y)) != j { continue; }
+                    let local: AkVec3 = AkVec3(hit.x-cell.x-0.5,hit.y-cell.y-0.5,hit.z-cell.z-0.5);
                     let error: F32 = ak_geo_length_squared(local);
-                    let id: USize = ak_akari_index(hit,g.size);
+                    let id: USize = cast<USize>(cell.x)+g.size*(cast<USize>(cell.y)+g.size*cast<USize>(cell.z));
                     let old: USize = cast<USize>(g.index[id]);
                     if old != 0 && g.voxels[old-1].error <= error { continue; }
                     let va: AkMeshVertex = mesh.vertices[ia];

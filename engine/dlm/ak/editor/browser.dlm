@@ -1,6 +1,5 @@
 module ak.editor.browser
-import ak.editor.projects
-import ak.assets
+import ak.editor.import_assets
 
 native {
     record AkFolderRow repr(C) { index: USize; end: USize; count: USize; }
@@ -136,7 +135,7 @@ native {
 
     fn ak_browser_texture(path: Slice<U8>) -> Bool {
         return ak_asset_has_extension(path,utf8_bytes(".png")) || ak_asset_has_extension(path,utf8_bytes(".bmp")) ||
-            ak_asset_has_extension(path,utf8_bytes(".tga"));
+            ak_asset_has_extension(path,utf8_bytes(".tga")) || ak_composite_path(path);
     }
 
     fn ak_browser_bitmap(frame: &mut AkFrameBuffer, root: &Buffer<U8>, path: Slice<U8>) -> Bool {
@@ -145,7 +144,8 @@ native {
         if bytes.status != 0 { return false; }
         let data_: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
         let mut image: AkImage = zero<AkImage>();
-        if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(data_); }
+        if ak_composite_path(path) { image = ak_image_composite(data_); }
+        else if ak_asset_has_extension(path,utf8_bytes(".png")) { image = ak_image_png(data_); }
         else if ak_asset_has_extension(path,utf8_bytes(".bmp")) { image = ak_image_bmp(data_); }
         else { image = ak_image_tga(data_); }
         if !image.valid || !ak_frame_resize(frame,64,64) { return false; }
@@ -167,7 +167,7 @@ native {
         return true;
     }
 
-    fn ak_browser_model(frame: &mut AkFrameBuffer, root: &Buffer<U8>, path: Slice<U8>, prefab: Bool) -> Bool {
+    fn ak_browser_model(frame: &mut AkFrameBuffer, root: &Buffer<U8>, path: Slice<U8>, prefab: Bool, error: &mut Buffer<U8>) -> Bool {
         let mut doc: AkDocument = zero<AkDocument>();
         doc.root = ak_edit_copy(root);
         if !ak_edit_new(&mut doc,false) { return false; }
@@ -177,7 +177,7 @@ native {
         }
         if prefab {
             if !ak_prefab_spawn(&mut doc,path,zero<AkWorldPosition>(),false) { return false; }
-        } else if !ak_edit_create(&mut doc,2,zero<AkWorldPosition>(),path) { return false; }
+        } else if !ak_edit_create(&mut doc,2,zero<AkWorldPosition>(),path) { *error = move doc.error; return false; }
         let mut view: AkView = ak_view_default();
         view.aspect = 1.0;
         if !ak_view_frame(&mut view,&doc,true) || !ak_frame_resize(frame,64,64) { return false; }
@@ -188,7 +188,7 @@ native {
 
     fn ak_browser_select(browser: &mut AkBrowser, files: &AkAssetManifest, root: &Buffer<U8>, key: USize) -> Bool {
         if key >= len(&files.records)+7 { return false; }
-        if browser.selected == key+1 { return true; }
+        if browser.selected == key+1 && browser.preview.width != 0 { return true; }
         browser.selected = key+1;
         browser.preview = zero<AkFrameBuffer>();
         let text: Buffer<U8> = ak_browser_path(files,key);
@@ -199,9 +199,12 @@ native {
         else if key >= 7 && files.records[key-7].bytes > 67108864 { status = "Over 64 MiB"; }
         else if ak_browser_texture(path) { ok = ak_browser_bitmap(&mut browser.preview,root,path); }
         else if key < 7 || ak_tree_path(path) || ak_asset_has_extension(path,utf8_bytes(".obj")) || ak_gl_path(path) {
-            ok = ak_browser_model(&mut browser.preview,root,path,ak_tree_path(path));
+            let mut error: Buffer<U8> = buffer<U8>(0);
+            ok = ak_browser_model(&mut browser.preview,root,path,ak_tree_path(path),&mut error);
+            if !ok && len(&error) != 0 { browser.status = move error; return true; }
         } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) { status = "Material"; }
-        if !ok { status = "Preview failed"; }
+        if !ok && ak_asset_has_extension(path,utf8_bytes(".psd")) { status = "Export merged RGB to PNG"; }
+        else if !ok { status = "Preview failed"; }
         else if browser.preview.width != 0 { status = "Ready"; }
         browser.status = ak_text_copy(utf8_bytes(status));
         return true;
@@ -214,16 +217,10 @@ native {
         let logical: Buffer<U8> = ak_asset_join(slice(&browser.folder,0,len(&browser.folder)),name);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if !ak_project_safe(path) || ak_browser_kind(path) == 0 { return ak_edit_fail(doc,"Unsupported file",name,0); }
-        let dst: Buffer<U8> = ak_asset_join(slice(&doc.root,0,len(&doc.root)),path);
-        let file: Slice<U8> = slice(&dst,0,len(&dst));
-        if !ak_project_unused(file) { return ak_edit_fail(doc,"Asset already exists",path,0); }
-        let data_: OsRead = os_file_read(source,268435456);
-        if data_.status != 0 { return ak_edit_fail(doc,"Cannot read source",source,data_.status); }
-        let parent: USize = ak_settings_parent(file);
-        if parent > 0 && os_make_directories(slice(&file,0,parent)) != 0 { return ak_edit_fail(doc,"Cannot create asset folder",path,0); }
-        let status: I32 = os_file_write_atomic(file,slice(&data_.bytes,0,len(&data_.bytes)));
-        if status != 0 { return ak_edit_fail(doc,"Asset import failed",path,status); }
-        return true;
+        let mut batch: AkIncoming = zero<AkIncoming>();
+        batch.source = ak_text_copy(slice(&source,0,at));
+        batch.destination = ak_asset_join(slice(&doc.root,0,len(&doc.root)),slice(&browser.folder,0,len(&browser.folder)));
+        return ak_import_stage(doc,&mut batch,name);
     }
 
     fn ak_browser_use(doc: &mut AkDocument, path: Slice<U8>, point: AkWorldPosition, field_: USize) -> Bool {

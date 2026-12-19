@@ -1,9 +1,17 @@
 module ak.image
+import ak.codecs
 
 native {
     record AkImage repr(C) { width: USize; height: USize; pixels: Buffer<U32>; valid: Bool; }
     record AkImagePixel repr(C) { rgba: U32; valid: Bool; }
     record AkBmpChannel repr(C) { mask: U32; shift: U32; maximum: U32; }
+
+    fn ak_image_composite(bytes: Slice<U8>) -> AkImage {
+        let mut out: AkImage = zero<AkImage>();
+        out.pixels = ak_codec_decode(bytes,1,&mut out.width,&mut out.height);
+        out.valid = ak_image_size(out.width,out.height) && len(&out.pixels) == out.width*out.height;
+        return move out;
+    }
 
     fn ak_image_size(width: USize, height: USize) -> Bool {
         return width != 0 && height != 0 && width <= 16384 && height <= 16384 && width*height <= 16777216;

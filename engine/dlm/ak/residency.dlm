@@ -211,7 +211,7 @@ native {
 
     fn ak_residency_map(job: &AkStreamJob, entry: USize) -> Buffer<U8> {
         let reference: &Buffer<U8> = &job.decoded.materials.entries[entry].texture;
-        return ak_asset_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
+        return ak_model_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
     }
 
     fn ak_residency_material(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
@@ -275,7 +275,7 @@ native {
 
     fn ak_residency_mtl_path(job: &AkStreamJob, library: USize) -> Buffer<U8> {
         let reference: &Buffer<U8> = &job.decoded.model.libraries[library].text;
-        return ak_asset_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
+        return ak_model_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
     }
 
     fn ak_residency_section(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,

@@ -308,7 +308,7 @@ native {
                         let key: USize = app.browser.selected-1; let point: AkWorldPosition = app.view.focus;
                         ak_studio_use(app,key,point,0);
                     }
-                    if i == 1 { ak_editor_begin_text(app,278); }
+                    if i == 1 { ak_editor_import_dialog(app); }
                     if i == 2 { ak_editor_scan(app); }
                 } else if ak_command_enabled(&app.doc,17) && len(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].prefab) != 0 &&
                     ak_prefab_action(&mut app.doc,i) {

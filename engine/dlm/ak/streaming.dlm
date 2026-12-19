@@ -74,7 +74,7 @@ native {
         }
         if job.kind == 2 || job.kind == 0x80000002 {
             job.transfer.format = ak_stream_format(path);
-            job.transfer.header = true;
+            job.transfer.header = job.transfer.format <= 3;
             if job.transfer.format == 0 { return -20; }
         }
         if len(&source.packages) != 0 {

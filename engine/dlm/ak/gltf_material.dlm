@@ -6,16 +6,21 @@ native {
     record AkGlImageSlot repr(C) { opaque: USize; raw: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
     record AkGlTextureTable repr(C) { images: Buffer<USize>; textures: Buffer<USize>; samplers: Buffer<USize>; cache: Buffer<AkGlImageSlot>; }
 
+    fn ak_gl_bitmap(bytes: Slice<U8>) -> AkImage {
+        if len(bytes) >= 2 && bytes[0] == 255 && bytes[1] == 216 { return ak_image_composite(bytes); }
+        return ak_image_png(bytes);
+    }
+
     fn ak_gl_image(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, id: USize) -> AkImage {
         let uri: USize = ak_gl_get(&file.json,id,"uri");
         if uri != 0 {
             let bytes: Buffer<U8> = ak_gl_uri(source,owner,json_text(&file.json,uri),268435456-file.used,&mut file.names);
-            return ak_image_png(slice(&bytes,0,len(&bytes)));
+            return ak_gl_bitmap(slice(&bytes,0,len(&bytes)));
         }
         let index: USize = ak_gl_uint(&file.json,id,"bufferView",len(&file.views));
         if index >= len(&file.views) { return zero<AkImage>(); }
         let v: AkGlView = file.views[index];
-        return ak_image_png(slice(&file.blobs[v.blob].bytes,v.start,v.length));
+        return ak_gl_bitmap(slice(&file.blobs[v.blob].bytes,v.start,v.length));
     }
 
     fn ak_gl_texture(file: &mut AkGlFile, source: &mut AkAssetSource, owner: Slice<U8>, table: &mut AkGlTextureTable,

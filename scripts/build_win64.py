@@ -1,5 +1,6 @@
 """Build the standalone DLM editor and player with a single MinGW-w64 UCRT toolchain."""
 import argparse
+import asset_codecs
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -31,6 +32,10 @@ def texgen_resources(args, folder):
     if args.texgen_previews:
         shutil.copyfile(args.texgen_previews, folder / "previews.bin")
         lines.append('462 RCDATA "previews.bin"')
+    first = getattr(args, "texgen_first", None)
+    if first:
+        shutil.copyfile(first, folder / "first.bin")
+        lines.append('463 RCDATA "first.bin"')
     (folder / "texgen.rc").write_text("\n".join(lines) + "\n", encoding="ascii")
     subprocess.run([windres, "-i", "texgen.rc", "-O", "coff", "-o", "texgen.o"], cwd=folder, check=True)
     return folder / "texgen.o"
@@ -41,9 +46,11 @@ def build(args, folder, name):
     subprocess.run([args.dlm, "build", "--c-only", "--allow-unsafe", "--lib", ROOT / "engine/dlm",
                     "--lib", args.lib, "--target", "executable", ROOT / PROGRAMS[name], "-o", base], check=True)
     resources = [texgen_resources(args, folder)] if name == "ak_editor" else []
+    if name == "ak_editor":
+        resources.append(ROOT / "engine/dlm/native/editor_log.c")
     subprocess.run([args.cc, "-std=gnu11", "-O2", "-ffp-contract=off", "-fno-fast-math",
                     "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
-                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *resources,
+                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *asset_codecs.sources(folder), *resources,
                     "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]], check=True)
     verify(base.with_suffix(".exe"), args.objdump)
 
@@ -55,6 +62,7 @@ def main():
     parser.add_argument("--cc", default="gcc" if os.name == "nt" else "x86_64-w64-mingw32ucrt-gcc")
     parser.add_argument("--objdump")
     parser.add_argument("--windres")
+    parser.add_argument("--texgen-first", type=Path, help="Exact 256px default preview from texgenpreview --first")
     parser.add_argument("--texgen-previews", type=Path, help="Embed the AKP1 file baked by texgenpreview")
     parser.add_argument("--output", type=Path, default=ROOT / "build/Win64")
     parser.add_argument("--verify-only", action="store_true")

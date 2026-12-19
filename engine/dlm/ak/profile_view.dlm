@@ -303,7 +303,13 @@ native {
         if p.tab == 1 && s.status == 3 && s.memory.shadows.lighting.rays.requested == 0 {
             ak_text_append(&mut line,utf8_bytes("    RT off"));
         }
-        if p.tab == 2 && s.memory.textures.virtual_count != 0 {
+        if p.tab == 0 && (s.pacing[0] != 0 || s.pacing[1] != 0 || s.pacing[2] != 0 || s.pacing[4] != 0) {
+            resize(&mut line,0);
+            ak_text_append(&mut line,utf8_bytes("Fence ")); ak_prof_label(&mut line,s.pacing[0]);
+            ak_text_append(&mut line,utf8_bytes("  Cap ")); ak_prof_label(&mut line,s.pacing[1]);
+            ak_text_append(&mut line,utf8_bytes("  Events ")); ak_prof_label(&mut line,s.pacing[2]);
+            ak_text_append(&mut line,utf8_bytes("  WSI ")); ak_prof_label(&mut line,s.pacing[3]+s.pacing[4]);
+        } else if p.tab == 2 && s.memory.textures.virtual_count != 0 {
             ak_prof_value(&mut line,"    Miss  ",cast<U64>(s.memory.textures.missed));
             ak_prof_value(&mut line,"    Q  ",cast<U64>(s.memory.textures.quality));
         } else if p.tab == 1 && s.memory.shadows.lighting.rays.requested != 0 {

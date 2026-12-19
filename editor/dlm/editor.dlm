@@ -169,6 +169,7 @@ native {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
         let windows: Bool = os_path_separator(U8(92));
         let frame_wait: AkFrameWait = ak_frame_wait_open();
+        ak_editor_event("Editor window ready",cast<I32>(target.mode));
         let mut first_canvas: Bool = true;
         let mut visible: Bool = true;
         let mut redraw: Bool = true;
@@ -201,7 +202,7 @@ native {
             let mut busy: Bool = ready.result == 1 || ready.result == 2;
             if ready.result == -1000001004 { retry = true; busy = true; }
             else if !busy && ready.result != 0 {
-                if !ak_view_failed(target,ready) { return 1; }
+                if !ak_editor_present_failed(target,app,ready,tex || tex_canvas) { return 1; }
                 reading = false; refresh = waiting; redraw = true;
             }
             // Esc must be able to restore the scene while an older submission
@@ -235,7 +236,14 @@ native {
                 // Retry a busy swapchain with the same canvas unless input superseded it.
                 if redraw && (!waiting || refresh) {
                     layout = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
-                    if !ak_studio_draw(canvas,target,app,layout) { return 1; }
+                    if !ak_studio_draw(canvas,target,app,layout) {
+                        ak_editor_event("Editor draw failed",target.gpu.failure.result);
+                        return 1;
+                    }
+                    if tex != tex_canvas {
+                        if tex { ak_editor_event("TEXGEN first canvas",cast<I32>(app.tex.width)); }
+                        else { ak_editor_event("TEXGEN returned to scene",0); }
+                    }
                     tex_canvas = tex;
                     if first_canvas { os_console(utf8_bytes("AK startup: presenting workspace\n"),false); }
                 }
@@ -258,7 +266,7 @@ native {
                 } else if shown.result == 1 || shown.result == 2 || shown.result == -1000001004 {
                     retry = true; busy = true;
                 } else if shown.result != 0 && shown.result != 1000001003 {
-                    if !ak_view_failed(target,shown) { return 1; }
+                    if !ak_editor_present_failed(target,app,shown,tex || tex_canvas) { return 1; }
                     refresh = waiting; redraw = true; busy = true;
                 } else {
                     busy = true;
@@ -270,7 +278,7 @@ native {
                 if ak_view_needs_id(&*target,&*app,layout,&click) {
                     let pick: AkVkStatus = ak_view_request_id(target,cast<I32>(click[1])-layout.viewport.x,cast<I32>(click[2])-layout.viewport.y);
                     if pick.result != 0 {
-                        if !ak_view_failed(target,pick) { return 1; }
+                        if !ak_editor_present_failed(target,app,pick,tex || tex_canvas) { return 1; }
                         refresh = true; redraw = true;
                     } else { reading = true; busy = true; }
                 } else {
@@ -302,10 +310,19 @@ native {
                 } else if busy && timeout != 0 && !retry {
                     event = window_poll(window,0);
                     if event[0] == 0 {
-                        if ak_screen_wait(&target.gpu) { event = window_poll(window,0); }
+                        if ak_view_wait(&*target,&mut app.perf) { event = window_poll(window,0); }
                         else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
                     }
-                } else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
+                } else {
+                    let start: U64 = ak_prof_start(&app.perf);
+                    event = ak_frame_poll(window,&frame_wait,timeout,wake);
+                    if timeout != 0 {
+                        let mut kind: USize = 2;
+                        if redraw && deadline > now && wake == deadline { kind = 1; }
+                        let serial: U64 = ak_prof_serial(&app.perf);
+                        ak_prof_pacing(&mut app.perf,serial,kind,start);
+                    }
+                }
                 timeout = 0;
                 let kind: U64 = event[0];
                 if kind == 0 { break; }
@@ -466,7 +483,10 @@ native {
             }
         }
         let mut status: I32 = 0;
-        if !args.headless && !app.quit { status = ak_editor_window(&mut app,&mut canvas,&mut target); }
+        if !args.headless && !app.quit {
+            status = ak_editor_window(&mut app,&mut canvas,&mut target);
+            ak_editor_event("Editor window closed",status);
+        }
         if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
         if status == 0 && !ak_prof_save(&app.perf,slice(&args.trace,0,len(&args.trace))) { return 1; }
         return status;

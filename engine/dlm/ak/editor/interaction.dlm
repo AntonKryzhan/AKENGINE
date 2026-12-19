@@ -29,6 +29,25 @@ native {
         target.reported = 0;
     }
 
+    fn ak_view_wait(target: &AkViewport, profile: &mut AkProfile) -> Bool {
+        let mut serial: U64 = ak_prof_serial(&*profile);
+        if serial != 0 && len(&target.gpu.live) != 0 {
+            unsafe {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                if len(&session.screens) != 0 && session.screens[0].count != 0 && !session.screens[0].reading {
+                    let screen: &AkEditorScreen = &session.screens[0];
+                    serial = screen.ring[screen.head].serial;
+                } else if len(&session.frames) != 0 && resource_get(&session.frames[0]).pending {
+                    serial = resource_get(&session.frames[0]).perf.serial;
+                }
+            }
+        }
+        let start: U64 = ak_prof_clock(serial);
+        let ok: Bool = ak_screen_wait(&target.gpu);
+        if ok { ak_prof_pacing(profile,serial,0,start); }
+        return ok;
+    }
+
     fn ak_view_ready(target: &mut AkViewport, profile: &mut AkProfile) -> AkVkStatus {
         unsafe {
             let status: AkVkStatus = ak_screen_poll(&mut target.gpu,profile);
@@ -55,9 +74,10 @@ native {
             if scene { selected = target.stamp.selected.index; }
             let started: U64 = ak_prof_start(&app.perf);
             target.gpu.limit = app.graphics.limit;
+            app.perf.current.limit_ns = target.policy.target_ns;
             let before: U64 = target.gpu.presents;
             let shown: AkVkStatus = ak_screen_show(&mut target.gpu,canvas,target.region,target.stamp.view,
-                scene && target.stamp.grid,selected,target.frame.perf.serial);
+                scene && target.stamp.grid,selected,target.frame.perf.serial,&mut app.perf);
             if app.perf.active && target.gpu.presents != before { ak_prof_present(&mut app.perf,os_monotonic_ns()); }
             if started != 0 && target.frame.perf.serial == ak_prof_serial(&app.perf) {
                 ak_prof_end(&mut app.perf,12,started);
@@ -75,6 +95,18 @@ native {
             }
             return shown;
         }
+    }
+
+    // A composite failure during a tool switch must not terminate the editor
+    // or throw away an unsaved session, even in forced Vulkan mode.
+    fn ak_editor_present_failed(target: &mut AkViewport, app: &mut AkEditor, status: AkVkStatus, tex: Bool) -> Bool {
+        ak_editor_event(status.operation,status.result);
+        if tex {
+            target.mode = 1;
+            app.doc.error = ak_text_copy(utf8_bytes("TEXGEN presentation failed. Using CPU viewport for this session. Check AKEditor log in Temp."));
+            ak_editor_event("TEXGEN presentation fallback",status.result);
+        }
+        return ak_view_failed(target,status);
     }
 
     fn ak_view_failed(target: &mut AkViewport, status: AkVkStatus) -> Bool {
@@ -267,6 +299,7 @@ native {
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
             if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
                 if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
+                ak_editor_event("TEXGEN tab pressed, selection",cast<I32>(app.doc.live.selected.index));
                 if app.tex.open { app.tex.open = false; app.tex.browser.capture = 0; }
                 else if !ak_tex_begin(&mut app.tex) { app.doc.error = ak_text_copy(utf8_bytes("TEXGEN library missing. Open a recipe or create a node.")); }
                 return true;

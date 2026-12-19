@@ -221,6 +221,7 @@ native {
             if i != 0 { push(&mut out,U8(44)); }
             ak_text_append(&mut out,utf8_bytes("{\"ph\":\"X\",\"pid\":1,\"tid\":"));
             if item.gpu { ak_text_append(&mut out,utf8_bytes("2,\"cat\":\"GPU\"")); }
+            else if item.group >= 16 { ak_text_append(&mut out,utf8_bytes("4,\"cat\":\"Frame pacing\"")); }
             else { ak_text_append(&mut out,utf8_bytes("1,\"cat\":\"CPU\"")); }
             ak_prof_string(&mut out,"name",ak_prof_name(item.gpu,item.group));
             ak_text_append(&mut out,utf8_bytes(",\"ts\":")); ak_prof_time(&mut out,item.start-p.origin);
@@ -303,6 +304,13 @@ native {
             ak_prof_field(&mut out,"endNs",s.stamp-p.origin); ak_prof_field(&mut out,"cpuNs",s.work);
             ak_prof_field(&mut out,"presentFpsTenths",s.fps10);
             ak_prof_field(&mut out,"presentIntervalNs",s.present_ns);
+            ak_prof_field(&mut out,"fenceWaitNs",s.pacing[0]);
+            ak_prof_field(&mut out,"frameLimiterWaitNs",s.pacing[1]);
+            ak_prof_field(&mut out,"eventWaitNs",s.pacing[2]);
+            ak_prof_field(&mut out,"acquireNs",s.pacing[3]);
+            ak_prof_field(&mut out,"queuePresentNs",s.pacing[4]);
+            ak_prof_field(&mut out,"acquireRetries",s.acquire_retries);
+            ak_prof_field(&mut out,"targetPeriodNs",s.limit_ns);
             ak_prof_field(&mut out,"presentP95Ns",s.present95);
             ak_prof_string(&mut out,"gpuStatus",ak_prof_state(s.status));
             if s.status == 3 { ak_prof_field(&mut out,"gpuNs",s.device); }
