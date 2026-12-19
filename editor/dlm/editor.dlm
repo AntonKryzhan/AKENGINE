@@ -216,6 +216,7 @@ native {
                 waiting = false; reading = false; redraw = true;
             }
             if ak_editor_autosave(app,now) { redraw = true; }
+            if !tex && visible && !busy && !waiting && !retry && ak_view_light_ready(target) { redraw = true; }
             if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
             if !tex && target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
@@ -280,7 +281,7 @@ native {
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
-            if ((!tex && ak_view_starting(&*target)) || (tex && (len(&target.tex_jobs) != 0 ||
+            if ((!tex && (ak_view_starting(&*target) || len(&target.lighting) != 0)) || (tex && (len(&target.tex_jobs) != 0 ||
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }

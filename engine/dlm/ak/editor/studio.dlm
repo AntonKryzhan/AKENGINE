@@ -590,6 +590,10 @@ native {
                 cursor = d.starts[i]+d.ns[i];
             }
             ak_prof_draw(&mut app.perf,d);
+            app.perf.current.prep.selection = app.doc.live.selected.index;
+            app.perf.current.prep.play = app.play.active;
+            app.perf.current.prep.view = 1;
+            if app.desk.game { app.perf.current.prep.view = 2; }
             ak_prof_end(&mut app.perf,11,cursor);
             if !ak_view_direct(&*target) { ak_prof_commit(&mut app.perf,2); }
         }

@@ -112,7 +112,7 @@ native {
         let ticks: AkPerfSummary = ak_prof_summary(&p);
         if ticks.count != 240 || ticks.devices != 0 || ticks.p50 != 33 || ticks.hot_cpu != 2 { return 29; }
         let mut hud: AkHud = zero<AkHud>();
-        for i in 0..4 {
+        for i in 0..5 {
             if p.tab != i { return 30; }
             ak_prof_overlay(&mut hud,&p,324,270);
             if hud.layer.bounds.w == 0 || hud.layer.bounds.y+hud.layer.bounds.h > 270 { return 31; }
@@ -188,7 +188,35 @@ native {
         return r.hot_gpu == 31 && r.gpu[16] == 100 && r.gpu[31] == 200 && hud.layer.bounds.w != 0;
     }
 
+    fn preparation() -> Bool {
+        let mut p: AkProfile = zero<AkProfile>();
+        ak_prof_open(&mut p,0); p.visible = true; p.tab = 4;
+        let t: U64 = p.origin;
+        for i in 0..3 {
+            let mut draw: AkPerfDraw = zero<AkPerfDraw>();
+            draw.serial = ak_prof_serial(&p);
+            draw.used = 2; draw.ids[0] = 5; draw.ids[1] = 5;
+            draw.starts[0] = t; draw.starts[1] = t+2000;
+            draw.ns[0] = 1000-cast<U64>(i)*100; draw.ns[1] = 100;
+            draw.prep.starts[1] = t; draw.prep.ns[1] = draw.ns[0];
+            draw.prep.starts[14] = t+2000; draw.prep.ns[14] = 100;
+            ak_prof_draw(&mut p,&draw);
+            if p.current.work != draw.ns[0]+100 || p.current.cpu[5] != p.current.work { return false; }
+            ak_prof_commit(&mut p,2);
+        }
+        if !ak_prof_key(&mut p,0x1ffc8,true) || p.selected != 1 { return false; }
+        let mut hud: AkHud = zero<AkHud>();
+        ak_prof_overlay(&mut hud,&p,680,300);
+        if hud.layer.bounds.w == 0 || !ak_prof_key(&mut p,0x1ff53,true) || p.selected != 0 { return false; }
+        let trace: Buffer<U8> = ak_prof_json(&p);
+        if len(&trace) == 0 || p.total != 3 || p.written != 6 { return false; }
+        for i in 0..8187 { ak_prof_span(&mut p,AkPerfSpan(t+3000+cast<U64>(i),1,3,1,true)); }
+        let early: Buffer<AkPerfSpan> = ak_prof_earlier_prep(&p);
+        return len(&early) == 1 && early[0].serial == 1 && early[0].start == t && early[0].ns == 1000;
+    }
+
     fn main() -> I32 {
+        if !preparation() { return 40; }
         if !presentation() { return 39; }
         let clock: I32 = timing(); if clock != 0 { return clock; }
         let mem: I32 = memory(); if mem != 0 { return mem; }

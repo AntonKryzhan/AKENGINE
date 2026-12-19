@@ -33,7 +33,18 @@ native {
 
     fn ak_vk_akari_pack(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: VkExtent2D, g: &mut AkAkariVolume, h: &mut AkAkariHistory) -> Unit {
-        if camera.canvas || !ak_akari_enabled(world.post) { return; }
+        let mut q: AkVolumeQueue = zero<AkVolumeQueue>();
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_vk_akari_timed(words,world,camera,lib,size,g,h,&mut q,false,&mut prep,0);
+    }
+
+    fn ak_vk_akari_timed(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
+        size: VkExtent2D, g: &mut AkAkariVolume, h: &mut AkAkariHistory, q: &mut AkVolumeQueue, interactive: Bool,
+        prep: &mut AkPerfPrep, begin: U64) -> U64 {
+        if camera.canvas || !ak_akari_enabled(world.post) {
+            q.obsolete = true; resize(&mut q.ready,0);
+            return begin;
+        }
         let p: AkPost = world.post;
         let w: USize = cast<USize>(size.width);
         let height: USize = cast<USize>(size.height);
@@ -56,7 +67,10 @@ native {
         ak_vk_akari_append(words,AkVec3(prev.x,prev.y,prev.z),bits(prev.w));
         let delta: AkVec3 = ak_world_relative(camera.position,h.previous.position,1024.0);
         ak_vk_akari_append(words,ak_geo_rotate(prev,delta),0);
-        ak_akari_volume_update(g,world,camera,lib);
+        let smooth: Bool = interactive && h.frame != 0 && h.previous.cut == camera.cut &&
+            ak_geo_length_squared(delta) < 64.0 && abs(ak_geo_quat_multiply(h.previous.view,inv).w) >= 0.8660254;
+        let mark: U64 = ak_volume_update(g,world,camera,lib,q,smooth,prep,begin);
+        prep.grid = g.size; prep.voxels = len(&g.voxels);
         let corner: AkVec3 = ak_geo_add(g.start,ak_world_relative(g.anchor,camera.position,1024.0));
         ak_vk_akari_append(words,corner,0);
         resize(words,start+48);
@@ -102,6 +116,7 @@ native {
             words[at+4] = bits(m.offset.x); words[at+5] = bits(m.offset.y); words[at+6] = bits(m.offset.z);
             words[at+7] = bits(active);
         }
+        return ak_prep_end(prep,11,mark);
     }
 
     unsafe fn ak_vk_akari_pipeline(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkAkari, binding: OpaqueHandle,

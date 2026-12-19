@@ -1375,6 +1375,7 @@ native {
             let traced: AkVkStatus = ak_ray_prepare(api,device,&mut state.rt,resource_get(&state.descriptors).lighting,
                 resource_get(&state.descriptors).layout,&scene.ray_objects,library);
             if traced.result != 0 { return traced; }
+            let gi_start: U64 = ak_prep_end(&mut state.perf.prep,14,ray_start);
             if state.indirect.stats.bytes != 0 {
                 let mut content: U64 = state.rt.content;
                 for k in 0..4 { content = ak_sun_mix(content,cast<U64>(state.rt.header[k])); }
@@ -1382,6 +1383,7 @@ native {
                 state.rt.stats.gi = state.indirect.stats;
             }
             state.sun.stats.lighting.rays = state.rt.stats;
+            ak_prep_end(&mut state.perf.prep,15,gi_start);
             ak_prof_draw_end(&mut state.perf,5,ray_start);
         }
         if state.vt.active {

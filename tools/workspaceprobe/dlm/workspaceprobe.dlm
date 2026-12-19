@@ -401,6 +401,64 @@ native {
         return hits > 64;
     }
 
+    fn probe_volume_ready(target: &mut AkViewport) -> Bool {
+        if len(&target.lighting) != 1 { return false; }
+        let start: U64 = os_monotonic_ns();
+        while os_monotonic_ns()-start < 10000000000 {
+            if ak_view_light_ready(target) { return true; }
+        }
+        return false;
+    }
+
+    fn probe_volume_scroll() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        let mut target: AkViewport = zero<AkViewport>();
+        let origin: AkWorldPosition = zero<AkWorldPosition>();
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,32.0,32,5.0,17) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,512,8,19.0,-32768.0,32768.0,0.6,1.3)) { return 141; }
+        ak_jobs_prepare(&mut app.doc.library.workers,5,512);
+        let lib: &AkMeshLibrary = &app.doc.library;
+        let world: &mut AkWorld = &mut app.doc.live.scene.world;
+        world.post = ak_post_defaults(); world.post.values[10] = 1.0; world.post.akari[3] = 1.0;
+        let mut cam: AkRasterCamera = ak_view_camera(ak_view_default());
+        cam.position = origin;
+        let mut g: AkAkariVolume = zero<AkAkariVolume>();
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 2 || len(&g.voxels) == 0 { return 142; }
+        cam.position.x = 4.25;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 5 || g.anchor.x != 0.0 { return 143; }
+        unsafe { ak_volume_launch(&mut target.volume,&mut target.lighting); }
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 6 || len(&target.volume.request) != 0 || !probe_volume_ready(&mut target) { return 144; }
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,os_monotonic_ns());
+        if prep.action != 7 || g.anchor.x != cam.position.x || prep.worker.finish <= prep.worker.start { return 145; }
+        // The published field must be bit-identical to a blocking build at the same anchor.
+        let mut reference: AkAkariVolume = zero<AkAkariVolume>();
+        let mut h1: AkAkariHistory = zero<AkAkariHistory>();
+        let mut h2: AkAkariHistory = zero<AkAkariHistory>();
+        let mut a: Buffer<U32> = buffer<U32>(6352); let mut b: Buffer<U32> = buffer<U32>(6352);
+        ak_vk_akari_pack(&mut a,&*world,cam,lib,VkExtent2D(320,180),&mut g,&mut h1);
+        ak_vk_akari_pack(&mut b,&*world,cam,lib,VkExtent2D(320,180),&mut reference,&mut h2);
+        if len(&a) != len(&b) { return 146; }
+        for i in 0..len(&a) { if a[i] != b[i] { return 147; } }
+        cam.position.x = 8.5;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 5 { return 148; }
+        unsafe { ak_volume_launch(&mut target.volume,&mut target.lighting); }
+        world.entities[1].light.intensity = world.entities[1].light.intensity+1.0;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 2 || !probe_volume_ready(&mut target) { return 149; }
+        let stamp: U64 = g.stamp;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 1 || g.stamp != stamp || len(&target.volume.ready) != 0 { return 150; }
+        cam.position.x = 22.0;
+        ak_volume_update(&mut g,&*world,cam,lib,&mut target.volume,true,&mut prep,0);
+        if prep.action != 3 || g.anchor.x != 22.0 || target.volume.pending { return 151; }
+        return 0;
+    }
+
     fn probe_gpu_cache() -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default();
@@ -584,6 +642,53 @@ native {
             if !ak_screen_wait(&target.gpu) { return false; }
         }
         return false;
+    }
+
+    fn probe_scene_motion(terrain: Bool) -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.view.aspect = 320.0/180.0;
+        app.scanned = true; app.workers = 5;
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,64.0,64,10.0,17) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,4000,8,38.0,-32768.0,32768.0,0.6,1.3)) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(false,4000,22,38.0,-32768.0,32768.0,0.6,1.3)) ||
+            !ak_land_scatter(&mut app.doc,AkPlantBand(true,120,9,32.0,-32768.0,32768.0,0.65,1.35)) { return 171; }
+        ak_editor_frame_scene(&mut app);
+        app.view.distance = 9.0; app.view.focus = origin;
+        ak_jobs_prepare(&mut app.doc.library.workers,5,8120);
+        app.doc.live.scene.world.weather = ak_weather_default(); app.doc.live.scene.world.weather.water = true;
+        app.doc.live.scene.world.post = ak_post_defaults();
+        app.doc.live.scene.world.post.values[10] = 1.0; app.doc.live.scene.world.post.akari[3] = 1.0;
+        app.doc.live.scene.world.post.akari[13] = 1.0;
+        app.gpu.probes = 3;
+        if !terrain { app.doc.live.selected = AkEntityId(1,1); }
+
+        if app.play.active || app.desk.game || app.doc.live.selected.index == 0 { return 173; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 2;
+        let surface: Array<USize,5> = array<Array<USize,5>>(3,0,0,1000,620);
+        ak_view_attach(&mut target,surface);
+        let r: AkWorkspace = ak_workspace(1000,620);
+        if !ak_frame_resize(&mut canvas.frame,1000,620) { return 182; }
+        ak_prof_open(&mut app.perf,0);
+        for i in 0..24 {
+            app.view.yaw = app.view.yaw+2.5; app.view.focus.x = app.view.focus.x-0.52;
+            if !ak_studio_draw(&mut canvas,&mut target,&mut app,r) || !ak_view_direct(&target) || !target.active { return 184; }
+            let result: AkVkStatus = ak_view_present(&mut target,&mut app,&canvas.frame);
+            if (result.result != 0 && result.result != 1000001003) || !probe_retire(&mut target,&mut app) { return 198; }
+            if app.perf.total != cast<U64>(i+1) || app.perf.samples[i].cpu[5] == 0 { return 199; }
+            let s: &AkPerfSample = &app.perf.samples[i];
+            if s.prep.view != 1 || s.prep.play || s.prep.selection != app.doc.live.selected.index ||
+                s.prep.grid != 96 || s.prep.voxels == 0 { return 200; }
+            let mut sum: U64 = 0;
+            for k in 0..16 { sum = sum+s.prep.ns[k]; }
+            if sum == 0 || sum > s.cpu[5] { return 201; }
+        }
+        let name: Buffer<U8> = ak_prof_filename(os_monotonic_ns());
+        os_console(slice(&name,0,len(&name)),false); os_console(utf8_bytes("\n"),false);
+        if !ak_prof_save(&app.perf,slice(&name,0,len(&name))) { return 202; }
+        return 0;
     }
 
     fn probe_startup(resize_: Bool, fallback: Bool) -> I32 {
@@ -1992,6 +2097,12 @@ native {
                 if failed != 0 { return failed; }
                 os_console(utf8_bytes("Async startup, live edit, resize, picking and failed WSI fallback passed\n"),false);
                 return 0;
+            }
+            if ak_edit_equal(&mode,utf8_bytes("--scene-volume")) { return probe_volume_scroll(); }
+            if ak_edit_equal(&mode,utf8_bytes("--scene-motion")) {
+                let result: I32 = probe_scene_motion(false);
+                if result != 0 { return result; }
+                return probe_scene_motion(true);
             }
             if ak_edit_equal(&mode,utf8_bytes("--gpu-cache")) { return probe_gpu_cache(); }
             if ak_edit_equal(&mode,utf8_bytes("--pipeline")) {

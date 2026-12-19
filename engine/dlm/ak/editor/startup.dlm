@@ -15,6 +15,7 @@ native {
     // One writer. Only the worker touches this allocation between launch and join.
     // No pointers into the editor, document, texture pixels or GUI event queue.
     record AkBootWork repr(C) {
+        lighting: Buffer<AkVolumeInput>; timing: AkPrepWorker;
         gpu: AkViewGpu; layout: AkMeshLibrary; graphics: AkGraphics; size: VkExtent2D;
         post: AkPost; reversed: Bool; force: Bool; volume: Bool; transparent: Bool; status: AkVkStatus;
     }
@@ -147,6 +148,32 @@ native {
         }
         push(pending,move owner);
         return ak_vk_ok();
+    }
+
+    unsafe fn ak_volume_windows(user: OpaqueHandle) -> U32 {
+        let work: Ptr<AkBootWork> = handle_ptr<AkBootWork>(user);
+        let mut timing: AkPrepWorker = zero<AkPrepWorker>();
+        ak_volume_build(&mut (*work).lighting[0],&mut timing);
+        (*work).timing = timing;
+        return 0;
+    }
+
+    unsafe fn ak_volume_linux(user: OpaqueHandle) -> OpaqueHandle {
+        ak_volume_windows(user);
+        return ak_vk_null();
+    }
+
+    unsafe fn ak_volume_launch(q: &mut AkVolumeQueue, jobs: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>) -> Unit {
+        let mut work: AkBootWork = zero<AkBootWork>();
+        work.lighting = move q.request;
+        q.request = buffer<AkVolumeInput>(0);
+        let mut batch: Buffer<AkBootWork> = buffer<AkBootWork>(0);
+        push(&mut batch,move work);
+        let status: AkVkStatus = ak_worker_launch(jobs,move batch,buffer<AkTexGen>(0),fn_ptr(ak_volume_windows),fn_ptr(ak_volume_linux));
+        if status.result != 0 {
+            q.disabled = true; q.pending = false;
+            os_console(utf8_bytes("AKARI worker unavailable, using synchronous volume updates\n"),true);
+        }
     }
 
     unsafe fn ak_boot_start(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>, surface: Array<USize,5>,

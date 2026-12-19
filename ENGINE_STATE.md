@@ -1,5 +1,12 @@
 # AK Engine State
 
+## Scene preparation during camera motion
+
+- F12 opens the profiler. F10 cycles to SCENE PREP. F11 holds the largest preparation sample excluding startup and the first frame. Left and Right step through history. F3 writes `AK-Scene-<monotonic ns>.json` in the working directory. The v1 JSON adds `scenePreparation` with 16 CPU timings in ns, selection, view, Play and lighting state. Its Chrome trace keeps both preparation intervals for the last 240 samples even if the shared span ring wraps. Background lighting runs on a separate track and is excluded from CPU totals.
+- Moving across the AKARI grid threshold previously rebuilt geometry, links and indirect light inline. Vulkan Direct Scene can now queue one immutable rigid snapshot. It samples the last complete world-space field until the next valid field is ready. Lighting at the volume boundary can update later. Cold builds, edits, cuts, lost coverage, skinned data, serial mode and asset copies over 32 MiB retain synchronous refresh. The voxel transforms, bounce filter and DDGI packing preserve the original quality settings.
+- `workspaceprobe --scene-motion` exercises headless Vulkan Direct with Play off, 8000 grass clumps, 120 pines, AKARI 96³ and DDGI enabled, and hardware RT disabled. Each step turns 2.5 degrees and moves focus by -0.52 m on X. Against `9670b49`, two 24-frame runs per selection and version on Linux lavapipe gave median/P95/max preparation times in ms of Camera 16.62/168.98/224.99 to 10.96/22.00/41.24 and Terrain 9.30/140.15/151.63 to 11.97/40.63/114.90. Each set excludes the first frame of each run. This is a generated test terrain. Untitled.akscene and physical RTX timing were unavailable.
+- `workspaceprobe --scene-volume` checks pending work, payload equality after adoption, light edits and cuts. The synchronous comparisons matched 352 lighting packet hashes and 20 offscreen color and picking pairs. Profile ring, Vulkan synchronization, foliage and Win64 UCRT headless checks passed. A 114.9 ms Terrain sample hit scene collection and DDGI inputs with a cached AKARI field. The same step took 7.75 ms on the second run. Its cause and physical Windows pacing still need a local trace.
+
 ## Camera motion and frame pacing
 
 - While a Vulkan submission is pending, the editor checks input and waits on its oldest fence for up to 1 ms. Editor and player use an input-aware Win32 waitable timer for fixed steps and frame deadlines. Existing simulation rates, graphics settings and idle behavior remain available.

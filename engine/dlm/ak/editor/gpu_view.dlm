@@ -116,7 +116,7 @@ native {
     }
 
     unsafe fn ak_view_gpu_render(gpu: &mut AkViewGpu, output: &mut AkFrameBuffer, ids: &mut Buffer<U32>, world: &AkWorld,
-        source: AkRasterCamera, library: &AkMeshLibrary, pick: Bool, force: Bool) -> AkVkStatus {
+        source: AkRasterCamera, library: &AkMeshLibrary, pick: Bool, force: Bool, q: &mut AkVolumeQueue) -> AkVkStatus {
         let size: VkExtent2D = VkExtent2D(cast<U32>(output.width),cast<U32>(output.height));
         let startup: U64 = ak_prof_clock(output.perf.serial);
         if len(&gpu.live) == 0 {
@@ -174,15 +174,22 @@ native {
         let start: U64 = ak_prof_draw_end(&mut output.perf,15,startup);
         let camera: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,source,cast<USize>(state.size.width),
             cast<USize>(state.size.height),library.canvas_time);
+        let mut mark: U64 = ak_prep_end(&mut output.perf.prep,0,start);
         let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
+        mark = ak_prep_end(&mut output.perf.prep,1,mark);
         if scene.status.result != 0 { return scene.status; }
         ak_quality_lod(state.quality,library.policy,&mut scene.gpu);
-        ak_probe_pack(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level);
-        ak_vk_akari_pack(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history);
+        mark = ak_prep_end(&mut output.perf.prep,2,mark);
+        mark = ak_probe_pack_timed(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level,
+            &mut output.perf.prep,mark);
+        mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
+            q,pick && state.pick.preview,&mut output.perf.prep,mark);
         ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
+        mark = ak_prep_end(&mut output.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
         if ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
+        ak_prep_end(&mut output.perf.prep,13,mark);
         ak_prof_draw_end(&mut output.perf,5,start);
         if state.pick.preview {
             let queued: AkVkStatus = ak_vk_deferred_kick(api,device,state,output,&scene,&order,&plan,camera,library,false);

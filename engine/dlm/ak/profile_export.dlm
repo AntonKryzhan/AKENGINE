@@ -162,12 +162,62 @@ native {
         return "error";
     }
 
+    fn ak_prof_prep_event(out: &mut Buffer<U8>, title: Utf8, serial: U64, origin: U64,
+        first: U64, last: U64, thread: U64) -> Unit {
+        if first < origin || last <= first { return; }
+        ak_prof_value(out,",{\"ph\":\"X\",\"pid\":1,\"tid\":",thread);
+        if thread == 1 { ak_prof_string(out,"cat","Scene preparation"); }
+        else { ak_prof_string(out,"cat","AKARI worker"); }
+        ak_prof_string(out,"name",title);
+        ak_text_append(out,utf8_bytes(",\"ts\":")); ak_prof_time(out,first-origin);
+        ak_text_append(out,utf8_bytes(",\"dur\":")); ak_prof_time(out,last-first);
+        ak_prof_value(out,",\"args\":{\"sample\":",serial);
+        ak_text_append(out,utf8_bytes("}}"));
+    }
+
+    fn ak_prof_prep_json(out: &mut Buffer<U8>, p: &AkPerfPrep) -> Unit {
+        ak_prof_value(out,",\"scenePreparation\":{\"view\":",cast<U64>(p.view));
+        ak_prof_field(out,"selected",cast<U64>(p.selection));
+        if p.play { ak_prof_field(out,"play",1); } else { ak_prof_field(out,"play",0); }
+        ak_prof_string(out,"akari",ak_prep_action(p.action));
+        ak_prof_field(out,"grid",cast<U64>(p.grid));
+        ak_prof_field(out,"voxels",cast<U64>(p.voxels));
+        ak_prof_field(out,"workerNs",saturating_sub(p.worker.finish,p.worker.start));
+        if p.probe_build { ak_prof_field(out,"probeBuild",1); } else { ak_prof_field(out,"probeBuild",0); }
+        if p.scroll { ak_prof_field(out,"probeScroll",1); } else { ak_prof_field(out,"probeScroll",0); }
+        ak_text_append(out,utf8_bytes(",\"ns\":{"));
+        for k in 0..16 {
+            if k != 0 { push(out,U8(44)); }
+            ak_text_quoted(out,utf8_bytes(ak_prep_name(k))); push(out,U8(58)); ak_text_unsigned(out,p.ns[k]);
+        }
+        ak_text_append(out,utf8_bytes("}}"));
+    }
+
+    fn ak_prof_earlier_prep(p: &AkProfile) -> Buffer<AkPerfSpan> {
+        let mut earlier: Buffer<AkPerfSpan> = buffer<AkPerfSpan>(0);
+        let dropped: U64 = saturating_sub(p.written,cast<U64>(len(&p.spans)));
+        if dropped != 0 {
+            for i in 0..len(&p.samples) {
+                let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
+                for j in 0..2 {
+                    if s.parent_ids[j] != 0 && s.parent_ids[j] <= dropped { push(&mut earlier,s.parents[j]); }
+                }
+            }
+        }
+        return move earlier;
+    }
+
     fn ak_prof_json(p: &AkProfile) -> Buffer<U8> {
         let r: AkPerfSummary = ak_prof_summary(p);
         let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("{\"displayTimeUnit\":\"ms\",\"traceEvents\":["));
-        for i in 0..len(&p.spans) {
-            let at: USize = (cast<USize>(p.written%8192)+8192-len(&p.spans)+i)%8192;
-            let item: AkPerfSpan = p.spans[at];
+        let earlier: Buffer<AkPerfSpan> = ak_prof_earlier_prep(p);
+        for i in 0..len(&earlier)+len(&p.spans) {
+            let mut item: AkPerfSpan = zero<AkPerfSpan>();
+            if i < len(&earlier) { item = earlier[i]; }
+            else {
+                let at: USize = (cast<USize>(p.written%8192)+8192-len(&p.spans)+(i-len(&earlier)))%8192;
+                item = p.spans[at];
+            }
             if i != 0 { push(&mut out,U8(44)); }
             ak_text_append(&mut out,utf8_bytes("{\"ph\":\"X\",\"pid\":1,\"tid\":"));
             if item.gpu { ak_text_append(&mut out,utf8_bytes("2,\"cat\":\"GPU\"")); }
@@ -177,6 +227,21 @@ native {
             ak_text_append(&mut out,utf8_bytes(",\"dur\":")); ak_prof_time(&mut out,item.ns);
             ak_prof_value(&mut out,",\"args\":{\"sample\":",item.serial);
             ak_text_append(&mut out,utf8_bytes("}}"));
+            // Group 5 can contain two disjoint intervals. Match both the ring
+            // generation and the containing parent, including after wrap.
+            if !item.gpu && item.group == 5 && item.serial != 0 {
+                let slot: USize = cast<USize>((item.serial-1)%240);
+                if slot < len(&p.samples) && p.samples[slot].serial == item.serial {
+                    let prep: &AkPerfPrep = &p.samples[slot].prep;
+                    for k in 0..16 {
+                        let start: U64 = prep.starts[k];
+                        let end: U64 = saturating_add(start,prep.ns[k]);
+                        if start >= item.start && end <= saturating_add(item.start,item.ns) {
+                            ak_prof_prep_event(&mut out,ak_prep_name(k),item.serial,p.origin,start,end,1);
+                        }
+                    }
+                }
+            }
         }
         for i in 0..len(&p.samples) {
             let s: &AkPerfSample = &p.samples[ak_prof_at(p,i)];
@@ -187,6 +252,13 @@ native {
             ak_prof_field(&mut out,"Stream",s.memory.resident); ak_prof_field(&mut out,"Staging",s.memory.staging);
             ak_prof_field(&mut out,"Vulkan",s.memory.vk);
             ak_text_append(&mut out,utf8_bytes("}}"));
+            let w: AkPrepWorker = s.prep.worker;
+            if w.finish > w.start {
+                ak_prof_prep_event(&mut out,ak_prep_name(7),s.serial,p.origin,w.start,w.geometry,3);
+                ak_prof_prep_event(&mut out,ak_prep_name(8),s.serial,p.origin,w.geometry,w.direct,3);
+                ak_prof_prep_event(&mut out,ak_prep_name(9),s.serial,p.origin,w.direct,w.links,3);
+                ak_prof_prep_event(&mut out,ak_prep_name(10),s.serial,p.origin,w.links,w.finish,3);
+            }
         }
         ak_text_append(&mut out,utf8_bytes("],\"akProfile\":{\"version\":1,\"gpuClock\":\"relative to CPU submit\",\"summary\":{\"samples\":"));
         ak_text_unsigned(&mut out,p.total); ak_prof_field(&mut out,"frames",p.frames); ak_prof_field(&mut out,"ticks",p.ticks);
@@ -237,6 +309,7 @@ native {
             else { ak_text_append(&mut out,utf8_bytes(",\"gpuNs\":null")); }
             ak_text_append(&mut out,utf8_bytes(",\"cpu\":")); ak_prof_groups(&mut out,false,slice(&s.cpu,0,16));
             ak_text_append(&mut out,utf8_bytes(",\"gpu\":")); ak_prof_groups(&mut out,true,slice(&s.gpu,0,32));
+            ak_prof_prep_json(&mut out,&s.prep);
             ak_prof_memory_json(&mut out,s.memory);
             push(&mut out,U8(125));
         }

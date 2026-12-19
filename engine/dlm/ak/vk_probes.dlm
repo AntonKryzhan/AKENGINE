@@ -94,16 +94,16 @@ native {
         let start: USize = len(&*words);
         words[6345] = cast<U32>(start);
         resize(words,start+512000+12*len(&g.voxels));
-        for i in 0..32000 {
-            let values: Simd<U32,16> = simd_load(&g.index,i*16);
-            simd_store(words,start+i*16,values);
-        }
-        resize(words,start+512000);
+        // The newly extended words are zeroed. Scatter only occupied cells
+        // in the original order, without copying all 512000 indices.
         for i in 0..len(&g.voxels) {
             let v: AkAkariVoxel = g.voxels[i];
-            ak_vk_akari_append(words,v.point,ak_vk_akari_oct(v.normal));
-            ak_vk_akari_append(words,v.rho,0);
-            ak_vk_akari_append(words,v.direct,0);
+            let at: USize = start+512000+12*i;
+            words[start+ak_akari_index(v.point,g.size)] = cast<U32>(i+1);
+            words[at] = bits(v.point.x); words[at+1] = bits(v.point.y); words[at+2] = bits(v.point.z);
+            words[at+3] = ak_vk_akari_oct(v.normal);
+            words[at+4] = bits(v.rho.x); words[at+5] = bits(v.rho.y); words[at+6] = bits(v.rho.z);
+            words[at+8] = bits(v.direct.x); words[at+9] = bits(v.direct.y); words[at+10] = bits(v.direct.z);
         }
         return len(&g.voxels);
     }
@@ -211,10 +211,16 @@ native {
 
     fn ak_probe_pack(words: &mut Buffer<U32>, cache: &mut AkProbeCache, world: &AkWorld, eye: AkRasterCamera,
         lib: &AkMeshLibrary, quality: USize) -> Unit {
+        let mut prep: AkPerfPrep = zero<AkPerfPrep>();
+        ak_probe_pack_timed(words,cache,world,eye,lib,quality,&mut prep,0);
+    }
+
+    fn ak_probe_pack_timed(words: &mut Buffer<U32>, cache: &mut AkProbeCache, world: &AkWorld, eye: AkRasterCamera,
+        lib: &AkMeshLibrary, quality: USize, prep: &mut AkPerfPrep, begin: U64) -> U64 {
         let policy: AkGpuPolicy = lib.policy;
         if eye.canvas || policy.probes == 0 {
             *cache = zero<AkProbeCache>();
-            return;
+            return ak_prep_end(prep,3,begin);
         }
         let pitch: F32 = ak_probe_pitch(policy);
         let center: AkWorldPosition = ak_probe_center(eye.position,pitch);
@@ -247,7 +253,12 @@ native {
             resize(words,start);
             words[6347] = 0; words[6348] = 0;
         }
-        if rebuild { stats.voxels = ak_probe_build(words,&items,lib,box_,pitch); }
+        prep.probe_build = rebuild; prep.scroll = scroll;
+        let mut mark: U64 = ak_prep_end(prep,3,begin);
+        if rebuild {
+            stats.voxels = ak_probe_build(words,&items,lib,box_,pitch);
+            mark = ak_prep_end(prep,4,mark);
+        }
         cache.rebuild = rebuild;
         if cache.capacity < 4096 { cache.capacity = 4096; }
         while stats.voxels > cache.capacity {
@@ -293,5 +304,6 @@ native {
         cache.geometry = geometry; cache.lighting = lighting;
         stats.uploaded = cast<U64>(len(&*words)-start)*4;
         cache.stats = stats;
+        return ak_prep_end(prep,5,mark);
     }
 }
