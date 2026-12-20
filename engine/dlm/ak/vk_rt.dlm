@@ -68,7 +68,12 @@ native {
     fn ak_ray_geometry(shape: AkRayShape, base: U64, split: U64) -> VkRtGeometry {
         let mut g: VkRtGeometry = zero<VkRtGeometry>();
         g.sType = 1000150006;
-        if shape.vertices == 0 {
+        if shape.procedural {
+            g.kind = 1;
+            g.payload.sType = 1000150003;
+            g.payload.format = base+cast<U64>(shape.vertex)*4;
+            g.payload.vertices = 24;
+        } else if shape.vertices == 0 {
             g.kind = 2;
             g.payload.sType = 1000150004;
             g.payload.vertices = base+split;
@@ -224,6 +229,10 @@ native {
             for j in 0..len(&frame.sections) {
                 let part: AkRaySection = frame.sections[j];
                 let group: &AkGpuBucket = &batch.buckets[part.bucket];
+                if frame.builds[part.shape].shape.procedural {
+                    ak_ray_instance(&mut packet,ak_ray_cluster_root(group.objects[part.first]),part);
+                    continue;
+                }
                 let mut end: USize = len(&group.objects);
                 if part.count != 0 { end = part.first+part.count; }
                 for i in part.first..end { ak_ray_instance(&mut packet,group.objects[i],part); }
@@ -237,7 +246,7 @@ native {
         if !cached {
             let limit: U64 = cast<U64>(device.adapter.storage_range);
             let mut ready: AkVkStatus = ak_ray_pack(&mut packet,batch,lib,limit,true);
-            if ready.result == -1003 && len(&packet.bends) != 0 {
+            if ready.result == -1003 && (len(&packet.bends) != 0 || packet.clusters != 0) {
                 // A rest mesh can exceed the remaining SSBO range. Keep exact
                 // CPU deformation for this case and never reuse it across times.
                 packet = zero<AkRayPacket>(); key = 0;
@@ -267,10 +276,10 @@ native {
         for i in 0..n {
             let shape: AkRayShape = packet.shapes[i];
             if cast<U64>(shape.primitives) > device.rt.limits.primitives { return AkVkStatus(-1003,"Vulkan BLAS primitive count"); }
-            stats.triangles = stats.triangles+shape.primitives;
+            if !shape.procedural { stats.triangles = stats.triangles+shape.primitives; }
             if reset { continue; }
             let old: AkRayShape = frame.builds[i].shape;
-            if old.vertices != shape.vertices || old.primitives != shape.primitives || old.dynamic_ != shape.dynamic_ { reset = true; }
+            if old.vertices != shape.vertices || old.primitives != shape.primitives || old.dynamic_ != shape.dynamic_ || old.procedural != shape.procedural { reset = true; }
         }
         let time: U32 = bits(cast<F32>(lib.canvas_time-floor(lib.canvas_time/65536.0)*65536.0));
         frame.bend = frame.groups != 0 && (reset || packet.content != frame.content || time != frame.time || split != frame.split);

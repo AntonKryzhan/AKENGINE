@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS7 · Procedural forest BLAS
+
+Vulkan ray queries can intersect procedural grass and pine lobes inside conservative AABBs. Dense eligible buckets use Morton clusters of up to 128 plants. The TLAS moves a cluster as a unit. Content and topology decide which BLAS must refit. Wind is evaluated at the hit, inside fixed bounds. The triangle path remains available with --no-meshlets and for custom materials, skinning and sparse stands. Packet checks and SPIR-V validation ran without hardware ray tracing.
+
 ## FPS6 · Forest clusters and streaming
 
 Morton-sorted 64-instance tiles now cover pine stands and repeated rigid imports. The asset streamer applies separate draw, prefetch and release thresholds to static built-in vegetation and imports in Vegetation folders. Demand includes camera range, shadow coverage and hysteresis. The GPU probe checks admission and retreat. Existing project settings are preserved.

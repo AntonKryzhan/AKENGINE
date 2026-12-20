@@ -62,12 +62,12 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut gi.field),gi.stats.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,14462> = ak_vk_gi_trace_shader();
+            let code: Array<U32,16819> = ak_vk_gi_trace_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,7103> = ak_vk_gi_resample_shader();
+            let code: Array<U32,9298> = ak_vk_gi_resample_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }

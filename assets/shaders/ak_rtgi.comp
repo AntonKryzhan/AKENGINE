@@ -128,27 +128,46 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
     rayQueryEXT q;
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,start,bias,d,akRayRange());
     while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
+            vec3 ignored;
+            float endT=akRayRange();
+            if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT)
+                endT=min(endT,rayQueryGetIntersectionTEXT(q,true));
+            float hit=akForestHit(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                rayQueryGetIntersectionObjectRayOriginEXT(q,false),rayQueryGetIntersectionObjectRayDirectionEXT(q,false),
+                bias,endT,ignored);
+            if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
+            continue;
+        }
         if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
                            rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
     }
-    if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionTriangleEXT) {
+    if (rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) {
         s.meta.z=2u;
         s.hit=vec4(d,0);
         s.radiance=akWord(6290u)==0u ? vec3(.16) : vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
         return;
     }
     uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
-    uvec3 tri=akRtTriangle(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,true));
-    vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
-    vec3 local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+    vec3 local;
+    vec2 hitUV=vec2(0);
+    uint primitive=rayQueryGetIntersectionPrimitiveIndexEXT(q,true);
+    if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionGeneratedEXT) {
+        akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
+            rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
+    } else {
+        uvec3 tri=akRtTriangle(m,primitive);
+        vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
+        local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+        hitUV=akRtUV(m,tri,b);
+    }
     vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
     if (dot(hitN,d)>0.0) hitN=-hitN;
     s.meta.z=1u;
     s.hit=vec4(start+d*rayQueryGetIntersectionTEXT(q,true),0);
     s.normal=giPack(hitN);
-    s.radiance=akRayShade(s.hit.xyz,hitN,-d,m,akRtUV(m,tri,b));
+    s.radiance=akRayShade(s.hit.xyz,hitN,-d,m,hitUV);
 }
 void giGenerate(ivec2 cell,int index) {
     if (index==0) giHeader=camera.params;

@@ -4,7 +4,7 @@ import ak.vk_scene
 native {
     record AkRayShape repr(C) {
         vertex: USize; index: USize; vertices: USize; primitives: USize;
-        topology: U64; points: U64; dynamic_: Bool; wind: Bool;
+        topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool;
     }
     // VkAccelerationStructureInstanceKHR, row-major object-to-view transform.
     record AkRayInstance repr(C) { matrix: Array<F32,12>; custom: U32; flags: U32; reference: U64; }
@@ -16,7 +16,7 @@ native {
         sections: Buffer<AkRaySection>;
         words: Buffer<U32>; shapes: Buffer<AkRayShape>; objects: Buffer<AkRayInstance>;
         images: Buffer<USize>; shared: Buffer<USize>; transforms: U64; content: U64;
-        rest: Buffer<USize>; bends: Buffer<U32>; wind_base: USize; room: USize;
+        rest: Buffer<USize>; bends: Buffer<U32>; wind_base: USize; room: USize; clusters: USize;
     }
 
     fn ak_ray_transform(item: AkGpuObject, shape: USize, material: USize, opaque: Bool) -> AkRayInstance {
@@ -56,6 +56,7 @@ native {
     fn ak_ray_keys(batch: &AkGpuCollector, lib: &AkMeshLibrary, placement: &mut U64) -> U64 {
         if len(&batch.poses) != 0 { return 0; }
         let mut key: U64 = 1;
+        if lib.policy.no_clusters { key = 2; }
         let mut seen: Buffer<Bool> = buffer<Bool>(len(&lib.meshes));
         for b in 0..len(&batch.buckets) {
             let group: &AkGpuBucket = &batch.buckets[b];
@@ -99,6 +100,9 @@ native {
                 h = ak_sun_mix(ak_sun_vec(h,AkVec3(q.x,q.y,q.z)),cast<U64>(bits(q.w)));
                 if abs(s.x) < 0.0000001 || abs(s.y) < 0.0000001 || abs(s.z) < 0.0000001 { return 0; }
                 if wind { key = ak_sun_mix(key,cast<U64>(bits(s.y))); }
+                if !lib.policy.no_clusters && (k.mesh == 8 || k.mesh == 9) && len(&group.objects) >= 96 {
+                    key = ak_sun_mix(key,obj.stamp);
+                }
             }
             *placement = h;
             if seen[k.mesh] { continue; }
@@ -194,7 +198,7 @@ native {
             packet.words[index+j] = k;
             topology = ak_sun_mix(topology,cast<U64>(k));
         }
-        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false));
+        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false));
         return len(&packet.shapes)-1;
     }
 
@@ -237,6 +241,71 @@ native {
         for i in 0..len(&bucket.objects) {
             let obj: AkGpuObject = bucket.objects[i];
             if obj.pose != 0 || !(obj.scale.y >= 0.125 && obj.scale.y <= 4.0) { return false; }
+        }
+        return true;
+    }
+
+    // Reconstruct a translation-only cluster in world axes. The TLAS applies
+    // the view rotation once, so a camera pan does not refit the local BLAS.
+    fn ak_ray_cluster_root(anchor: AkGpuObject) -> AkGpuObject {
+        let mut item: AkGpuObject = anchor;
+        item.rotation = ak_geo_quat_multiply(anchor.rotation,ak_akari_inverse(anchor.caster.orientation));
+        item.scale = AkVec3(1.0,1.0,1.0);
+        return item;
+    }
+
+    fn ak_ray_cluster(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize, order: &AkGrassOrder,
+        first: USize, n: USize, lib: &AkMeshLibrary, material: AkMeshMaterial) -> Bool {
+        let index: USize = order.order[first];
+        let anchor: AkGpuObject = group.objects[index];
+        let start: USize = (len(&packet.words)+1)/2*2;
+        let data_: USize = start+6*n;
+        ak_ray_extend(packet,data_+12*n);
+        let mut bounds: AkAabb = AkAabb(AkVec3(-0.85,-0.1,-0.85),AkVec3(0.85,1.15,0.85));
+        if material.effect == 2 { bounds = AkAabb(AkVec3(-1.55,-0.3,-1.55),AkVec3(1.55,5.35,1.55)); }
+        let mut points: U64 = 1;
+        for i in 0..n {
+            let obj: AkGpuObject = group.objects[order.order[first+i]];
+            let pos: AkVec3 = ak_geo_subtract(obj.caster.origin,anchor.caster.origin);
+            let q: AkQuat = ak_geo_quat_normalize(obj.caster.orientation);
+            let m: AkMat4 = ak_transform_trs(pos,q,obj.scale);
+            let box_: AkAabb = ak_transform_aabb(m,bounds);
+            if !ak_geo_valid_aabb(box_) { return false; }
+            ak_ray_vec(&mut packet.words,start+6*i,box_.minimum);
+            ak_ray_vec(&mut packet.words,start+6*i+3,box_.maximum);
+            points = ak_sun_vec(ak_sun_vec(points,box_.minimum),box_.maximum);
+            let at: USize = data_+i*12;
+            ak_ray_vec(&mut packet.words,at,pos);
+            ak_ray_vec(&mut packet.words,at+4,obj.scale);
+            ak_ray_vec(&mut packet.words,at+8,AkVec3(q.x,q.y,q.z));
+            packet.words[at+11] = bits(q.w);
+        }
+        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true);
+        let id: USize = len(&packet.shapes);
+        push(&mut packet.shapes,shape);
+        let desc: USize = ak_ray_material(packet,shape,lib,material);
+        if desc/4 > 0xffffff { return false; }
+        packet.words[desc+18] = material.effect;
+        let part: AkRaySection = AkRaySection(bucket,id,desc,false,index,n);
+        push(&mut packet.sections,part);
+        ak_ray_instance(packet,ak_ray_cluster_root(anchor),part);
+        packet.clusters = packet.clusters+1;
+        return true;
+    }
+
+    fn ak_ray_forest(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize, mesh: &AkMesh,
+        lib: &AkMeshLibrary, material: AkMeshMaterial, limit: U64) -> Bool {
+        let mut order: AkGrassOrder = zero<AkGrassOrder>();
+        let root: AkVec3 = group.objects[0].caster.origin;
+        let origin: AkWorldPosition = ak_world_make(-cast<F64>(root.x),-cast<F64>(root.y),-cast<F64>(root.z),1024.0);
+        ak_grass_order(&mut order,group,mesh.bounds,origin);
+        let mut first: USize = 0;
+        while first < len(&group.objects) {
+            let mut n: USize = len(&group.objects)-first;
+            if n > 128 { n = 128; }
+            if !ak_ray_cluster(packet,group,bucket,&order,first,n,lib,material) ||
+                cast<U64>(len(&packet.words))*4 > limit { return false; }
+            first = first+n;
         }
         return true;
     }
@@ -319,6 +388,17 @@ native {
                 let shared: Bool = range.first == 0 && range.count == len(&mesh.indices) && !wind;
                 let dense: Bool = (key.mesh == 8 && grass >= 32) || (key.mesh == 9 && pine >= 32);
                 let stand: Bool = dense && wind && !sections && ak_ray_stand(bucket,mesh,m);
+                if gpu_wind && stand && !lib.policy.no_clusters && len(&bucket.objects) >= 96 {
+                    let mut valid: Bool = true;
+                    for k in 0..len(&bucket.objects) {
+                        let scale: AkVec3 = bucket.objects[k].scale;
+                        if abs(scale.x) < 0.00001 || abs(scale.z) < 0.00001 { valid = false; break; }
+                    }
+                    if valid {
+                        if !ak_ray_forest(packet,bucket,b,mesh,lib,m,limit) { return AkVkStatus(-1003,"Vulkan forest range"); }
+                        continue;
+                    }
+                }
                 let mut lane: USize = 0;
                 let mut materials: Array<USize,257> = zero<Array<USize,257>>();
                 if stand {

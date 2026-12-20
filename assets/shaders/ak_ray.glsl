@@ -43,8 +43,52 @@ vec2 akRtUV(uint m,uvec3 v,vec3 b) {
 
 vec3 akBary(vec2 b) { return vec3(1.0-b.x-b.y,b); }
 
-// Non-opaque candidates are only emitted for textured cutouts. Both
-// visibility and closest-hit queries use the G-buffer's alpha threshold.
+// The BLAS stores one conservative box per plant. Intersections below are
+// evaluated in plant space, keeping the ray parameter in world metres.
+vec3 akForestRotate(vec4 q,vec3 p) {
+    return p+2.0*cross(q.xyz,cross(q.xyz,p)+q.w*p);
+}
+void akForestLobe(vec3 o,vec3 d,vec3 center,vec3 radius,float nearT,inout float best,inout vec3 normal) {
+    vec3 p=(o-center)/radius,v=d/radius;
+    float a=dot(v,v),b=dot(p,v),c=dot(p,p)-1.;
+    float h=b*b-a*c;
+    if(h<0. || a<1e-18) return;
+    float r=sqrt(h);
+    float t=(-b-r)/a;
+    if(t<nearT) t=(-b+r)/a;
+    if(t>=nearT && t<best) { best=t; normal=(p+v*t)/radius; }
+}
+float akForestHit(uint m,uint id,vec3 origin,vec3 direction,float nearT,float farT,out vec3 normal) {
+    uint at=rt[m+1u]+12u*id;
+    vec3 scale=akRtVector(at+4u);
+    vec4 q=vec4(akRtVector(at+8u),uintBitsToFloat(rt[at+11u]));
+    vec4 inv=vec4(-q.xyz,q.w);
+    vec3 o=akForestRotate(inv,origin-akRtVector(at))/scale;
+    vec3 d=akForestRotate(inv,direction)/scale;
+    float best=farT;
+    vec3 n=vec3(0,1,0);
+    float wind=sin(akFloat(6289u)*1.7+scale.y*3.7);
+    if(rt[m+18u]==2u) {
+        akForestLobe(o,d,vec3(0,2.08,0),vec3(.126,2.3,.126),nearT,best,n);
+        for(int i=1;i<=7;++i) {
+            float f=float(i)*.125;
+            float h=1.56-.62*f;
+            float r=(1.22*(1.-f)+.16)*.76;
+            vec3 c=vec3(wind*.09*f,.32+4.05*f+.38*h,0);
+            akForestLobe(o,d,c,vec3(r,.53*h,r),nearT,best,n);
+        }
+    } else {
+        for(int i=0;i<7;++i) {
+            float a=2.399963*float(i);
+            vec2 xz=vec2(cos(a),sin(a))*(.15+.045*float(i));
+            float h=.25+.09*cos(a);
+            akForestLobe(o,d,vec3(xz.x+wind*.07,h,xz.y),vec3(.026,h,.035),nearT,best,n);
+        }
+    }
+    normal=normalize(akForestRotate(q,n/scale));
+    return best;
+}
+
 bool akCandidate(uint m,uint tri,vec2 xy) {
     vec2 uv=akRtUV(m,akRtTriangle(m,tri),akBary(xy));
     return akRtSample(rt[m+2],uv,rt[m+16]!=0u).a>=.5;
@@ -64,8 +108,18 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsTerminateOnFirstHitEXT,0xff,
         p+n*bias*(2.0-cosine),bias,d,reach);
     while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
+            vec3 ignored;
+            float endT=reach;
+            if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT)
+                endT=min(endT,rayQueryGetIntersectionTEXT(q,true));
+            float hit=akForestHit(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                rayQueryGetIntersectionObjectRayOriginEXT(q,false),rayQueryGetIntersectionObjectRayDirectionEXT(q,false),
+                bias,endT,ignored);
+            if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
+            continue;
+        }
         if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
                            rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
     }
@@ -142,20 +196,39 @@ vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao
     rayQueryEXT q;
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,origin,bias,d,akRayRange());
     while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+        if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
+            vec3 ignored;
+            float endT=akRayRange();
+            if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT)
+                endT=min(endT,rayQueryGetIntersectionTEXT(q,true));
+            float hit=akForestHit(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                rayQueryGetIntersectionObjectRayOriginEXT(q,false),rayQueryGetIntersectionObjectRayDirectionEXT(q,false),
+                bias,endT,ignored);
+            if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
+            continue;
+        }
         if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
                            rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
     }
     if (rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return vec4(0);
     float t=rayQueryGetIntersectionTEXT(q,true);
     uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
-    uvec3 tri=akRtTriangle(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,true));
-    vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
-    vec3 local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+    vec3 local;
+    vec2 hitUV=vec2(0);
+    uint primitive=rayQueryGetIntersectionPrimitiveIndexEXT(q,true);
+    if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionGeneratedEXT) {
+        akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
+            rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
+    } else {
+        uvec3 tri=akRtTriangle(m,primitive);
+        vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
+        local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
+        hitUV=akRtUV(m,tri,b);
+    }
     vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
     if (dot(hitN,d)>0.0) hitN=-hitN;
-    vec3 incident=akRayShade(origin+t*d,hitN,-d,m,akRtUV(m,tri,b));
+    vec3 incident=akRayShade(origin+t*d,hitN,-d,m,hitUV);
     vec3 f0=mix(vec3(.04),base,metal);
     vec3 f=mix(f0,max(f0,vec3(1.0-rough)),pow(1.0-clamp(dot(n,view),0.0,1.0),5.0));
     float weight=(1.0-smoothstep(.15,.68,rough))*(1.0-smoothstep(.87,1.0,t/akRayRange()));

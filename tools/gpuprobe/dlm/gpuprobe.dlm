@@ -335,11 +335,37 @@ native {
                 let begin: U64 = os_monotonic_ns();
                 if ak_ray_pack(&mut packet,&scene.ray_objects,&lib,134217728,true).result != 0 { return 11; }
                 let ns: U64 = os_monotonic_ns()-begin;
+                if packet.clusters != 64 || len(&packet.shapes) != 64 || len(&packet.objects) != 64 ||
+                    len(&packet.bends) != 0 || len(&packet.sections) != 64 { return 14; }
+                let mut boxes: USize = 0;
+                for k in 0..len(&packet.shapes) {
+                    let shape: AkRayShape = packet.shapes[k];
+                    let g: VkRtGeometry = ak_ray_geometry(shape,4096,0);
+                    if !shape.procedural || g.kind != 1 || g.payload.sType != 1000150003 || g.payload.vertices != 24 ||
+                        g.payload.format != 4096+4*cast<U64>(shape.vertex) || g.payload.format%8 != 0 ||
+                        shape.primitives > 128 || shape.primitives == 0 || packet.objects[k].reference != cast<U64>(k) { return 15; }
+                    boxes = boxes+shape.primitives;
+                    for t in 0..shape.primitives {
+                        let addr: USize = shape.vertex+t*6;
+                        for axis in 0..3 {
+                            if from_bits<F32>(packet.words[addr+axis]) >= from_bits<F32>(packet.words[addr+3+axis]) { return 16; }
+                        }
+                    }
+                }
+                if boxes != 8120 { return 17; }
+                ak_prof_value(&mut line,"clusterInstances=",cast<U64>(len(&packet.objects)));
+                ak_prof_value(&mut line," boxes=",cast<U64>(boxes));
+                ak_prof_value(&mut line," clusterBytes=",cast<U64>(len(&packet.words)*4));
+                // Verify the original triangle path independently.
+                lib.policy.no_clusters = true;
+                packet = zero<AkRayPacket>();
+                if ak_ray_pack(&mut packet,&scene.ray_objects,&lib,134217728,true).result != 0 { return 18; }
+                lib.policy.no_clusters = false;
                 let mut triangles: USize = 0;
                 for i in 0..len(&packet.shapes) { triangles = triangles+packet.shapes[i].primitives; }
                 if len(&packet.objects) != 8120 || len(&packet.shapes) != 92 || triangles != 6670 ||
                     len(&packet.bends)/4 != 138 { return 12; }
-                ak_prof_value(&mut line,"instances=",cast<U64>(len(&packet.objects)));
+                ak_prof_value(&mut line," instances=",cast<U64>(len(&packet.objects)));
                 ak_prof_value(&mut line," BLAS=",cast<U64>(len(&packet.shapes)));
                 ak_prof_value(&mut line," triangles=",cast<U64>(triangles));
                 ak_prof_value(&mut line," windGroups=",cast<U64>(len(&packet.bends)/4));

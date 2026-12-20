@@ -21,8 +21,10 @@ native {
     }
     // VkAccelerationStructureGeometryDataKHR is a union. Instances use the
     // same first 32 bytes as the triangle member (arrayOfPointers = 0).
+    // At byte 16 triangles use VkFormat plus four bytes of padding.
+    // AABBs use that entire slot for the device address, followed by stride.
     record VkRtData repr(C) {
-        sType: U32; next: Ptr<U8>; format: U32; vertices: U64; stride: U64; maximum: U32; indices: U32; index_data: U64; transform: U64;
+        sType: U32; next: Ptr<U8>; format: U64; vertices: U64; stride: U64; maximum: U32; indices: U32; index_data: U64; transform: U64;
     }
     record VkRtGeometry repr(C) { sType: U32; next: Ptr<U8>; kind: U32; payload: VkRtData; flags: U32; }
     record VkRtBuildInfo repr(C) {
