@@ -2,10 +2,6 @@ module ak.editor.land_stream
 import ak.editor.land
 
 native {
-    fn ak_ground_index(x: I32, z: I32, side: I32) -> USize {
-        return cast<USize>(((x%side)+side)%side+((z%side)+side)%side*side);
-    }
-
     // The sample with positive tile coordinates owns a shared edge and its corner.
     // The extra row and column are cached even when the owner is outside the view.
     fn ak_ground_seed(dst: &mut AkGroundSeed, s: &AkLandStudio, t: &AkTerrain, x: I32, z: I32, layers: Bool) -> Bool {
@@ -249,9 +245,14 @@ native {
         dst.x = f.x; dst.z = f.z; dst.generation = f.generation; dst.owner = id;
     }
 
-    fn ak_ground_tick(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition, game: Bool) -> Bool {
+    fn ak_ground_tick(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition, enabled: Bool) -> Bool {
+        return ak_ground_update(lib,world,eye,enabled,eye,false);
+    }
+
+    fn ak_ground_update(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition, enabled: Bool,
+        pivot: AkWorldPosition, orbit: Bool) -> Bool {
         let running: Bool = lib.ground.active;
-        if !game { lib.ground.active = false; return running; }
+        if !enabled { lib.ground.active = false; return running; }
         let mut owner: USize = lib.ground.owner;
         if lib.ground.checked && owner == 0 && lib.ground.generation == lib.generation { return false; }
         if owner == 0 || lib.ground.generation != lib.generation {
@@ -273,14 +274,26 @@ native {
         let origin: AkWorldPosition = ak_ecs_position(entity);
         let delta: AkVec3 = ak_world_relative(eye,origin,1024.0);
         let q: AkQuat = ak_transform_quat_from_euler(tx.rotation);
-        let d: AkVec3 = ak_geo_rotate(AkQuat(-q.x,-q.y,-q.z,q.w),delta);
+        let inverse: AkQuat = AkQuat(-q.x,-q.y,-q.z,q.w);
+        let mut d: AkVec3 = ak_geo_rotate(inverse,delta);
+        // A framed terrain can put the orbit eye several tiles behind its subject.
+        if orbit {
+            let p: AkVec3 = ak_geo_rotate(inverse,ak_world_relative(pivot,origin,1024.0));
+            if abs(d.x-p.x) > t.span*abs(tx.scale.x) || abs(d.z-p.z) > t.span*abs(tx.scale.z) { d = p; }
+        }
         let cx: I32 = cast<I32>(floor(ak_math_clamp(d.x/(t.span*tx.scale.x),-8000000.0,8000000.0)+0.5));
         let cz: I32 = cast<I32>(floor(ak_math_clamp(d.z/(t.span*tx.scale.z),-8000000.0,8000000.0)+0.5));
-        if lib.ground.owner == owner && lib.ground.generation == lib.generation && lib.ground.x == cx && lib.ground.z == cz {
+        let level: F32 = ak_land_sealevel(entity,world.weather.level);
+        let reuse: Bool = lib.ground.owner == owner && lib.ground.generation == lib.generation;
+        let placed: Bool = reuse && lib.ground.level == level &&
+            ak_geo_length_squared(ak_world_relative(lib.ground.origin,origin,1024.0)) == 0.0 &&
+            ak_geo_length_squared(ak_geo_subtract(lib.ground.rotation,tx.rotation)) == 0.0 &&
+            ak_geo_length_squared(ak_geo_subtract(lib.ground.scale,tx.scale)) == 0.0;
+        if placed && lib.ground.x == cx && lib.ground.z == cz {
             lib.ground.active = true; return !running;
         }
         lib.ground.active = false;
-        if owner != lib.ground.owner || lib.ground.generation != lib.generation {
+        if !reuse {
             lib.ground = zero<AkGroundField>();
             resize(&mut lib.ground.tiles,9); resize(&mut lib.ground.seeds,16);
             lib.ground.foliage = len(&lib.materials);
@@ -295,7 +308,7 @@ native {
         let mut s: AkLandStudio = zero<AkLandStudio>();
         ak_land_init(&mut s);
         s.values[14] = cast<F32>(t.seed);
-        s.domain.y = ak_land_sealevel(entity,world.weather.level);
+        s.domain.y = level;
         let mut layers: Bool = false;
         for i in 0..len(&t.nodes) {
             if t.nodes[i].kind == 13 { layers = true; }
@@ -304,21 +317,24 @@ native {
         for i in 0..16 {
             let x: I32 = cx+cast<I32>(i%4)-1; let z: I32 = cz+cast<I32>(i/4)-1;
             let j: USize = ak_ground_index(x,z,4);
+            if lib.ground.level != level { lib.ground.seeds[j].valid = false; }
             if !ak_ground_seed(&mut lib.ground.seeds[j],&s,t,x,z,layers) { return running; }
         }
         for i in 0..9 {
             let x: I32 = cx+cast<I32>(i%3)-1; let z: I32 = cz+cast<I32>(i/3)-1;
             let j: USize = ak_ground_index(x,z,3);
-            if lib.ground.tiles[j].valid && lib.ground.tiles[j].x == x && lib.ground.tiles[j].z == z { continue; }
+            if placed && lib.ground.tiles[j].valid && lib.ground.tiles[j].x == x && lib.ground.tiles[j].z == z { continue; }
             let at: USize = ak_ground_index(x,z,4);
             let mut tile: AkTerrain = ak_terrain_copy(t);
-            let data_: &AkTerrain = &lib.ground.seeds[at].data;
-            for h in 0..len(&data_.heights) { tile.heights[h] = data_.heights[h]; }
-            resize(&mut tile.paint,len(&data_.paint));
-            for h in 0..len(&data_.paint) { tile.paint[h] = data_.paint[h]; }
-            for h in 0..len(&data_.layers) {
-                if h >= len(&tile.layers) { push(&mut tile.layers,ak_land_layer_copy(&data_.layers[h])); continue; }
-                for m in 0..len(&data_.layers[h].mask) { tile.layers[h].mask[m] = data_.layers[h].mask[m]; }
+            {
+                let data_: &AkTerrain = &lib.ground.seeds[at].data;
+                for h in 0..len(&data_.heights) { tile.heights[h] = data_.heights[h]; }
+                resize(&mut tile.paint,len(&data_.paint));
+                for h in 0..len(&data_.paint) { tile.paint[h] = data_.paint[h]; }
+                for h in 0..len(&data_.layers) {
+                    if h >= len(&tile.layers) { push(&mut tile.layers,ak_land_layer_copy(&data_.layers[h])); continue; }
+                    for m in 0..len(&data_.layers[h].mask) { tile.layers[h].mask[m] = data_.layers[h].mask[m]; }
+                }
             }
             ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x+1,z,4)].data,1,true);
             ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x,z+1,4)].data,3,true);
@@ -340,7 +356,11 @@ native {
             lib.ground.tiles[j].x = x; lib.ground.tiles[j].z = z;
             lib.ground.tiles[j].shape = AkGroundItem(b,pos,tx.rotation,tx.scale);
             ak_ground_objects(lib,world,j,at,&tile);
+            // Keep the stitched positive edges for editor rays and placement. The
+            // neighbouring tiles only read the unmodified negative edges.
+            lib.ground.seeds[at].data.heights = move tile.heights;
         }
+        lib.ground.origin = origin; lib.ground.rotation = tx.rotation; lib.ground.scale = tx.scale; lib.ground.level = level;
         lib.ground.x = cx; lib.ground.z = cz; lib.ground.active = true; lib.ground.owner = owner;
         ak_ground_normals(lib,cast<I32>(t.cells),t.span);
         lib.generation = wrapping_add(lib.generation,U64(1));

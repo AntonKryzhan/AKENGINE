@@ -200,7 +200,7 @@ native {
             let result: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
             if result.result != 0 { return result; }
         }
-        gpu.refine = state.vt.active && state.vt.refine;
+        gpu.refine = state.sun.refine || (state.vt.active && state.vt.refine);
         // Let an idle RTGI preview settle after a history reset. The viewport
         // caps refinement at four extra frames and sleeps once it converges.
         let gi: AkPerfRtGi = state.indirect.stats;

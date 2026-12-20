@@ -3,9 +3,12 @@ import ak.editor.properties
 import ak.raster
 
 native {
+    record AkViewMatch repr(C) {
+        camera: AkRasterCamera; pivot: AkWorldPosition; yaw: F32; pitch: F32; distance: F32; aspect: F32;
+    }
     record AkView repr(C) {
         focus: AkWorldPosition; yaw: F32; pitch: F32; distance: F32; aspect: F32;
-        ortho: Bool; local: Bool; snap: Bool; tool: U32;
+        ortho: Bool; local: Bool; snap: Bool; tool: U32; match_: AkViewMatch;
     }
     record AkViewPoint repr(C) { x: F32; y: F32; depth: F32; visible: Bool; }
     record AkHandle repr(C) { x: F32; y: F32; direction: AkVec3; units: F32; }
@@ -17,17 +20,46 @@ native {
     }
 
     fn ak_view_default() -> AkView {
-        return AkView(zero<AkWorldPosition>(),-24.0,24.0,12.0,1.5,false,false,false,18);
+        return AkView(zero<AkWorldPosition>(),-24.0,24.0,12.0,1.5,false,false,false,18,zero<AkViewMatch>());
+    }
+
+    // Preserve the exact shot (including roll and projection) at the matched
+    // pose. Orbit, pan and zoom resume the normal editor controls.
+    fn ak_view_matched(view: AkView) -> Bool {
+        let m: AkViewMatch = view.match_;
+        return !view.ortho && m.camera.tangent_y > 0.0 && view.yaw == m.yaw && view.pitch == m.pitch &&
+            view.distance == m.distance && ak_world_cells_equal(view.focus.cell,m.pivot.cell) &&
+            view.focus.x == m.pivot.x && view.focus.y == m.pivot.y && view.focus.z == m.pivot.z;
+    }
+
+    fn ak_view_match(view: &mut AkView, camera: AkRasterCamera, distance: F32, aspect: F32) -> Bool {
+        if camera.canvas || !(camera.tangent_y > 0.0) { return false; }
+        let dir: AkVec3 = ak_geo_rotate(ak_akari_inverse(camera.view),AkVec3(0.0,0.0,1.0));
+        let pivot: AkWorldPosition = ak_world_add_offset(camera.position,ak_geo_scale(dir,distance),1024.0);
+        if !ak_edit_position_valid(pivot) { return false; }
+        view.ortho = false; view.focus = pivot; view.distance = distance; view.aspect = aspect;
+        view.yaw = atan2(dir.x,dir.z)*57.295779513;
+        view.pitch = -atan2(dir.y,sqrt(dir.x*dir.x+dir.z*dir.z))*57.295779513;
+        view.match_ = AkViewMatch(camera,pivot,view.yaw,view.pitch,distance,aspect);
+        return true;
     }
 
     fn ak_view_rotation(view: AkView) -> AkQuat {
         if view.ortho { return ak_geo_axis_angle(AkVec3(1.0,0.0,0.0),1.57079632679); }
+        if ak_view_matched(view) { return ak_akari_inverse(view.match_.camera.view); }
         let yaw: AkQuat = ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),view.yaw*0.0174532925199433);
         let pitch: AkQuat = ak_geo_axis_angle(AkVec3(1.0,0.0,0.0),view.pitch*0.0174532925199433);
         return ak_geo_quat_normalize(ak_geo_quat_multiply(yaw,pitch));
     }
 
     fn ak_view_camera(view: AkView) -> AkRasterCamera {
+        if ak_view_matched(view) {
+            let mut cam: AkRasterCamera = view.match_.camera;
+            // Recomputing the horizontal tangent can change raster coverage by
+            // one float rounding step. Keep the shot intact until the view resizes.
+            if view.aspect != view.match_.aspect { cam.tangent_x = cam.tangent_y*view.aspect; }
+            return cam;
+        }
         let q: AkQuat = ak_view_rotation(view);
         let mut distance: F32 = view.distance;
         let mut half: F32 = 0.466307658;
@@ -179,7 +211,10 @@ native {
         return AkViewPoint(x,y,p.z,x >= 0.0 && x < width && y >= 0.0 && y < height);
     }
 
-    fn ak_view_units(view: AkView, height: F32) -> F32 { return 0.932615316*view.distance/height; }
+    fn ak_view_units(view: AkView, height: F32) -> F32 {
+        if ak_view_matched(view) { return 2.0*view.match_.camera.tangent_y*view.distance/height; }
+        return 0.932615316*view.distance/height;
+    }
 
     fn ak_view_pan(view: &mut AkView, dx: F32, dy: F32, height: F32) -> Unit {
         let units: F32 = ak_view_units(*view,height);

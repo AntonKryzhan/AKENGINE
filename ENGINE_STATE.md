@@ -1,5 +1,11 @@
 # AK Engine State
 
+## FPS11 · Infinite terrain in Scene and Game
+
+Scene, Game and Player share the 3×3 procedural field and scatter meshes. In edit mode Scene streams around the view or its orbit pivot. Play keeps the field and collisions on the Game camera. Landscape → Tiles → Match Game camera copies the perspective shot without editing the scene. Picking, height sampling and player placement use the stitched mesh heights. Sculpting remains limited to the authored tile. The scene format is unchanged.
+
+The ground probe compares Scene → Game → Scene with grid and gizmos off, then checks picking, an orthographic height sample, orbit, Play and player placement. On lavapipe the forest capture matched after the requested sun shadow refinement. Direct Windows presentation still needs a hardware check.
+
 ## FPS10 · Wide shot autofocus
 
 CPU and Vulkan now use measured depth beyond 14 m. The lens keeps the close range curve and moves smoothly from f/2 at 14 m to f/4 at 40 m. Focus continues to follow distant geometry at f/4. Fewer than three valid samples fall back to 40 m or the far clip if closer. The editor displays the full measured range.

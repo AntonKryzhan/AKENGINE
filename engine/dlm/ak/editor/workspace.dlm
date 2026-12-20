@@ -783,6 +783,25 @@ native {
         ak_symbol(c,cx-8,cy-8,95,0xffd7dfed);
     }
 
+    fn ak_workspace_ground(app: &mut AkEditor, vp: AkRect) -> Bool {
+        // During Play the physics field follows the shot even in the Scene tab.
+        // Moving the editor's orbit must never pull the ground away from the player.
+        let mut eye: AkWorldPosition = app.view.focus;
+        let mut enabled: Bool = true;
+        if app.desk.game || app.play.active {
+            let cam: AkRasterCamera = ak_shot_camera(&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),
+                !app.play.active || app.play.camera.reversed_z,app.doc.library.canvas_time);
+            eye = cam.position; enabled = !cam.canvas;
+        } else if !app.view.ortho {
+            let cam: AkRasterCamera = ak_view_camera(app.view);
+            eye = cam.position;
+        }
+        let orbit: Bool = !app.desk.game && !app.play.active && !app.view.ortho && !ak_view_matched(app.view);
+        let changed: Bool = ak_ground_update(&mut app.doc.library,&app.doc.live.scene.world,eye,enabled,app.view.focus,orbit);
+        if app.play.active { ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters); }
+        return changed;
+    }
+
     fn ak_workspace_draw(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
         canvas.frame.paint.active = false;
         let vp: AkRect = layout.viewport;
@@ -843,13 +862,7 @@ native {
             // Scene gizmos, picking and the construction grid share a rectilinear projection.
             if !app.desk.game || app.media.panel != 0 { app.doc.live.scene.world.post.optics[3] = 0.0; }
             app.doc.live.scene.world.weather = ak_graphics_weather(&target.graphics,sky);
-            if app.desk.game && app.media.panel == 0 {
-                let cam: AkRasterCamera = ak_shot_camera(&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),true,app.doc.library.canvas_time);
-                if ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,cam.position,!cam.canvas) { target.stamp.valid = false; }
-                if app.play.active {
-                    ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters);
-                }
-            } else if app.doc.library.ground.active { app.doc.library.ground.active = false; target.stamp.valid = false; }
+            if ak_workspace_ground(app,vp) { target.stamp.valid = false; }
             let rendered: Bool = ak_view_layers(target,app,cast<USize>(vp.w),cast<USize>(vp.h),batch);
             if preview { target.stamp.valid = false; }
             app.doc.live.scene.world.post = post;

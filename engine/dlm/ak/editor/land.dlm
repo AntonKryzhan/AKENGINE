@@ -49,13 +49,38 @@ native {
         return ak_geo_normalize(ak_geo_rotate(ak_transform_quat_from_euler(tr.rotation),local),zero<AkVec3>());
     }
 
+    fn ak_ground_index(x: I32, z: I32, side: I32) -> USize {
+        return cast<USize>(((x%side)+side)%side+((z%side)+side)%side*side);
+    }
+
+    fn ak_land_streamed(doc: &AkDocument) -> Bool {
+        return doc.library.ground.active && doc.library.ground.owner == cast<USize>(doc.live.selected.index);
+    }
+
+    // All coordinates are in the owner's local space. Use the same stitched
+    // cells for picking, the terrain cursor and the player's starting height.
+    fn ak_land_surface(doc: &AkDocument, t: &AkTerrain, x: F32, z: F32) -> AkTerrainPoint {
+        if !ak_land_streamed(doc) { return ak_terrain_sample(t,x,z); }
+        let f: &AkGroundField = &doc.library.ground;
+        for i in 0..len(&f.tiles) {
+            let tile: &AkGroundTile = &f.tiles[i];
+            let u: F32 = x-cast<F32>(tile.x)*t.span;
+            let v: F32 = z-cast<F32>(tile.z)*t.span;
+            if abs(u) > t.span*0.5 || abs(v) > t.span*0.5 { continue; }
+            let mut hit: AkTerrainPoint = ak_terrain_sample(&f.seeds[ak_ground_index(tile.x,tile.z,4)].data,u,v);
+            hit.p.x = x; hit.p.z = z;
+            return hit;
+        }
+        return zero<AkTerrainPoint>();
+    }
+
     fn ak_land_player(doc: &mut AkDocument, x: F32, z: F32) -> Bool {
         if !ak_land_selected(&*doc) { return false; }
         let mut point: AkWorldPosition = zero<AkWorldPosition>();
         let mut normal: AkVec3 = zero<AkVec3>();
         {
             let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1];
-            let hit: AkTerrainPoint = ak_terrain_sample(&e.terrain,x,z);
+            let hit: AkTerrainPoint = ak_land_surface(&*doc,&e.terrain,x,z);
             if !hit.hit { return ak_edit_fail(doc,"Choose a point on the selected tile",utf8_bytes(""),0); }
             let tr: AkEulerTransform = e.transform.value;
             let delta: AkVec3 = ak_geo_rotate(ak_transform_quat_from_euler(tr.rotation),ak_raster_product(hit.p,tr.scale));

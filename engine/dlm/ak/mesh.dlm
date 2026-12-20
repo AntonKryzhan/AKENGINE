@@ -50,6 +50,7 @@ native {
     }
     record AkGroundField repr(C) {
         checked: Bool; active: Bool; owner: USize; generation: U64; x: I32; z: I32; foliage: USize;
+        origin: AkWorldPosition; rotation: AkVec3; scale: AkVec3; level: F32;
         assets: Array<AkMeshBinding,193>; stems: Array<AkVec3,193>; grass: USize; blades: Array<USize,4>; explicit: Bool;
         seeds: Buffer<AkGroundSeed>; tiles: Buffer<AkGroundTile>;
     }

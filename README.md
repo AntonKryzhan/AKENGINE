@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · FPS10**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS10_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS10_Player_Win64.zip)
+**Windows x64 · FPS11**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS11_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS11_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -21,6 +21,12 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
 
+### FPS11 · Бесконечный ландшафт в Scene и Game
+
+Обе вкладки используют одни и те же девять участков с рельефом, деревьями и травой. Выберите террейн в **Scene** и откройте **Landscape → Tiles**. Когда включён **Infinite Scene + Game**, нажмите **Match Game camera**, чтобы увидеть участок с игровой камеры. Игровая камера останется на месте, когда вы продолжите осмотр в Scene.
+
+Во время Play участки следуют за игровой камерой. В режиме редактирования точку старта игрока можно поставить и на соседнем сгенерированном участке.
+
 ### FPS9–FPS10 · Тени, трассировка и автофокус
 
 Растровые тени с виртуальными текстурами сохраняют исходный цвет материалов. Для трассировки движок повторно использует геометрию и обновляет анимированные вершины на GPU. DDGI и AKARI сохраняют данные неподвижных поверхностей при движении камеры и персонажей.
@@ -37,7 +43,7 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### Быстрый старт
 
-Закройте редактор и плеер. Распакуйте оба архива FPS10 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
+Закройте редактор и плеер. Распакуйте оба архива FPS11 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
 
 Откройте остров через `Aster\Editor.cmd`. В редакторе нажмите **Ctrl+O** и выберите `Aster.akscene` или `Dawn.akscene`. Редактор найдёт папку ресурсов по файлу `project.akproject` и покажет остров с позиции первой камеры. Для сохранения нажмите **Ctrl+S**.
 
@@ -68,6 +74,12 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
 
+### FPS11 · Infinite terrain in Scene and Game
+
+Both tabs share the same nine terrain tiles, trees and grass. Select the terrain in **Scene** and open **Landscape → Tiles**. With **Infinite Scene + Game** enabled, click **Match Game camera** to see the terrain from the game camera. Moving around in Scene leaves the game camera in place.
+
+During Play the tiles follow the game camera. In edit mode you can also place the player start on a neighbouring generated tile.
+
 ### FPS9–FPS10 · Shadows, ray tracing and autofocus
 
 Raster shadows preserve material colors when virtual textures are active. Ray tracing reuses geometry and updates skinned vertices on the GPU. DDGI and AKARI reuse static surfaces as the camera and actors move.
@@ -84,7 +96,7 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 
 ### Build and run
 
-Close the editor and player. Extract both FPS10 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
+Close the editor and player. Extract both FPS11 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
 
 Run `Aster\Editor.cmd` to edit the island, or press **Ctrl+O** in the editor to open `Aster.akscene` or `Dawn.akscene`. The editor locates the asset directory through `project.akproject` and frames the island using the opening shot. Press **Ctrl+S** to save.
 

@@ -8,6 +8,11 @@ native {
             if !tile.valid || len(&tile.objects) == 0 { return false; }
             let m: &AkMesh = &lib.meshes[tile.shape.binding.mesh];
             let pixels: &AkTexture = &lib.textures[tile.texture];
+            let src: &AkTerrain = &lib.ground.seeds[ak_ground_index(tile.x,tile.z,4)].data;
+            if len(&src.heights) != len(&m.vertices) { return false; }
+            for k in 0..len(&src.heights) {
+                if bits(src.heights[k]) != bits(m.vertices[k].position.y) { return false; }
+            }
             for axis in 0..2 {
                 let mut x: I32 = tile.x; let mut z: I32 = tile.z;
                 if axis == 0 { x = x+1; } else { z = z+1; }
@@ -46,7 +51,78 @@ native {
         return lib.bindings[1].material == key;
     }
 
+    fn test_views(vulkan: Bool) -> Bool {
+        let mut a: AkEditor = zero<AkEditor>();
+        a.view = ak_view_default(); a.bindings = ak_input_defaults(); a.scanned = true;
+        if !ak_edit_new(&mut a.doc,false) || !ak_land_create(&mut a.doc,zero<AkWorldPosition>(),32.0,32,0.0,17) { return false; }
+        let owner: AkEntityId = a.doc.live.selected;
+        let root: USize = cast<USize>(owner.index)-1;
+        ak_edit_position(&mut a.doc.live.scene.world.entities[0],ak_world_make(-64.0,16.0,28.0,1024.0));
+        a.doc.live.scene.world.entities[0].transform.value.rotation = AkVec3(38.0,17.0,2.0);
+        a.land.open = true;
+        ak_land_preset(&a.doc,&mut a.terrain);
+        a.terrain.page = 3; a.terrain.values[13] = 1.0;
+        ak_land_default_graph(&mut a.terrain); ak_land_preview(&mut a.terrain);
+        let mut r: AkWorkspace = ak_workspace(1400,800);
+        let vp: AkRect = AkRect(285,112,640,400);
+        r.viewport = vp;
+        if !ak_land_click(&mut a,vp,vp.x+270,vp.y+82,1) || !a.doc.live.scene.world.entities[root].terrain.streaming { return false; }
+        let revision: U64 = a.doc.live.revision;
+        if !ak_land_click(&mut a,vp,vp.x+270,vp.y+222,1) || !ak_view_matched(a.view) { return false; }
+        a.land.open = false; a.desk.no_grid = true; a.desk.no_gizmos = true;
+        a.doc.live.selected = zero<AkEntityId>();
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,1400,800) { return false; }
+        let mut target: AkViewport = zero<AkViewport>();
+        target.mode = 3;
+        if vulkan { target.mode = 2; }
+        let mut image: Buffer<U32> = buffer<U32>(0);
+        let mut stamp: U64 = 0;
+        for i in 0..3 {
+            a.desk.game = i == 1;
+            if !ak_workspace_draw(&mut canvas,&mut target,&mut a,r) || !a.doc.library.ground.active { return false; }
+            while target.gpu.refine && target.passes < 4 {
+                if !ak_workspace_draw(&mut canvas,&mut target,&mut a,r) { return false; }
+            }
+            if vulkan && !target.active { return false; }
+            if a.doc.library.ground.x != -2 || a.doc.library.ground.z != 1 || a.doc.live.revision != revision { return false; }
+            if i == 0 {
+                if ak_view_index(&target,320,200) != owner.index { return false; }
+                stamp = a.doc.library.generation;
+                resize(&mut image,len(&target.frame.pixels));
+                for j in 0..len(&image) { image[j] = target.frame.pixels[j]; }
+            } else {
+                if stamp != a.doc.library.generation || len(&image) != len(&target.frame.pixels) { return false; }
+                for j in 0..len(&image) { if image[j] != target.frame.pixels[j] { return false; } }
+            }
+        }
+        a.doc.live.selected = owner; a.land.brush = 9;
+        a.view.ortho = true; a.view.focus = ak_world_make(-65.0,0.0,34.0,1024.0);
+        ak_workspace_ground(&mut a,vp);
+        let hit: AkTerrainPoint = ak_land_hit(&a,vp,vp.x+320,vp.y+200);
+        if !hit.hit || abs(hit.p.x+65.0) > 0.001 || abs(hit.p.z-34.0) > 0.001 { return false; }
+        let id: USize = a.doc.library.ground.tiles[ak_ground_index(-2,1,3)].shape.binding.mesh;
+        if abs(hit.p.y-a.doc.library.meshes[id].vertices[18*33+15].position.y) > 0.001 { return false; }
+        a.view.ortho = false; a.view.distance = 180.0;
+        if ak_workspace_ground(&mut a,vp) || ak_view_matched(a.view) { return false; }
+        a.view.focus = ak_world_make(128.0,0.0,-64.0,1024.0);
+        if !ak_workspace_ground(&mut a,vp) || a.doc.library.ground.x != 4 || a.doc.library.ground.z != -2 { return false; }
+        a.play.active = true;
+        if !ak_workspace_ground(&mut a,vp) || a.doc.library.ground.x != -2 || a.doc.library.ground.z != 1 { return false; }
+        a.play.active = false;
+        if !ak_land_player(&mut a.doc,hit.p.x,hit.p.z) { return false; }
+        let body: USize = ak_character_controlled(&a.doc.live.scene.characters,&a.doc.live.scene.physics);
+        if body >= len(&a.doc.live.scene.physics.bodies) { return false; }
+        let player: AkEntityId = a.doc.live.scene.physics.bodies[body].entity;
+        let pos: AkWorldPosition = ak_ecs_position(&a.doc.live.scene.world.entities[cast<USize>(player.index)-1]);
+        return abs(pos.x+65.0) < 0.001 && abs(pos.z-34.0) < 0.001 &&
+            abs(cast<F32>(pos.y)-hit.p.y-(0.452+0.47/hit.n.y)) < 0.001;
+    }
+
     fn main() -> I32 {
+        if !test_views(false) { return 93; }
+        if os_arg_count() > 0 && !test_views(true) { return 94; }
+        os_console(utf8_bytes("Infinite Scene/Game parity, camera match, pick, orbit and player placement passed\n"),false);
         if !test_map() { return 90; }
         os_console(utf8_bytes("Opaque ground copy, shared alpha and partial cutouts passed\n"),false);
         let mut app: AkEditor = zero<AkEditor>();
@@ -84,8 +160,22 @@ native {
         }
         if bits(initial) != bits(app.doc.library.meshes[index].vertices[95].position.y) ||
             ak_geo_length(ak_world_relative(home,app.doc.library.ground.tiles[0].objects[0].position,1024.0)) != 0.0 { return 8; }
+        // Changing a transform or water level within the same cell must
+        // invalidate placement without allocating a second set of tiles.
+        let offset: AkWorldPosition = ak_world_make(2.0,0.0,0.0,1024.0);
+        ak_edit_position(&mut app.doc.live.scene.world.entities[root],offset);
+        if !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) ||
+            app.doc.library.ground.tiles[0].shape.position.x != 2.0 { return 95; }
+        let level: F32 = app.doc.live.scene.world.weather.level;
+        app.doc.live.scene.world.weather.level = level+1.0;
+        if !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) ||
+            app.doc.library.ground.level != level+1.0 || !seam(&app.doc.library) { return 96; }
+        app.doc.live.scene.world.weather.level = level;
+        ak_edit_position(&mut app.doc.live.scene.world.entities[root],origin);
+        if !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) ||
+            len(&app.doc.library.meshes) != count || len(&app.doc.library.textures) != textures { return 97; }
         if !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,false) || app.doc.library.ground.active { return 9; }
-        os_console(utf8_bytes("Stream: 9 positions, 108 shared edges, object return, storage reuse, Game exit passed\n"),false);
+        os_console(utf8_bytes("Stream: 9 positions, 108 shared edges, object return, storage reuse, placement, sea level and streaming off passed\n"),false);
         let mut soil: AkTerrain = ak_terrain_copy(&app.doc.live.scene.world.entities[root].terrain);
         for j in 0..6 {
             let mut part: AkLandLayer = zero<AkLandLayer>();

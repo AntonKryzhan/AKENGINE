@@ -119,6 +119,7 @@ native {
             a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.game != b.game { return false; }
         let p: AkView = a.view;
         let q: AkView = b.view;
+        if ak_view_matched(p) != ak_view_matched(q) { return false; }
         return p.yaw == q.yaw && p.pitch == q.pitch && p.distance == q.distance && p.aspect == q.aspect &&
             p.ortho == q.ortho && p.local == q.local && p.snap == q.snap && p.tool == q.tool &&
             ak_world_cells_equal(p.focus.cell,q.focus.cell) && p.focus.x == q.focus.x && p.focus.y == q.focus.y && p.focus.z == q.focus.z;

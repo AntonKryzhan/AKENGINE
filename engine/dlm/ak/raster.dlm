@@ -857,6 +857,16 @@ native {
         return AkRasterInstance(binding,AkRasterObject(position,rotation,t.scale,AkVec3(0.72,0.78,0.88)),true);
     }
 
+    fn ak_raster_ground(item: AkGroundItem, camera: AkRasterCamera, library: &AkMeshLibrary,
+        frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
+        let position: AkVec3 = ak_world_relative(item.position,camera.position,1024.0);
+        let rotation: AkQuat = ak_transform_quat_from_euler(item.rotation);
+        let m: AkMat4 = ak_geo_mat_multiply(view,ak_transform_trs(position,rotation,item.scale));
+        let bounds: AkAabb = library.meshes[item.binding.mesh].bounds;
+        if ak_vis_classify(frustum,ak_transform_aabb(m,bounds)) == 0 { return zero<AkRasterInstance>(); }
+        return AkRasterInstance(item.binding,AkRasterObject(position,rotation,item.scale,AkVec3(0.72,0.78,0.88)),true);
+    }
+
     fn ak_raster_job(row: USize, world: &AkWorld, order: &Buffer<U32>, meshes: &Buffer<AkMesh>,
         bindings: &Buffer<AkMeshBinding>, camera: AkRasterCamera, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance guarantees(ThreadSafe) {
         let slot: USize = cast<USize>(order[row])-1;
@@ -1381,10 +1391,17 @@ native {
         let mut items: Buffer<AkVoxelItem> = buffer<AkVoxelItem>(0);
         for row in 0..ak_raster_instance_count(world,&lib.selection) {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
+            if lib.ground.active && slot+1 == lib.ground.owner { continue; }
             let mut item: AkRasterInstance = zero<AkRasterInstance>();
             if len(&batch) != 0 { item = batch[row]; }
             else { item = ak_raster_instance(&world.entities[slot],slot,camera,lib,box_,view); }
             if item.visible { push(&mut items,AkVoxelItem(slot,item,world.entities[slot].playback)); }
+        }
+        if lib.ground.active {
+            for i in 0..len(&lib.ground.tiles) {
+                let item: AkRasterInstance = ak_raster_ground(lib.ground.tiles[i].shape,camera,lib,box_,view);
+                if item.visible { push(&mut items,AkVoxelItem(lib.ground.owner-1,item,zero<AkPlayback>())); }
+            }
         }
         return move items;
     }
@@ -1958,6 +1975,7 @@ native {
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
+            if library.ground.active && slot+1 == library.ground.owner { continue; }
             let mut instance: AkRasterInstance = zero<AkRasterInstance>();
             if row < len(&batch) { instance = batch[row]; }
             else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
@@ -1973,6 +1991,21 @@ native {
                 }
             } else {
                 ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+            }
+        }
+        if !library.ground.active { return; }
+        // Orthographic, startup and software views use the same bindings and
+        // owner ID as the deferred pass, including the scatter meshes.
+        pass_.entity = cast<U32>(library.ground.owner); pass_.deforming = false;
+        for i in 0..len(&library.ground.tiles) {
+            let tile: &AkGroundTile = &library.ground.tiles[i];
+            for j in 0..len(&tile.objects)+1 {
+                let mut item: AkGroundItem = tile.shape;
+                if j != 0 { item = tile.objects[j-1]; }
+                let instance: AkRasterInstance = ak_raster_ground(item,camera,library,frustum,view);
+                if !instance.visible { continue; }
+                ak_raster_mesh_pass(frame,camera,&library.meshes[item.binding.mesh],instance.object,library,
+                    item.binding.material,&lights,&mut vertices,pass_);
             }
         }
     }

@@ -768,14 +768,15 @@ native {
                 let weather: AkWeather = scene.world.weather;
                 scene.world.weather = ak_graphics_weather(&settings.graphics,weather);
                 scene.world.post = ak_user_post(&u.preferences,ak_graphics_post(&settings.graphics,scene_post));
+                let moved_ground: Bool = ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
+                ak_ground_support(&state.library,&scene.world,&mut scene.characters);
                 if gpu {
-                    if ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas) {
+                    if moved_ground {
                         unsafe {
                             let streamer: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
                             if len(&streamer.swap) != 0 { streamer.swap[0].reload_textures = true; }
                         }
                     }
-                    ak_ground_support(&state.library,&scene.world,&mut scene.characters);
                     unsafe {
                         let drawn: AkVkStatus = ak_vk_window_draw_profile(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile);
                         if drawn.result == 0 { redraw = false; }
@@ -1452,9 +1453,10 @@ native {
             assert(ak_frame_resize(&mut frame,width,height));
             let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);
             ak_player_camera(&mut camera,user.view);
+            ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
             let frame_start: U64 = os_monotonic_ns();
             frame.perf.serial = ak_prof_serial(&*profile);
-            if renderer >= 3 || (renderer == 2 && (camera.canvas || state.library.particles || len(&scene.world.decals) != 0 || len(&scene.world.trails) != 0 || ak_akari_enabled(scene.world.post))) {
+            if renderer >= 3 || (renderer == 2 && (state.library.ground.active || camera.canvas || state.library.particles || len(&scene.world.decals) != 0 || len(&scene.world.trails) != 0 || ak_akari_enabled(scene.world.post))) {
                 let rendered: AkVkStatus = ak_vk_render_series(&mut frame,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile,args.profile_frames);
                 if rendered.result != 0 { ak_player_vulkan_error(rendered); return 1; }
                 ak_prof_draw(profile,&frame.perf); ak_prof_commit(profile,1);

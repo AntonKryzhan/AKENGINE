@@ -45,6 +45,25 @@ native {
         let scale: AkVec3 = AkVec3(1.0/t.scale.x,1.0/t.scale.y,1.0/t.scale.z);
         let start: AkVec3 = ak_raster_product(origin,scale);
         let ray: AkVec3 = ak_raster_product(ak_geo_rotate(inv,d),scale);
+        if ak_land_streamed(&app.doc) {
+            let field: &AkGroundField = &app.doc.library.ground;
+            let mut best: AkTerrainPoint = zero<AkTerrainPoint>();
+            for i in 0..len(&field.tiles) {
+                let tile: &AkGroundTile = &field.tiles[i];
+                // Brush strokes belong to the authored tile. A player start or a
+                // height sample can use any visible procedural neighbour.
+                if app.land.brush != 0 && app.land.brush != 6 && app.land.brush != 9 && (tile.x != 0 || tile.z != 0) { continue; }
+                let offset: AkVec3 = AkVec3(cast<F32>(tile.x)*e.terrain.span,0.0,cast<F32>(tile.z)*e.terrain.span);
+                let src: &AkTerrain = &field.seeds[ak_ground_index(tile.x,tile.z,4)].data;
+                let mut p: AkTerrainPoint = ak_terrain_pick(src,ak_geo_subtract(start,offset),ray);
+                if !p.hit { continue; }
+                p.p = ak_geo_add(p.p,offset);
+                if !best.hit || ak_geo_length_squared(ak_geo_subtract(start,p.p)) < ak_geo_length_squared(ak_geo_subtract(start,best.p)) {
+                    best = p;
+                }
+            }
+            return best;
+        }
         let mut closest: AkTerrainPoint = ak_terrain_pick(&e.terrain,start,ray);
         if app.terrain.page >= 2 || app.terrain.revision != app.doc.live.revision ||
             app.terrain.owner.index != app.doc.live.selected.index { return closest; }
@@ -64,6 +83,7 @@ native {
 
     fn ak_land_cursor_sample(app: &AkEditor, t: &AkTerrain, x: F32, z: F32) -> AkTerrainPoint {
         let s: &AkLandStudio = &app.terrain;
+        if ak_land_streamed(&app.doc) { return ak_land_surface(&app.doc,t,x,z); }
         if abs(x) <= t.span*0.5 && abs(z) <= t.span*0.5 {
             if s.drag == 1 && s.stroke.cells != 0 { return ak_terrain_sample(&s.stroke,x,z); }
             return ak_terrain_sample(t,x,z);
@@ -100,7 +120,8 @@ native {
         let camera: AkRasterCamera = ak_view_camera(app.view);
         let mut color: U32 = 0xff6bf2ce;
         if app.land.brush == 9 {
-            if ak_land_normal(e,s.hover.n).y < 0.66913 || abs(s.hover.p.x) > e.terrain.span*0.5 || abs(s.hover.p.z) > e.terrain.span*0.5 { color = 0xffff816c; }
+            if ak_land_normal(e,s.hover.n).y < 0.66913 || (!ak_land_streamed(&app.doc) &&
+                (abs(s.hover.p.x) > e.terrain.span*0.5 || abs(s.hover.p.z) > e.terrain.span*0.5)) { color = 0xffff816c; }
             let bottom: AkViewPoint = ak_land_project(e,camera,app.view.ortho,vp,s.hover.p);
             let top: AkViewPoint = ak_land_project(e,camera,app.view.ortho,vp,ak_geo_add(s.hover.p,AkVec3(0.0,1.8,0.0)));
             if bottom.visible && top.visible {
@@ -194,7 +215,7 @@ native {
                 ak_ui_button(c,ak_land_row(vp,8,1,2),"Fill 3x3",false,len(&s.adjacent) < 8);
                 ak_ui_button(c,ak_land_row(vp,9,0,1),"Flatten to set height",false,true);
                 let land: &AkTerrain = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].terrain;
-                ak_ui_button(c,AkRect(vp.x+258,vp.y+76,181,26),"Infinite Game",land.streaming,true);
+                ak_ui_button(c,AkRect(vp.x+258,vp.y+76,181,26),"Infinite Scene + Game",land.streaming,true);
                 ak_ui_button(c,AkRect(vp.x+258,vp.y+104,181,26),"Next scatter object",land.scatter != 0,true);
                 let label: AkRect = AkRect(vp.x+258,vp.y+132,181,26);
                 if land.scatter != 0 && cast<USize>(land.scatter) <= len(&app.doc.live.scene.world.entities) &&
@@ -204,6 +225,9 @@ native {
                 } else { ak_label(c,label,"Scatter off",0xffccddee); }
                 ak_ui_button(c,AkRect(vp.x+258,vp.y+160,181,26),"Add mesh + scatter",false,app.browser.selected != 0);
                 ak_label(c,AkRect(vp.x+258,vp.y+188,181,23),"Or drop a static mesh",0xffa8bbce);
+                if land.streaming {
+                    ak_ui_button(c,AkRect(vp.x+258,vp.y+216,181,26),"Match Game camera",ak_view_matched(app.view),true);
+                }
             } else { ak_label(c,ak_land_row(vp,6,0,1),"Select a terrain to edit it",0xffa8bbce); }
         } else if page == 2 {
             ak_ui_button(c,ak_land_row(vp,0,0,2),"Grass",!s.trees,true);
@@ -692,6 +716,19 @@ native {
         }
         if page == 4 && y >= vp.y+70 { ak_land_nodes_press(app,vp,x,y,button); return true; }
         if button != 1 { return false; }
+        if page == 3 && selected && ak_rect_hit(AkRect(vp.x+258,vp.y+216,181,26),x,y) {
+            let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+            if app.doc.live.scene.world.entities[slot].terrain.streaming {
+                let camera: AkRasterCamera = ak_shot_camera(&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),
+                    true,app.doc.library.canvas_time);
+                let distance: F32 = ak_math_clamp(app.doc.live.scene.world.entities[slot].terrain.span*0.25,1.0,24.0);
+                if !ak_view_match(&mut app.view,camera,distance,cast<F32>(vp.w)/cast<F32>(vp.h)) {
+                    return ak_edit_fail(&mut app.doc,"Select a perspective Game camera",utf8_bytes(""),0);
+                }
+                app.notice = ak_text_copy(utf8_bytes("Game camera matched. Orbit or pan to explore the terrain."));
+                return true;
+            }
+        }
         if page == 3 && selected && ak_rect_hit(AkRect(vp.x+258,vp.y+160,181,26),x,y) {
             if app.browser.selected == 0 { return ak_edit_fail(&mut app.doc,"Select a static mesh in Project",utf8_bytes(""),0); }
             let key: USize = app.browser.selected-1;

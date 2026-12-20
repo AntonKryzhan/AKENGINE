@@ -273,7 +273,7 @@ native {
                 if ready.result == 0 {
                     if frame.perf.serial != 0 { ak_prof_gpu(profile,&frame.perf.gpu); }
                     ak_quality_sample(&mut frame.quality,frame.submitted_ns,frame.vt.stats.pressure);
-                    if frame.vt.active && frame.vt.refine { gpu.refine = true; }
+                    if frame.sun.refine || (frame.vt.active && frame.vt.refine) { gpu.refine = true; }
                 } else if ready.result != 1 && ready.result != 2 { return ready; }
             }
         }
