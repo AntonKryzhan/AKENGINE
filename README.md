@@ -2,9 +2,9 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-[![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.jpg)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
+[![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
-**[▶ Смотреть пролёт ASTER · Watch the flythrough · MP4](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)** · [Видео в репозитории / Video file](docs/media/ASTER.mp4)
+**[▶ Смотреть пролёт ASTER · Watch the flythrough · MP4](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)** · [Кадр / Still](docs/media/ASTER.jpg) · [Видео в репозитории / Video file](docs/media/ASTER.mp4)
 
 ## Русский
 
@@ -18,6 +18,14 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Отрисовка | PBR, непрямые команды отрисовки, отсечение геометрии, уровни детализации, тени, виртуальные текстуры |
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
+
+### Обновления FPS2–FPS7
+
+- DDGI и AKARI повторно используют неподвижную геометрию. При локальном изменении освещения и геометрии движок проверяет, какие данные можно сохранить.
+- Для жёстких импортированных мешей доступны дополнительные уровни детализации. Солнечные тени используют разрешение страницы карты теней при выборе геометрии.
+- Встроенная сосна на дальней дистанции использует три ракурса из 81. Vulkan запекает атлас в блоки BC3 и BC5 и сохраняет его в `.akcache/oct`.
+- Лес разбивается на группы по 64 экземпляра для проверки видимости. Встроенная растительность и статические модели из папок `Vegetation` подгружаются по расстоянию.
+- Для плотных групп встроенной растительности добавлены экспериментальные процедурные пересечения лучей. Их работу на аппаратной трассировке ещё предстоит проверить.
 
 ### Быстрый старт
 
@@ -45,6 +53,14 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Renderer | PBR, indirect draws, visibility culling, geometry LOD, shadows and virtual textures |
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
+
+### FPS2–FPS7 updates
+
+- DDGI and AKARI reuse static surfaces and schedule local probe updates.
+- Rigid imports can use additional mesh LODs. Sun shadows select geometry based on the resolution of each page.
+- Distant built-in pines blend three of 81 views. Vulkan bakes the atlas into BC3 and BC5 blocks and caches it in `.akcache/oct`.
+- Visibility runs in groups of 64 instances. Built-in foliage and static assets under `Vegetation` directories stream by distance.
+- Dense built-in stands have experimental procedural ray intersections. Hardware ray tracing validation is pending.
 
 ### Build and run
 
