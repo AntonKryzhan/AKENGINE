@@ -31,7 +31,7 @@ native {
         for i in 0..len(&world.decals) {
             let at: USize = world.decals[i];
             let e: &AkEntity = &world.entities[at];
-            if e.fx_state.stopped || e.decal.opacity == 0.0 || !ak_script_visible(e.script) { continue; }
+            if e.fx_state.stopped || e.decal.opacity == 0.0 || !ak_ecs_visible(e) { continue; }
             let t: AkEulerTransform = e.transform.value;
             let scale: AkVec3 = t.scale;
             if abs(scale.x) < 0.00001 || abs(scale.y) < 0.00001 || abs(scale.z) < 0.00001 { continue; }
@@ -74,7 +74,7 @@ native {
     fn ak_ribbon(strip: &mut AkRibbon, e: &AkEntity, camera: AkRasterCamera, now: F64, ortho: Bool) -> Unit {
         resize(&mut strip.vertices,0);
         let s: &AkVfxState = &e.fx_state; let t: AkTrail = e.trail;
-        if s.count < 2 || t.opacity == 0.0 || !ak_script_visible(e.script) { return; }
+        if s.count < 2 || t.opacity == 0.0 || !ak_ecs_visible(e) { return; }
         let mut side: AkVec3 = zero<AkVec3>();
         let mut p: AkVec3 = ak_trail_view(s,0,camera);
         let mut prev: AkVec3 = p;

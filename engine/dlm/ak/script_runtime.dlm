@@ -1,12 +1,13 @@
 module ak.script_runtime
-import ak.gameplay
+import ak.pool
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
-        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails;
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails || len(&game.pools.templates) != 0;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
+        if game.host.fault != 0 { return false; }
         game.trails = len(&scene.world.trails) != 0;
         game.host.fault = ak_ai_open(&mut game.ai,scene);
         if game.host.fault != 0 { return false; }
@@ -68,7 +69,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
-            if s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
+            if (s.channel >= 350 && s.channel <= 355) || s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
             if s.channel >= 310 {
                 if s.channel > 312 || ak_ecs_row(&*world,ak_script_entity(s.target)) == 0 { return false; }
                 let state: &mut AkVfxState = &mut world.entities[cast<USize>(s.target.index)-1].fx_state;
@@ -125,6 +126,18 @@ native {
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
+            if signal.channel >= 350 && signal.channel <= 355 {
+                if signal.channel == 351 || !is_finite(signal.value) { return false; }
+                if signal.channel == 350 {
+                    if i+1 >= cast<USize>(o.count) { return false; }
+                    let pair: AkScriptSignal = o.signals[i+1];
+                    if pair.channel != 351 || pair.target.index != signal.target.index || pair.target.generation != signal.target.generation ||
+                        !is_finite(pair.value) || !is_finite(from_bits<F32>(pair.code)) || abs(signal.value) > 1.0e9 ||
+                        abs(pair.value) > 1.0e9 || abs(from_bits<F32>(pair.code)) > 1.0e9 { return false; }
+                    next = i+2;
+                }
+                continue;
+            }
             if !is_finite(signal.value) ||
                 (signal.target.index == 0) != (signal.target.generation == 0) ||
                 (signal.target.index != 0 && ak_ecs_row(&scene.world,ak_script_entity(signal.target)) == 0) { return false; }
@@ -215,6 +228,7 @@ native {
         let h: &mut AkScriptHost = &mut game.host;
         if (h.instances[i].hooks & (U32(1) << phase)) == 0 || !ak_script_present(&*scene,&h.instances[i]) { return true; }
         let id: AkEntityId = h.instances[i].id;
+        if phase != 6 && !ak_life_active(&scene.world.entities[cast<USize>(id.index)-1]) { return true; }
         let mut c: AkScriptContext = ak_script_context(&*scene,&h.instances[i],game.ticks,game.elapsed,phase);
         c.dt = dt; c.direction = input.direction; c.event = event;
         c.pressed = h.pressed; c.held = h.held; c.score = game.score;
@@ -260,6 +274,17 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel >= 350 && s.channel <= 355 {
+                if s.channel == 351 { continue; }
+                if len(&game.pools.queue) >= 4096 { return ak_script_fault(h,i,phase,-28); }
+                let mut offset: AkVec3 = zero<AkVec3>();
+                if s.channel == 350 {
+                    let pair: AkScriptSignal = c.output.signals[j+1];
+                    offset = AkVec3(cast<F32>(s.value),from_bits<F32>(pair.code),cast<F32>(pair.value));
+                }
+                push(&mut game.pools.queue,AkPoolCommand(id,ak_script_entity(s.target),s.channel,s.code,offset));
+                continue;
+            }
             if s.channel == 341 { h.rate = s.value; }
             if s.channel >= 330 && s.channel <= 340 && (h.level_request.channel == 0 || s.channel == 340) {
                 h.level_request = s;
@@ -288,11 +313,13 @@ native {
         game.host.pause = false; game.host.hit = 0; game.host.hit_phase = 0;
         for i in 0..n {
             game.host.instances[i].moved = false;
+            if !ak_life_active(&scene.world.entities[cast<USize>(game.host.instances[i].id.index)-1]) { continue; }
             if game.host.instances[i].started { continue; }
             if !ak_script_invoke(game,scene,i,1,input,dt,zero<AkMessage>()) { return false; }
             game.host.instances[i].started = true;
         }
         for i in 0..n {
+            if !ak_life_active(&scene.world.entities[cast<USize>(game.host.instances[i].id.index)-1]) { continue; }
             for j in 0..4 {
                 let t: AkScriptTimer = game.host.instances[i].timers[j];
                 if t.delay == 0 || t.delay > tick { continue; }
@@ -369,6 +396,95 @@ native {
         }
         if game.host.break_tick != 0 && game.host.break_tick == game.ticks+1 { game.host.pause = true; }
         game.host.pressed = 0;
+        return true;
+    }
+
+    fn ak_pool_control(scene: &mut AkScene, game: &mut AkGameState, id: AkEntityId, op: U32) -> Bool {
+        if ak_ecs_row(&scene.world,id) == 0 || op < 352 || op > 355 { return false; }
+        let at: USize = cast<USize>(id.index)-1;
+        let life: AkLifetime = scene.world.entities[at].life;
+        if life.state == 1 || life.state == 2 || life.state == 5 { return false; }
+        let member: Bool = life.source.index != 0;
+        if !member && (op == 355 || !ak_pool_allowed(&*scene,id)) { return false; }
+        let first: USize = ak_pool_script_first(&game.host,at);
+        if op == 352 {
+            if life.state != 4 { return true; }
+            for i in first..len(&game.host.instances) {
+                if game.host.instances[i].id.index != id.index { break; }
+                for j in 0..4 {
+                    let delay: U64 = game.host.instances[i].timers[j].delay;
+                    if delay != 0 { game.host.instances[i].timers[j].delay = saturating_add(delay,game.ticks-life.paused); }
+                }
+            }
+            scene.world.entities[at].life.state = 0;
+            if member { scene.world.entities[at].life.state = 3; }
+            scene.world.entities[at].life.paused = 0;
+            scene.world.entities[at].life.suspended_at = 0.0;
+            if scene.world.entities[at].emitter.mode != 0 {
+                let start: F64 = scene.world.entities[at].fx_state.start;
+                scene.world.entities[at].fx_state.start = start+(game.elapsed-life.suspended_at);
+            }
+            ak_pool_body_on(scene,id);
+        } else if op == 353 {
+            if life.state == 4 { return true; }
+            ak_pool_body_off(scene,id);
+            scene.world.entities[at].life.state = 4;
+            scene.world.entities[at].life.paused = game.ticks;
+            scene.world.entities[at].life.suspended_at = game.elapsed;
+        } else {
+            for i in first..len(&game.host.instances) {
+                if game.host.instances[i].id.index != id.index { break; }
+                if game.host.instances[i].started {
+                    if !ak_script_invoke(game,scene,i,6,zero<AkCharacterInput>(),0.0,zero<AkMessage>()) { return false; }
+                    game.host.instances[i].started = false;
+                }
+            }
+            if life.state != 4 { ak_pool_body_off(scene,id); }
+            scene.world.entities[at].life.paused = 0;
+            scene.world.entities[at].life.suspended_at = 0.0;
+            scene.world.entities[at].life.remaining = 0.0;
+            scene.world.entities[at].life.state = 5;
+            if member && id.generation != 4294967295 {
+                let base: USize = cast<USize>(life.source.index)-1;
+                if at < scene.world.entities[base].life.search { scene.world.entities[base].life.search = at; }
+                scene.world.entities[at].life.state = 2;
+                ak_pool_rebind(scene,&mut game.host,at,id.generation+1,true);
+                game.pools.returned = wrapping_add(game.pools.returned,U64(1));
+            }
+        }
+        game.changed = true;
+        push(&mut game.pools.changed,ak_pool_id(&scene.world,at));
+        return true;
+    }
+
+    fn ak_pool_flush(scene: &mut AkScene, game: &mut AkGameState, seconds: F64) -> Bool {
+        resize(&mut game.pools.changed,0);
+        for i in 0..len(&game.pools.templates) {
+            let pool: AkLifetime = scene.world.entities[cast<USize>(game.pools.templates[i].index)-1].life;
+            if pool.profile.lifetime == 0.0 { continue; }
+            for at in pool.first..pool.first+cast<USize>(pool.profile.capacity) {
+                if scene.world.entities[at].life.state != 3 { continue; }
+                let left: F64 = scene.world.entities[at].life.remaining-seconds;
+                if left > 0.000000001 { scene.world.entities[at].life.remaining = left; continue; }
+                let id: AkEntityId = ak_pool_id(&scene.world,at);
+                if !ak_pool_control(scene,game,id,355) { return false; }
+            }
+        }
+        for i in 0..len(&game.pools.queue) {
+            let cmd: AkPoolCommand = game.pools.queue[i];
+            if cmd.op == 350 {
+                let id: AkEntityId = ak_pool_acquire(scene,game,cmd.target,cmd.offset);
+                let mut msg: AkMessage = zero<AkMessage>();
+                msg.kind = 12; msg.source = ak_script_ref(cmd.target); msg.peer = ak_script_ref(id); msg.code = cmd.token;
+                if id.index != 0 { msg.value = 1.0; }
+                else { game.pools.rejected = wrapping_add(game.pools.rejected,U64(1)); }
+                if !ak_script_send(&mut game.host,ak_script_ref(cmd.owner),msg) { return ak_script_fault(&mut game.host,0,4,-28); }
+            } else if !ak_pool_control(scene,game,cmd.target,cmd.op) {
+                if game.host.fault != 0 { return false; }
+                game.pools.rejected = wrapping_add(game.pools.rejected,U64(1));
+            }
+        }
+        resize(&mut game.pools.queue,0);
         return true;
     }
 

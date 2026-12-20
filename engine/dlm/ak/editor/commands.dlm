@@ -24,6 +24,10 @@ native {
         query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
     }
 
+    record AkPoolPanel repr(C) {
+        open: Bool; target: AkEntityId; revision: U64; draft: AkPoolProfile; page: USize;
+    }
+
     record AkQueryPanel repr(C) {
         open: Bool; revision: U64; mode: USize; axis: USize; page: USize;
         range: F32; radius: F32; layers: U32; triggers: Bool; include_self: Bool;
@@ -34,7 +38,7 @@ native {
     }
 
     record AkEditor repr(C) {
-        query: AkQueryPanel;
+        query: AkQueryPanel; pools: AkPoolPanel;
         nodes_menu: AkNodeMenu; node_overview: Bool;
         selection: AkSelection; clipboard: AkEditState; text_clip: Buffer<U8>; native_window: USize;
         desk: AkDesk;
@@ -83,10 +87,95 @@ native {
     }
 
     fn ak_editor_script_panel(app: &mut AkEditor, query: Bool) -> Unit {
-        app.play.panel = !app.play.panel || app.query.open != query;
+        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open;
+        app.pools.open = false;
         if query && app.query.revision == 0 { app.query = ak_query_defaults(); }
         app.query.open = query;
         app.sky_panel = false; app.material_panel = false; app.graph.open = false; app.land.open = false; app.land.brush = 0;
+    }
+
+    fn ak_editor_pool_panel(app: &mut AkEditor) -> Unit {
+        let open: Bool = !app.play.panel || !app.pools.open;
+        ak_editor_script_panel(app,false);
+        app.play.panel = open; app.pools.open = open; app.pools.page = 0;
+        app.pools.target = zero<AkEntityId>();
+    }
+
+    fn ak_editor_pool_target(app: &AkEditor) -> AkEntityId {
+        let w: &AkWorld = &app.doc.live.scene.world;
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(w,id) == 0 { return zero<AkEntityId>(); }
+        let parent: AkEntityId = w.entities[cast<USize>(id.index)-1].life.source;
+        if parent.index != 0 { return parent; }
+        return id;
+    }
+
+    fn ak_editor_pool_profile(app: &AkEditor, id: AkEntityId) -> AkPoolProfile {
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return zero<AkPoolProfile>(); }
+        if !app.play.active && id.index == app.pools.target.index && id.generation == app.pools.target.generation &&
+            app.pools.revision == app.doc.live.revision { return app.pools.draft; }
+        let p: AkPoolProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].life.profile;
+        if p.capacity == 0 && !app.play.active { return AkPoolProfile(16,0,0.0); }
+        return p;
+    }
+
+    fn ak_editor_pool_set(app: &mut AkEditor, id: AkEntityId, p: AkPoolProfile) -> Bool {
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        if p.capacity != 0 && (!ak_pool_profile_valid(p) || !ak_pool_allowed(&app.doc.live.scene,id)) {
+            return ak_edit_fail(&mut app.doc,"Select an independent object with a transform",utf8_bytes(""),0);
+        }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        next.scene.world.entities[cast<USize>(id.index)-1].life.profile = p;
+        if !ak_edit_apply(&mut app.doc,move next,false,false) { return false; }
+        app.pools.target = zero<AkEntityId>(); app.pools.page = 0;
+        return true;
+    }
+
+    fn ak_editor_pool_spawn(app: &mut AkEditor, id: AkEntityId, offset: AkVec3) -> Bool {
+        if !app.play.active { return false; }
+        let result: AkEntityId = ak_pool_acquire(&mut app.doc.live.scene,&mut app.play.game,id,offset);
+        if result.index == 0 { return ak_edit_fail(&mut app.doc,"Pool full or no pool selected",utf8_bytes(""),0); }
+        let start: USize = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].life.first;
+        app.pools.page = (cast<USize>(result.index)-1-start)/5;
+        return true;
+    }
+
+    fn ak_editor_pool_control(app: &mut AkEditor, id: AkEntityId, op: U32) -> Bool {
+        if !app.play.active { return false; }
+        let parent: AkEntityId = ak_editor_pool_target(&*app);
+        if !ak_pool_control(&mut app.doc.live.scene,&mut app.play.game,id,op) { return false; }
+        if op >= 354 && app.doc.live.selected.index == id.index && parent.index != id.index {
+            app.doc.live.selected = parent;
+        }
+        return true;
+    }
+
+    fn ak_editor_pool_line(app: &mut AkEditor, name: Slice<U8>, arg: Slice<U8>) -> Bool {
+        let id: AkEntityId = ak_editor_pool_target(&*app);
+        let mut c: AkSceneCursor = AkSceneCursor(0,true);
+        if ak_text_equal(name,utf8_bytes("set")) {
+            let cap: U32 = ak_scene_u32(arg,&mut c);
+            let initial: U32 = ak_scene_u32(arg,&mut c);
+            let life: F32 = ak_scene_f32(arg,&mut c);
+            ak_scene_skip_space(arg,&mut c);
+            return c.valid && cap != 0 && c.next == len(arg) && ak_editor_pool_set(app,id,AkPoolProfile(cap,initial,life));
+        }
+        if ak_text_equal(name,utf8_bytes("spawn")) {
+            let mut offset: AkVec3 = zero<AkVec3>();
+            if len(arg) != 0 {
+                offset.x = ak_scene_f32(arg,&mut c); offset.y = ak_scene_f32(arg,&mut c); offset.z = ak_scene_f32(arg,&mut c);
+                ak_scene_skip_space(arg,&mut c);
+            }
+            return c.valid && c.next == len(arg) && ak_editor_pool_spawn(app,id,offset);
+        }
+        if len(arg) != 0 { return false; }
+        if ak_text_equal(name,utf8_bytes("remove")) { return ak_editor_pool_set(app,id,zero<AkPoolProfile>()); }
+        let target: AkEntityId = app.doc.live.selected;
+        if ak_text_equal(name,utf8_bytes("resume")) { return ak_editor_pool_control(app,target,352); }
+        if ak_text_equal(name,utf8_bytes("pause")) { return ak_editor_pool_control(app,target,353); }
+        if ak_text_equal(name,utf8_bytes("destroy")) { return ak_editor_pool_control(app,target,354); }
+        if ak_text_equal(name,utf8_bytes("release")) { return ak_editor_pool_control(app,target,355); }
+        return false;
     }
 
     fn ak_editor_reset_message(app: &mut AkEditor) -> Unit {
@@ -501,6 +590,21 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ >= 266 && app.field_ <= 268 {
+            let id: AkEntityId = ak_editor_pool_target(&*app);
+            if app.play.active || !ak_pool_allowed(&app.doc.live.scene,id) { return false; }
+            let mut p: AkPoolProfile = ak_editor_pool_profile(&*app,id);
+            let value: F64 = parse_decimal_f64(slice(&app.text,0,len(&app.text)));
+            if !is_finite(value) || value < 0.0 || value > 86400.0 { return false; }
+            if app.field_ == 266 {
+                if value < 1.0 || value > 1024.0 { return ak_edit_fail(&mut app.doc,"Capacity must be 1 to 1024",utf8_bytes(""),0); }
+                p.capacity = cast<U32>(value);
+                if p.initial > p.capacity { p.initial = p.capacity; }
+            } else if app.field_ == 267 {
+                if value > cast<F64>(p.capacity) { return ak_edit_fail(&mut app.doc,"Initial count exceeds capacity",utf8_bytes(""),0); }
+                p.initial = cast<U32>(value);
+            } else { p.lifetime = cast<F32>(value); }
+            app.pools.target = id; app.pools.revision = app.doc.live.revision; app.pools.draft = p;
         } else if app.field_ == 264 || app.field_ == 265 {
             let v: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
             if !is_finite(v) || v < 0.001 || v > 1000000.0 {
@@ -1297,6 +1401,13 @@ native {
             if !ak_editor_play_start(app) { return false; }
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.pools")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_pool_panel(app); return true;
+        }
+        if command.count > 5 && ak_text_equal(slice(&input,command.start,5),utf8_bytes("pool.")) {
+            return ak_editor_pool_line(app,slice(&input,command.start+5,command.count-5),arg);
         }
         let queries: Bool = ak_scene_equals(input,command,utf8_bytes("view.queries"));
         if queries || ak_scene_equals(input,command,utf8_bytes("view.scripts")) {

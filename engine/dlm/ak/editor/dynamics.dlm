@@ -294,7 +294,17 @@ native {
         session.ticks = 0;
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.settings.reversed_z,0.0);
         session.players = ak_simulation_players(&doc.live.scene.world);
+        let authored: USize = len(&doc.live.scene.world.entities);
         session.game = ak_scripts_start(&mut doc.live.scene);
+        let count: USize = len(&doc.live.scene.world.entities);
+        if count > authored {
+            resize(&mut doc.library.bindings,count); resize(&mut doc.library.rotations,count);
+            for at in authored..count {
+                let base: USize = cast<USize>(doc.live.scene.world.entities[at].life.source.index)-1;
+                doc.library.bindings[at] = doc.library.bindings[base];
+                doc.library.rotations[at] = doc.library.rotations[base];
+            }
+        }
         session.invalid = false;
         session.inspect = 0;
         if !ak_scripts_open(&mut session.game,&doc.live.scene,slice(&session.scripts,0,len(&session.scripts))) {
@@ -344,6 +354,11 @@ native {
         }
         let before: I32 = session.game.host.fault;
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
+        ak_pool_strip(&mut doc.live.scene);
+        let n: USize = len(&session.original.scene.world.entities);
+        if len(&doc.library.bindings) > n { resize(&mut doc.library.bindings,n); }
+        if len(&doc.library.rotations) > n { resize(&mut doc.library.rotations,n); }
+        if ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { doc.live.selected = session.original.selected; }
         let mut result: AkEditState = move session.original;
         ak_edit_exchange(&mut doc.live,&mut result);
         session.media = zero<AkMediaState>();
@@ -434,6 +449,13 @@ native {
         }
         ak_prof_ecs(p,session.game.jobs);
         session.ticks = session.ticks+1;
+        let selected: USize = cast<USize>(doc.live.selected.index);
+        if selected != 0 && selected <= len(&doc.live.scene.world.entities) {
+            let l: AkLifetime = doc.live.scene.world.entities[selected-1].life;
+            if l.state == 5 || (l.source.index != 0 && ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0) {
+                doc.live.selected = l.source;
+            }
+        }
         if session.game.host.pause {
             session.paused = true; session.panel = true;
             if session.game.host.hit != 0 { session.inspect = session.game.host.hit-1; }

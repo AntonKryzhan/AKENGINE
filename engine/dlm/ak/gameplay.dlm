@@ -11,11 +11,18 @@ native {
         position: AkWorldPosition; score: U64; complete: Bool; respawned: Bool;
     }
     record AkGameEvent repr(C) { kind: U32; source: AkEntityId; actor: AkEntityId; channel: U32; value: U64; }
+    record AkPoolCommand repr(C) {
+        owner: AkEntityId; target: AkEntityId; op: U32; token: U32; offset: AkVec3;
+    }
+    record AkPools repr(C) {
+        templates: Buffer<AkEntityId>; queue: Buffer<AkPoolCommand>; changed: Buffer<AkEntityId>;
+        spawned: U64; returned: U64; rejected: U64;
+    }
     record AkGameState repr(C) {
         jobs: AkJobStats;
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
-        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; ai: AkAiWorld; trails: Bool;
+        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; pools: AkPools; ai: AkAiWorld; trails: Bool;
     }
 
     fn ak_game_position(scene: &AkScene, id: AkEntityId) -> AkWorldPosition {

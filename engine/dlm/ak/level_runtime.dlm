@@ -76,6 +76,7 @@ native {
     }
 
     fn ak_player_track_game(state: &mut AkResidency, scene: &AkScene, game: &AkGameState) -> Unit {
+        for i in 0..len(&game.pools.changed) { ak_partition_track(&mut state.grid,&scene.world,game.pools.changed[i]); }
         for j in 0..len(&scene.world.tree) {
             let key: U32 = scene.world.tree[j];
             if scene.world.entities[cast<USize>(key)-1].family.moved {

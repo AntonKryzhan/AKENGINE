@@ -73,20 +73,7 @@ native {
     }
 
     fn ak_edit_entity_copy(e: &AkEntity) -> AkEntity {
-        let mesh: AkEntityMesh = AkEntityMesh(ak_edit_copy(&e.mesh.mesh),ak_edit_copy(&e.mesh.material));
-        let mut maps: Buffer<AkMapPath> = buffer<AkMapPath>(0);
-        for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_edit_copy(&e.maps[i].path))); }
-        let mut shader: Buffer<AkShaderNode> = buffer<AkShaderNode>(0);
-        for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
-        let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
-        for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
-        let mut tasks: Buffer<AkTask> = buffer<AkTask>(len(&e.tasks));
-        for i in 0..len(&tasks) { tasks[i] = e.tasks[i]; }
-        let mut keys: Buffer<AkSequenceKey> = buffer<AkSequenceKey>(len(&e.keys));
-        for i in 0..len(&keys) { keys[i] = e.keys[i]; }
-        return AkEntity(ak_edit_copy(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_edit_copy(&e.prefab),
-            e.widget,ak_edit_copy(&e.caption),e.receiver,e.sound,ak_edit_copy(&e.clip),move keys,
-            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>());
+        return ak_ecs_copy_entity(e);
     }
 
     record AkBodyChange repr(C) {
@@ -270,6 +257,7 @@ native {
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
         let mut next: AkEditState = move candidate;
+        if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool compatibility and scene limit of 4096 slots",utf8_bytes(""),0); }
         if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
         doc.next = doc.next + 1;
         next.revision = doc.next;

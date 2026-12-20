@@ -71,6 +71,7 @@ native {
             for i in q.cursor..len(&scene.world.order) {
                 let item: AkEntityId = ak_ecs_id_at(&scene.world,i);
                 let entity: &AkEntity = &scene.world.entities[cast<USize>(item.index)-1];
+                if !ak_life_known(entity) || (q.op == 6 && !ak_life_active(entity)) { continue; }
                 if q.op == 6 {
                     if (entity.components & q.required) != q.required { continue; }
                     if class_id != 0 {
@@ -94,12 +95,13 @@ native {
         }
         if ak_ecs_row(&scene.world,id) == 0 { return 0; }
         let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+        if !ak_life_known(e) || (q.op == 8 && !ak_life_active(e)) { return 0; }
         if q.op == 7 {
             let slot: USize = ak_behaviour_find(&e.behaviours,class_id);
             if slot >= len(&e.behaviours) { return 0; }
             let b: AkBehaviour = e.behaviours[slot];
             let mut target: AkScriptRef = zero<AkScriptRef>();
-            if ak_ecs_row(&scene.world,b.target) != 0 { target = ak_script_ref(b.target); }
+            if ak_ecs_row(&scene.world,b.target) != 0 && ak_life_known(&scene.world.entities[cast<USize>(b.target.index)-1]) { target = ak_script_ref(b.target); }
             q.behaviour = AkBehaviourInfo(true,b.enabled,b.channel,target,b.params);
             return 1;
         }
@@ -123,7 +125,7 @@ native {
         let owner: AkEntityId = ak_script_entity(q.owner);
         if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
         let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
-        if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 { return ak_script_lookup(scene,base,q); }
+        if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 || q.op == 8 { return ak_script_lookup(scene,base,q); }
         let overlap: Bool = q.op == 5;
         if (!overlap && q.op != 4) || q.filter.layers == 0 || !ak_geo_vec_finite(q.origin) ||
             !ak_geo_vec_finite(q.travel) || !is_finite(q.radius) || q.radius < 0.0 || q.radius > 1.0e9 ||
@@ -178,7 +180,7 @@ native {
         c.cell_x = pos.cell.x; c.cell_y = pos.cell.y; c.cell_z = pos.cell.z;
         c.position = ak_world_local_float(pos);
         c.rotation = e.transform.value.rotation; c.scale = e.transform.value.scale;
-        if ak_ecs_row(&scene.world,b.target) != 0 {
+        if ak_ecs_row(&scene.world,b.target) != 0 && ak_life_known(&scene.world.entities[cast<USize>(b.target.index)-1]) {
             c.target = ak_script_ref(b.target);
             let other: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(b.target.index)-1]);
             c.target_delta = ak_world_relative(other,pos,1024.0);
@@ -284,6 +286,7 @@ native {
     }
 
     fn ak_script_reason(code: I32) -> Utf8 {
+        if code == -90 { return "Invalid object pool or capacity exceeded"; }
         if code == -2 { return "DLM callback trapped"; }
         if code == -20 { return "Invalid AKDLM manifest"; }
         if code == -21 { return "Cannot load DLM image"; }

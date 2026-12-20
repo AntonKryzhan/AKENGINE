@@ -106,7 +106,8 @@ native {
         let kind: Slice<U8> = slice(q,2,end-2);
         while end < len(q) && q[end] == 32 { end = end+1; }
         if !ak_text_contains(name,slice(q,end,len(q)-end)) { return false; }
-        return ((e.components & 16) != 0 && ak_text_contains(utf8_bytes("MeshRenderer"),kind)) ||
+        return (e.life.profile.capacity != 0 && ak_text_contains(utf8_bytes("Pool"),kind)) ||
+            ((e.components & 16) != 0 && ak_text_contains(utf8_bytes("MeshRenderer"),kind)) ||
             ((e.components & 4) != 0 && ak_text_contains(utf8_bytes("Camera"),kind)) ||
             ((e.components & 8) != 0 && ak_text_contains(utf8_bytes("Light"),kind)) ||
             ((e.components & 64) != 0 && ak_text_contains(utf8_bytes("Sprite"),kind)) ||
@@ -291,7 +292,7 @@ native {
                 let key: U32 = ak_tree_key(world,i);
                 let at: USize = cast<USize>(key)-1;
                 let family: AkFamily = world.entities[at].family;
-                if family.detail != 0 { continue; }
+                if family.detail != 0 || !ak_life_known(&world.entities[at]) { continue; }
                 if !filtered && hidden != 0 && family.depth >= hidden { continue; }
                 hidden = 0;
                 if !filtered && ak_tree_children(family) != 0 && ak_family_folded(app,key) { hidden = family.depth+1; }
@@ -490,6 +491,8 @@ native {
                 else if (e.components & 16) != 0 { tint = 0xff80d2cf; }
                 else if (e.components & 4) != 0 { shape = 96; tint = 0xff91bcff; }
                 else if (e.components & 8) != 0 { shape = 97; tint = 0xffffd477; }
+                if e.life.profile.capacity != 0 { tint = 0xff78c2ff; }
+                if e.life.state == 4 { tint = 0xffffbd73; }
                 ak_symbol(canvas,icon.x-2,y+6,shape,tint);
                 ak_ui_text(canvas,name,slice(&e.name,0,len(&e.name)),15,color);
             }
@@ -925,6 +928,9 @@ native {
                 }
             }
             ak_component_draw(canvas,&*app,vp);
+            if app.play.panel && app.pools.open && app.field_ >= 266 && app.field_ <= 268 && vp.w >= 388 && vp.h >= 490 {
+                ak_ui_field(canvas,ak_pool_field(ak_component_box(vp),app.field_-266),&*app);
+            }
             if app.play.panel && app.query.open && (app.field_ == 264 || app.field_ == 265) && vp.w >= 388 && vp.h >= 490 {
                 ak_ui_field(canvas,ak_query_rect(ak_component_box(vp),app.field_-254),&*app);
             }

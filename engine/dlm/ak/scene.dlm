@@ -167,6 +167,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 32 && ak_scene_equals(input,command,utf8_bytes("pool")) { return 49; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("autofocus")) { return 48; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("optics")) { return 47; }
         if version >= 29 && ak_scene_equals(input,command,utf8_bytes("plant")) { return 46; }
@@ -230,7 +231,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 31 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 32 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -241,7 +242,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 31 { return result; }
+        if start > count || version < 1 || version > 32 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -978,12 +979,24 @@ native {
                 if header.version >= 22 && (!ak_tree_build(&mut scene.world) || ak_tree_sync(&mut scene.world) < 0) {
                     return AkSceneLoad(zero<AkScene>(),-3,offset);
                 }
+                if header.version >= 32 && !ak_pool_validate(&scene) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 ak_physics_sync_transforms(&mut scene.physics,&scene.world);
                 return AkSceneLoad(move scene,0,offset);
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 48 {
+                if kind == 49 {
+                    let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
+                    let cap: U32 = ak_scene_u32(input,&mut cursor);
+                    let initial: U32 = ak_scene_u32(input,&mut cursor);
+                    let life: F32 = ak_scene_f32(input,&mut cursor);
+                    let profile: AkPoolProfile = AkPoolProfile(cap,initial,life);
+                    if !cursor.valid || id.index == 0 || !ak_pool_profile_valid(profile) ||
+                        scene.world.entities[cast<USize>(id.index)-1].life.profile.capacity != 0 {
+                        return AkSceneLoad(zero<AkScene>(),-3,offset);
+                    }
+                    scene.world.entities[cast<USize>(id.index)-1].life.profile = profile;
+                } else if kind == 48 {
                     let mode: U32 = ak_scene_u32(input,&mut cursor);
                     if !cursor.valid || mode > 1 || has_focus || !scene.world.post.enabled { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     scene.world.post.autofocus = mode == 1;
@@ -1503,19 +1516,59 @@ native {
         return true;
     }
 
+    fn ak_pool_profile_valid(p: AkPoolProfile) -> Bool {
+        return p.capacity > 0 && p.capacity <= 1024 && p.initial <= p.capacity &&
+            is_finite(p.lifetime) && p.lifetime >= 0.0 && p.lifetime <= 86400.0;
+    }
+
+    fn ak_pool_allowed(scene: &AkScene, id: AkEntityId) -> Bool {
+        if ak_ecs_row(&scene.world,id) == 0 { return false; }
+        let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+        if (e.components & U32(5)) != 1 || e.family.parent.index != 0 || e.family.children != 0 ||
+            len(&e.keys) != 0 || len(&e.clip) != 0 || e.script.kind != 0 || e.agent.mode != 0 || e.surface_nav.kind != 0 ||
+            e.widget.kind != 0 || e.terrain.cells != 0 || e.trail.kind != 0 || e.decal.kind != 0 ||
+            e.life.source.index != 0 || e.sprite.speed > 0.0 { return false; }
+        let b: USize = ak_physics_body_slot(&scene.physics,id);
+        if b == len(&scene.physics.bodies) { return true; }
+        for i in 0..len(&scene.characters.controllers) {
+            if scene.characters.controllers[i].body == b { return false; }
+        }
+        for i in 0..len(&scene.physics.constraints) {
+            if scene.physics.constraints[i].a == b || scene.physics.constraints[i].b == b { return false; }
+        }
+        return true;
+    }
+
+    fn ak_pool_validate(scene: &AkScene) -> Bool {
+        let mut total: U32 = 0;
+        for row in 0..len(&scene.world.order) {
+            let id: AkEntityId = ak_ecs_id_at(&scene.world,row);
+            let p: AkPoolProfile = scene.world.entities[cast<USize>(id.index)-1].life.profile;
+            if p.capacity == 0 { continue; }
+            if !ak_pool_profile_valid(p) || !ak_pool_allowed(scene,id) { return false; }
+            total = total+p.capacity;
+            if total > 4096 { return false; }
+        }
+        return true;
+    }
+
     fn ak_scene_save_physics(output: &mut Buffer<U8>, scene: &AkScene) -> Bool {
         let physics: &AkPhysicsWorld = &scene.physics;
         ak_text_append(output,utf8_bytes("physics"));
         if !ak_scene_emit_vec3(output,physics.config.gravity) { return false; }
         push(output,U8(10));
         for i in 0..len(&physics.bodies) {
-            let b: AkPhysicsBody = physics.bodies[i];
-            if ak_ecs_row(&scene.world,b.entity) != 0 && !ak_scene_save_body(output,b) { return false; }
+            let mut b: AkPhysicsBody = physics.bodies[i];
+            if ak_ecs_row(&scene.world,b.entity) == 0 { continue; }
+            let life: AkLifetime = scene.world.entities[cast<USize>(b.entity.index)-1].life;
+            if life.source.index != 0 { continue; }
+            if life.state != 0 { b.flags = life.flags; }
+            if !ak_scene_save_body(output,b) { return false; }
         }
         for i in 0..len(&physics.colliders) {
             let c: AkPhysicsCollider = physics.colliders[i];
             let id: AkEntityId = physics.bodies[c.body].entity;
-            if ak_ecs_row(&scene.world,id) != 0 && !ak_scene_save_collider(output,id,c) { return false; }
+            if ak_ecs_row(&scene.world,id) != 0 && scene.world.entities[cast<USize>(id.index)-1].life.source.index == 0 && !ak_scene_save_collider(output,id,c) { return false; }
         }
         for i in 0..len(&physics.constraints) {
             let c: AkPhysicsDistance = physics.constraints[i];
@@ -1599,6 +1652,10 @@ native {
                 if t.layers[j].channel >= 4 || t.layers[j].repeats != 4 || len(&t.layers[j].pbr) != 0 { version = 31; break; }
             }
         }
+        for i in 0..len(&scene.world.order) {
+            if scene.world.entities[cast<USize>(scene.world.order[i])-1].life.profile.capacity != 0 { version = 32; break; }
+        }
+        if version == 32 && !ak_pool_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1683,7 +1740,8 @@ native {
             if !ak_scene_emit_real(output,cast<F64>(w.absorption)) { return -5; }
             push(output,U8(10));
         }
-        let count: USize = len(&world.order);
+        let mut count: USize = len(&world.order);
+        while count != 0 && world.entities[cast<USize>(world.order[count-1])-1].life.source.index != 0 { count = count-1; }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
             let entity: &AkEntity = &world.entities[cast<USize>(id.index) - 1];
@@ -1691,6 +1749,13 @@ native {
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
+            let pool: AkPoolProfile = world.entities[cast<USize>(id.index)-1].life.profile;
+            if pool.capacity != 0 {
+                ak_text_append(output,utf8_bytes("pool")); ak_scene_emit_id(output,id);
+                ak_scene_emit_signed(output,cast<I64>(pool.capacity)); ak_scene_emit_signed(output,cast<I64>(pool.initial));
+                if !ak_scene_emit_real(output,cast<F64>(pool.lifetime)) { return -5; }
+                push(output,U8(10));
+            }
             if !ak_scene_save_components(output, id, &world.entities[cast<USize>(id.index) - 1],version) { return -5; }
         }
         if version >= 20 {

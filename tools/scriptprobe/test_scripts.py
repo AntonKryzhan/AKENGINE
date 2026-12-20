@@ -236,7 +236,97 @@ native {
         eye = next(line for line in player.read_text(encoding="utf-8").splitlines() if '"Eye"' in line)
         require(float(eye.split()[4]) == 3.5 and "traces=1" in stats and player.read_bytes() == editor.read_bytes(),
                 "World query, module or package mismatch")
-    print("S47-S50 script integration and GAME1 world queries passed")
+    # GAME2 uses one slot to exercise capacity, suspension, generation reuse and restoration.
+    build("pools", source + """
+native {
+    fn Particle_start(c: &mut AkScriptContext) -> Unit {
+        if c.entity.index != 4 || c.state[0] != 0.0 || c.target.index != 4 ||
+            c.target.generation != c.entity.generation { ak_fail(c,101); }
+        c.state[0] = 1.0;
+        let generation: F64 = cast<F64>(c.entity.generation); ak_trace(c,81,generation);
+    }
+
+    fn Particle_stop(c: &mut AkScriptContext) -> Unit {
+        if c.state[0] != 1.0 { ak_fail(c,102); }
+    }
+
+    fn Factory_start(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let p: AkScriptRef = c.target;
+        if !ak_world_get(world,p).valid || ak_world_active(world,p) ||
+            ak_world_find(world,utf8_bytes("Box #1"),0).valid { ak_fail(c,103); }
+        ak_spawn(c,p,AkVec3(3.0,2.0,-1.0),11);
+        ak_spawn(c,p,zero<AkVec3>(),12);
+    }
+
+    fn Factory_event(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        if c.event.kind != 12 { return; }
+        let id: AkScriptRef = c.event.peer;
+        if c.event.code == 12 {
+            if id.index != 0 || c.event.value != 0.0 { ak_fail(c,104); }
+        } else {
+            let info: AkObjectInfo = ak_world_get(world,id);
+            if !info.valid || !info.body_enabled || !ak_world_active(world,id) || id.index != 4 { ak_fail(c,105); }
+            if c.event.code == 11 && (info.position.x != 3.0 || info.position.y != 1.0 ||
+                info.position.z != 3.0 || id.generation != 1) { ak_fail(c,106); }
+            if c.event.code == 13 && id.generation != 2 { ak_fail(c,107); }
+        }
+        c.state[0] = c.state[0]+1.0;
+    }
+
+    fn Factory_fixed(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let old: AkScriptRef = AkScriptRef(4,1);
+        let current: AkScriptRef = AkScriptRef(4,2);
+        let p: AkScriptRef = c.target;
+        if c.tick == 1 { ak_set_active(c,old,false); }
+        if c.tick == 2 {
+            if c.state[0] != 2.0 || !ak_world_get(world,old).valid || ak_world_get(world,old).body_enabled ||
+                ak_world_active(world,old) { ak_fail(c,108); }
+            ak_set_active(c,old,true);
+        }
+        if c.tick == 3 {
+            if !ak_world_active(world,old) { ak_fail(c,109); }
+            ak_release(c,old); ak_spawn(c,p,zero<AkVec3>(),13); ak_destroy(c,old);
+        }
+        if c.tick == 4 && (ak_world_get(world,old).valid || !ak_world_active(world,current)) { ak_fail(c,110); }
+        if c.tick == 5 {
+            if c.state[0] != 3.0 || !ak_world_active(world,current) { ak_fail(c,111); }
+            ak_destroy(c,current);
+        }
+        if c.tick == 6 {
+            if ak_world_get(world,current).valid { ak_fail(c,112); }
+            ak_move(c,AkVec3(7.0,0.0,0.0));
+        }
+    }
+}
+""")
+    edit(base, "select Box", "set body.type static", "set body.shape box", "script.add Particle",
+         "script.target 2", "pool.set 1 0 0", "edit.undo", "edit.redo", "select Eye",
+         "script.add Factory", "script.target 2", save=scene, export=package)
+    edit(scene, "simulate 7", save=editor)
+    result = editor.read_text(encoding="utf-8")
+    require(result.startswith("AKSCENE 32") and result.count("\nentity ") == 3 and "pool 2 1 1 0 0" in result and
+            '"Eye" 7 ' in result and "#1" not in result, "Pool Apply leaked slots or lost script changes")
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        args_ = [args.player, path, "--headless", "--scripts", manifest]
+        stats = run(*args_, "--ticks", "7", "--save", player, "--stream-stats")
+        require("traces=2" in stats and player.read_bytes() == editor.read_bytes(), "Pool host mismatch")
+        for cut in (2, 4):
+            checkpoint = work / f"pool-{cut}.aksave"
+            run(*args_, "--ticks", str(cut), "--save-game", checkpoint)
+            run(*args_, "--load-game", checkpoint, "--ticks", str(7-cut), "--save", player)
+            require(player.read_bytes() == editor.read_bytes(), "Pool checkpoint lost state or pending spawn reply")
+    invalid = work / "invalid-pool.akscene"
+    for record in ("pool 2 1 0 0 0", "pool 2 1 1025 0 0", "pool 2 1 1 2 0",
+                   "pool 2 1 1 0 -1", "pool 1 1 1 0 0", "pool 2 1 2 0 1\npool 2 1 2 0 1"):
+        invalid.write_text(SCENE.replace("AKSCENE 6", "AKSCENE 32") + record + "\n", encoding="utf-8")
+        run(args.player, invalid, "--headless", "--ticks", "1", error="invalid AKSCENE")
+    edit(base, "select Box", "set body.type dynamic", "set body.shape box", "pool.set 4 1 0.05", save=editor)
+    stats = run(args.player, editor, "--headless", "--ticks", "10", "--stream-stats", "--save", player)
+    require("pools=1 spawned=1 released=1 rejectedCommands=0" in stats and
+            player.read_bytes() == editor.read_bytes(), "Expiry, physics or authored snapshot mismatch")
+    edit(scene, "select Box", "pool.remove", save=editor)
+    require("pool " not in editor.read_text(encoding="utf-8"), "Removed pool persisted")
+    print("S47-S50 scripts, GAME1 queries and GAME2 object pools passed")
 
 
 if __name__ == "__main__":

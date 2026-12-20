@@ -287,6 +287,58 @@ native {
         return !a.bad;
     }
 
+    // Optional tail. Old scenes with no lifecycle changes retain their exact AKSAVE01 layout.
+    fn ak_sync_pools(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState) -> Bool {
+        if len(&g.pools.queue) != 0 { return false; }
+        if len(&g.pools.templates) == 0 {
+            if a.reading && a.at == len(&a.bytes) { return true; }
+            if !a.reading {
+                let mut changed: Bool = false;
+                for i in 0..len(&s.world.order) {
+                    if s.world.entities[cast<USize>(s.world.order[i])-1].life.state != 0 { changed = true; break; }
+                }
+                if !changed { return true; }
+            }
+        }
+        let mut tag: U32 = 0x314c4f50;
+        ak_sync_u(a,&mut tag);
+        if tag != 0x314c4f50 || !ak_sync_count(a,len(&s.world.order)) { return false; }
+        ak_sync_n(a,&mut g.pools.spawned); ak_sync_n(a,&mut g.pools.returned); ak_sync_n(a,&mut g.pools.rejected);
+        for row in 0..len(&s.world.order) {
+            let at: USize = cast<USize>(s.world.order[row])-1;
+            let mut life: AkLifetime = s.world.entities[at].life;
+            let mut generation: U32 = s.world.slots[at].generation;
+            ak_sync_u(a,&mut life.state); ak_sync_u(a,&mut generation); ak_sync_u(a,&mut life.flags);
+            ak_sync_n(a,&mut life.paused); ak_sync_d(a,&mut life.suspended_at); ak_sync_d(a,&mut life.remaining);
+            if a.bad || generation == 0 || life.flags > 7 || life.paused > g.ticks || life.remaining < 0.0 ||
+                life.suspended_at < 0.0 || life.suspended_at > g.elapsed ||
+                (life.state != 4 && (life.paused != 0 || life.suspended_at != 0.0)) { return false; }
+            if life.source.index != 0 {
+                let p: AkPoolProfile = s.world.entities[cast<USize>(life.source.index)-1].life.profile;
+                if life.state < 2 || life.state > 5 || life.remaining > cast<F64>(p.lifetime) ||
+                    (life.state == 5 && generation != 4294967295) { return false; }
+                if a.reading { ak_pool_rebind(s,&mut g.host,at,generation,false); }
+            } else {
+                if generation != s.world.slots[at].generation || life.remaining != 0.0 { return false; }
+                if life.profile.capacity != 0 {
+                    if life.state != 1 { return false; }
+                } else if life.state != 0 {
+                    if (life.state != 4 && life.state != 5) || !ak_pool_allowed(&*s,ak_pool_id(&s.world,at)) { return false; }
+                }
+            }
+            if a.reading {
+                if life.state == 1 { life.search = life.first; }
+                s.world.entities[at].life = life;
+                let id: AkEntityId = ak_pool_id(&s.world,at);
+                let b: USize = ak_physics_body_slot(&s.physics,id);
+                if b < len(&s.physics.bodies) && !ak_life_active(&s.world.entities[at]) &&
+                    ak_physics_enabled(s.physics.bodies[b]) { return false; }
+                if life.state == 3 || life.state == 4 { push(&mut g.pools.changed,id); }
+            }
+        }
+        return !a.bad;
+    }
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -302,7 +354,7 @@ native {
         }
         return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
-            ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world);
+            ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

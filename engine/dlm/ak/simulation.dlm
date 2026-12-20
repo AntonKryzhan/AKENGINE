@@ -127,6 +127,7 @@ native {
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
+        if !ak_pool_flush(scene,game,seconds) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;
         if game.trails { ak_simulation_trails(&mut scene.world,game.elapsed); }

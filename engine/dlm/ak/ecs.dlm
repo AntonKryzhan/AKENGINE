@@ -86,6 +86,13 @@ native {
         own: U64; inherited: U64; depth: U32; children: U32; bound: Bool; moved: Bool;
     }
 
+    record AkPoolProfile repr(C) { capacity: U32; initial: U32; lifetime: F32; }
+    // 0 authored, 1 prototype, 2 available, 3 live, 4 suspended, 5 retired.
+    record AkLifetime repr(C) {
+        profile: AkPoolProfile; state: U32; source: AkEntityId; first: USize; search: USize;
+        remaining: F64; flags: U32; paused: U64; suspended_at: F64;
+    }
+
     record AkEntity repr(C) {
         name: Buffer<U8>;
         mesh: AkEntityMesh;
@@ -110,7 +117,7 @@ native {
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
-        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState;
+        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime;
     }
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkWorld repr(C) {
@@ -133,8 +140,33 @@ native {
             (e.decal.kind == 4 && ((e.components & U32(81)) != 17 || e.emitter.mode != 0 || !e.surface.enabled || len(&e.maps) == 0 || len(&e.maps[0].path) == 0))) { return false; }
         return e.trail.kind == 0 || (ak_trail_valid(e.trail) && (e.components & 1) != 0);
     }
+    fn ak_ecs_bytes(bytes: &Buffer<U8>) -> Buffer<U8> {
+        return ak_text_copy(slice(bytes,0,len(bytes)));
+    }
+
+    fn ak_ecs_copy_entity(e: &AkEntity) -> AkEntity {
+        let mesh: AkEntityMesh = AkEntityMesh(ak_ecs_bytes(&e.mesh.mesh),ak_ecs_bytes(&e.mesh.material));
+        let mut maps: Buffer<AkMapPath> = buffer<AkMapPath>(0);
+        for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_ecs_bytes(&e.maps[i].path))); }
+        let mut shader: Buffer<AkShaderNode> = buffer<AkShaderNode>(0);
+        for i in 0..len(&e.shader) { push(&mut shader,e.shader[i]); }
+        let mut behaviours: Buffer<AkBehaviour> = buffer<AkBehaviour>(len(&e.behaviours));
+        for i in 0..len(&e.behaviours) { behaviours[i] = e.behaviours[i]; }
+        let mut tasks: Buffer<AkTask> = buffer<AkTask>(len(&e.tasks));
+        for i in 0..len(&tasks) { tasks[i] = e.tasks[i]; }
+        let mut keys: Buffer<AkSequenceKey> = buffer<AkSequenceKey>(len(&e.keys));
+        for i in 0..len(&keys) { keys[i] = e.keys[i]; }
+        return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
+            e.widget,ak_ecs_bytes(&e.caption),e.receiver,e.sound,ak_ecs_bytes(&e.clip),move keys,
+            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life);
+    }
+
+    fn ak_life_active(e: &AkEntity) -> Bool { return e.life.state == 0 || e.life.state == 3; }
+    fn ak_life_known(e: &AkEntity) -> Bool { return e.life.state != 2 && e.life.state != 5; }
+    fn ak_ecs_visible(e: &AkEntity) -> Bool { return ak_life_active(e) && ak_script_visible(e.script); }
+
     fn ak_vfx_span(e: &AkEntity, seconds: F64) -> AkParticleSpan {
-        if e.fx_state.stopped { return zero<AkParticleSpan>(); }
+        if !ak_life_active(e) || e.fx_state.stopped { return zero<AkParticleSpan>(); }
         return ak_emission(e.emitter,seconds-e.fx_state.start);
     }
     fn ak_vfx_forget(list: &mut Buffer<USize>, slot: USize) -> Unit {
@@ -330,7 +362,7 @@ native {
     }
 
     fn ak_ecs_driven(entity: &AkEntity) -> Bool {
-        return entity.script.kind != 0 || ak_ecs_has_behaviour(entity);
+        return entity.life.source.index != 0 || entity.script.kind != 0 || ak_ecs_has_behaviour(entity);
     }
 
     fn ak_ecs_position(entity: &AkEntity) -> AkWorldPosition {

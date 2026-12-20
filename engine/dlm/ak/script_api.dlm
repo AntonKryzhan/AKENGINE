@@ -137,6 +137,36 @@ native {
     }
 
 
+    fn ak_world_active(world: &AkScriptWorld, id: AkScriptRef) -> Bool {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 8; q.target = id;
+        return ak_world_request(world,&mut q);
+    }
+
+    // Structural changes commit after physics and callbacks. Event kind 12 echoes the
+    // token. peer is the new handle on success, zero when the pool is full or missing.
+    fn ak_spawn(c: &mut AkScriptContext, prototype: AkScriptRef, offset: AkVec3, token: U32) -> Unit {
+        if c.output.count > 6 || !ak_geo_vec_finite(offset) { c.output.fault = -11; return; }
+        let i: USize = cast<USize>(c.output.count);
+        c.output.signals[i] = AkScriptSignal(token,350,cast<F64>(offset.x),prototype);
+        c.output.signals[i+1] = AkScriptSignal(bits(offset.y),351,cast<F64>(offset.z),prototype);
+        c.output.count = c.output.count+2;
+    }
+
+    fn ak_lifetime_command(c: &mut AkScriptContext, id: AkScriptRef, op: U32) -> Unit {
+        if c.output.count >= 8 || op < 352 || op > 355 { c.output.fault = -11; return; }
+        c.output.signals[cast<USize>(c.output.count)] = AkScriptSignal(0,op,0.0,id);
+        c.output.count = c.output.count+1;
+    }
+
+    fn ak_set_active(c: &mut AkScriptContext, id: AkScriptRef, active: Bool) -> Unit {
+        if active { ak_lifetime_command(c,id,352); }
+        else { ak_lifetime_command(c,id,353); }
+    }
+
+    fn ak_destroy(c: &mut AkScriptContext, id: AkScriptRef) -> Unit { ak_lifetime_command(c,id,354); }
+    fn ak_release(c: &mut AkScriptContext, id: AkScriptRef) -> Unit { ak_lifetime_command(c,id,355); }
+
     fn ak_control_name(i: USize) -> Utf8 {
         let names: Array<Utf8,22> = array<Array<Utf8,22>>("Forward","Back","Left","Right","Descend","Ascend",
             "Look left","Look right","Look up","Look down","Jump","Interact","Sprint","Crouch","Primary","Secondary",

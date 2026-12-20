@@ -149,7 +149,7 @@ native {
     fn ak_gpu_prepare_row(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
         bindings: &Buffer<AkMeshBinding>, geometry: &Buffer<AkGpuGeometry>, camera: AkRasterCamera, entry: AkMeshRotation,
         history: &AkGpuHistory, row: USize) -> AkGpuReady {
-        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) ||
+        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_ecs_visible(entity) ||
             (entity.components & U32(81)) != U32(17) { return zero<AkGpuReady>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
         if slot < len(bindings) { binding = bindings[slot]; }

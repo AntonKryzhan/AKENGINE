@@ -716,7 +716,7 @@ native {
         for row in 0..count {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
             let e: &AkEntity = &world.entities[slot];
-            if e.emitter.mode == 0 || (e.components & U32(81)) != 17 || !ak_script_visible(e.script) ||
+            if e.emitter.mode == 0 || (e.components & U32(81)) != 17 || !ak_ecs_visible(e) ||
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
             if e.vfx.cpu != 0 || point { return AkVkEmitterRoute(true,false); }
             if e.vfx.shape != 0 { other = true; continue; }
@@ -741,7 +741,7 @@ native {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
             let entity: &AkEntity = &world.entities[slot];
             if (entity.vfx.shape == 0 && !point) || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
-                (entity.components & U32(81)) != 17 || !ak_script_visible(entity.script) ||
+                (entity.components & U32(81)) != 17 || !ak_ecs_visible(entity) ||
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
             let span: AkParticleSpan = ak_vfx_span(entity,lib.canvas_time);
             if span.count == 0 { continue; }

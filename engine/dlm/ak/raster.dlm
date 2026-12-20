@@ -164,7 +164,7 @@ native {
         let mut lights: Buffer<AkRasterLight> = zero<Buffer<AkRasterLight>>();
         for row in 0..len(order) {
             let entity: &AkEntity = &world.entities[cast<USize>(order[row]) - 1];
-            if ak_script_visible(entity.script) && (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
+            if ak_ecs_visible(entity) && (entity.components & U32(9)) == U32(9) && entity.light.intensity > 0.0 {
                 let source: AkWorldPosition = ak_ecs_position(entity);
                 let p: AkVec3 = ak_world_relative(source, origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
@@ -840,7 +840,7 @@ native {
 
     fn ak_raster_instance_data(entity: &AkEntity, slot: USize, camera: AkRasterCamera, meshes: &Buffer<AkMesh>,
         bindings: &Buffer<AkMeshBinding>, frustum: AkFrustum, view: AkMat4) -> AkRasterInstance {
-        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) || (entity.components & U32(81)) != U32(17) { return zero<AkRasterInstance>(); }
+        if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_ecs_visible(entity) || (entity.components & U32(81)) != U32(17) { return zero<AkRasterInstance>(); }
         let mut binding: AkMeshBinding = zero<AkMeshBinding>();
         if slot < len(bindings) { binding = bindings[slot]; }
         else { binding.mesh = cast<USize>(ak_mesh_kind(slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)))); }
@@ -957,7 +957,7 @@ native {
             let slot: USize = cast<USize>(id)-1;
             let entity: &AkEntity = &world.entities[slot];
             if gpu && entity.vfx.shape != 0 && entity.vfx.cpu == 0 { continue; }
-            if entity.emitter.mode == 0 || (entity.components & U32(81)) != 17 || !ak_script_visible(entity.script) ||
+            if entity.emitter.mode == 0 || (entity.components & U32(81)) != 17 || !ak_ecs_visible(entity) ||
                 slot >= len(&library.bindings) || library.bindings[slot].mesh == 0 { continue; }
             let t: AkEulerTransform = entity.transform.value;
             let position: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(ak_ecs_position(entity),camera.position,1024.0));
@@ -1128,7 +1128,7 @@ native {
             let t: AkEulerTransform = entity.transform.value;
             let mut item: U64 = cast<U64>(world.order[i]);
             item = wrapping_mul(item ^ cast<U64>(entity.components),U64(1099511628211));
-            if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) { item = item ^ U64(1); }
+            if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_ecs_visible(entity) { item = item ^ U64(1); }
             if id < len(&library.bindings) {
                 let b: AkMeshBinding = library.bindings[id];
                 item = item ^ cast<U64>(b.material) ^ (cast<U64>(b.mesh) << 32);

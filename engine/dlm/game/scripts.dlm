@@ -1,9 +1,10 @@
 module game.scripts
-import ak.gameplay
+import ak.pool
 
 native {
     fn ak_scripts_start(scene: &mut AkScene) -> AkGameState {
         let mut game: AkGameState = ak_game_begin_scene(&*scene);
+        if !ak_pool_prepare(scene,&mut game) { game.host.fault = -90; return move game; }
         if len(&game.nodes) == 0 { return move game; }
         let controller: USize = ak_character_controlled(&scene.characters,&scene.physics);
         if controller < len(&scene.physics.bodies) { game.channels[0].actor = scene.physics.bodies[controller].entity; }

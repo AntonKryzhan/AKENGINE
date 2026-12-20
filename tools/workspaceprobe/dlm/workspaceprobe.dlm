@@ -2158,10 +2158,62 @@ native {
     }
 
 
+    fn probe_pool_click(app: &mut AkEditor, vp: AkRect, k: USize) -> Bool {
+        let r: AkRect = ak_pool_rect(ak_component_box(vp),k);
+        return ak_component_click(app,vp,r.x+r.w/2,r.y+r.h/2,1);
+    }
+
+    fn probe_pools() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) || !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 1; }
+        let owner: AkEntityId = a.doc.live.selected;
+        let base: USize = cast<USize>(owner.index)-1;
+        let n: USize = len(&a.doc.live.scene.world.entities);
+        let bindings: USize = len(&a.doc.library.bindings);
+        let vp: AkRect = AkRect(0,0,720,500);
+        let tab: AkRect = ak_pool_button(vp);
+        if !ak_component_click(&mut a,vp,tab.x+4,tab.y+4,1) || !a.pools.open || a.query.open || !a.play.panel { return 2; }
+        if !probe_pool_click(&mut a,vp,2) || !probe_pool_click(&mut a,vp,8) { return 3; }
+        let field_: AkRect = ak_pool_field(ak_component_box(vp),2);
+        if !ak_component_click(&mut a,vp,field_.x+6,field_.y+6,1) || a.field_ != 268 { return 4; }
+        a.text = ak_text_copy(utf8_bytes("0,025"));
+        if !ak_editor_commit_text(&mut a) || !probe_pool_click(&mut a,vp,11) { return 5; }
+        let p: AkPoolProfile = a.doc.live.scene.world.entities[base].life.profile;
+        if p.capacity != 8 || p.initial != 1 || abs(p.lifetime-0.025) > 0.00001 { return 6; }
+        if !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.entities[base].life.profile.capacity != 0 ||
+            !ak_edit_history(&mut a.doc,true) { return 7; }
+        if !ak_play_start(&mut a.play,&mut a.doc) || len(&a.doc.live.scene.world.entities) != n+8 ||
+            a.doc.live.scene.world.entities[n].life.state != 3 || len(&a.doc.library.bindings) != n+8 { return 8; }
+        if !probe_pool_click(&mut a,vp,17) || a.doc.live.scene.world.entities[n].life.state != 4 { return 9; }
+        let original: AkEntityId = ak_pool_id(&a.doc.live.scene.world,n);
+        let mut cmd: AkCharacterInput = zero<AkCharacterInput>();
+        for i in 0..5 { if !ak_play_advance(&mut a.play,&mut a.doc,cmd) { return 10; } }
+        if a.doc.live.scene.world.entities[n].life.state != 4 || !probe_pool_click(&mut a,vp,17) ||
+            !probe_pool_click(&mut a,vp,16) || a.doc.live.selected.index != original.index { return 11; }
+        for i in 0..5 { if !ak_play_advance(&mut a.play,&mut a.doc,cmd) { return 12; } }
+        if a.doc.live.selected.index != owner.index || ak_ecs_row(&a.doc.live.scene.world,original) != 0 ||
+            a.doc.live.scene.world.entities[n].life.state != 2 { return 13; }
+        for i in 0..8 { if !probe_pool_click(&mut a,vp,13) { return 14; } }
+        if a.pools.page != 1 || !probe_pool_click(&mut a,vp,14) || a.pools.page != 0 ||
+            !probe_pool_click(&mut a,vp,18) || a.doc.live.scene.world.entities[n].life.state != 2 { return 15; }
+        if !ak_play_stop(&mut a.play,&mut a.doc,true) || len(&a.doc.live.scene.world.entities) != n ||
+            len(&a.doc.live.scene.world.order) != n || len(&a.doc.library.bindings) != bindings ||
+            a.doc.live.scene.world.entities[base].life.state != 0 { return 16; }
+        if !probe_pool_click(&mut a,vp,12) || a.doc.live.scene.world.entities[base].life.profile.capacity != 0 { return 17; }
+        if !ak_play_start(&mut a.play,&mut a.doc) || !probe_pool_click(&mut a,vp,11) ||
+            a.doc.live.scene.world.entities[base].life.state != 4 || !probe_pool_click(&mut a,vp,11) ||
+            a.doc.live.scene.world.entities[base].life.state != 0 || !probe_pool_click(&mut a,vp,12) ||
+            ak_life_known(&a.doc.live.scene.world.entities[base]) || !ak_play_stop(&mut a.play,&mut a.doc,false) ||
+            !ak_life_active(&a.doc.live.scene.world.entities[base]) { return 18; }
+        os_console(utf8_bytes("Pool UI, numeric input, undo, pause, expiry, reuse, paging, Apply and Stop passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--pools")) { return probe_pools(); }
             if ak_edit_equal(&mode,utf8_bytes("--queries")) { return probe_queries(); }
             if ak_edit_equal(&mode,utf8_bytes("--graphics")) { return probe_graphics(); }
             if ak_edit_equal(&mode,utf8_bytes("--node-ui")) {
