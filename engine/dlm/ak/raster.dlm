@@ -169,7 +169,7 @@ native {
                 let p: AkVec3 = ak_world_relative(source, origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
                 let forward: AkVec3 = ak_geo_rotate(q, AkVec3(0.0,0.0,1.0));
-                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16),source,entity.script.kind != 0,false)); }
+                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16),source,ak_ecs_driven(entity),false)); }
             }
         }
         return move lights;
@@ -1154,11 +1154,11 @@ native {
                 t.rotation.x,t.rotation.y,t.rotation.z,t.scale.x,t.scale.y,t.scale.z);
             for j in 0..9 { item = wrapping_mul(item ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
             if (entity.components & U32(16)) != 0 {
-                if entity.script.kind != 0 { *motion = wrapping_mul(*motion ^ item,U64(1099511628211)); }
+                if ak_ecs_driven(entity) { *motion = wrapping_mul(*motion ^ item,U64(1099511628211)); }
                 else { stamp = wrapping_mul(stamp ^ item,U64(1099511628211)); }
             }
             if (entity.components & U32(8)) != 0 {
-                if entity.script.kind != 0 { *light_motion = wrapping_mul(*light_motion ^ item,U64(1099511628211)); }
+                if ak_ecs_driven(entity) { *light_motion = wrapping_mul(*light_motion ^ item,U64(1099511628211)); }
                 else { *lighting = wrapping_mul(*lighting ^ item,U64(1099511628211)); }
             }
         }
@@ -1537,7 +1537,7 @@ native {
             while row < len(items) && row-first < 128 {
                 let mesh: &AkMesh = &lib.meshes[items[row].instance.binding.mesh];
                 let animated: Bool = len(&mesh.rig.weights) != 0;
-                let dynamic: Bool = animated || world.entities[items[row].slot].script.kind != 0;
+                let dynamic: Bool = animated || ak_ecs_driven(&world.entities[items[row].slot]);
                 if dynamic && first != row { break; }
                 key = ak_voxel_key(key,items[row],mesh);
                 skin = animated;

@@ -446,6 +446,7 @@ native {
 
             if blends {
                 transparent = ak_vk_graph_pass(&mut graph);
+                if len(&scene.ribbon_indices) != 0 { ak_vk_graph_use(&mut graph,staging,AkVkAccess(4,6,0,false,true)); }
                 if field.ids[3] != 0 { ak_vk_graph_use(&mut graph,field.field,AkVkAccess(0x80,0x20,0,false,true)); }
                 if vt.active { ak_vk_graph_use(&mut graph,table,AkVkAccess(0x80,0x60,0,true,true)); }
                 ak_vk_graph_use(&mut graph,atlas,AkVkAccess(0x80,0x20,4,false,true));
@@ -459,6 +460,7 @@ native {
             fx = ak_vk_post_plan(&mut graph,post,hdr,base,normal,depth,emission,lights,field.field,field.ids[3] != 0,display,&mut tone);
             if ids != skipped && blends && read_ids {
                 pick = ak_vk_graph_pass(&mut graph);
+                if len(&scene.ribbon_indices) != 0 { ak_vk_graph_use(&mut graph,staging,AkVkAccess(4,6,0,false,true)); }
                 ak_vk_graph_use(&mut graph,ids,AkVkAccess(0x400,0x180,2,true,true));
                 ak_vk_graph_use(&mut graph,depth,AkVkAccess(0x300,0x600,3,true,true));
                 ak_vk_graph_use(&mut graph,lights,AkVkAccess(0x8a,0x21,0,false,true));
@@ -543,7 +545,7 @@ native {
         call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
     }
 
-    unsafe fn ak_vk_surface_draws(api: &AkVkApi, command: OpaqueHandle, layout: OpaqueHandle, geometry: OpaqueHandle,
+    unsafe fn ak_vk_surface_draws(api: &AkVkApi, command: OpaqueHandle, layout: OpaqueHandle, geometry: OpaqueHandle, staging: OpaqueHandle,
         plan: &AkVkUpload, scene: &AkVkScene, order: Slice<USize>, sets: &Buffer<OpaqueHandle>, camera: AkRasterCamera,
         indirect: OpaqueHandle, limit: USize) -> Unit {
         if len(order) == 0 { return; }
@@ -553,8 +555,20 @@ native {
         call_trusted(vkCmdBindIndexBuffer,api.cmdBindIndexBuffer,command,geometry,plan.index_offset,plan.index_type);
         let projection: Array<F32,4> = ak_vk_camera_projection(camera);
         let mut active: USize = len(sets);
+        let mut using_ribbon: Bool = false;
         for i in 0..len(order) {
             let draw: AkVkDraw = scene.draws[order[i]];
+            let ribbon: Bool = ak_vk_streamed_ribbon(scene,draw);
+            if ribbon != using_ribbon {
+                let mut source: OpaqueHandle = geometry;
+                let mut vertex_at: U64 = 0;
+                let mut index_at: U64 = plan.index_offset;
+                let mut kind: U32 = plan.index_type;
+                if ribbon { source = staging; vertex_at = plan.ribbon_start; index_at = plan.ribbon_indices; kind = 1; }
+                call_trusted(vkCmdBindVertexBuffers,api.cmdBindVertexBuffers,command,0,1,as_raw(borrowed_ptr(&source)),as_raw(borrowed_ptr(&vertex_at)));
+                call_trusted(vkCmdBindIndexBuffer,api.cmdBindIndexBuffer,command,source,index_at,kind);
+                using_ribbon = ribbon;
+            }
             let list: USize = draw.gpu.visible;
             let map: AkTextureMap = draw.material.texture;
             let slot: USize = draw.slot;
@@ -703,28 +717,28 @@ native {
         ak_vk_begin_target(api,command,target,size,target.framebuffer,slice(&clear,0,slot+1));
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,command,0,target.layout,1,1,
             as_raw(borrowed_ptr(&instances)),0,null<U32>());
-        ak_vk_surface_draws(api,command,target.layout,geometry,plan,scene,order,sets,camera,indirect,limit);
+        ak_vk_surface_draws(api,command,target.layout,geometry,ak_vk_null(),plan,scene,order,sets,camera,indirect,limit);
         call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,command);
     }
 
     unsafe fn ak_vk_pick_draw(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
-        geometry: OpaqueHandle, plan: &AkVkUpload, scene: &AkVkScene, order: &AkVkDrawOrder,
+        geometry: OpaqueHandle, staging: OpaqueHandle, plan: &AkVkUpload, scene: &AkVkScene, order: &AkVkDrawOrder,
         sets: &Buffer<OpaqueHandle>, camera: AkRasterCamera, instances: OpaqueHandle, indirect: OpaqueHandle, limit: USize) -> Unit {
         let clear: Array<VkClearValue,1> = zero<Array<VkClearValue,1>>();
         ak_vk_begin_target(api,cmd,target,size,target.framebuffer,slice(&clear,0,0));
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,0,target.layout,1,1,as_raw(borrowed_ptr(&instances)),0,null<U32>());
-        ak_vk_surface_draws(api,cmd,target.layout,geometry,plan,scene,slice(&order.transparent,0,len(&order.transparent)),sets,camera,indirect,limit);
+        ak_vk_surface_draws(api,cmd,target.layout,geometry,staging,plan,scene,slice(&order.transparent,0,len(&order.transparent)),sets,camera,indirect,limit);
         call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
     }
 
     unsafe fn ak_vk_transparent_draw(api: &AkVkApi, command: OpaqueHandle, target: &AkVkRenderTarget, size: VkExtent2D,
-        geometry: OpaqueHandle, plan: &AkVkUpload, scene: &AkVkScene, order: Slice<USize>, sets: &Buffer<OpaqueHandle>,
+        geometry: OpaqueHandle, staging: OpaqueHandle, plan: &AkVkUpload, scene: &AkVkScene, order: Slice<USize>, sets: &Buffer<OpaqueHandle>,
         lighting: OpaqueHandle, camera: AkRasterCamera) -> Unit {
         let clear: Array<VkClearValue,1> = zero<Array<VkClearValue,1>>();
         ak_vk_begin_target(api,command,target,size,target.framebuffer,slice(&clear,0,0));
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,command,0,target.layout,1,1,
             as_raw(borrowed_ptr(&lighting)),0,null<U32>());
-        ak_vk_surface_draws(api,command,target.layout,geometry,plan,scene,order,sets,camera,ak_vk_null(),1);
+        ak_vk_surface_draws(api,command,target.layout,geometry,staging,plan,scene,order,sets,camera,ak_vk_null(),1);
         call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,command);
     }
 
@@ -1463,7 +1477,8 @@ native {
             if status.result != 0 { return status; }
         }
         let mut usage: U32 = 1;
-        if !state.canvas { usage = 3; }
+        // This per-frame, fence-protected buffer also holds transient trail vertices and indices.
+        if !state.canvas { usage = 0xc3; }
         let mut reserved: AkVkStatus = ak_vk_frame_reserve(api,device,&mut state.staging,&mut state.staging_bytes,plan.size,usage,true);
         if reserved.result != 0 { return reserved; }
         reserved = ak_vk_frame_reserve(api,device,&mut state.geometry,&mut state.geometry_bytes,plan.geometry,0xc2,false);
@@ -1583,7 +1598,7 @@ native {
             } else if step.pass_ == graph.gather {
                 ak_shadow_trace(api,cmd,resource_get(&state.gather),bindings.lighting,size);
             } else if step.pass_ == graph.pick {
-                ak_vk_pick_draw(api,cmd,resource_get(&state.pick.target),size,targets.geometry,plan,scene,order,
+                ak_vk_pick_draw(api,cmd,resource_get(&state.pick.target),size,targets.geometry,targets.staging,plan,scene,order,
                     &state.sets,camera,bindings.lighting,light_buffer,limit);
             } else if step.pass_ == graph.opaque {
                 ak_vk_gbuffer_draw(api,cmd,resource_get(&state.gbuffer),size,targets.geometry,plan,scene,
@@ -1592,7 +1607,7 @@ native {
                 let target: &AkVkRenderTarget = resource_get(&state.lighting);
                 ak_vk_screen_draw(api,cmd,target,size,target.framebuffer,bindings.lighting,&view,true);
             } else if step.pass_ == graph.transparent {
-                ak_vk_transparent_draw(api,cmd,resource_get(&state.transparent),size,targets.geometry,plan,scene,
+                ak_vk_transparent_draw(api,cmd,resource_get(&state.transparent),size,targets.geometry,targets.staging,plan,scene,
                     slice(&order.transparent,0,len(&order.transparent)),&state.sets,bindings.lighting,camera);
             } else if step.pass_ == graph.tone {
                 if state.canvas {

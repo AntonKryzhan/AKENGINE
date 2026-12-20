@@ -1,5 +1,11 @@
 # AK Engine State
 
+## FPS12 · DLM motion, trail uploads and Play
+
+Active native behaviours participate in mesh and light motion tracking. DDGI separates moving instances from the static surface signature. Vulkan keeps eligible meshes resident when trails appear, move or expire. Transparent rendering and picking bind transient strip data from the fenced staging buffer. The GPU probe covers script motion, trail lifetime, depth ordering and resident buffer reuse.
+
+Windows Play offers an explicit module picker and confirmation when active behaviours need a manifest. Headless runs still require an explicit module. Existing scene, script and settings formats are unchanged. Linux headless playback and software Vulkan tests passed. The native Windows dialog and hardware frame times still need verification.
+
 ## FPS11 · Infinite terrain in Scene and Game
 
 Scene, Game and Player share the 3×3 procedural field and scatter meshes. In edit mode Scene streams around the view or its orbit pivot. Play keeps the field and collisions on the Game camera. Landscape → Tiles → Match Game camera copies the perspective shot without editing the scene. Picking, height sampling and player placement use the stitched mesh heights. Sculpting remains limited to the authored tile. The scene format is unchanged.

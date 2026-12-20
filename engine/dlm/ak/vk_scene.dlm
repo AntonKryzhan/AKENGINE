@@ -32,6 +32,7 @@ native {
     }
     record AkVkScene repr(C) {
         keep_meshes: Bool; resident_vertices: USize; resident_indices: USize;
+        ribbon_vertices: Buffer<AkVkVertex>; ribbon_indices: Buffer<U32>;
         direct_ids: Buffer<U32>;
         ray_objects: AkGpuCollector; gi_lighting: U64; gi_sun: AkVec3; gi_energy: AkVec3;
         sun: AkSunFrame; lamps: AkLightFrame;
@@ -40,6 +41,7 @@ native {
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
     }
     record AkVkUpload repr(C) {
+        ribbon_start: U64; ribbon_indices: U64;
         index_offset: U64; index_type: U32; geometry: U64; offsets: Buffer<U64>; lights_offset: U64; lights_bytes: U64; size: U64; max_texture: U32;
     }
 
@@ -664,27 +666,43 @@ native {
         }
     }
 
-    fn ak_vk_ribbons(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+    fn ak_vk_append_ribbons(draws: &mut Buffer<AkVkDraw>, vertices: &mut Buffer<AkVkVertex>, indices: &mut Buffer<U32>,
+        world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
         let mut strip: AkRibbon = zero<AkRibbon>();
         for i in 0..len(&world.trails) {
             let e: &AkEntity = &world.entities[world.trails[i]];
             ak_ribbon(&mut strip,e,camera,lib.canvas_time,false);
             let n: USize = len(&strip.vertices);
             if n < 4 { continue; }
-            let base: USize = len(&scene.vertices); let start: USize = len(&scene.indices);
+            let base: USize = len(&*vertices); let start: USize = len(&*indices);
             let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
             m.surface.particle = true; m.surface.blend = true; m.effect = 1+e.trail.kind;
-            push(&mut scene.draws,AkVkDraw(cast<U32>(start),cast<U32>((n-2)*3),cast<I32>(base),m,zero<AkGpuCall>(),0));
+            push(draws,AkVkDraw(cast<U32>(start),cast<U32>((n-2)*3),cast<I32>(base),m,zero<AkGpuCall>(),0));
             for j in 0..n {
                 let v: AkRibbonVertex = strip.vertices[j];
-                push(&mut scene.vertices,AkVkVertex(v.p,v.color,v.side,v.opacity));
+                push(vertices,AkVkVertex(v.p,v.color,v.side,v.opacity));
                 if j < 2 { continue; }
                 let index: U32 = cast<U32>(j);
-                push(&mut scene.indices,index-2+index%2);
-                push(&mut scene.indices,index-1-index%2);
-                push(&mut scene.indices,index);
+                push(indices,index-2+index%2);
+                push(indices,index-1-index%2);
+                push(indices,index);
             }
         }
+    }
+
+    fn ak_vk_ribbons(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        if len(&world.trails) == 0 { return; }
+        if scene.keep_meshes {
+            // Only this frame's trail strips change. They never enter the resident mesh ranges.
+            ak_vk_append_ribbons(&mut scene.draws,&mut scene.ribbon_vertices,&mut scene.ribbon_indices,world,camera,lib);
+        } else {
+            ak_vk_append_ribbons(&mut scene.draws,&mut scene.vertices,&mut scene.indices,world,camera,lib);
+        }
+    }
+
+    fn ak_vk_streamed_ribbon(scene: &AkVkScene, draw: AkVkDraw) -> Bool {
+        return len(&scene.ribbon_indices) != 0 && draw.material.surface.particle &&
+            draw.gpu.visible == 0 && draw.material.effect >= 2;
     }
 
     record AkVkEmitterRoute repr(C) { cpu: Bool; point: Bool; }
@@ -904,7 +922,7 @@ native {
             if remember && len(&cache.history.rows) > count { resize(&mut cache.history.rows,count); }
             if len(&cache.grass) > len(&collector.buckets) { resize(&mut cache.grass,len(&collector.buckets)); }
             scene.keep_meshes = persistent && (library.generation != 0 || library.geometry_epoch != 0) &&
-                len(&scene.vertices) == 0 && len(&collector.buckets) != 0 && !route.cpu && len(&world.trails) == 0;
+                len(&scene.vertices) == 0 && len(&collector.buckets) != 0 && !route.cpu;
             scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights,cache);
             if scene.status.result != 0 { return move scene; }
             if library.policy.rays != 0 {
@@ -994,7 +1012,7 @@ native {
         let mut geometry: U64 = index_offset+((bytes+3)/4)*4;
         // A resident draw still binds the original index offset and format.
         if scene.resident_vertices != 0 { geometry = 0; }
-        let mut plan: AkVkUpload = AkVkUpload(index_offset,scene.index_type,geometry,buffer<U64>(0),0,0,geometry,1);
+        let mut plan: AkVkUpload = AkVkUpload(0,0,index_offset,scene.index_type,geometry,buffer<U64>(0),0,0,geometry,1);
         if textures {
             plan.max_texture = ak_vk_max_texture(library);
             resize(&mut plan.offsets,len(&library.textures));
@@ -1004,6 +1022,11 @@ native {
                 plan.offsets[i] = plan.size;
                 plan.size = plan.size+cast<U64>(len(&library.textures[i].pixels))*4;
             }
+        }
+        if len(&scene.ribbon_indices) != 0 {
+            plan.ribbon_start = plan.size;
+            plan.ribbon_indices = plan.size+cast<U64>(len(&scene.ribbon_vertices))*cast<U64>(size_of<AkVkVertex>());
+            plan.size = plan.ribbon_indices+4*cast<U64>(len(&scene.ribbon_indices));
         }
         if deferred {
             plan.lights_offset = plan.size;
@@ -1040,6 +1063,14 @@ native {
                 let mut indices: ForeignBuffer<U32> = foreign(handle_ptr<U32>(index_address),count);
                 for i in 0..count { indices[i] = scene.indices[i]; }
             }
+        }
+        if len(&scene.ribbon_indices) != 0 {
+            let vp: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.ribbon_start)));
+            let ip: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.ribbon_indices)));
+            let mut points: ForeignBuffer<AkVkVertex> = foreign(handle_ptr<AkVkVertex>(vp),len(&scene.ribbon_vertices));
+            let mut strip: ForeignBuffer<U32> = foreign(handle_ptr<U32>(ip),len(&scene.ribbon_indices));
+            for i in 0..len(&scene.ribbon_vertices) { points[i] = scene.ribbon_vertices[i]; }
+            for i in 0..len(&scene.ribbon_indices) { strip[i] = scene.ribbon_indices[i]; }
         }
         if len(&plan.offsets) != 0 {
             let white_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[0])));

@@ -132,7 +132,7 @@ native {
         // 2048 exact FP16 keys, but the editor can identify the full 24-bit range.
         if slot < 16777214 { key = cast<U32>(slot+2); }
         return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,
-            ak_sun_stamp(origin,t,camera.position.cell,binding),entity.script.kind != 0),1);
+            ak_sun_stamp(origin,t,camera.position.cell,binding),ak_ecs_driven(entity)),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,

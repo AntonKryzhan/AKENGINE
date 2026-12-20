@@ -64,6 +64,13 @@ native {
             let item: AkRasterInstance = items[row].instance;
             let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
             let placement: U64 = ak_sun_stamp(ak_ecs_position(e),e.transform.value,camera.position.cell,item.binding);
+            // Entering/leaving the grid is also motion. Keep a short-lived tracer
+            // out of the static signature, including its mesh counts.
+            if ak_ecs_has_behaviour(e) {
+                *motion = ak_sun_mix(ak_sun_mix(*motion,cast<U64>(items[row].slot)),placement);
+                if len(&mesh.rig.weights) != 0 { *motion = ak_sun_mix(*motion,bits(lib.canvas_time)); }
+                continue;
+            }
             if e.script.kind != 0 {
                 hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(item.binding.mesh)),cast<U64>(item.binding.material));
                 *motion = ak_sun_mix(*motion,placement);

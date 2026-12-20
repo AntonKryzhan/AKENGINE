@@ -226,6 +226,63 @@ native {
         return true;
     }
 
+    fn gpu_script_trails() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.generation = 1; lib.particles = true;
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        gpu_add(&mut world,&mut lib,3,AkVec3(0.0,0.0,5.0),AkVec3(1.0,1.0,1.0));
+        let mut eye: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        eye.view = ak_geo_quat_identity();
+        let mut surface: AkRasterInstance = zero<AkRasterInstance>();
+        surface.binding = lib.bindings[0];
+        let mut items: Buffer<AkVoxelItem> = buffer<AkVoxelItem>(0);
+        push(&mut items,AkVoxelItem(0,surface,zero<AkPlayback>()));
+        push(&mut world.entities[0].behaviours,zero<AkBehaviour>());
+        if ak_ecs_driven(&world.entities[0]) { return false; }
+        world.entities[0].behaviours[0].enabled = true;
+        let mut keys: Array<U64,4> = zero<Array<U64,4>>();
+        for i in 0..3 {
+            if i == 2 { world.entities[0].behaviours[0].enabled = false; }
+            ak_ecs_set_position(&mut world.entities[0],ak_world_make(cast<F64>(i),0.0,5.0,1024.0),true);
+            let mut light: U64 = 1; let mut pose: U64 = 1; let mut lamp: U64 = 1; let mut motion: U64 = 1;
+            let stamp: U64 = ak_akari_stamp(&world,&lib,&mut light,&mut pose,&mut lamp);
+            let grid: U64 = ak_probe_geometry(&world,eye,&lib,&items,&mut motion);
+            if i == 0 { keys = array<Array<U64,4>>(stamp,grid,pose,motion); }
+            if i == 1 && (stamp != keys[0] || grid != keys[1] || pose == keys[2] || motion == keys[3]) { return false; }
+            if i == 2 && (stamp == keys[0] || grid == keys[1]) { return false; }
+        }
+        let trail: AkTrail = ak_trail_default();
+        world.entities[0].trail = trail;
+        push(&mut world.trails,0);
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        for tick in 0..4 {
+            lib.canvas_time = cast<F64>(tick)*0.01;
+            if tick < 3 {
+                ak_trail_sample(&mut world.entities[0].fx_state,trail,ak_world_make(cast<F64>(tick),0.0,5.0,1024.0),lib.canvas_time);
+            } else { world.entities[0].fx_state = zero<AkVfxState>(); }
+            let scene: AkVkScene = ak_vk_collect_scene(&world,eye,&lib,true,true,&mut cache);
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+            if scene.status.result != 0 || !scene.keep_meshes || (plan.geometry == 0) != (tick != 0) { return false; }
+            cache.ready = true;
+            let list: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            if tick == 0 || tick == 3 {
+                if len(&scene.ribbon_indices) != 0 || len(&list.transparent) != 0 { return false; }
+                continue;
+            }
+            if len(&list.transparent) != 1 || len(&scene.vertices) != 0 || len(&scene.indices) != 0 ||
+                len(&scene.ribbon_indices) != tick*6 || plan.ribbon_indices <= plan.ribbon_start ||
+                plan.lights_offset != plan.ribbon_indices+cast<U64>(tick)*24 { return false; }
+            let draw: AkVkDraw = scene.draws[list.transparent[0]];
+            let fresh: AkVkScene = ak_vk_scene(&world,eye,&lib,true);
+            let other: AkVkDrawOrder = ak_vk_draw_order(&fresh,true);
+            if !ak_vk_streamed_ribbon(&scene,draw) || len(&other.transparent) != 1 ||
+                ak_vk_draw_depth(&scene,draw) != ak_vk_draw_depth(&fresh,fresh.draws[other.transparent[0]]) { return false; }
+        }
+        return true;
+    }
+
+
     fn gpu_grass(render: Bool) -> Bool {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         let mut world: AkWorld = zero<AkWorld>();
@@ -481,6 +538,7 @@ native {
             if ak_text_equal(slice(&mode,0,len(&mode)),utf8_bytes("--foliage")) { return gpu_forest(); }
         }
         if !gpu_grass(os_arg_count() != 0) { return 8; }
+        if !gpu_script_trails() { return 14; }
         if !gpu_dynamic_reuse() { return 9; }
         if !gpu_frame_reuse() { return 7; }
         if !gpu_ranges() { return 3; }

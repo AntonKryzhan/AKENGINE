@@ -321,6 +321,18 @@ native {
         return true;
     }
 
+    // Native behaviours can move meshes and lights without a legacy script slot.
+    fn ak_ecs_has_behaviour(entity: &AkEntity) -> Bool {
+        for i in 0..len(&entity.behaviours) {
+            if entity.behaviours[i].enabled { return true; }
+        }
+        return false;
+    }
+
+    fn ak_ecs_driven(entity: &AkEntity) -> Bool {
+        return entity.script.kind != 0 || ak_ecs_has_behaviour(entity);
+    }
+
     fn ak_ecs_position(entity: &AkEntity) -> AkWorldPosition {
         if (entity.components & U32(2)) != 0 && entity.position.authoritative { return entity.position.value; }
         let point: AkVec3 = entity.transform.value.position;

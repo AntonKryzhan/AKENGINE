@@ -1,5 +1,6 @@
 module ak.editor.platform
 import ak.install_os
+import ak.asset_source
 import ak.typing
 
 native {
@@ -53,6 +54,23 @@ native {
         }
     }
 
+    fn ak_file_trust_scripts(owner: USize, path: Slice<U8>) -> Bool {
+        if owner == 0 || !os_path_separator(U8(92)) || !ak_asset_has_extension(path,utf8_bytes(".akdlm")) { return false; }
+        unsafe {
+            let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+            let gui: OsLibrary = os_open_system_library(utf8_bytes("user32.dll"));
+            if !os_library_is_open(&gui) || !os_library_is_open(&kernel) { return false; }
+            let api: RawFnPtr = os_library_procedure(&gui,utf8_bytes("MessageBoxW"));
+            let mut question: Buffer<U8> = ak_text_copy(utf8_bytes("Trust this module for this session?\n\n"));
+            ak_text_append(&mut question,path);
+            ak_text_append(&mut question,utf8_bytes("\n\nPlay runs native DLL code and reloads updates from this manifest. Only allow modules from a source you trust."));
+            let mut title: Buffer<U16> = ak_install_wide(&kernel,utf8_bytes("AK Engine   /   Run scripts"));
+            let mut body: Buffer<U16> = ak_install_wide(&kernel,slice(&question,0,len(&question)));
+            if api == zero<RawFnPtr>() || len(&title) == 0 || len(&body) == 0 { return false; }
+            return call_trusted(MessageBoxW,api,owner,data(&mut body),data(&mut title),0x134) == 6;
+        }
+    }
+
     fn ak_file_choose(owner: USize, path: Slice<U8>, save: Bool, graph: Bool) -> AkFileChoice {
         let mut kind: USize = 0;
         if graph { kind = 1; }
@@ -85,6 +103,9 @@ native {
                 caption = "Bake texture"; pattern = "TGA image (*.tga)|*.tga|"; suffix = "tga";
             } else if kind == 4 {
                 caption = "TEXGEN source image"; pattern = "Texture (*.png, *.jpg, *.jpeg, *.bmp, *.tga, *.psd)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|"; suffix = "png";
+            } else if kind == 6 {
+                caption = "Play - Select a trusted script module";
+                pattern = "AK Engine module (*.akdlm)|*.akdlm|"; suffix = "akdlm";
             } else if kind == 5 {
                 caption = "Import into Assets";
                 pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB)|*.obj;*.fbx;*.gltf;*.glb|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";

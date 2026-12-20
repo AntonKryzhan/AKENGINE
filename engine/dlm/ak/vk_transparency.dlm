@@ -12,10 +12,13 @@ native {
         }
         let start: USize = cast<USize>(draw.first);
         let base: USize = cast<USize>(draw.base);
+        let ribbon: Bool = ak_vk_streamed_ribbon(scene,draw);
         let mut nearest: F32 = infinity<F32>();
         let mut farthest: F32 = -infinity<F32>();
         for i in start..start+cast<USize>(draw.count) {
-            let z: F32 = scene.vertices[base+cast<USize>(scene.indices[i])].p.z;
+            let mut z: F32 = 0.0;
+            if ribbon { z = scene.ribbon_vertices[base+cast<USize>(scene.ribbon_indices[i])].p.z; }
+            else { z = scene.vertices[base+cast<USize>(scene.indices[i])].p.z; }
             if !is_finite(z) { continue; }
             nearest = ak_geo_min_scalar(nearest,z);
             farthest = ak_geo_max_scalar(farthest,z);

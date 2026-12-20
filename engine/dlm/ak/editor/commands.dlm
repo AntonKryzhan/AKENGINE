@@ -1064,6 +1064,13 @@ native {
         return ak_play_stop(&mut app.play,&mut app.doc,true);
     }
 
+    fn ak_editor_needs_scripts(world: &AkWorld) -> Bool {
+        for i in 0..len(&world.order) {
+            if ak_ecs_has_behaviour(&world.entities[cast<USize>(world.order[i])-1]) { return true; }
+        }
+        return false;
+    }
+
     fn ak_editor_play_start(app: &mut AkEditor) -> Bool {
         if app.play.active { return true; }
         app.play.flow = zero<AkFlow>(); app.play.flow.rate = 1.0;
@@ -1072,6 +1079,17 @@ native {
             if !ak_flow_project(&mut app.play.flow,&app.project,slot,false) { return false; }
         } else if len(&app.doc.path) != 0 {
             if !ak_flow_add(&mut app.play.flow,slice(&app.doc.path,0,len(&app.doc.path)),ak_edit_copy(&app.doc.path)) { return false; }
+        }
+        if app.native_window != 0 && len(&app.play.scripts) == 0 && ak_editor_needs_scripts(&app.doc.live.scene.world) {
+            let choice: AkFileChoice = ak_file_pick(app.native_window,slice(&app.doc.path,0,len(&app.doc.path)),false,6);
+            if choice.error != 0 { return ak_edit_fail(&mut app.doc,"Cannot open script module picker",utf8_bytes(""),cast<I32>(choice.error)); }
+            let approved: Bool = len(&choice.path) != 0 && ak_file_trust_scripts(app.native_window,slice(&choice.path,0,len(&choice.path)));
+            ak_control_reset(&mut app.play.controls,&mut app.input);
+            if !approved { return false; }
+            app.play.scripts = move choice.path;
+            if ak_play_start(&mut app.play,&mut app.doc) { return true; }
+            app.play.scripts = buffer<U8>(0);
+            return false;
         }
         return ak_play_start(&mut app.play,&mut app.doc);
     }
