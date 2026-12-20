@@ -223,7 +223,7 @@ native {
                 ak_ui_button(canvas,AkRect(x+6,r.y,111,r.h),title,p.autofocus,true);
             } else { ak_ui_text(canvas,AkRect(x+10,r.y,112,r.h),utf8_bytes(label),15,0xffd0e4f6); }
             if p.autofocus && (idx == 14 || idx == 15 || idx == 63) {
-                if focus >= 0.35 && focus <= 14.0 && ak_film_active(p) {
+                if ak_film_focus_valid(focus) && ak_film_active(p) {
                     let mut reading: F32 = focus;
                     let mut unit: Utf8 = "Auto  m";
                     if idx != 14 {
@@ -234,7 +234,7 @@ native {
                     ak_ui_text(canvas,AkRect(r.x-26,r.y,64,25),utf8_bytes(unit),14,0xffa4efda);
                     ak_ui_text(canvas,AkRect(r.x+40,r.y,72,25),slice(&shown,0,len(&shown)),14,0xffa4efda);
                 } else {
-                    let mut mode: Utf8 = "Auto   0.35 - 14 m";
+                    let mut mode: Utf8 = "Auto   Focus (m)";
                     if idx != 14 { mode = "Auto   f/2 - f/32"; }
                     ak_ui_text(canvas,AkRect(r.x-26,r.y,138,25),utf8_bytes(mode),14,0xffa4efda);
                 }

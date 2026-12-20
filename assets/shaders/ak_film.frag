@@ -213,9 +213,9 @@ float focusTarget() {
         }
         distances[j]=z; weights[j]=w; total+=w; ++n;
     }
-    if(n<3) return 14.;
+    if(n<3) return clamp(post.size.w,.35,40.);
     int count=0;
-    float center=14.;
+    float center=distances[0];
     for(int i=0;i<n;i++) {
         count+=weights[i];
         if(count*100>=total*35) { center=distances[i]; break; }
@@ -225,7 +225,7 @@ float focusTarget() {
         if(abs(distances[i]-center)>.22*center) continue;
         power+=float(weights[i])/distances[i]; mass+=float(weights[i]);
     }
-    return clamp(mass/power,.35,14.);
+    return clamp(mass/power,.35,65504.);
 }
 
 float meterEV() {
@@ -251,12 +251,12 @@ void main() {
     float focus=focusTarget();
     if(post.offset.z>1.5) {
         float old=texelFetch(historyMap,ivec2(0),0).g;
-        if(old>=.35 && old<=14.) {
+        if(old>=.35 && old<=65504.) {
             if(abs(old-focus)<.02*old) focus=old;
             else focus=1./mix(1./old,1./focus,1.-exp(-9.*setting(17u)));
         }
     }
-    float stop=2.+30.*clamp((14./focus-1.)/13.,0.,1.);
+    float stop=2.+30.*clamp((14./focus-1.)/13.,0.,1.)+2.*smoothstep(14.,40.,focus);
     float gain=85.*85.*float(textureSize(sourceMap,0).x)/(72.*stop*max(1.,1000.*focus-85.));
     result.gba=vec3(focus,stop,gain);
 }

@@ -191,10 +191,10 @@ native {
         let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
         let ptr: Ptr<U8> = ptr_offset(base,cast<USize>(post.lens_offset));
         let src: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr)),2);
-        // G stores positive normal binary16 values in [0.35, 14] metres.
+        // G stores positive normal binary16 values in metres.
         let half: U32 = src[0] >> 16;
         let focus: F32 = from_bits<F32>((half+U32(114688)) << 13);
-        if focus >= 0.35 && focus <= 14.0 { post.focus = focus; }
+        if ak_film_focus_valid(focus) { post.focus = focus; }
         return ak_vk_ok();
     }
 

@@ -1,5 +1,11 @@
 # AK Engine State
 
+## FPS10 · Wide shot autofocus
+
+CPU and Vulkan now use measured depth beyond 14 m. The lens keeps the close range curve and moves smoothly from f/2 at 14 m to f/4 at 40 m. Focus continues to follow distant geometry at f/4. Fewer than three valid samples fall back to 40 m or the far clip if closer. The editor displays the full measured range.
+
+The Vulkan probe checks a cut to a box at 60 m with both depth conventions. On lavapipe, the Dawn flythrough measured 42.97 m at tick 4550 and 48.81 m at tick 4710, both at f/4. At tick 4710 the manual 40 m and Aperture 4 render matched FPS9 byte for byte.
+
 ## FPS9 · Raster shadows, animation, indirect lighting and autofocus
 
 The virtual texture upload now moves the white fallback texel and small resident textures together with the page table when inserting shadow lists. The ASTER boat and window frames reproduced the tint on FPS8 at tick 890. Both builds used 20 virtual textures and 1,674 shadow draws. A separate all-white test now requires identical pixels with and without paging. Ray shadows skip raster face clears on the 1 × 1 placeholder atlas.

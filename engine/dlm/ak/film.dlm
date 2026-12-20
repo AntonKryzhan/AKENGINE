@@ -262,6 +262,9 @@ native {
         return ak_geo_scale(rgb,gain/weight);
     }
 
+    // Keep CPU and Vulkan focus history within the finite RGBA16F range.
+    fn ak_film_focus_valid(focus: F32) -> Bool { return focus >= 0.35 && focus <= 65504.0; }
+
     // Same 5x5 AF grid as AK_METER. Select a foreground-biased depth
     // percentile, then average its local depth band in diopters.
     fn ak_film_focus(v: AkAkariView, g: &Buffer<AkAkariPixel>) -> F32 {
@@ -285,9 +288,9 @@ native {
             distances[j] = z; weights[j] = weight;
             total = total+weight; n = n+1;
         }
-        if n < 3 { return 14.0; }
+        if n < 3 { return ak_math_clamp(v.camera.far,0.35,40.0); }
         let mut sum: USize = 0;
-        let mut center: F32 = 14.0;
+        let mut center: F32 = distances[0];
         for i in 0..n {
             sum = sum+weights[i];
             if sum*100 >= total*35 { center = distances[i]; break; }
@@ -299,18 +302,19 @@ native {
             power = power+cast<F32>(weights[i])/distances[i];
             mass = mass+cast<F32>(weights[i]);
         }
-        return ak_math_clamp(mass/power,0.35,14.0);
+        return ak_math_clamp(mass/power,0.35,65504.0);
     }
 
     fn ak_film_af(p: AkPost, target: F32, old: F32, dt: F32) -> AkPost {
         let mut focus: F32 = target;
-        if dt > 0.0 && old >= 0.35 && old <= 14.0 {
+        if dt > 0.0 && ak_film_focus_valid(old) {
             if abs(old-target) < 0.02*old { focus = old; }
             else { focus = 1.0/ak_math_lerp(1.0/old,1.0/target,1.0-exp(-9.0*dt)); }
         }
         let mut effective: AkPost = p;
-        effective.values[14] = ak_math_clamp(focus,0.35,14.0);
-        let stop: F32 = 2.0+30.0*ak_math_saturate((14.0/effective.values[14]-1.0)/13.0);
+        effective.values[14] = ak_math_clamp(focus,0.35,65504.0);
+        let stop: F32 = 2.0+30.0*ak_math_saturate((14.0/effective.values[14]-1.0)/13.0)
+            +2.0*ak_sky_fade(14.0,40.0,effective.values[14]);
         effective.values[15] = stop; effective.optics[1] = stop;
         return effective;
     }

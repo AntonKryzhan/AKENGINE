@@ -844,7 +844,7 @@ native {
                 }
             }
             if ak_film_metered(post.settings) {
-                let meter: Array<U32,2951> = ak_vk_film_meter_shader();
+                let meter: Array<U32,3008> = ak_vk_film_meter_shader();
                 for i in 0..2 {
                     status = ak_vk_post_layer(api,device,post,VkExtent2D(1,1),6,layout,extra,slice(&meter,0,len(&meter)));
                     if status.result != 0 { return status; }

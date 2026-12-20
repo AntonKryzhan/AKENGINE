@@ -33,7 +33,13 @@ native {
             let mut previous: U64 = 0;
             for k in 0..4 {
                 if k == 2 { camera.position = ak_world_add_offset(camera.position,AkVec3(0.2,0.0,0.0),1024.0); }
-                if k == 3 { camera.position = ak_world_add_offset(camera.position,AkVec3(12.0,0.0,0.0),1024.0); }
+                if k == 3 {
+                    if world.post.autofocus {
+                        // Cut to the box at 60 m. Fill the AF grid so a sky fallback cannot pass.
+                        camera.position = ak_world_make(0.0,0.95,-60.0,1024.0);
+                        camera.tangent_x = 0.02; camera.tangent_y = 0.012;
+                    } else { camera.position = ak_world_add_offset(camera.position,AkVec3(12.0,0.0,0.0),1024.0); }
+                }
                 let view: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),
                     cast<USize>(state.size.height),cast<F64>(k)/60.0);
                 assert(view.view.x == camera.view.x && view.view.y == camera.view.y &&
@@ -71,7 +77,11 @@ native {
                 let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
                 let status: AkVkStatus = ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,view,library);
                 if status.result != 0 { return status; }
-                if world.post.autofocus { assert(state.post.focus >= 0.35 && state.post.focus <= 14.0); }
+                if world.post.autofocus {
+                    assert(ak_film_focus_valid(state.post.focus));
+                    if k == 3 { assert(abs(state.post.focus-60.0) < 1.0); }
+                    else { assert(state.post.focus < 14.0); }
+                }
                 assert(state.akari.history.frame == cast<U64>(k+1));
                 if ak_film_active(world.post) { assert(state.post.clock.history.frame == cast<U64>(k+1)); }
                 let sum: U64 = ak_probe_pixels(&output);
@@ -164,7 +174,7 @@ native {
         assert(ak_film_active(p) && ak_film_lens(p) && ak_film_metered(p) && ak_film_dof(p));
         let v: AkAkariView = AkAkariView(25,25,25,25,camera,p,0.0);
         let mut g: Buffer<AkAkariPixel> = buffer<AkAkariPixel>(625);
-        assert(ak_film_focus(v,&g) == 14.0);
+        assert(ak_film_focus(v,&g) == 40.0);
         for i in 0..625 {
             g[i].key = 2; g[i].z = 48.0;
             if i%25 >= 7 && i%25 < 18 && i/25 >= 7 && i/25 < 18 { g[i].z = 4.0; }
@@ -172,10 +182,28 @@ native {
         g[312].z = 0.45;
         assert(abs(ak_film_focus(v,&g)-4.0) < 0.001);
         let close: AkPost = ak_film_af(p,0.8,0.0,0.0);
-        let wide: AkPost = ak_film_af(p,14.0,0.0,0.0);
+        let medium: AkPost = ak_film_af(p,14.0,0.0,0.0);
+        for i in 0..625 {
+            g[i].z = 40.0;
+            if i%25 < 6 { g[i].z = 3.0; }
+            if i/25 < 6 { g[i].key = 0; }
+        }
+        let wide: AkPost = ak_film_af(p,ak_film_focus(v,&g),0.0,0.0);
+        assert(ak_post_valid(wide) && abs(wide.values[14]-40.0) < 0.001 && abs(wide.optics[1]-4.0) < 0.001);
+        let island: AkAkariView = AkAkariView(2048,1080,2048,1080,camera,wide,0.0);
+        assert(abs(ak_film_coc(island,40.0)) < 0.001 && abs(ak_film_coc(island,30.0)) < 0.5 &&
+            abs(ak_film_coc(island,60.0)) < 0.5 && ak_film_coc(island,2.0) < -1.0);
+        for i in 0..625 { g[i].z = 80.0; }
+        let far: AkPost = ak_film_af(p,ak_film_focus(v,&g),0.0,0.0);
+        assert(abs(far.values[14]-80.0) < 0.001 && far.optics[1] == 4.0);
+        let pull: AkPost = ak_film_af(p,80.0,40.0,0.016);
+        let hold: AkPost = ak_film_af(p,40.4,40.0,0.016);
+        let between: AkPost = ak_film_af(p,27.0,0.0,0.0);
+        assert(pull.values[14] > 40.0 && pull.values[14] < 80.0 && hold.values[14] == 40.0);
+        assert(abs(between.optics[1]-3.0) < 0.001);
         let rack: AkPost = ak_film_af(p,14.0,0.8,0.016);
         assert(ak_post_valid(close) && close.values[15] == 32.0 && close.optics[1] == 32.0);
-        assert(wide.values[14] == 14.0 && wide.optics[1] == 2.0);
+        assert(medium.values[14] == 14.0 && medium.optics[1] == 2.0);
         assert(rack.values[14] > 0.8 && rack.values[14] < 14.0 && p.values[14] == 8.0 && p.values[15] == 0.0);
         let steady: AkPost = ak_film_af(p,4.03,4.0,0.016);
         assert(steady.values[14] == 4.0);
