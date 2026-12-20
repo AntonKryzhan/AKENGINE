@@ -1,5 +1,13 @@
 # AK Engine State
 
+## GAME1 · Read-only world access and scene queries
+
+An optional second hook parameter `world: &AkScriptWorld` selects the size-checked `ak_script_v2` entry for that module. One-argument handlers can coexist. Unchanged projects still build v1 and existing v1 images load unchanged. Keep the borrowed world on the calling thread within the hook. Read results describe the current scene before applying the caller’s pending output.
+
+`ak_world_get`, `ak_world_find`, `ak_world_child`, `ak_world_match` and `ak_world_behaviour` return value copies. Use cursor 0 then `.next` while valid. Match requires all specified ECS bits and optionally an enabled behaviour. Positions and hit points are owner-relative in world axes. Cast travel includes length. Overlap returns one collider per cursor step, including separate shapes on the same body. Zero layers match nothing. The default excludes the caller and triggers. Scene → Queries and `view.queries` use the same calls. Preview state stays outside scene files.
+
+Verification covers script reload and packages, `workspaceprobe --queries`, editor undo, UI rendering, and legacy GATEFALL playback on Linux. Win64 binaries are cross-compiled. Native Windows execution and the MSVC presets remain unverified. Next is lifecycle management for runtime instances and pools.
+
 ## FPS12 · DLM motion, trail uploads and Play
 
 Active native behaviours participate in mesh and light motion tracking. DDGI separates moving instances from the static surface signature. Vulkan keeps eligible meshes resident when trails appear, move or expire. Transparent rendering and picking bind transient strip data from the fenced staging buffer. The GPU probe covers script motion, trail lifetime, depth ordering and resident buffer reuse.

@@ -102,7 +102,8 @@ native {
         if table == 0 { return false; }
         for i in 0..count {
             let item: Buffer<U8> = ak_pe_string(bytes,layout,cast<USize>(read_le<U32>(bytes,table+i*4)));
-            if ak_text_equal(slice(&item,0,len(&item)),utf8_bytes("ak_script_v1")) { return true; }
+            if ak_text_equal(slice(&item,0,len(&item)),utf8_bytes("ak_script_v1")) ||
+                ak_text_equal(slice(&item,0,len(&item)),utf8_bytes("ak_script_v2")) { return true; }
         }
         return false;
     }

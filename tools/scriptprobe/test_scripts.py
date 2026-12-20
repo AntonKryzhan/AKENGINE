@@ -56,7 +56,11 @@ def verify(args, work):
     missing = build("missing", source.replace("Watch_", "Omitted_"))
     rejected = build("rejected", source.replace("    fn Watch_after",
                      "    fn Watch_reload(c: &mut AkScriptContext) -> Unit { ak_fail(c,91); }\n    fn Watch_after"))
-    updated = build("updated", source.replace("c.state[0]+1.0", "c.state[0]+2.0"))
+    # Reload an ABI 1 module into a mixed ABI 2 module without losing timers or state.
+    updated = build("updated", source.replace("c.state[0]+1.0", "c.state[0]+2.0").replace(
+        "fn Motor_reload(c: &mut AkScriptContext) -> Unit {",
+        "fn Motor_reload(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {"
+        " if !ak_world_get(world,c.entity).valid { ak_fail(c,92); }"))
     module.write_bytes(initial.read_bytes())
     require(not Path(f"{module}.error").exists(), "Stale compiler error")
     base = work / "empty.akscene"
@@ -162,7 +166,9 @@ def verify(args, work):
     edit(scene, "script.step", "script.inspect 3", error="")
     edit(scene, "script.play", "script.state 0 42", error="")
     edit(scene, "script.play", "script.inspect 2", "script.on fixed", error="")
-    edit(scene, "script.step", save=player, error="Stop or apply")
+    edit(scene, "script.step", save=player)
+    require(scene.read_bytes() == player.read_bytes(), "Save during Play leaked simulation changes")
+    edit(scene, "script.step", export=package, error="Stop or apply")
     edit(scene, "select Box", "set script spin", "simulate 3", save=editor)
     box = next(line for line in editor.read_text(encoding="utf-8").splitlines() if '"Box"' in line)
     require(float(box.split()[4]) > 0 and float(box.split()[8]) > 0, "Built-in and DLM script did not coexist")
@@ -192,7 +198,45 @@ def verify(args, work):
                 "--stream-stats", "--save", player)
     box = next(line for line in player.read_text(encoding="utf-8").splitlines() if '"Box"' in line)
     require("delivered=1" in stats and float(box.split()[6]) == 2, "Physics event not delivered")
-    print("S47-S50 script integration passed")
+    # Both hosts must see the same immediate physics snapshot. The scene is also run from a package.
+    build("world", source + """
+native {
+    fn Sensor_start(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let box: AkObjectInfo = ak_world_find(world,utf8_bytes("Box"),0);
+        let stale: AkObjectInfo = ak_world_get(world,AkScriptRef(box.entity.index,99));
+        let camera: AkObjectInfo = ak_world_match(world,4,utf8_bytes("Sensor"),0);
+        let behaviour: AkBehaviourInfo = ak_world_behaviour(world,camera.entity,utf8_bytes("Sensor"));
+        let missing: AkBehaviourInfo = ak_world_behaviour(world,box.entity,utf8_bytes("Sensor"));
+        if !camera.valid || camera.entity.index != c.entity.index || !behaviour.valid || !behaviour.enabled ||
+            behaviour.target.index != box.entity.index || behaviour.params[2] != 42.0 || missing.valid ||
+            ak_world_match(world,4,utf8_bytes(""),camera.next).valid { ak_fail(c,94); }
+        let parent: AkObjectInfo = ak_world_child(world,zero<AkScriptRef>(),0);
+        let origin: AkVec3 = AkVec3(0.0,-1.0,0.0);
+        let travel: AkVec3 = AkVec3(0.0,0.0,8.0);
+        let filter: AkQueryFilter = ak_query_filter(world);
+        let ray: AkQueryHit = ak_raycast(world,origin,travel,filter);
+        let sphere: AkQueryHit = ak_sphere_cast(world,origin,travel,0.25,filter);
+        let area: AkQueryHit = ak_overlap_sphere(world,box.position,0.1,filter,0);
+        let extra: AkQueryHit = ak_overlap_sphere(world,box.position,0.1,filter,area.next);
+        if !box.valid || !box.body_enabled || stale.valid || parent.entity.index != c.entity.index ||
+            !ray.hit || ray.entity.index != box.entity.index || abs(ray.distance-3.5) > 0.001 ||
+            ray.normal.z > -0.999 || !sphere.hit || abs(sphere.distance-3.25) > 0.001 ||
+            !area.hit || area.entity.index != box.entity.index || extra.hit { ak_fail(c,93); }
+        ak_move(c,AkVec3(ray.distance,0.0,0.0));
+        ak_trace(c,77,cast<F64>(sphere.distance));
+    }
+}
+""")
+    edit(base, "select Box", "set body.type static", "set body.shape box", "select Eye",
+         "script.add Sensor", "script.target 2", "script.param 2 42", save=scene, export=package)
+    edit(scene, "simulate 2", save=editor)
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        stats = run(args.player, path, "--headless", "--ticks", "2", "--scripts", manifest,
+                    "--save", player, "--stream-stats")
+        eye = next(line for line in player.read_text(encoding="utf-8").splitlines() if '"Eye"' in line)
+        require(float(eye.split()[4]) == 3.5 and "traces=1" in stats and player.read_bytes() == editor.read_bytes(),
+                "World query, module or package mismatch")
+    print("S47-S50 script integration and GAME1 world queries passed")
 
 
 if __name__ == "__main__":

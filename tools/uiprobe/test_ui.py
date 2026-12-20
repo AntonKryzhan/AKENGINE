@@ -69,8 +69,10 @@ def check_scene(work):
         run(PLAYER, copy, "--ui-click", "Go", reject=True)
     data = original.read_text(encoding="utf-8")
     row = next(line for line in data.splitlines() if line.startswith("widget 6 "))
+    copy.write_text(data.replace("AKSCENE 23", "AKSCENE 27"), encoding="utf-8")
+    run(PLAYER, copy)
     for bad in (data + row + "\n", data.replace("widget 6 1 5 1 ", "widget 6 1 5 2 "),
-                data.replace("widget 6 1 5 1 4 ", "widget 6 1 5 1 20 "), data.replace("AKSCENE 23", "AKSCENE 27")):
+                data.replace("widget 6 1 5 1 4 ", "widget 6 1 5 1 20 "), data.replace("AKSCENE 23", "AKSCENE 9999")):
         copy.write_text(bad, encoding="utf-8")
         run(PLAYER, copy, reject=True)
     edit(["--new-2d"], "ui.text Label", "ui.set text Первая\nВторая", save=original)

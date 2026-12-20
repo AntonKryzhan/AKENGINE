@@ -27,6 +27,7 @@ def registry(project, allow_empty=False):
     classes = {}
     imports = set()
     locations = {}
+    world_hooks = set()
     for path in sorted((project / "game").rglob("*.dlm")):
         text = TOKEN.sub(lambda m: " " + "\n" * m[0].count("\n"), path.read_text(encoding="utf-8-sig"))
         handlers = [m for m in FUNCTION.finditer(text) if re.match(
@@ -40,6 +41,9 @@ def registry(project, allow_empty=False):
         imports.add(module)
         for match in handlers:
             name, hook = match.groups()
+            if re.match(r"\s*\w+\s*:\s*&\s*mut\s+AkScriptContext\s*,\s*\w+\s*:\s*&\s*AkScriptWorld\b",
+                        text[match.end():]):
+                world_hooks.add((name, hook))
             locations[name, hook] = (path.relative_to(project).as_posix(), text.count("\n", 0, match.start()) + 1)
             methods = classes.setdefault(name, set())
             if hook in methods:
@@ -53,9 +57,14 @@ def registry(project, allow_empty=False):
         raise ValueError("Component name hash collision")
     lines = ["module ak_script_entry", "import ak.script_api"]
     lines.extend("import " + name for name in sorted(imports))
-    lines.extend(["", "native {",
-                  "    export unsafe fn ak_script_v1(p: Ptr<AkScriptContext>, size: USize) -> I32 {",
-                  "        if size != size_of<AkScriptContext>() { return -3; }",
+    lines.extend(["", "native {"])
+    if world_hooks:
+        lines.extend(["    export unsafe fn ak_script_v2(p: Ptr<AkScriptContext>, size: USize, w: Ptr<AkScriptWorld>,"
+                      " world_size: USize, request_size: USize) -> I32 {",
+                      "        if world_size != size_of<AkScriptWorld>() || request_size != size_of<AkWorldRequest>() { return -3; }"])
+    else:
+        lines.append("    export unsafe fn ak_script_v1(p: Ptr<AkScriptContext>, size: USize) -> I32 {")
+    lines.extend(["        if size != size_of<AkScriptContext>() { return -3; }",
                   "        let c: &mut AkScriptContext = &mut *p;"])
     for name, methods in sorted(classes.items()):
         mask = sum(1 << (i + 1) for i, method in enumerate(HOOKS) if method in methods)
@@ -63,7 +72,8 @@ def registry(project, allow_empty=False):
         lines.append(f"            if c.phase == 0 {{ c.hooks = U32({mask}); return 1; }}")
         for i, method in enumerate(HOOKS, 1):
             if method in methods:
-                lines.append(f"            if c.phase == {i} {{ {name}_{method}(c); return 1; }}")
+                args = "c,&*w" if (name, method) in world_hooks else "c"
+                lines.append(f"            if c.phase == {i} {{ {name}_{method}({args}); return 1; }}")
         lines.append("            return -4;\n        }")
     lines.extend(["        return -5;", "    }", "",
                   "    export unsafe fn ak_script_debug_v1(id: U64, phase: U32, out: Ptr<AkScriptOrigin>, size: USize) -> I32 {",

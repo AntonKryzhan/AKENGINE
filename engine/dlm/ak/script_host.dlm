@@ -46,6 +46,127 @@ native {
         }
     }
 
+    fn ak_script_class(q: &AkWorldRequest) -> U64 {
+        if q.name == null<U8>() || q.length == 0 || q.length > 48 { return 0; }
+        let mut name: Array<U8,48> = zero<Array<U8,48>>();
+        unsafe {
+            let key: ForeignBuffer<U8> = foreign(q.name,q.length);
+            for i in 0..q.length { name[i] = key[i]; }
+        }
+        return ak_behaviour_id(slice(&name,0,q.length));
+    }
+
+    fn ak_script_lookup(scene: &AkScene, base: AkWorldPosition, q: &mut AkWorldRequest) -> I32 {
+        let mut id: AkEntityId = ak_script_entity(q.target);
+        let mut next: USize = 0;
+        let mut class_id: U64 = 0;
+        if (q.op == 6 && q.length != 0) || q.op == 7 {
+            class_id = ak_script_class(&*q);
+            if class_id == 0 { return 0; }
+        }
+        if q.op == 2 || q.op == 3 || q.op == 6 {
+            if q.cursor >= len(&scene.world.order) { return 0; }
+            if q.op == 2 && (q.length == 0 || q.name == null<U8>()) { return 0; }
+            if q.op == 3 && (id.index != 0 || id.generation != 0) && ak_ecs_row(&scene.world,id) == 0 { return 0; }
+            for i in q.cursor..len(&scene.world.order) {
+                let item: AkEntityId = ak_ecs_id_at(&scene.world,i);
+                let entity: &AkEntity = &scene.world.entities[cast<USize>(item.index)-1];
+                if q.op == 6 {
+                    if (entity.components & q.required) != q.required { continue; }
+                    if class_id != 0 {
+                        let slot: USize = ak_behaviour_find(&entity.behaviours,class_id);
+                        if slot >= len(&entity.behaviours) || !entity.behaviours[slot].enabled { continue; }
+                    }
+                } else if q.op == 3 {
+                    if entity.family.parent.index != id.index || entity.family.parent.generation != id.generation { continue; }
+                } else {
+                    if q.length != len(&entity.name) { continue; }
+                    let mut same: Bool = true;
+                    unsafe {
+                        let key: ForeignBuffer<U8> = foreign(q.name,q.length);
+                        for j in 0..q.length { if key[j] != entity.name[j] { same = false; break; } }
+                    }
+                    if !same { continue; }
+                }
+                id = item; next = i+1; break;
+            }
+            if next == 0 { return 0; }
+        }
+        if ak_ecs_row(&scene.world,id) == 0 { return 0; }
+        let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+        if q.op == 7 {
+            let slot: USize = ak_behaviour_find(&e.behaviours,class_id);
+            if slot >= len(&e.behaviours) { return 0; }
+            let b: AkBehaviour = e.behaviours[slot];
+            let mut target: AkScriptRef = zero<AkScriptRef>();
+            if ak_ecs_row(&scene.world,b.target) != 0 { target = ak_script_ref(b.target); }
+            q.behaviour = AkBehaviourInfo(true,b.enabled,b.channel,target,b.params);
+            return 1;
+        }
+        let mut info: AkObjectInfo = zero<AkObjectInfo>();
+        info.valid = true; info.entity = ak_script_ref(id); info.next = next;
+        info.components = e.components; info.parent = ak_script_ref(e.family.parent);
+        info.position = ak_world_relative(ak_ecs_position(e),base,1024.0);
+        info.rotation = e.transform.value.rotation; info.scale = e.transform.value.scale;
+        info.orientation = ak_transform_quat_from_euler(info.rotation);
+        let body: USize = ak_physics_body_slot(&scene.physics,id);
+        if body < len(&scene.physics.bodies) {
+            info.has_body = true; info.body_kind = scene.physics.bodies[body].kind;
+            info.body_enabled = ak_physics_enabled(scene.physics.bodies[body]);
+            info.velocity = scene.physics.bodies[body].velocity;
+        }
+        q.info = info;
+        return 1;
+    }
+
+    fn ak_script_query(scene: &AkScene, q: &mut AkWorldRequest) -> I32 {
+        let owner: AkEntityId = ak_script_entity(q.owner);
+        if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
+        let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
+        if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 { return ak_script_lookup(scene,base,q); }
+        let overlap: Bool = q.op == 5;
+        if (!overlap && q.op != 4) || q.filter.layers == 0 || !ak_geo_vec_finite(q.origin) ||
+            !ak_geo_vec_finite(q.travel) || !is_finite(q.radius) || q.radius < 0.0 || q.radius > 1.0e9 ||
+            ak_geo_length_squared(q.origin) > 1.0e18 { return 0; }
+        let squared: F32 = ak_geo_length_squared(q.travel);
+        if squared > 1.0e18 || (overlap && (squared != 0.0 || q.radius <= 0.0)) ||
+            (!overlap && (squared <= 0.0 || q.cursor != 0)) { return 0; }
+        let mut flags: U32 = 14;
+        if q.filter.triggers { flags = 15; }
+        let start: AkWorldPosition = ak_world_add_offset(base,q.origin,1024.0);
+        let hit: AkPhysicsHit = ak_physics_query(&scene.physics,start,q.travel,q.radius,flags,
+            ak_script_entity(q.filter.exclude),q.filter.layers,false,overlap,q.cursor);
+        if !hit.hit || ak_ecs_row(&scene.world,hit.entity) == 0 { return 0; }
+        let c: AkPhysicsCollider = scene.physics.colliders[hit.collider];
+        q.result = AkQueryHit(true,ak_script_ref(hit.entity),ak_world_relative(hit.point,base,1024.0),
+            hit.normal,ak_geo_length(q.travel)*hit.time,c.layer,(c.flags & 2) != 0,hit.collider,hit.collider+1);
+        return 1;
+    }
+
+    export unsafe fn ak_script_read_world(raw: OpaqueHandle, request: Ptr<AkWorldRequest>, size: USize) -> I32 {
+        if size != size_of<AkWorldRequest>() || request == null<AkWorldRequest>() { return -3; }
+        let p: Ptr<AkScene> = handle_ptr<AkScene>(raw);
+        if p == null<AkScene>() { return -3; }
+        return ak_script_query(&*p,&mut *request);
+    }
+
+    fn ak_script_world(scene: &AkScene, owner: AkScriptRef) -> AkScriptWorld {
+        unsafe { return AkScriptWorld(owner,handle(as_raw(borrowed_ptr(scene))),fn_ptr(ak_script_read_world)); }
+    }
+
+    fn ak_script_dispatch(run: RawFnPtr, world_api: Bool, scene: &AkScene, c: &mut AkScriptContext) -> I32 {
+        if !world_api { return ak_script_call(run,c); }
+        if run == zero<RawFnPtr>() { return -1; }
+        let mut world: AkScriptWorld = ak_script_world(scene,c.entity);
+        unsafe {
+            let result: I32 = call_trusted(ak_script_v2,run,as_raw(borrowed_ptr(c)),size_of<AkScriptContext>(),
+                as_raw(borrowed_ptr(&mut world)),size_of<AkScriptWorld>(),size_of<AkWorldRequest>());
+            if result != 1 { if result == 0 { return -2; } return result; }
+        }
+        return c.output.fault;
+    }
+
+
     fn ak_script_context(scene: &AkScene, item: &AkScriptInstance, tick: U64, elapsed: F64, phase: U32) -> AkScriptContext {
         let mut c: AkScriptContext = zero<AkScriptContext>();
         let e: &AkEntity = &scene.world.entities[cast<USize>(item.id.index)-1];
@@ -97,12 +218,14 @@ native {
         unsafe {
             let lib: OsLibrary = ak_script_load(slice(&h.path,0,len(&h.path)),slice(manifest,8,16));
             if !os_library_is_open(&lib) { return -21; }
-            let run: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ak_script_v1"));
+            let mut run: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ak_script_v2"));
+            let world_api: Bool = run != zero<RawFnPtr>();
+            if !world_api { run = os_library_procedure(&lib,utf8_bytes("ak_script_v1")); }
             if run == zero<RawFnPtr>() { return -22; }
             for i in 0..len(&staged) {
                 let mut query: AkScriptContext = zero<AkScriptContext>();
                 query.type_id = staged[i].type_id;
-                let code: I32 = ak_script_call(run,&mut query);
+                let code: I32 = ak_script_dispatch(run,world_api,scene,&mut query);
                 if code != 0 || query.hooks == 0 || (query.hooks & ~U32(126)) != 0 { h.failed = i; return -23; }
                 staged[i].hooks = query.hooks;
             }
@@ -110,7 +233,7 @@ native {
                 for i in 0..len(&staged) {
                     if !staged[i].started || (staged[i].hooks & U32(32)) == 0 || !ak_script_present(scene,&staged[i]) { continue; }
                     let mut c: AkScriptContext = ak_script_context(scene,&staged[i],tick,elapsed,5);
-                    let status: I32 = ak_script_call(run,&mut c);
+                    let status: I32 = ak_script_dispatch(run,world_api,scene,&mut c);
                     if status != 0 || !ak_script_finite(c.state) || c.output.flags != 0 || c.output.count != 0 || c.output.timer_mask != 0 {
                         h.failed = i;
                         if status != 0 { return status; }
@@ -122,7 +245,7 @@ native {
             }
             let mut next: Buffer<AkScriptModule> = buffer<AkScriptModule>(0);
             let debug: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ak_script_debug_v1"));
-            push(&mut next,AkScriptModule(move lib,run,debug,rev));
+            push(&mut next,AkScriptModule(move lib,run,world_api,debug,rev));
             h.instances = move staged;
             h.images = move next;
         }

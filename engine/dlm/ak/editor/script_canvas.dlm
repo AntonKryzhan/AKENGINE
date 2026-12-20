@@ -1,10 +1,16 @@
 module ak.editor.script_canvas
 import ak.editor.sky_canvas
+import ak.editor.queries
 
 native {
     fn ak_component_button(vp: AkRect) -> AkRect {
-        if vp.w < 570 { return AkRect(vp.x+8,vp.y+38,87,26); }
+        if vp.w < 662 { return AkRect(vp.x+8,vp.y+38,87,26); }
         return AkRect(vp.x+283,vp.y+7,87,26);
+    }
+
+    fn ak_query_button(vp: AkRect) -> AkRect {
+        let r: AkRect = ak_component_button(vp);
+        return AkRect(r.x+92,r.y,r.w,r.h);
     }
 
     fn ak_component_box(vp: AkRect) -> AkRect {
@@ -181,11 +187,13 @@ native {
     }
 
     fn ak_component_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
-        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 570) { return; }
-        ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel,true);
+        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 662) { return; }
+        ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel && !app.query.open,true);
+        ak_ui_button(canvas,ak_query_button(vp),"Queries",app.play.panel && app.query.open,true);
         if !app.play.panel { return; }
         let r: AkRect = ak_component_box(vp);
         ak_rect(&mut canvas.frame,r,0xff101b26);
+        if app.query.open { ak_query_draw(canvas,app,r); return; }
         let mut n: USize = ak_component_count(&app.doc);
         if app.play.active { n = len(&app.play.game.host.instances); }
         ak_component_header(canvas,app,r,n);
@@ -204,10 +212,10 @@ native {
     }
 
     fn ak_component_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
-        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 570) { return false; }
-        if button == 1 && ak_rect_hit(ak_component_button(vp),x,y) {
-            app.play.panel = !app.play.panel;
-            app.sky_panel = false; app.material_panel = false; app.graph.open = false; app.land.open = false; app.land.brush = 0;
+        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 662) { return false; }
+        let query: Bool = ak_rect_hit(ak_query_button(vp),x,y);
+        if button == 1 && (query || ak_rect_hit(ak_component_button(vp),x,y)) {
+            ak_editor_script_panel(app,query);
             return true;
         }
         if !app.play.panel { return false; }
@@ -218,6 +226,7 @@ native {
         }
         if button != 1 { return true; }
         ak_editor_reset_message(app);
+        if app.query.open { ak_query_click(app,r,x,y); return true; }
         let mut n: USize = ak_component_count(&app.doc);
         let mut at: USize = ak_component_slot(&app.doc,&app.play);
         if app.play.active { n = len(&app.play.game.host.instances); at = app.play.inspect; }

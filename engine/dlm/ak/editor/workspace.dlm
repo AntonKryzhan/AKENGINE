@@ -925,6 +925,9 @@ native {
                 }
             }
             ak_component_draw(canvas,&*app,vp);
+            if app.play.panel && app.query.open && (app.field_ == 264 || app.field_ == 265) && vp.w >= 388 && vp.h >= 490 {
+                ak_ui_field(canvas,ak_query_rect(ak_component_box(vp),app.field_-254),&*app);
+            }
             if app.field_ >= 231 && app.field_ < 264 && vp.w >= 388 && vp.h >= 490 {
                 ak_ui_field(canvas,ak_component_field(ak_component_box(vp),app.field_),&*app);
             }

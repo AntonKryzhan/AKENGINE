@@ -7,13 +7,14 @@ import std.native_os
 native {
     trust "ak.script.v1";
     extern "C" fn ak_script_v1(c: Ptr<AkScriptContext>, size: USize) -> I32 from "ak.script.v1" guarantees(NoUnwind);
+    extern "C" fn ak_script_v2(c: Ptr<AkScriptContext>, size: USize, world: Ptr<AkScriptWorld>, world_size: USize, request_size: USize) -> I32 from "ak.script.v1" guarantees(NoUnwind);
     extern "C" fn ak_script_debug_v1(id: U64, phase: U32, out: Ptr<AkScriptOrigin>, size: USize) -> I32 from "ak.script.v1" guarantees(NoUnwind);
     extern "C" fn dlopen(name: Ptr<U8>, mode: I32) -> OpaqueHandle from "ak.script.v1" guarantees(NoUnwind);
     extern "C" fn MultiByteToWideChar(page: U32, flags: U32, text: Ptr<U8>, count: I32, dest: Ptr<U16>, cap: I32) -> I32 from "ak.script.v1" guarantees(NoUnwind);
     extern "C" fn GetFullPathNameW(name: Ptr<U16>, cap: U32, dest: Ptr<U16>, file: Ptr<U8>) -> U32 from "ak.script.v1" guarantees(NoUnwind);
     extern "C" fn LoadLibraryExW(name: Ptr<U16>, file: OpaqueHandle, flags: U32) -> OpaqueHandle from "ak.script.v1" guarantees(NoUnwind);
 
-    record AkScriptModule repr(C) { library: OsLibrary; run: RawFnPtr; debug: RawFnPtr; revision: U64; }
+    record AkScriptModule repr(C) { library: OsLibrary; run: RawFnPtr; world_api: Bool; debug: RawFnPtr; revision: U64; }
 
     unsafe fn ak_script_windows(kernel: &OsLibrary, path: &mut Buffer<U8>) -> OpaqueHandle {
         let none: OpaqueHandle = handle(null<U8>());

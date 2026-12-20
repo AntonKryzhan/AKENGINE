@@ -24,7 +24,17 @@ native {
         query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
     }
 
+    record AkQueryPanel repr(C) {
+        open: Bool; revision: U64; mode: USize; axis: USize; page: USize;
+        range: F32; radius: F32; layers: U32; triggers: Bool; include_self: Bool;
+    }
+
+    fn ak_query_defaults() -> AkQueryPanel {
+        return AkQueryPanel(true,1,0,0,0,25.0,0.5,U32(0xffffffff),false,false);
+    }
+
     record AkEditor repr(C) {
+        query: AkQueryPanel;
         nodes_menu: AkNodeMenu; node_overview: Bool;
         selection: AkSelection; clipboard: AkEditState; text_clip: Buffer<U8>; native_window: USize;
         desk: AkDesk;
@@ -70,6 +80,13 @@ native {
         if id == 10 { return doc.cursor < doc.count; }
         if id == 15 || id == 16 || id == 25 { return len(&doc.live.scene.world.order) != 0; }
         return id <= 41;
+    }
+
+    fn ak_editor_script_panel(app: &mut AkEditor, query: Bool) -> Unit {
+        app.play.panel = !app.play.panel || app.query.open != query;
+        if query && app.query.revision == 0 { app.query = ak_query_defaults(); }
+        app.query.open = query;
+        app.sky_panel = false; app.material_panel = false; app.graph.open = false; app.land.open = false; app.land.brush = 0;
     }
 
     fn ak_editor_reset_message(app: &mut AkEditor) -> Unit {
@@ -484,6 +501,14 @@ native {
                 return ak_edit_fail(&mut app.doc,"Invalid scene path",utf8_bytes(""),0);
             }
             if !ak_editor_save(app,slice(&path,0,len(&path))) { return false; }
+        } else if app.field_ == 264 || app.field_ == 265 {
+            let v: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            if !is_finite(v) || v < 0.001 || v > 1000000.0 {
+                return ak_edit_fail(&mut app.doc,"Enter 0.001 to 1000000 metres",utf8_bytes(""),0);
+            }
+            if app.field_ == 264 { app.query.range = v; } else { app.query.radius = v; }
+            app.query.page = 0;
+            app.query.revision = wrapping_add(app.query.revision,U64(1));
         } else if app.field_ >= 231 && app.field_ < 264 {
             if !ak_component_change(&mut app.doc,&mut app.play,app.field_,slice(&app.text,0,len(&app.text))) { return false; }
         } else if app.field_ == 230 {
@@ -1273,9 +1298,10 @@ native {
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
         }
-        if ak_scene_equals(input,command,utf8_bytes("view.scripts")) {
+        let queries: Bool = ak_scene_equals(input,command,utf8_bytes("view.queries"));
+        if queries || ak_scene_equals(input,command,utf8_bytes("view.scripts")) {
             if len(arg) != 0 { return false; }
-            app.play.panel = !app.play.panel;
+            ak_editor_script_panel(app,queries);
             return true;
         }
         if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("script.")) {

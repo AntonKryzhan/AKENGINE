@@ -2078,10 +2078,91 @@ native {
         return 0;
     }
 
+    fn probe_query_button(app: &mut AkEditor, vp: AkRect, key: USize) -> Bool {
+        let rect: AkRect = ak_query_rect(ak_component_box(vp),key);
+        return ak_component_click(app,vp,rect.x+rect.w/2,rect.y+rect.h/2,1);
+    }
+
+    fn probe_queries() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut app.doc,false) { return 1; }
+        let base: AkWorldPosition = ak_world_make(4.0,0.0,1024000000511.0,1024.0);
+        for i in 0..3 {
+            let pos: AkWorldPosition = ak_world_add_offset(base,AkVec3(0.0,0.0,cast<F32>(i)*4.0),1024.0);
+            if !ak_edit_create(&mut app.doc,2,pos,utf8_bytes("builtin:cube")) { return 2; }
+        }
+        let owner: AkEntityId = ak_ecs_id_at(&app.doc.live.scene.world,2);
+        ak_editor_select(&mut app,owner);
+        if !ak_component_change(&mut app.doc,&mut app.play,231,utf8_bytes("Sensor")) { return 3; }
+        for i in 0..3 {
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = ak_ecs_id_at(&app.doc.live.scene.world,2+i);
+            b.position = ak_ecs_position(&app.doc.live.scene.world.entities[2+i]);
+            b.flags = 1; b.rotation = ak_geo_quat_identity();
+            if !ak_physics_add_body(&mut app.doc.live.scene.physics,b) { return 4; }
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.body = i; c.flags = 1; c.layer = 1; c.radius = 1.0;
+            if i == 1 { c.flags = 3; c.kind = 3; c.half_height = 0.7; c.layer = U32(0x80000000); }
+            if i == 2 { c.kind = 1; c.extent = AkVec3(1.0,1.0,1.0); }
+            if !ak_physics_add_collider(&mut app.doc.live.scene.physics,c) { return 5; }
+        }
+        let vp: AkRect = AkRect(0,0,960,540);
+        let tab: AkRect = ak_query_button(vp);
+        let revision: U64 = app.doc.live.revision;
+        if !ak_component_click(&mut app,vp,tab.x+2,tab.y+3,1) || !app.query.open || !app.play.panel { return 6; }
+        if !probe_query_button(&mut app,vp,10) { return 17; }
+        ak_number_begin(&mut app,100);
+        ak_number_slide(&mut app,110,true);
+        if app.query.range != 26.0 || !probe_query_button(&mut app,vp,9) { return 18; }
+        let ray: AkQueryPreview = ak_query_preview(&app);
+        if !ray.valid || !ray.result.hit || ray.result.entity.index != 5 ||
+            abs(ray.result.distance-7.0) > 0.0001 || abs(ray.result.point.z-7.0) > 0.0001 { return 7; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,960,540) { return 8; }
+        app.view = ak_view_default();
+        app.view.focus = base;
+        ak_query_wire(&mut canvas.frame,&app,ak_view_camera(app.view));
+        ak_component_draw(&mut canvas,&app,vp);
+        if !probe_query_button(&mut app,vp,1) || abs(ak_query_preview(&app).result.distance-6.5) > 0.0001 { return 9; }
+        if !probe_query_button(&mut app,vp,13) || !probe_query_button(&mut app,vp,15) || ak_query_preview(&app).result.hit { return 10; }
+        if !probe_query_button(&mut app,vp,47) || !ak_query_preview(&app).result.trigger ||
+            abs(ak_query_preview(&app).result.distance-2.5) > 0.0001 { return 11; }
+        if !probe_query_button(&mut app,vp,14) || !probe_query_button(&mut app,vp,2) ||
+            !probe_query_button(&mut app,vp,11) || app.field_ != 265 { return 12; }
+        app.text = ak_text_copy(utf8_bytes("-1"));
+        if ak_editor_commit_text(&mut app) || app.query.radius != 0.5 { return 13; }
+        probe_query_button(&mut app,vp,11);
+        app.text = ak_text_copy(utf8_bytes("10"));
+        if !ak_editor_commit_text(&mut app) || ak_query_preview(&app).count != 2 ||
+            !probe_query_button(&mut app,vp,49) || ak_query_preview(&app).result.entity.index != 5 { return 14; }
+        if !probe_query_button(&mut app,vp,52) || len(&app.text_clip) < 30 || app.doc.live.revision != revision { return 15; }
+        if !probe_query_button(&mut app,vp,51) || app.query.open ||
+            app.doc.live.scene.world.entities[2].behaviours[0].target.index != 5 ||
+            !ak_edit_history(&mut app.doc,false) || app.doc.live.scene.world.entities[2].behaviours[0].target.index != 0 { return 16; }
+        let mut scene: AkScene = zero<AkScene>();
+        let source: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Source")));
+        let old: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Same")));
+        if !ak_ecs_destroy(&mut scene.world,old) { return 19; }
+        let current: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Same")));
+        let second: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Same")));
+        scene.world.entities[2].family.parent = current;
+        let world: AkScriptWorld = ak_script_world(&scene,ak_script_ref(source));
+        let first: AkObjectInfo = ak_world_find(&world,utf8_bytes("Same"),0);
+        if old.index != current.index || ak_world_get(&world,ak_script_ref(old)).valid ||
+            !first.valid || first.entity.generation != current.generation ||
+            ak_world_find(&world,utf8_bytes("Same"),first.next).entity.index != second.index ||
+            ak_world_child(&world,first.entity,0).entity.index != second.index ||
+            ak_world_child(&world,ak_script_ref(old),0).valid { return 20; }
+        os_console(utf8_bytes("Queries, world cells, layer 31, trigger, cast, overlap, copy and target undo passed\n"),false);
+        return 0;
+    }
+
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--queries")) { return probe_queries(); }
             if ak_edit_equal(&mode,utf8_bytes("--graphics")) { return probe_graphics(); }
             if ak_edit_equal(&mode,utf8_bytes("--node-ui")) {
                 let result: I32 = probe_node_ui();

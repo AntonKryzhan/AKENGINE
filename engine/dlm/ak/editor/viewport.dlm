@@ -5,10 +5,11 @@ import ak.editor.texgen_library
 import ak.editor.canvas
 import ak.editor.commands
 import ak.editor.colliders
+import ak.editor.queries
 
 native {
     record AkViewStamp repr(C) {
-        solo: USize;
+        solo: USize; query: U64;
         valid: Bool; mode: U32; revision: U64; generation: U64; time: F64;
         view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
     }
@@ -109,12 +110,14 @@ native {
         let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || ak_view_navigating(app));
         let mut solo: USize = 0;
         if app.sky_panel && app.sky_page != 0 { solo = app.fx_solo; }
-        return AkViewStamp(solo,eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
+        let mut query: U64 = 0;
+        if app.play.panel && app.query.open { query = app.query.revision; }
+        return AkViewStamp(solo,query,eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
             app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
     }
 
     fn ak_view_same(a: AkViewStamp, b: AkViewStamp) -> Bool {
-        if !a.valid || !b.valid || a.solo != b.solo || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
+        if !a.valid || !b.valid || a.solo != b.solo || a.query != b.query || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
             a.time != b.time || a.selected.index != b.selected.index || a.selected.generation != b.selected.generation ||
             a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.game != b.game { return false; }
         let p: AkView = a.view;
@@ -579,6 +582,7 @@ native {
             else { ak_view_grid_selection(&mut target.frame,&target.pass_,app.view,camera,&app.doc.library.workers,selected); }
         }
         if app.desk.no_gizmos { return true; }
+        if app.play.panel && app.query.open { ak_query_wire(&mut target.frame,app,camera); }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
             let index: U32 = world.order[row];

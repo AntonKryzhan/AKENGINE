@@ -220,7 +220,7 @@ native {
         c.pressed = h.pressed; c.held = h.held; c.score = game.score;
         if input.jump { c.jump = 1; }
         h.instances[i].last_phase = phase;
-        let status: I32 = ak_script_call(h.images[0].run,&mut c);
+        let status: I32 = ak_script_dispatch(h.images[0].run,h.images[0].world_api,&*scene,&mut c);
         h.calls = wrapping_add(h.calls,U64(1));
         if status != 0 { return ak_script_fault(h,i,phase,status); }
         if !ak_script_finite(c.state) || !ak_script_output_valid(&*scene,&c.output) { return ak_script_fault(h,i,phase,-27); }

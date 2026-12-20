@@ -404,19 +404,51 @@ native {
 
     fn ak_physics_sweep(world: &AkPhysicsWorld, origin: AkWorldPosition, travel: AkVec3, radius: F32,
         flags: U32, excluded: AkEntityId) -> AkPhysicsHit {
+        return ak_physics_query(world,origin,travel,radius,flags,excluded,U32(0xffffffff),true,false,0);
+    }
+
+    // Closest target surface for an initial overlap, including starts inside an oriented box.
+    fn ak_physics_surface(shape: AkPhysicsShape, normal: AkVec3) -> AkVec3 {
+        if ak_pc_round(shape) {
+            let axis: AkVec3 = ak_pc_segment_point(zero<AkVec3>(),shape.a,shape.b);
+            return ak_geo_add(axis,ak_geo_scale(normal,shape.radius));
+        }
+        let b: AkPhysicsBox = shape.box_;
+        let p: AkVec3 = ak_pc_to_local(b,ak_geo_scale(b.center,-1.0));
+        let mut closest: AkVec3 = ak_pc_closest_box(p,b.extent);
+        if abs(p.x) <= b.extent.x && abs(p.y) <= b.extent.y && abs(p.z) <= b.extent.z {
+            let n: AkVec3 = ak_pc_box_face_normal(p,b.extent);
+            if n.x != 0.0 { closest.x = b.extent.x*n.x; }
+            if n.y != 0.0 { closest.y = b.extent.y*n.y; }
+            if n.z != 0.0 { closest.z = b.extent.z*n.z; }
+        }
+        return ak_geo_add(b.center,ak_pc_from_local(b,closest));
+    }
+
+    // Legacy unfiltered sweeps also include unassigned colliders.
+    // An overlap cursor advances in collider order. Sweeps always pick the closest hit.
+    fn ak_physics_query(world: &AkPhysicsWorld, origin: AkWorldPosition, travel: AkVec3, radius: F32,
+        flags: U32, excluded: AkEntityId, layers: U32, unfiltered: Bool, overlap: Bool, cursor: USize) -> AkPhysicsHit {
         let mut hit: AkPhysicsHit = zero<AkPhysicsHit>();
+        if cursor >= len(&world.colliders) { return hit; }
         if !ak_world_is_finite(origin) || !ak_geo_vec_finite(travel) || !is_finite(radius) || radius < 0.0 { return hit; }
         hit.time = 1.0;
-        for i in 0..len(&world.colliders) {
+        for i in cursor..len(&world.colliders) {
             let collider: AkPhysicsCollider = world.colliders[i];
+            if !unfiltered && (layers & collider.layer) == 0 { continue; }
             let body: AkPhysicsBody = world.bodies[collider.body];
             if !ak_physics_enabled(body) || (collider.flags & U32(1)) == 0 || (flags & (U32(2) << body.kind)) == 0 ||
                 ((collider.flags & U32(2)) != 0 && (flags & U32(1)) == 0) ||
                 (body.entity.index == excluded.index && body.entity.generation == excluded.generation) { continue; }
             let value: AkPhysicsShapeHit = ak_physics_cast_body(body,collider,origin,zero<AkVec3>(),travel,radius,hit.time);
             if value.hit && (!hit.hit || value.time < hit.time) {
-                let point: AkVec3 = ak_geo_subtract(ak_geo_scale(travel,value.time),ak_geo_scale(value.normal,radius));
+                let mut point: AkVec3 = ak_geo_subtract(ak_geo_scale(travel,value.time),ak_geo_scale(value.normal,radius));
+                if !unfiltered && value.time == 0.0 {
+                    let shape: AkPhysicsShape = ak_physics_shape(body,collider,ak_world_relative(body.position,origin,1024.0));
+                    point = ak_physics_surface(shape,value.normal);
+                }
                 hit = AkPhysicsHit(body.entity,i,value.time,ak_world_add_offset(origin,point,1024.0),value.normal,true);
+                if overlap { return hit; }
             }
         }
         return hit;

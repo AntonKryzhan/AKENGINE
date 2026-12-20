@@ -33,6 +33,110 @@ native {
         params: Array<F64,8>; state: Array<F64,16>; event: AkMessage; output: AkScriptOutput;
     }
 
+    // Borrowed for one hook. All coordinates are relative to owner in world axes.
+    record AkObjectInfo repr(C) {
+        valid: Bool; entity: AkScriptRef; parent: AkScriptRef; components: U32; orientation: AkQuat;
+        position: AkVec3; rotation: AkVec3; scale: AkVec3; velocity: AkVec3;
+        has_body: Bool; body_kind: U32; body_enabled: Bool; next: USize;
+    }
+    record AkBehaviourInfo repr(C) {
+        valid: Bool; enabled: Bool; channel: U32; target: AkScriptRef; params: Array<F64,8>;
+    }
+    record AkQueryFilter repr(C) { layers: U32; triggers: Bool; exclude: AkScriptRef; }
+    record AkQueryHit repr(C) {
+        hit: Bool; entity: AkScriptRef; point: AkVec3; normal: AkVec3; distance: F32;
+        layer: U32; trigger: Bool; collider: USize; next: USize;
+    }
+    record AkWorldRequest repr(C) {
+        op: U32; owner: AkScriptRef; target: AkScriptRef; cursor: USize;
+        name: Ptr<U8>; length: USize; filter: AkQueryFilter;
+        origin: AkVec3; travel: AkVec3; radius: F32;
+        required: U32; info: AkObjectInfo; result: AkQueryHit; behaviour: AkBehaviourInfo;
+    }
+    record AkScriptWorld repr(C,version=2) {
+        owner: AkScriptRef; scene: OpaqueHandle;
+        read: FnPtr<OpaqueHandle,Ptr<AkWorldRequest>,USize,I32>;
+    }
+    trust "ak.world.v2";
+    extern "C" fn ak_world_read_v2(scene: OpaqueHandle, request: Ptr<AkWorldRequest>, size: USize) -> I32 from "ak.world.v2" guarantees(NoUnwind);
+
+    fn ak_world_request(world: &AkScriptWorld, request: &mut AkWorldRequest) -> Bool {
+        request.owner = world.owner;
+        unsafe {
+            return call_trusted(ak_world_read_v2,world.read,world.scene,as_raw(borrowed_ptr(request)),size_of<AkWorldRequest>()) == 1;
+        }
+    }
+
+    fn ak_world_get(world: &AkScriptWorld, id: AkScriptRef) -> AkObjectInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 1; q.target = id;
+        if !ak_world_request(world,&mut q) { return zero<AkObjectInfo>(); }
+        return q.info;
+    }
+
+    // Start with cursor 0. Pass info.next to continue in scene order, including duplicate names.
+    fn ak_world_find(world: &AkScriptWorld, name: Slice<U8>, cursor: USize) -> AkObjectInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        if len(name) == 0 { return q.info; }
+        q.op = 2; q.length = len(name); q.cursor = cursor;
+        unsafe { q.name = as_raw(borrowed_ptr(&name[0])); }
+        if !ak_world_request(world,&mut q) { return zero<AkObjectInfo>(); }
+        return q.info;
+    }
+
+    fn ak_world_child(world: &AkScriptWorld, parent: AkScriptRef, cursor: USize) -> AkObjectInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 3; q.target = parent; q.cursor = cursor;
+        if !ak_world_request(world,&mut q) { return zero<AkObjectInfo>(); }
+        return q.info;
+    }
+
+    // All required ECS bits must be present. An optional DLM class selects enabled instances.
+    fn ak_world_match(world: &AkScriptWorld, required: U32, behaviour: Slice<U8>, cursor: USize) -> AkObjectInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 6; q.required = required; q.length = len(behaviour); q.cursor = cursor;
+        if q.length != 0 { unsafe { q.name = as_raw(borrowed_ptr(&behaviour[0])); } }
+        if !ak_world_request(world,&mut q) { return zero<AkObjectInfo>(); }
+        return q.info;
+    }
+
+    fn ak_world_behaviour(world: &AkScriptWorld, id: AkScriptRef, name: Slice<U8>) -> AkBehaviourInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        if len(name) == 0 { return q.behaviour; }
+        q.op = 7; q.target = id; q.length = len(name);
+        unsafe { q.name = as_raw(borrowed_ptr(&name[0])); }
+        if !ak_world_request(world,&mut q) { return zero<AkBehaviourInfo>(); }
+        return q.behaviour;
+    }
+
+    fn ak_query_filter(world: &AkScriptWorld) -> AkQueryFilter {
+        return AkQueryFilter(U32(0xffffffff),false,world.owner);
+    }
+
+    fn ak_query_shape(world: &AkScriptWorld, op: U32, origin: AkVec3, travel: AkVec3,
+        radius: F32, filter: AkQueryFilter, cursor: USize) -> AkQueryHit {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = op; q.origin = origin; q.travel = travel; q.radius = radius; q.filter = filter; q.cursor = cursor;
+        if !ak_world_request(world,&mut q) { return zero<AkQueryHit>(); }
+        return q.result;
+    }
+
+    // Travel is the full displacement, not a unit direction.
+    fn ak_raycast(world: &AkScriptWorld, origin: AkVec3, travel: AkVec3, filter: AkQueryFilter) -> AkQueryHit {
+        return ak_query_shape(world,4,origin,travel,0.0,filter,0);
+    }
+
+    fn ak_sphere_cast(world: &AkScriptWorld, origin: AkVec3, travel: AkVec3, radius: F32, filter: AkQueryFilter) -> AkQueryHit {
+        if radius <= 0.0 { return zero<AkQueryHit>(); }
+        return ak_query_shape(world,4,origin,travel,radius,filter,0);
+    }
+
+    // Enumerate colliders without allocating a list. Stop on !hit and restart after a scene change.
+    fn ak_overlap_sphere(world: &AkScriptWorld, center: AkVec3, radius: F32, filter: AkQueryFilter, cursor: USize) -> AkQueryHit {
+        return ak_query_shape(world,5,center,zero<AkVec3>(),radius,filter,cursor);
+    }
+
+
     fn ak_control_name(i: USize) -> Utf8 {
         let names: Array<Utf8,22> = array<Array<Utf8,22>>("Forward","Back","Left","Right","Descend","Ascend",
             "Look left","Look right","Look up","Look down","Jump","Interact","Sprint","Crouch","Primary","Secondary",
