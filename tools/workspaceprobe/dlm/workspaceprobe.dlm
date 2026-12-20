@@ -1145,6 +1145,15 @@ native {
                 !probe_number(&mut app,830+k,"-999999.25") || app.doc.live.scene.world.post.optics[k] != ak_optic_limit(k,false) ||
                 !probe_number(&mut app,830+k,"1,58") || !ak_post_valid(app.doc.live.scene.world.post) { return 217; }
         }
+        app.sky_page = 5;
+        let manual: AkPost = app.doc.live.scene.world.post;
+        let r_: AkRect = ak_sky_control(vp,2);
+        if !ak_post_click(&mut app,vp,vp.x+40,r_.y+8) || !app.doc.live.scene.world.post.autofocus { return 218; }
+        if !ak_post_click(&mut app,vp,r_.x+92,r_.y+8) || app.doc.live.scene.world.post.values[14] != manual.values[14] { return 219; }
+        app.sky_page = 9;
+        if !ak_post_click(&mut app,vp,vp.x+40,r_.y-20) || app.doc.live.scene.world.post.autofocus ||
+            app.doc.live.scene.world.post.values[14] != manual.values[14] ||
+            app.doc.live.scene.world.post.values[15] != manual.values[15] { return 220; }
         app.sky_page = 1;
         return 0;
     }

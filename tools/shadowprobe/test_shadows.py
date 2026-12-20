@@ -59,6 +59,22 @@ def capture(host, level, *args, editor=False, renderer="vulkan-hybrid", frames=4
     return rows, image[struct.unpack_from("<I", image, 10)[0]:]
 
 
+def vt_shadows(root, player):
+    # A virtual map triggers paging. The other meshes must still sample the
+    # white fallback texel, even when a shadow table is inserted before it.
+    level = scene(root)
+    mesh = 'mesh 6 1 "builtin:cube" '
+    level.write_text(level.read_text(encoding="utf-8").replace(mesh+'"builtin:default"', mesh+'"white.mtl"'), encoding="utf-8")
+    (root / "white.mtl").write_text("newmtl White\nKd 1 1 1\nmap_Kd white.tga\n", encoding="ascii")
+    header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 512, 512, 32, 40)
+    (root / "white.tga").write_bytes(header + b"\xff" * (512*512*4))
+    direct, reference = capture(player, level, "--no-vt", frames=1)
+    virtual, actual = capture(player, level, "--vt", frames=1)
+    assert not direct[0]["virtualTextures"] and virtual[0]["virtualTextures"]
+    assert virtual[0]["shadowRedrawn"] and virtual[0]["pageUploads"] and reference == actual
+    print("Raster shadows preserve the fallback material on first VT upload")
+
+
 def gpu(root, level, editor, player):
     warm, reference = capture(player, level)
     assert warm[0]["shadowRequested"] > 256 and warm[0]["shadowRedrawn"] == 256
@@ -402,6 +418,7 @@ def main():
         print("Shadow arguments OK")
         if args.vulkan:
             gpu(root, level, args.editor, args.player)
+            vt_shadows(root, args.player)
             local_lights(root, args.editor, args.player)
             probes(root, args.editor, args.player)
         if args.rt:

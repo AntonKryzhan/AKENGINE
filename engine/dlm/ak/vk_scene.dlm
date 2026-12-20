@@ -361,6 +361,10 @@ native {
         if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
+        if library.policy.rays != 0 {
+            resize(&mut collector.palettes,len(&collector.poses));
+            collector.resident = scene.keep_meshes;
+        }
         let reuse: Bool = scene.keep_meshes && ak_vk_mesh_reusable(&*cache,&*collector,library);
         cache.ready = false;
         if reuse {
@@ -493,6 +497,9 @@ native {
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
+                    }
+                    if item.pose != 0 && item.pose <= len(&collector.palettes) {
+                        collector.palettes[item.pose-1] = scene.gpu.words[objects+k*16+15];
                     }
                     let local_: Bool = len(&scene.lamps.faces) != 0;
                     if !cache.ray_shadows && (scene.gpu.shadow != 0 || local_) {
@@ -801,11 +808,12 @@ native {
                     scene.gi_energy = ak_geo_scale(data_.color,data_.intensity);
                 } else if (library.policy.rays & 4) != 0 {
                     let mut h: U64 = ak_sun_mix(scene.gi_lighting,cast<U64>(data_.kind));
-                    if data_.kind != 0 {
+                    if data_.kind != 0 && !light.moving {
                         h = ak_sun_vec(h,ak_world_cell_delta(camera.position.cell,light.origin.cell,1024.0));
                         h = ak_sun_mix(ak_sun_mix(ak_sun_mix(h,bits(light.origin.x)),bits(light.origin.y)),bits(light.origin.z));
                     }
-                    h = ak_sun_vec(ak_sun_vec(h,light.forward),data_.color);
+                    if !light.moving { h = ak_sun_vec(h,light.forward); }
+                    h = ak_sun_vec(h,data_.color);
                     h = ak_sun_vec(h,AkVec3(data_.inner,data_.outer,data_.range));
                     scene.gi_lighting = ak_sun_mix(h,cast<U64>(bits(data_.intensity)));
                 }
@@ -1060,7 +1068,7 @@ native {
             header[0] = cast<U32>(len(&scene.lights));
             let start: USize = 4+len(&scene.lights)*16;
             header[1] = cast<U32>(start);
-            header[2] = 0;
+            header[2] = scene.gpu.quality;
             header[3] = scene.gpu.shadow;
             let address_: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.lights_offset)+start*4));
             let total: USize = len(&scene.gpu.words)+len(extra);

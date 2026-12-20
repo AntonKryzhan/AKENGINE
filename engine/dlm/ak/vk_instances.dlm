@@ -6,20 +6,21 @@ native {
     record AkCasterPose repr(C) { orientation: AkQuat; origin: AkVec3; }
     record AkGpuObject repr(C) {
         caster: AkCasterPose;
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64; moving: Bool;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
         lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
+        palettes: Buffer<U32>; resident: Bool;
     }
     record AkGpuCall repr(C) {
         command: USize; visible: USize; source: USize; casters: U32; commands: USize;
     }
     record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
     record AkGpuPacket repr(C) {
-        words: Buffer<U32>; groups: USize; shadow: U32;
+        words: Buffer<U32>; groups: USize; shadow: U32; quality: U32;
         seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
     }
 
@@ -130,7 +131,8 @@ native {
         // The low byte stores visibility. Film still accepts only the first
         // 2048 exact FP16 keys, but the editor can identify the full 24-bit range.
         if slot < 16777214 { key = cast<U32>(slot+2); }
-        return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,ak_sun_stamp(origin,t,camera.position.cell,binding)),1);
+        return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,
+            ak_sun_stamp(origin,t,camera.position.cell,binding),entity.script.kind != 0),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,

@@ -87,6 +87,7 @@ native {
         p.values[11] = ak_graphics_effect(v[41],p.values[11],0.65);
         p.values[13] = ak_graphics_effect(v[42],p.values[13],0.9);
         p.film[0] = ak_graphics_effect(v[43],p.film[0],0.5);
+        if v[44] == 1 { p.autofocus = false; }
         p.values[15] = ak_graphics_effect(v[44],p.values[15],2.8);
         p.film[13] = ak_graphics_effect(v[45],p.film[13],0.2);
         p.film[1] = ak_graphics_effect(v[46],p.film[1],1.0);

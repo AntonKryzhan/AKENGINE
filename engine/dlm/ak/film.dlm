@@ -2,11 +2,11 @@ module ak.film
 import ak.optics
 
 native {
-    record AkFilmClock repr(C) { history: AkAkariHistory; time: F64; dt: F32; valid: Bool; }
+    record AkFilmClock repr(C) { history: AkAkariHistory; time: F64; dt: F32; valid: Bool; tracking: Bool; }
     record AkFilmBudget repr(C) { scale: F32; ms: F32; frames: USize; }
     record AkFilmSample repr(C) { rgb: AkVec3; z: F32; key: U32; }
     record AkFilmScreen repr(C) {
-        clock: AkFilmClock; budget: AkFilmBudget; ev: F32; previous: Buffer<AkFilmSample>;
+        clock: AkFilmClock; budget: AkFilmBudget; ev: F32; focus: F32; previous: Buffer<AkFilmSample>;
     }
 
     fn ak_film_scale(b: &mut AkFilmBudget, p: AkPost) -> F32 {
@@ -38,14 +38,23 @@ native {
 
     fn ak_film_begin(c: &mut AkFilmClock, world: &AkWorld, source: AkRasterCamera, w: USize, h: USize, time: F64) -> AkRasterCamera {
         let mut p: AkPost = world.post;
-        if !ak_film_active(p) || source.canvas { c.history.frame = 0; c.valid = false; return source; }
+        if !ak_film_active(p) || source.canvas { c.history.frame = 0; c.valid = false; c.tracking = false; return source; }
         let old: AkPost = c.history.settings;
         let elapsed: F64 = time-c.time;
         c.time = time;
         c.dt = ak_math_clamp(cast<F32>(elapsed),0.0,0.25);
+        // Reusing a single focus distance during zoom does not require a
+        // valid TAA reprojection. Release the lens immediately on a cut.
+        c.tracking = false;
+        if p.autofocus && old.autofocus && c.history.frame != 0 && elapsed > 0.0 && elapsed <= 0.5 {
+            let prev: AkRasterCamera = c.history.previous;
+            c.tracking = prev.cut == source.cut && prev.reversed_z == source.reversed_z &&
+                ak_geo_length_squared(ak_world_relative(source.position,prev.position,1024.0)) <= 64.0 &&
+                abs(ak_geo_quat_multiply(prev.view,ak_akari_inverse(source.view)).w) >= 0.8660254;
+        }
         p.akari[1] = 1.0;
         c.valid = ak_akari_begin(&mut c.history,source,w,h,p) && elapsed >= 0.0 && elapsed <= 0.5 &&
-            old.values[13] == p.values[13] && old.film[1] == p.film[1];
+            old.values[13] == p.values[13] && old.film[1] == p.film[1] && old.autofocus == p.autofocus;
         // Geometry, picking, sky and motion must share the unmodified view.
         // Reconstruct edge coverage in the color resolve, including on camera cuts.
         if p.values[13] > 0.0 || p.film[0] > 0.0 { ak_akari_motion(&mut c.history,world,source,c.valid); }
@@ -253,11 +262,69 @@ native {
         return ak_geo_scale(rgb,gain/weight);
     }
 
+    // Same 5x5 AF grid as AK_METER. Select a foreground-biased depth
+    // percentile, then average its local depth band in diopters.
+    fn ak_film_focus(v: AkAkariView, g: &Buffer<AkAkariPixel>) -> F32 {
+        let mut distances: Array<F32,25> = zero<Array<F32,25>>();
+        let mut weights: Array<USize,25> = zero<Array<USize,25>>();
+        let mut total: USize = 0;
+        let mut n: USize = 0;
+        for i in 0..25 {
+            let x: F32 = cast<F32>(i%5)-2.0;
+            let y: F32 = cast<F32>(i/5)-2.0;
+            let at: USize = ak_film_index(v,(0.5+x*0.16)*cast<F32>(v.w),(0.5+y*0.14)*cast<F32>(v.h));
+            let z: F32 = g[at].z;
+            if g[at].key == 0 || !(z > v.camera.near && z < v.camera.far) { continue; }
+            let mut weight: USize = 1;
+            if abs(x) <= 1.0 && abs(y) <= 1.0 { weight = 2; }
+            if i == 12 { weight = 4; }
+            let mut j: USize = n;
+            while j > 0 && distances[j-1] > z {
+                distances[j] = distances[j-1]; weights[j] = weights[j-1]; j = j-1;
+            }
+            distances[j] = z; weights[j] = weight;
+            total = total+weight; n = n+1;
+        }
+        if n < 3 { return 14.0; }
+        let mut sum: USize = 0;
+        let mut center: F32 = 14.0;
+        for i in 0..n {
+            sum = sum+weights[i];
+            if sum*100 >= total*35 { center = distances[i]; break; }
+        }
+        let mut power: F32 = 0.0;
+        let mut mass: F32 = 0.0;
+        for i in 0..n {
+            if abs(distances[i]-center) > 0.22*center { continue; }
+            power = power+cast<F32>(weights[i])/distances[i];
+            mass = mass+cast<F32>(weights[i]);
+        }
+        return ak_math_clamp(mass/power,0.35,14.0);
+    }
+
+    fn ak_film_af(p: AkPost, target: F32, old: F32, dt: F32) -> AkPost {
+        let mut focus: F32 = target;
+        if dt > 0.0 && old >= 0.35 && old <= 14.0 {
+            if abs(old-target) < 0.02*old { focus = old; }
+            else { focus = 1.0/ak_math_lerp(1.0/old,1.0/target,1.0-exp(-9.0*dt)); }
+        }
+        let mut effective: AkPost = p;
+        effective.values[14] = ak_math_clamp(focus,0.35,14.0);
+        let stop: F32 = 2.0+30.0*ak_math_saturate((14.0/effective.values[14]-1.0)/13.0);
+        effective.values[15] = stop; effective.optics[1] = stop;
+        return effective;
+    }
+
     fn ak_film_render(c: &mut AkFilmScreen, hdr: &mut Buffer<AkVec3>, g: &Buffer<AkAkariPixel>, workers: &AkFrameWorkers) -> Unit {
         let w: USize = c.clock.history.width;
         let h: USize = c.clock.history.height;
-        let p: AkPost = c.clock.history.settings;
-        let v: AkAkariView = AkAkariView(w,h,w,h,c.clock.history.next,p,0.0);
+        let mut p: AkPost = c.clock.history.settings;
+        let mut v: AkAkariView = AkAkariView(w,h,w,h,c.clock.history.next,p,0.0);
+        if p.autofocus {
+            if !c.clock.tracking { c.focus = 0.0; }
+            p = ak_film_af(p,ak_film_focus(v,g),c.focus,c.clock.dt);
+            c.focus = p.values[14]; v.post = p;
+        }
         let threaded: Bool = len(&workers.pool) != 0 && w*h >= workers.grain;
         if p.values[11] > 0.0 {
             let mut out: Buffer<AkVec3> = buffer<AkVec3>(0);

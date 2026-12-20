@@ -29,7 +29,7 @@ native {
         active: Bool; valid: Bool; pool: Buffer<AkRayPool>;
         stage: AkRayBuffer; input_: AkRayBuffer; scratch: AkRayBuffer;
         builds: Buffer<AkRayBuild>; instances: USize; transforms: U64; content: U64;
-        split: U64; copy: VkBufferCopy; stats: AkPerfRays;
+        split: U64; copy: VkBufferCopy; skin: Buffer<VkBufferCopy>; jobs: Buffer<AkRayPoseJob>; stats: AkPerfRays;
         wind: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         wind_base: U32; groups: U32; time: U32; bend: Bool;
         header: Array<U32,4>; prefix: Bool;
@@ -43,7 +43,7 @@ native {
     unsafe fn ak_ray_owner(api: &AkVkApi, device: &AkVkDevice) -> AkRayFrame {
         return AkRayFrame(0,buffer<AkRaySection>(0),0,device.rt.enabled,false,buffer<AkRayPool>(0),
             ak_ray_buffer(api,device),ak_ray_buffer(api,device),ak_ray_buffer(api,device),
-            buffer<AkRayBuild>(0),0,0,0,0,zero<VkBufferCopy>(),zero<AkPerfRays>(),
+            buffer<AkRayBuild>(0),0,0,0,0,zero<VkBufferCopy>(),buffer<VkBufferCopy>(0),buffer<AkRayPoseJob>(0),zero<AkPerfRays>(),
             ak_vk_target_owner(api,device.logical),0,0,0,false,zero<Array<U32,4>>(),false,0,ak_vk_null(),zero<AkRayCommands>());
     }
 
@@ -187,6 +187,16 @@ native {
             let mut dst: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),4);
             for i in 0..4 { dst[i] = frame.header[i]; }
         }
+        if len(&frame.skin) != 0 {
+            let mut dst: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),cast<USize>(frame.split/4));
+            let mut start: USize = 0;
+            for j in 0..len(&frame.skin) {
+                let at: USize = cast<USize>(frame.skin[j].srcOffset/4);
+                let n: USize = cast<USize>(frame.skin[j].size/4);
+                for i in 0..n { dst[at+i] = packet.words[start+i]; }
+                start = start+n;
+            }
+        }
         if instances && len(&packet.objects) != 0 {
             let pool: &AkRayPool = &frame.pool[0];
             let p: OpaqueHandle = handle(ptr_offset(handle_ptr<U8>(address_),cast<USize>(frame.split)));
@@ -239,14 +249,20 @@ native {
             }
             if len(&packet.objects) > frame.capacity { packet = zero<AkRayPacket>(); cached = false; }
         }
+        resize(&mut frame.skin,0);
+        resize(&mut frame.jobs,0);
         if cached {
             for j in 0..len(&frame.builds)-1 { push(&mut packet.shapes,frame.builds[j].shape); }
             packet.content = frame.content;
+            if len(&batch.poses) != 0 {
+                ak_ray_skin(&mut packet,&mut frame.skin,&frame.sections,batch,lib);
+                ak_ray_pose_jobs(&mut packet.shapes,&frame.sections,batch,&mut frame.jobs,false);
+            }
         }
         if !cached {
             let limit: U64 = cast<U64>(device.adapter.storage_range);
             let mut ready: AkVkStatus = ak_ray_pack(&mut packet,batch,lib,limit,true);
-            if ready.result == -1003 && (len(&packet.bends) != 0 || packet.clusters != 0) {
+            if ready.result == -1003 && (len(&packet.bends) != 0 || packet.clusters != 0 || len(&batch.palettes) != 0) {
                 // A rest mesh can exceed the remaining SSBO range. Keep exact
                 // CPU deformation for this case and never reuse it across times.
                 packet = zero<AkRayPacket>(); key = 0;
@@ -255,11 +271,14 @@ native {
             if ready.result != 0 { return ready; }
             frame.wind_base = cast<U32>(packet.wind_base);
             frame.groups = cast<U32>(len(&packet.bends)/4);
-            if frame.groups != 0 && resource_get(&frame.wind).pipeline == ak_vk_null() {
-                let code: Array<U32,980> = ak_vk_rt_wind_shader();
-                let created: AkVkStatus = ak_vk_compute_program_push(api,resource_get_mut(&mut frame.wind),layout,slice(&code,0,len(&code)),8);
-                if created.result != 0 { return created; }
+            if len(&batch.palettes) != 0 {
+                ak_ray_pose_jobs(&mut packet.shapes,&packet.sections,batch,&mut frame.jobs,true);
             }
+        }
+        if (frame.groups != 0 || len(&frame.jobs) != 0) && resource_get(&frame.wind).pipeline == ak_vk_null() {
+            let code: Array<U32,2638> = ak_vk_rt_wind_shader();
+            let created: AkVkStatus = ak_vk_compute_program_push(api,resource_get_mut(&mut frame.wind),layout,slice(&code,0,len(&code)),20);
+            if created.result != 0 { return created; }
         }
         let n: USize = len(&packet.shapes);
         let mut count: USize = len(&packet.objects);
@@ -325,7 +344,7 @@ native {
         let input_: AkVkStatus = ak_ray_reserve(api,device,&mut frame.input_,allocation,0xa0022,false);
         if input_.result != 0 { return input_; }
         frame.copy = zero<VkBufferCopy>();
-        if geometry || instances || frame.prefix {
+        if geometry || instances || frame.prefix || len(&frame.skin) != 0 {
             let wrote: AkVkStatus = ak_ray_stage(api,&*frame,&packet,geometry,instances);
             if wrote.result != 0 { return wrote; }
             if geometry && instances { frame.copy = VkBufferCopy(0,0,bytes); }
@@ -338,6 +357,7 @@ native {
         }
         let pool: &AkRayPool = &frame.pool[0];
         stats.upload = frame.copy.size;
+        for i in 0..len(&frame.skin) { stats.upload = stats.upload+frame.skin[i].size; }
         if frame.prefix { stats.upload = stats.upload+16; }
         stats.bytes = resource_get(&frame.stage.owner).bytes+resource_get(&frame.input_.owner).bytes+
             resource_get(&frame.scratch.owner).bytes+resource_get(&pool.storage).bytes;
@@ -357,6 +377,10 @@ native {
     }
 
     unsafe fn ak_ray_record(api: &AkVkApi, device: &AkVkDevice, cmd: OpaqueHandle, frame: &mut AkRayFrame, set_: OpaqueHandle) -> Unit {
+        if len(&frame.skin) != 0 {
+            call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,resource_get(&frame.stage.owner).buffer_,
+                resource_get(&frame.input_.owner).buffer_,cast<U32>(len(&frame.skin)),as_raw(borrowed_ptr(&frame.skin[0])));
+        }
         if frame.copy.size != 0 || frame.prefix {
             let mut regions: Array<VkBufferCopy,2> = zero<Array<VkBufferCopy,2>>();
             let mut count: U32 = 0;
@@ -364,19 +388,27 @@ native {
             if frame.copy.size != 0 { regions[cast<USize>(count)] = frame.copy; count = count+1; }
             call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,resource_get(&frame.stage.owner).buffer_,
                 resource_get(&frame.input_.owner).buffer_,count,as_raw(borrowed_ptr(&regions[0])));
+        }
+        if frame.copy.size != 0 || frame.prefix || len(&frame.skin) != 0 || len(&frame.jobs) != 0 {
             ak_ray_barrier(api,cmd,0x1000,0x2000880,0x1000,0x200060);
         }
         if frame.stats.tlas == 0 { return; }
-        if frame.bend {
+        if frame.bend || len(&frame.jobs) != 0 {
             let kernel: &AkVkRenderTarget = resource_get(&frame.wind);
             call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,kernel.pipeline);
             call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,kernel.layout,0,1,as_raw(borrowed_ptr(&set_)),0,null<U32>());
+            for i in 0..len(&frame.jobs) {
+                let job: AkRayPoseJob = frame.jobs[i];
+                call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,kernel.layout,32,0,20,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&job)))));
+                call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,(job.count+63)/64,1,1);
+            }
+            if frame.bend && len(&frame.jobs) != 0 { ak_ray_barrier(api,cmd,0x800,0x800,0x40,0x60); }
             let mut start: U32 = 0;
-            while start < frame.groups {
+            while frame.bend && start < frame.groups {
                 let mut groups: U32 = frame.groups-start;
                 if groups > 65535 { groups = 65535; }
-                let params: Array<U32,2> = array<Array<U32,2>>(frame.wind_base+start*4,frame.time);
-                call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,kernel.layout,32,0,8,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
+                let params: AkRayPoseJob = AkRayPoseJob(frame.wind_base+start*4,frame.time,0,0,0);
+                call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,kernel.layout,32,0,20,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
                 call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,groups,1,1);
                 start = start+groups;
                 if start < frame.groups { ak_ray_barrier(api,cmd,0x800,0x800,0x40,0x60); }

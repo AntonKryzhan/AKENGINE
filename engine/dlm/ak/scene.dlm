@@ -167,6 +167,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 30 && ak_scene_equals(input,command,utf8_bytes("autofocus")) { return 48; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("optics")) { return 47; }
         if version >= 29 && ak_scene_equals(input,command,utf8_bytes("plant")) { return 46; }
         if version >= 22 && ak_scene_equals(input,command,utf8_bytes("parent")) { return 32; }
@@ -963,6 +964,7 @@ native {
         let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Untitled")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
         let mut map: AkSceneMap = zero<AkSceneMap>();
         let mut has_optics: Bool = false;
+        let mut has_focus: Bool = false;
         let mut hdr_enabled: Bool = true;
         let mut has_film: Bool = false;
         let mut has_akari: Bool = false;
@@ -981,7 +983,12 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 47 {
+                if kind == 48 {
+                    let mode: U32 = ak_scene_u32(input,&mut cursor);
+                    if !cursor.valid || mode > 1 || has_focus || !scene.world.post.enabled { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    scene.world.post.autofocus = mode == 1;
+                    has_focus = true;
+                } else if kind == 47 {
                     if has_optics || !scene.world.post.enabled { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     let active: U32 = ak_scene_u32(input,&mut cursor);
                     for i in 0..20 { scene.world.post.optics[i] = ak_scene_f32(input,&mut cursor); }
@@ -1635,6 +1642,7 @@ native {
                 for i in 0..20 { if !ak_scene_emit_real(output,cast<F64>(world.post.optics[i])) { return -5; } }
                 push(output,U8(10));
             }
+            if world.post.autofocus { ak_text_append(output,utf8_bytes("autofocus 1\n")); }
             if ak_film_custom(world.post) {
                 ak_text_append(output,utf8_bytes("film"));
                 for i in 0..16 { if !ak_scene_emit_real(output,cast<F64>(world.post.film[i])) { return -5; } }

@@ -6,7 +6,7 @@ import ak.vk_rtgi_shaders
 
 native {
     record AkRtGiPush repr(C) {
-        view: AkVkViewPush; turn: AkQuat; translation: AkVec3; frame: U32; params: Array<U32,4>;
+        view: AkVkViewPush; turn: AkQuat; translation: AkVec3; frame: U32; params: Array<U32,4>; previous_scale: Array<F32,2>;
     }
     record AkRtGiClock repr(C) {
         previous: AkRasterCamera; frame: U32; age: U32; key: U64;
@@ -62,22 +62,22 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut gi.field),gi.stats.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,16819> = ak_vk_gi_trace_shader();
+            let code: Array<U32,16792> = ak_vk_gi_trace_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,9298> = ak_vk_gi_resample_shader();
+            let code: Array<U32,9304> = ak_vk_gi_resample_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,3019> = ak_vk_gi_temporal_shader();
+            let code: Array<U32,3025> = ak_vk_gi_temporal_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,2781> = ak_vk_gi_filter_shader();
+            let code: Array<U32,2787> = ak_vk_gi_filter_shader();
             return ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
         }
     }
@@ -97,7 +97,13 @@ native {
         // World stamps are independent of view motion and projection jitter.
         for b in 0..len(&scene.ray_objects.buckets) {
             let group: &AkGpuBucket = &scene.ray_objects.buckets[b];
-            for i in 0..len(&group.objects) { h = ak_sun_mix(h,group.objects[i].stamp); }
+            for i in 0..len(&group.objects) {
+                let obj: AkGpuObject = group.objects[i];
+                // A moving actor rejects its own disocclusions by key, depth
+                // and normal in giReproject. Preserve unrelated receivers.
+                if obj.pose != 0 || obj.moving { h = ak_sun_mix(h,cast<U64>(obj.key)); }
+                else { h = ak_sun_mix(h,obj.stamp); }
+            }
         }
         return h;
     }
@@ -123,7 +129,8 @@ native {
         else {
             turn = ak_geo_quat_normalize(ak_geo_quat_multiply(last.view,ak_akari_inverse(camera.view)));
             delta = ak_geo_rotate(last.view,ak_world_relative(camera.position,last.position,1024.0));
-            if camera.cut != last.cut || camera.tangent_x != last.tangent_x || camera.tangent_y != last.tangent_y ||
+            if camera.cut != last.cut || camera.tangent_x <= last.tangent_x*0.8 || camera.tangent_x >= last.tangent_x*1.2 ||
+                camera.tangent_y <= last.tangent_y*0.8 || camera.tangent_y >= last.tangent_y*1.2 ||
                 camera.near != last.near || camera.far != last.far || camera.reversed_z != last.reversed_z ||
                 !ak_geo_vec_finite(delta) || ak_geo_length_squared(delta) > 64.0 || abs(turn.w) < 0.8660254 { reset = 2; }
             else if gi.clock.key != key || ak_geo_length_squared(ak_geo_subtract(scene.gi_sun,gi.clock.sun)) > 0.0004 ||
@@ -138,6 +145,9 @@ native {
         }
         gi.stats.history = age; gi.stats.limit = limit; gi.stats.reset = reset;
         gi.stats.samples = samples; gi.stats.restir = restir; gi.stats.passes = passes;
+        if reset == 0 {
+            gi.push_.previous_scale = array<Array<F32,2>>(1.0/last.tangent_x,1.0/last.tangent_y);
+        }
         gi.push_.turn = turn; gi.push_.translation = delta; gi.push_.frame = gi.clock.frame;
         gi.push_.params = array<Array<U32,4>>(gi.stats.width,gi.stats.height,samples,flags);
         gi.next = AkRtGiClock(camera,wrapping_add(gi.clock.frame,U32(1)),age+1,key,scene.gi_sun,scene.gi_energy);

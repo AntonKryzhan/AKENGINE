@@ -1,4 +1,8 @@
+#ifdef AK_RT_SKIN
+layout(std430, set = 0, binding = 4) readonly buffer InstanceTable { uint data[]; };
+#else
 layout(std430, set = 1, binding = 4) readonly buffer InstanceTable { uint data[]; };
+#endif
 
 vec3 instanceVector(uint p) {
     return uintBitsToFloat(uvec3(data[p],data[p+1],data[p+2]));
@@ -12,9 +16,14 @@ vec4 jointColumn(uint p) {
     return uintBitsToFloat(uvec4(data[p],data[p+1],data[p+2],data[p+3]));
 }
 
+#ifdef AK_RT_SKIN
+void skinVertex(uint descriptor, uint vertex, inout vec3 p, inout vec3 n) {
+    uint row = data[1] + descriptor;
+#else
 void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
     uint row = data[1] + descriptor;
     uint vertex = uint(gl_VertexIndex) - data[row+1];
+#endif
     uint morph = data[row+4];
     if (morph != 0u) {
         uint at = data[1] + morph + vertex*2u;
@@ -47,6 +56,7 @@ void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
     if (dot(n,n) < 1e-12) n = vec3(0,1,0);
 }
 
+#ifndef AK_RT_SKIN
 void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
     uint descriptor = data[at+15];
     if (descriptor != 0u) skinVertex(descriptor,p,n);
@@ -67,3 +77,4 @@ void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
     float d = dot(n,n);
     n = d > 1e-12 ? n*inversesqrt(d) : vec3(0,1,0);
 }
+#endif

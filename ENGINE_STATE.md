@@ -1,5 +1,15 @@
 # AK Engine State
 
+## FPS9 · Raster shadows, animation, indirect lighting and autofocus
+
+The virtual texture upload now moves the white fallback texel and small resident textures together with the page table when inserting shadow lists. The ASTER boat and window frames reproduced the tint on FPS8 at tick 890. Both builds used 20 virtual textures and 1,674 shadow draws. A separate all-white test now requires identical pixels with and without paging. Ray shadows skip raster face clears on the 1 × 1 placeholder atlas.
+
+The Vulkan skinning pass reads existing joint and morph data and deforms bind-pose vertices before BLAS refits. Mixed meshes keep a CPU path with dirty vertex transfers. Smooth zoom reprojects RTGI with the previous camera scale. Automatic quality reduces soft sun sampling from 12 to 8 or 4 rays under load. During playback, sampled geometry refreshes at 12 Hz for DDGI and 10 Hz for AKARI. Edits, cuts and coverage changes can trigger earlier work.
+
+The editor and player share a 25-point depth meter. The GPU keeps the lens state in the exposure history. The editor reads one 8-byte sample after its existing frame fence. Manual values stay in the document. The optional `autofocus 1` record is written only when enabled.
+
+On a 160 × 90 lavapipe test of the first ten ASTER camera samples, spaced by 16 ms, steady RT uploads fell from 21,310,160 to 117,120 bytes per frame. With ray tracing off and voxel lighting and DDGI on, AKARI reused its volume on eight of nine warm frames and DDGI refreshed 24 to 82 probes per frame. These are workload counters. Hardware frame rates need a separate measurement.
+
 ## FPS8 · ASTER reflections and editable project scenes
 
 The ASTER hybrid renderer crashed in the Vulkan fragment stage with ray reflections enabled on Mesa lavapipe. Reflection queries now skip helper invocations in the opaque, AKARI, RTGI and transparent paths. The shader change keeps the original RTX settings. The Win64 RTX launcher enables local exception diagnostics in `Aster/User/AKPlayer-*.log` and requests an `Aster-RTX.json` profile. Minidumps are written locally when available.

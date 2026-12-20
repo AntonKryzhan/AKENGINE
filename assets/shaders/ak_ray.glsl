@@ -145,12 +145,14 @@ float akSunQuery(vec3 p,vec3 n,vec3 light) {
     vec3 u=normalize(cross(up,light)),v=cross(light,u);
     vec2 dir=vec2(1,0);
     float vis=0.0;
-    for (int i=0;i<12;i++) {
-        float r=.001*float(mrad)*sqrt((float(i)+.5)/12.0);
+    // Keep full angular coverage when the automatic frame budget is exceeded.
+    int samples=lightHeader.z>=4u ? 4 : (lightHeader.z>=2u ? 8 : 12);
+    for (int i=0;i<samples;i++) {
+        float r=.001*float(mrad)*sqrt((float(i)+.5)/float(samples));
         vis+=akRayVisibility(p,n,normalize(light+r*(dir.x*u+dir.y*v)),akRayRange());
         dir=mat2(-.7373689,.6754903,-.6754903,-.7373689)*dir;
     }
-    return vis/12.0;
+    return vis/float(samples);
 }
 
 vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {

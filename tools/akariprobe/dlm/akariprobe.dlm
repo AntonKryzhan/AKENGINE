@@ -27,6 +27,7 @@ native {
             let mut owner_: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,reversed,0);
             let state: &mut AkVkDeferredFrame = resource_get_mut(&mut owner_);
             state.post.settings = world.post;
+            state.post.report_lens = world.post.autofocus;
             let setup: AkVkStatus = ak_vk_deferred_setup(api,device,state,library);
             if setup.result != 0 { return setup; }
             let mut previous: U64 = 0;
@@ -70,6 +71,7 @@ native {
                 let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
                 let status: AkVkStatus = ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,view,library);
                 if status.result != 0 { return status; }
+                if world.post.autofocus { assert(state.post.focus >= 0.35 && state.post.focus <= 14.0); }
                 assert(state.akari.history.frame == cast<U64>(k+1));
                 if ak_film_active(world.post) { assert(state.post.clock.history.frame == cast<U64>(k+1)); }
                 let sum: U64 = ak_probe_pixels(&output);
@@ -156,6 +158,31 @@ native {
         assert(ak_lens_glare(79,v,&bright).x > 0.01);
     }
 
+    fn ak_probe_autofocus(camera: AkRasterCamera) -> Unit {
+        let mut p: AkPost = ak_post_defaults();
+        p.autofocus = true;
+        assert(ak_film_active(p) && ak_film_lens(p) && ak_film_metered(p) && ak_film_dof(p));
+        let v: AkAkariView = AkAkariView(25,25,25,25,camera,p,0.0);
+        let mut g: Buffer<AkAkariPixel> = buffer<AkAkariPixel>(625);
+        assert(ak_film_focus(v,&g) == 14.0);
+        for i in 0..625 {
+            g[i].key = 2; g[i].z = 48.0;
+            if i%25 >= 7 && i%25 < 18 && i/25 >= 7 && i/25 < 18 { g[i].z = 4.0; }
+        }
+        g[312].z = 0.45;
+        assert(abs(ak_film_focus(v,&g)-4.0) < 0.001);
+        let close: AkPost = ak_film_af(p,0.8,0.0,0.0);
+        let wide: AkPost = ak_film_af(p,14.0,0.0,0.0);
+        let rack: AkPost = ak_film_af(p,14.0,0.8,0.016);
+        assert(ak_post_valid(close) && close.values[15] == 32.0 && close.optics[1] == 32.0);
+        assert(wide.values[14] == 14.0 && wide.optics[1] == 2.0);
+        assert(rack.values[14] > 0.8 && rack.values[14] < 14.0 && p.values[14] == 8.0 && p.values[15] == 0.0);
+        let steady: AkPost = ak_film_af(p,4.03,4.0,0.016);
+        assert(steady.values[14] == 4.0);
+        let invalid: AkSceneLoad = ak_scene_parse(utf8_bytes("AKSCENE 30\nautofocus 2\n"));
+        assert(invalid.status != 0);
+    }
+
     fn ak_probe_film(scene: &mut AkScene, library: &AkMeshLibrary) -> Unit {
         let mut p: AkPost = scene.world.post;
         p.values[11] = 0.9; p.values[13] = 0.85; p.values[14] = 4.0; p.values[15] = 6.0;
@@ -186,17 +213,22 @@ native {
         assert(load.status == 0 && ak_lut_valid(&load.scene.world.lut) && load.scene.world.post.film[6] == 0.75);
         for i in 0..20 { assert(load.scene.world.post.optics[i] == p.optics[i]); }
         assert(load.scene.world.entities[0].shot.target.index == id.index);
+        scene.world.post.autofocus = true;
         scene.world.post.enabled = false;
         let mut disabled: Buffer<U8> = zero<Buffer<U8>>();
         assert(ak_scene_encode(&*scene,&mut disabled) == 0);
         let restored: AkSceneLoad = ak_scene_parse(slice(&disabled,0,len(&disabled)));
         assert(restored.status == 0 && !restored.scene.world.post.enabled && restored.scene.world.post.optics[15] == p.optics[15]);
+        assert(restored.scene.world.post.autofocus && restored.scene.world.post.values[14] == 4.0 &&
+            restored.scene.world.post.values[15] == 6.0 && !load.scene.world.post.autofocus);
+        scene.world.post.autofocus = false;
         scene.world.post.enabled = true;
         let camera: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,0.0);
         let rig: AkRasterCamera = ak_shot_camera(&scene.world,161,93,true,2.0);
         assert(camera.cut == 0 && rig.cut == 1);
         ak_probe_taa(camera,p);
         ak_probe_optics(camera);
+        ak_probe_autofocus(camera);
         let d: AkVec3 = ak_geo_rotate(rig.view,ak_world_relative(ak_ecs_position(&scene.world.entities[2]),rig.position,1024.0));
         assert(abs(d.x) < 0.001 && abs(d.y) < 0.001 && d.z > 5.0);
         let mut f: AkFrameBuffer = zero<AkFrameBuffer>();
@@ -337,6 +369,14 @@ native {
             if result.result != 0 { os_console(utf8_bytes(result.operation),true); return 1; }
         }
         os_console(utf8_bytes("Film Vulkan history, exposure banks, pan, cut and both depth conventions passed\n"),false);
+        scene.world.post.autofocus = true;
+        scene.world.post.values[15] = 0.0;
+        for i in 0..2 {
+            if i == 0 { scene.world.post.film[1] = 0.0; } else { scene.world.post.film[1] = 1.0; }
+            let result: AkVkStatus = ak_probe_vulkan(&scene.world,&state.library,i == 0);
+            if result.result != 0 { os_console(utf8_bytes(result.operation),true); return 1; }
+        }
+        os_console(utf8_bytes("Multipoint AF, manual restore, exposure on/off and both depth conventions passed\n"),false);
         return 0;
     }
 }

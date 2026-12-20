@@ -16,7 +16,7 @@ native {
         anchor: AkWorldPosition; size: USize; cell: F32; start: AkVec3; seconds: F64; stamp: U64;
         index: Buffer<U32>; voxels: Buffer<AkAkariVoxel>;
         links: Buffer<U32>; animated: Bool; sky_key: U64;
-        geometry: AkVoxelCache; link_limit: F32;
+        geometry: AkVoxelCache; link_limit: F32; lighting: U64; motion: U64; light_motion: U64; pose_time: F64; seen: F64;
     }
     record AkAkariCache repr(C) { light: AkVec3; sky: F32; open: F32; weight: F32; }
 

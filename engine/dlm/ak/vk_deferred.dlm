@@ -267,10 +267,10 @@ native {
         if rays {
             let program: AkVkProgram = AkVkProgram(size,1,2,true,false,true,reversed,17,cast<U32>(size_of<AkVkSurfacePush>()));
             if virtual_ {
-                let fs: Array<U32,37651> = ak_vk_ray_virtual_shader();
+                let fs: Array<U32,37745> = ak_vk_ray_virtual_shader();
                 return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fs,0,len(&fs)),program);
             }
-            let fs: Array<U32,36092> = ak_vk_ray_glass_shader();
+            let fs: Array<U32,36186> = ak_vk_ray_glass_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),slice(&fs,0,len(&fs)),program);
         }
         if virtual_ {
@@ -469,13 +469,15 @@ native {
         }
 
         let mut feedback: USize = skipped;
-        if vt.active || sun.trace {
+        if vt.active || sun.trace || post.lens_offset != 0 {
             feedback = ak_vk_graph_pass(&mut graph);
             if vt.active { ak_vk_graph_use(&mut graph,table,AkVkAccess(0x1000,0x800,0,false,true)); }
             if sun.trace { ak_vk_graph_use(&mut graph,lights,AkVkAccess(0x1000,0x800,0,false,true)); }
+            if post.lens_offset != 0 { ak_vk_graph_use(&mut graph,fx.meter,AkVkAccess(0x1000,0x800,6,false,true)); }
             ak_vk_graph_use(&mut graph,staging,AkVkAccess(0x1000,0x1000,0,true,false));
             ak_vk_graph_pass(&mut graph);
             ak_vk_graph_use(&mut graph,staging,AkVkAccess(0x4000,0x2000,0,false,true));
+            if post.lens_offset != 0 { ak_vk_graph_use(&mut graph,fx.meter,sampled); }
         }
         let mut download: USize = USize(18446744073709551615);
         if present {
@@ -808,7 +810,9 @@ native {
         let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
         let mut target: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device.logical);
         let extent: VkExtent3D = VkExtent3D(size.width,size.height,1);
-        let created: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut image),extent,97,1,0x14,1);
+        let mut usage: U32 = 0x14;
+        if kind == 6 && post.report_lens { usage = 0x15; }
+        let created: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut image),extent,97,1,usage,1);
         if created.result != 0 { return created; }
         let ready: AkVkStatus = ak_vk_screen_program(api,resource_get_mut(&mut target),size,97,resource_get(&image).view,
             layout,extra,shader,cast<U32>(size_of<AkVkPostPush>()));
@@ -839,16 +843,16 @@ native {
                     if status.result != 0 { return status; }
                 }
             }
-            if post.settings.film[1] > 0.0 {
-                let meter: Array<U32,1162> = ak_vk_film_meter_shader();
+            if ak_film_metered(post.settings) {
+                let meter: Array<U32,2951> = ak_vk_film_meter_shader();
                 for i in 0..2 {
                     status = ak_vk_post_layer(api,device,post,VkExtent2D(1,1),6,layout,extra,slice(&meter,0,len(&meter)));
                     if status.result != 0 { return status; }
                 }
             }
-            if post.settings.values[15] > 0.0 {
+            if ak_film_dof(post.settings) {
                 let half: VkExtent2D = VkExtent2D((size.width+1)/2,(size.height+1)/2);
-                let seed: Array<U32,1903> = ak_vk_film_seed_shader();
+                let seed: Array<U32,2084> = ak_vk_film_seed_shader();
                 for i in 8..10 {
                     status = ak_vk_post_layer(api,device,post,half,i,layout,extra,slice(&seed,0,len(&seed)));
                     if status.result != 0 { return status; }
@@ -864,7 +868,7 @@ native {
                 }
             }
             if ak_film_lens(post.settings) {
-                let lens: Array<U32,4602> = ak_vk_film_lens_shader();
+                let lens: Array<U32,4810> = ak_vk_film_lens_shader();
                 status = ak_vk_post_layer(api,device,post,size,7,layout,extra,slice(&lens,0,len(&lens)));
                 if status.result != 0 { return status; }
             }
@@ -1024,21 +1028,21 @@ native {
             status = ak_rtgi_setup(api,device,&mut state.indirect,bindings.layout,size);
             if status.result != 0 { return status; }
             if gi {
-                let fs: Array<U32,46810> = ak_vk_gi_akari_shader();
+                let fs: Array<U32,46904> = ak_vk_gi_akari_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             } else {
-                let fs: Array<U32,42255> = ak_vk_gi_resolve_shader();
+                let fs: Array<U32,42349> = ak_vk_gi_resolve_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             }
         } else if state.rt.active {
             if gi {
-                let fs: Array<U32,45141> = ak_vk_ray_akari_shader();
+                let fs: Array<U32,45235> = ak_vk_ray_akari_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             } else {
-                let fs: Array<U32,40581> = ak_vk_ray_resolve_shader();
+                let fs: Array<U32,40675> = ak_vk_ray_resolve_shader();
                 status = ak_vk_screen_target(api,resource_get_mut(&mut state.lighting),size,97,resource_get(&state.images.hdr).view,bindings.layout,
                     slice(&fs,0,len(&fs)),cast<U32>(size_of<AkVkViewPush>()));
             }
@@ -1052,6 +1056,7 @@ native {
                 slice(&deferred,0,len(&deferred)),cast<U32>(size_of<AkVkViewPush>()));
         }
         if status.result != 0 { return status; }
+        if state.pick.enabled { state.post.report_lens = true; }
         status = ak_vk_post_targets(api,device,&mut state.post,size,frame.set_layout,bindings.layout);
         if status.result != 0 { return status; }
         let mut output_format: U32 = state.present_format;
@@ -1306,6 +1311,10 @@ native {
                 if state.perf.gpu.status != 3 || duration == 0 { duration = os_monotonic_ns()-state.submitted_ns; }
                 state.submitted_ns = duration;
             }
+            if state.post.lens_offset != 0 {
+                let read: AkVkStatus = ak_vk_lens_read(api,&mut state.post,resource_get(&state.staging));
+                if read.result != 0 { return read; }
+            }
             if state.sun.trace {
                 let read: AkVkStatus = ak_shadow_read(api,&mut state.sun,resource_get(&state.staging));
                 if read.result != 0 { return read; }
@@ -1357,6 +1366,7 @@ native {
         scene: &AkVkScene, order: &AkVkDrawOrder, plan: &AkVkUpload, camera: AkRasterCamera, library: &AkMeshLibrary,
         output_image: OpaqueHandle, output_framebuffer: OpaqueHandle, capture: Bool) -> AkVkStatus {
         if state.pending { return AkVkStatus(-1006,"Vulkan frame still in use"); }
+        state.post.lens_offset = 0;
         if state.canvas {
             return ak_vk_deferred_encode(api,device,state,scene,order,plan,camera,library,output_image,output_framebuffer,capture);
         }
@@ -1397,9 +1407,12 @@ native {
         }
         if state.vt.active {
             let extra: U64 = cast<U64>(len(&state.sun.words))*4;
-            state.vt.data_offset = state.vt.data_offset+extra;
-            state.vt.feedback_offset = state.vt.feedback_offset+extra;
+            ak_vt_shadow_space(&mut state.vt,&mut work,extra);
         }
+        if state.post.report_lens && state.post.settings.autofocus && ak_film_active(state.post.settings) {
+            state.post.lens_offset = ((work.size+7)/8)*8;
+            work.size = state.post.lens_offset+8;
+        } else { state.post.focus = 0.0; }
         return ak_vk_deferred_encode(api,device,state,scene,order,&work,camera,library,output_image,output_framebuffer,capture);
     }
 
@@ -1594,6 +1607,12 @@ native {
                 ak_vk_ui_draw(api,cmd,&state.ui);
                 call_trusted(vkCmdEndRenderPass,api.cmdEndRenderPass,cmd);
             } else if step.pass_ == graph.feedback {
+                if state.post.lens_offset != 0 {
+                    let copy: VkBufferImageCopy = VkBufferImageCopy(state.post.lens_offset,0,0,VkImageSubresourceLayers(1,0,0,1),
+                        VkOffset3D(0,0,0),VkExtent3D(1,1,1));
+                    let image: OpaqueHandle = resource_get(&state.post.passes[graph.post.bank].image).image;
+                    call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,cmd,image,6,targets.staging,1,as_raw(borrowed_ptr(&copy)));
+                }
                 if state.sun.trace {
                     let copy: VkBufferCopy = VkBufferCopy(state.sun.source,state.sun.destination,96);
                     call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,light_buffer,targets.staging,1,as_raw(borrowed_ptr(&copy)));

@@ -19,6 +19,7 @@ layout(push_constant) uniform Camera {
     vec3 translation;
     uint frame;
     uvec4 params;             // grid size, candidate count and history/flags
+    vec2 previousScale;       // prior projection during a continuous zoom
 } camera;
 #include "ak_akari_view.glsl"
 #include "ak_rtgi.glsl"
@@ -96,10 +97,10 @@ uint giReproject(vec3 p,vec3 n,uint key) {
     if ((camera.params.w&4u)==0u) return 0u;
     vec3 old=giTurn(camera.turn,p)+camera.translation;
     if (old.z<=camera.dimensions.w || old.z>=camera.dimensions.z) return 0u;
-    vec2 uv=.5+.5*old.xy*vec2(camera.projection.x,-camera.projection.y)/old.z;
+    vec2 uv=.5+.5*old.xy*vec2(camera.previousScale.x,-camera.previousScale.y)/old.z;
     if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return 0u;
     vec3 m=giTurn(camera.turn,n);
-    float width=giFootprint(old.z);
+    float width=2.0*old.z/(camera.previousScale.y*float(extent().y));
     ivec2 origin=ivec2(floor(uv*vec2(extent())-.5));
     float best=2.25*width*width;
     uint matchId=0u;

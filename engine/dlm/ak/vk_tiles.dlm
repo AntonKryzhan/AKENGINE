@@ -39,6 +39,7 @@ native {
     }
 
     fn ak_quality_lod(q: AkVkQuality, policy: AkGpuPolicy, packet: &mut AkGpuPacket) -> Unit {
+        packet.quality = cast<U32>(q.level);
         if q.level == 0 || policy.lod_override || len(&packet.words) < 3114 { return; }
         packet.words[3113] = bits(F32(1.5)+cast<F32>(q.level)*0.875);
     }
@@ -429,6 +430,15 @@ native {
         v.feedback_offset = v.data_offset+cast<U64>(v.words[1])*4;
         plan.size = plan.size+v.stats.table+v.stats.uploaded;
         return move plan;
+    }
+
+    fn ak_vt_shadow_space(v: &mut AkVkTiles, plan: &mut AkVkUpload, extra: U64) -> Unit {
+        // Shadow and local-light tables extend the light block before all texture data.
+        for i in 0..len(&plan.offsets) {
+            if plan.offsets[i] != 0 { plan.offsets[i] = plan.offsets[i]+extra; }
+        }
+        v.data_offset = v.data_offset+extra;
+        v.feedback_offset = v.feedback_offset+extra;
     }
 
     fn ak_vt_texel(rgba: U32, linear: &Array<F32,256>) -> U32 {

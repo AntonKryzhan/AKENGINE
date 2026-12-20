@@ -180,13 +180,20 @@ native {
                 p.optics[15] = 0.65;
             } else { p.optics[15] = 0.0; }
         }
-        else if key < 16 { p.enabled = true; p.values[key] = value; }
+        else if key == 84 {
+            p.autofocus = value == 1.0;
+            if p.autofocus { p.enabled = true; }
+        }
+        else if key < 16 {
+            if key == 15 && value == 0.0 { p.autofocus = false; }
+            p.enabled = true; p.values[key] = value;
+        }
         else { return original; }
         return p;
     }
 
     fn ak_post_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if !is_finite(value) || key >= 84 { return false; }
+        if !is_finite(value) || key > 84 || (key == 84 && value != 0.0 && value != 1.0) { return false; }
         if key >= 54 && key < 62 { return ak_shot_edit(doc,key-54,value); }
         let p: AkPost = ak_post_adjust(doc.live.scene.world.post,key,value);
         if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
@@ -202,6 +209,7 @@ native {
         ak_scene_skip_space(input,&mut cursor);
         if !cursor.valid || !is_finite(value) || cursor.next != len(input) { return false; }
         if ak_scene_equals(input,cmd,utf8_bytes("enabled")) { return ak_post_edit(doc,16,value); }
+        if ak_scene_equals(input,cmd,utf8_bytes("autofocus")) { return ak_post_edit(doc,84,value); }
         if ak_scene_equals(input,cmd,utf8_bytes("akari")) { return ak_post_edit(doc,37,value); }
         for i in 0..20 {
             if ak_scene_equals(input,cmd,utf8_bytes(ak_optic_key(i))) { return ak_post_edit(doc,62+i,value); }

@@ -16,7 +16,7 @@ native {
     }
     record AkFrameBuffer repr(C) { paint: AkPaintBatch; perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
-    record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; origin: AkWorldPosition; }
+    record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; origin: AkWorldPosition; moving: Bool; solar: Bool; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
     record AkRasterPolygon repr(C) { points: Array<AkRasterVertex,12>; count: USize; }
     record AkRasterScreenVertex repr(C) { x: F32; y: F32; reciprocal: F32; light: AkVec3; u: F64; v: F64; }
@@ -169,7 +169,7 @@ native {
                 let p: AkVec3 = ak_world_relative(source, origin, 1024.0);
                 let q: AkQuat = ak_transform_quat_from_euler(entity.transform.value.rotation);
                 let forward: AkVec3 = ak_geo_rotate(q, AkVec3(0.0,0.0,1.0));
-                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16),source)); }
+                if entity.light.kind == 0 || ak_geo_vec_finite(p) { push(&mut lights, AkRasterLight(entity.light, p, forward,AkVec3(0.16,0.16,0.16),source,entity.script.kind != 0,false)); }
             }
         }
         return move lights;
@@ -1084,7 +1084,7 @@ native {
         let ambient: AkVec3 = ak_sky_ambient(sky);
         if len(&lights) > 0 { lights[0].ambient = ambient; }
         let mut sun: AkRasterLight = AkRasterLight(AkEntityLight(0,sky.strength,sky.tint,1.0,0.0,0.0),
-            zero<AkVec3>(),ak_geo_scale(sky.sun,-1.0),ambient,origin);
+            zero<AkVec3>(),ak_geo_scale(sky.sun,-1.0),ambient,origin,false,true);
         if sky.sun.y < -0.045 {
             sun.data_.intensity = 0.21*ak_sky_fade(0.045,0.35,-sky.sun.y);
             sun.data_.color = AkVec3(0.47,0.68,1.0);
@@ -1097,7 +1097,7 @@ native {
         return move lights;
     }
 
-    fn ak_akari_stamp(world: &AkWorld, library: &AkMeshLibrary) -> U64 {
+    fn ak_akari_stamp(world: &AkWorld, library: &AkMeshLibrary, lighting: &mut U64, motion: &mut U64, light_motion: &mut U64) -> U64 {
         let mut stamp: U64 = cast<U64>(len(&library.materials))+cast<U64>(len(&library.meshes))*65537;
         stamp = wrapping_mul(stamp ^ library.generation,U64(1099511628211));
         stamp = wrapping_mul(stamp ^ library.geometry_epoch,U64(1099511628211));
@@ -1116,7 +1116,7 @@ native {
             let entity: &AkEntity = &world.entities[id];
             if (entity.components & U32(24)) == 0 { continue; }
             let t: AkEulerTransform = entity.transform.value;
-            let mut item: U64 = entity.transform.revision ^ cast<U64>(world.order[i]);
+            let mut item: U64 = cast<U64>(world.order[i]);
             item = wrapping_mul(item ^ cast<U64>(entity.components),U64(1099511628211));
             if entity.decal.kind == 4 || entity.emitter.mode != 0 || !ak_script_visible(entity.script) { item = item ^ U64(1); }
             if id < len(&library.bindings) {
@@ -1124,20 +1124,33 @@ native {
                 item = item ^ cast<U64>(b.material) ^ (cast<U64>(b.mesh) << 32);
             }
             if (entity.components & U32(8)) != 0 {
-                item = wrapping_mul(item ^ cast<U64>(entity.light.kind),U64(1099511628211));
-                item = wrapping_mul(item ^ cast<U64>(bits(entity.light.range)),U64(1099511628211));
-                item = wrapping_mul(item ^ cast<U64>(bits(entity.light.inner)),U64(1099511628211));
-                item = wrapping_mul(item ^ cast<U64>(bits(entity.light.outer)),U64(1099511628211));
+                let fields: Array<F32,7> = array<Array<F32,7>>(entity.light.range,entity.light.inner,entity.light.outer,
+                    entity.light.intensity,entity.light.color.x,entity.light.color.y,entity.light.color.z);
+                *lighting = wrapping_mul(*lighting ^ item ^ cast<U64>(entity.light.kind),U64(1099511628211));
+                for j in 0..7 { *lighting = wrapping_mul(*lighting ^ cast<U64>(bits(fields[j])),U64(1099511628211)); }
+            }
+            if (entity.components & U32(16)) != 0 {
+                stamp = wrapping_mul(stamp ^ item,U64(1099511628211));
+                stamp = wrapping_mul(stamp ^ cast<U64>(entity.playback.clip),U64(1099511628211));
+                stamp = wrapping_mul(stamp ^ cast<U64>(bits(entity.playback.rate)),U64(1099511628211));
+                stamp = wrapping_mul(stamp ^ cast<U64>(bits(entity.playback.start)),U64(1099511628211));
             }
             let pos: AkWorldPosition = ak_ecs_position(entity);
             let low: I64 = -9223372036854775807 - 1;
             item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.x),U64(1099511628211));
             item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.y),U64(1099511628211));
             item = wrapping_mul(item ^ ak_world_cell_span(low,pos.cell.z),U64(1099511628211));
-            let data_: Array<F32,13> = array<Array<F32,13>>(cast<F32>(pos.x),cast<F32>(pos.y),cast<F32>(pos.z),t.rotation.x,t.rotation.y,t.rotation.z,
-                t.scale.x,t.scale.y,t.scale.z,entity.light.intensity,entity.light.color.x,entity.light.color.y,entity.light.color.z);
-            for j in 0..13 { item = wrapping_mul(item ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
-            stamp = wrapping_mul(stamp ^ item,U64(1099511628211));
+            let data_: Array<F32,9> = array<Array<F32,9>>(cast<F32>(pos.x),cast<F32>(pos.y),cast<F32>(pos.z),
+                t.rotation.x,t.rotation.y,t.rotation.z,t.scale.x,t.scale.y,t.scale.z);
+            for j in 0..9 { item = wrapping_mul(item ^ cast<U64>(bits(data_[j])),U64(1099511628211)); }
+            if (entity.components & U32(16)) != 0 {
+                if entity.script.kind != 0 { *motion = wrapping_mul(*motion ^ item,U64(1099511628211)); }
+                else { stamp = wrapping_mul(stamp ^ item,U64(1099511628211)); }
+            }
+            if (entity.components & U32(8)) != 0 {
+                if entity.script.kind != 0 { *light_motion = wrapping_mul(*light_motion ^ item,U64(1099511628211)); }
+                else { *lighting = wrapping_mul(*lighting ^ item,U64(1099511628211)); }
+            }
         }
         stamp = ak_voxel_materials(library,stamp);
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[0])),U64(1099511628211));
@@ -1267,7 +1280,10 @@ native {
         let cell: F32 = post.akari[14];
         let span: F32 = cast<F32>(size)*cell;
         let distance: F32 = ak_geo_length_squared(ak_world_relative(camera.position,g.anchor,1024.0));
-        let stamp: U64 = ak_akari_stamp(world,lib);
+        let mut lighting: U64 = 1;
+        let mut motion: U64 = 1;
+        let mut light_motion: U64 = 1;
+        let stamp: U64 = ak_akari_stamp(world,lib,&mut lighting,&mut motion,&mut light_motion);
         let compatible: Bool = g.size == size && g.cell == cell && g.stamp == stamp;
         let same: Bool = compatible && distance < span*span*0.015625;
         let w: AkWeather = world.weather;
@@ -1277,10 +1293,18 @@ native {
             let fields: Array<F32,4> = array<Array<F32,4>>(w.hour,w.cycle,w.clouds,w.haze);
             for i in 0..4 { sky = wrapping_mul(sky ^ cast<U64>(bits(fields[i])),U64(1099511628211)); }
         }
-        let fresh: Bool = g.sky_key == sky && lib.canvas_time >= g.seconds && lib.canvas_time-g.seconds < 0.75;
+        // The indirect field is a time sample. Never advance the pose clock
+        // merely because lighting changed. Paused edits remain immediate.
+        let age: F64 = lib.canvas_time-g.pose_time;
+        let paused: Bool = lib.canvas_time <= g.seen;
+        g.seen = lib.canvas_time;
+        let pose: Bool = (motion != g.motion || (g.animated && age != 0.0)) && (paused || age >= 0.1);
+        let relight: Bool = light_motion != g.light_motion && (paused || lib.canvas_time-g.seconds >= 0.1);
+        let fresh: Bool = !relight && g.sky_key == sky && g.lighting == lighting && lib.canvas_time >= g.seconds &&
+            (!w.enabled || w.cycle <= 0.0 || lib.canvas_time-g.seconds < 0.75);
         // Only camera motion may reuse the previous field. On a cut, edit or
         // loss of coverage, refresh immediately and discard the outdated task.
-        let movable: Bool = smooth && !q.disabled && compatible && fresh && !g.animated && !lib.workers.serial;
+        let movable: Bool = smooth && !q.disabled && compatible && fresh && !g.animated && !pose && !lib.workers.serial;
         let mut can_scroll: Bool = movable && distance < span*span*0.0625;
         if !movable || same { q.obsolete = true; }
         if len(&q.ready) != 0 {
@@ -1289,10 +1313,11 @@ native {
             let next: AkAkariVolume = move done[0];
             prep.worker = q.timing;
             let remaining: F32 = ak_geo_length_squared(ak_world_relative(camera.position,next.anchor,1024.0));
-            if !q.obsolete && next.stamp == stamp && next.sky_key == sky && next.size == size && next.cell == cell &&
+            if !q.obsolete && next.stamp == stamp && next.lighting == lighting && next.motion == motion && next.light_motion == light_motion && next.sky_key == sky && next.size == size && next.cell == cell &&
                 lib.canvas_time >= next.seconds && lib.canvas_time-next.seconds < 0.75 &&
                 remaining < distance && remaining < span*span*0.0625 {
                 *g = move next;
+                g.seen = lib.canvas_time;
                 if remaining < span*span*0.015625 {
                     prep.action = 7;
                     return ak_prep_end(prep,6,begin);
@@ -1301,12 +1326,14 @@ native {
                 can_scroll = true;
             }
         }
-        if same && fresh && !g.animated { prep.action = 1; return ak_prep_end(prep,6,begin); }
+        if same && fresh && !pose { prep.action = 1; return ak_prep_end(prep,6,begin); }
         let mut mark: U64 = ak_prep_end(prep,6,begin);
         if can_scroll {
             if q.pending { prep.action = 6; return mark; }
             let mut input: AkVolumeInput = zero<AkVolumeInput>();
             input.box_ = ak_akari_grid(&mut input.g,camera,size,cell,span);
+            input.g.light_motion = light_motion; input.g.seen = lib.canvas_time;
+            input.g.lighting = lighting; input.g.motion = motion; input.g.pose_time = lib.canvas_time;
             input.g.stamp = stamp; input.g.sky_key = sky; input.g.seconds = lib.canvas_time;
             input.items = ak_voxel_items(world,camera,lib,input.box_);
             if ak_volume_copy(&mut input,lib) {
@@ -1321,13 +1348,14 @@ native {
         }
         q.obsolete = true;
         prep.action = 4;
-        if !same || g.animated {
+        if !same || pose {
+            g.pose_time = lib.canvas_time; g.motion = motion;
             prep.action = 2;
             if compatible && !same { prep.action = 3; }
             ak_akari_geometry(g,world,camera,lib,size,cell,span);
             mark = ak_prep_end(prep,7,mark);
         }
-        g.stamp = stamp; g.sky_key = sky; g.seconds = lib.canvas_time;
+        g.stamp = stamp; g.sky_key = sky; g.seconds = lib.canvas_time; g.lighting = lighting; g.light_motion = light_motion;
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,g.anchor,lib);
         ak_akari_direct(g,&lights,cell,span);
         mark = ak_prep_end(prep,8,mark);

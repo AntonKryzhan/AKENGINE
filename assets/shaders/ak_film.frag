@@ -194,7 +194,42 @@ void main() {
 #endif
 
 #ifdef AK_METER
-void main() {
+// One fragment for the entire frame. Keep the metering history in the
+// existing RGBA16F ping-pong target (EV, focus in m, f-number, CoC gain).
+float focusTarget() {
+    float distances[25];
+    int weights[25];
+    int n=0,total=0;
+    for(int i=0;i<25;i++) {
+        ivec2 q=ivec2(i%5,i/5)-2;
+        vec2 uv=.5+vec2(q)*vec2(.16,.14);
+        float z=depth(ivec2(uv*vec2(textureSize(depthMap,0))));
+        if(!(z>post.offset.x && z<post.size.w)) continue;
+        int w=i==12 ? 4 : (all(lessThanEqual(abs(q),ivec2(1))) ? 2 : 1);
+        int j=n;
+        while(j>0) {
+            if(distances[j-1]<=z) break;
+            distances[j]=distances[j-1]; weights[j]=weights[j-1]; --j;
+        }
+        distances[j]=z; weights[j]=w; total+=w; ++n;
+    }
+    if(n<3) return 14.;
+    int count=0;
+    float center=14.;
+    for(int i=0;i<n;i++) {
+        count+=weights[i];
+        if(count*100>=total*35) { center=distances[i]; break; }
+    }
+    float power=0.,mass=0.;
+    for(int i=0;i<n;i++) {
+        if(abs(distances[i]-center)>.22*center) continue;
+        power+=float(weights[i])/distances[i]; mass+=float(weights[i]);
+    }
+    return clamp(mass/power,.35,14.);
+}
+
+float meterEV() {
+    if(setting(1u)<=0.) return 0.;
     float sum=0.0,total=0.0;
     for(int i=0;i<192;++i) {
         vec2 uv=(vec2(i%16,i/16)+0.5)/vec2(16,12);
@@ -208,7 +243,22 @@ void main() {
         float old=texelFetch(historyMap,ivec2(0),0).r;
         ev=mix(old,ev,1.0-exp(-setting(4u)*setting(17u)));
     }
-    result=vec4(clamp(ev,setting(2u),setting(3u)),0,0,1);
+    return clamp(ev,setting(2u),setting(3u));
+}
+void main() {
+    result=vec4(meterEV(),0,0,1);
+    if(post.offset.z<.5) return;
+    float focus=focusTarget();
+    if(post.offset.z>1.5) {
+        float old=texelFetch(historyMap,ivec2(0),0).g;
+        if(old>=.35 && old<=14.) {
+            if(abs(old-focus)<.02*old) focus=old;
+            else focus=1./mix(1./old,1./focus,1.-exp(-9.*setting(17u)));
+        }
+    }
+    float stop=2.+30.*clamp((14./focus-1.)/13.,0.,1.);
+    float gain=85.*85.*float(textureSize(sourceMap,0).x)/(72.*stop*max(1.,1000.*focus-85.));
+    result.gba=vec3(focus,stop,gain);
 }
 #endif
 
@@ -219,6 +269,10 @@ const mat2 golden=mat2(-0.737368879,0.675490294,-0.675490294,-0.737368879);
 
 #if defined(AK_SEED) || defined(AK_LENS)
 float coc(float z) {
+    if(post.offset.z>.5) {
+        vec4 lens=texelFetch(meterMap,ivec2(0),0);
+        return clamp(lens.a*(1.-lens.g/(z>0.?z:post.size.w)),-setting(12u),setting(12u));
+    }
     float a=post.lens.w;
     if(opt(0u)==2.0) a*=0.25*85.0*85.0*float(textureSize(sourceMap,0).x)/(72.0*opt(1u)*max(1.0,1000.0*post.lens.z-85.0));
     return clamp(a*(1.0-post.lens.z/(z>0.0?z:post.size.w)),-setting(12u),setting(12u));
@@ -347,7 +401,7 @@ vec4 tent(sampler2D image,vec2 uv) {
 }
 vec3 resolveLens(vec2 xy,float z) {
     vec3 rgb=textureLod(sourceMap,xy*post.size.xy,0.0).rgb;
-    if(post.lens.w<=0.0) return rgb;
+    if(post.lens.w<=0.0 && post.offset.z<.5) return rgb;
     vec2 uv=xy*0.5/vec2(textureSize(nearMap,0));
     vec4 front=tent(nearMap,uv);
     float radius=coc(z);

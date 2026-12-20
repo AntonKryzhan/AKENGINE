@@ -19,6 +19,7 @@ native {
     }
 
     fn ak_post_control_value(doc: &AkDocument, p: AkPost, k: USize) -> F32 {
+        if k == 15 && p.autofocus && p.values[15] == 0.0 { return 4.0; }
         if k >= 62 { return p.optics[k-62]; }
         if k >= 54 { return ak_shot_value(doc,k-54); }
         if k == 16 || k == 37 { return 0.0; }
@@ -58,6 +59,7 @@ native {
                 else if k >= 62 { p.optics[k-62] = d.optics[k-62]; }
                 app.fx_saved[k] = 0.0;
             }
+            if page == 5 || page == 9 { p.autofocus = false; }
             if page == 9 { p.optics[1] = d.optics[1]; }
             if page == 7 { p.values[11] = d.values[11]; p.values[12] = d.values[12]; }
         }
@@ -151,7 +153,7 @@ native {
         return true;
     }
 
-    fn ak_post_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
+    fn ak_post_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32) -> Unit {
         if app.sky_page == 0 || app.sky_page > 11 { return; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
@@ -215,7 +217,29 @@ native {
             let text: Buffer<U8> = ak_property_decimal(cast<F64>(value),true);
             let mut label: Utf8 = labels[(app.sky_page-1)*8+i];
             if idx == 63 { label = "85 mm   f /"; }
-            ak_ui_text(canvas,AkRect(x+10,r.y,112,r.h),utf8_bytes(label),15,0xffd0e4f6);
+            if idx == 14 {
+                let mut title: Utf8 = "AF Off   Focus";
+                if p.autofocus { title = "AF On   Focus"; }
+                ak_ui_button(canvas,AkRect(x+6,r.y,111,r.h),title,p.autofocus,true);
+            } else { ak_ui_text(canvas,AkRect(x+10,r.y,112,r.h),utf8_bytes(label),15,0xffd0e4f6); }
+            if p.autofocus && (idx == 14 || idx == 15 || idx == 63) {
+                if focus >= 0.35 && focus <= 14.0 && ak_film_active(p) {
+                    let mut reading: F32 = focus;
+                    let mut unit: Utf8 = "Auto  m";
+                    if idx != 14 {
+                        let effective: AkPost = ak_film_af(p,focus,0.0,0.0);
+                        reading = effective.optics[1]; unit = "Auto  f/";
+                    }
+                    let shown: Buffer<U8> = ak_property_decimal(floor(cast<F64>(reading)*100.0+0.5)*0.01,true);
+                    ak_ui_text(canvas,AkRect(r.x-26,r.y,64,25),utf8_bytes(unit),14,0xffa4efda);
+                    ak_ui_text(canvas,AkRect(r.x+40,r.y,72,25),slice(&shown,0,len(&shown)),14,0xffa4efda);
+                } else {
+                    let mut mode: Utf8 = "Auto   0.35 - 14 m";
+                    if idx != 14 { mode = "Auto   f/2 - f/32"; }
+                    ak_ui_text(canvas,AkRect(r.x-26,r.y,138,25),utf8_bytes(mode),14,0xffa4efda);
+                }
+                continue;
+            }
             ak_ui_button(canvas,AkRect(r.x-30,r.y,26,25),"-",false,true);
             ak_ui_button(canvas,AkRect(r.x+85,r.y,28,25),"+",false,true);
             ak_rect(&mut canvas.frame,r,0xff213346);
@@ -297,6 +321,14 @@ native {
             if app.sky_page == 9 && i == 2 && p.optics[0] == 2.0 { idx = 63; }
             let r: AkRect = ak_sky_control(vp,i);
             if y < r.y || y >= r.y+r.h { continue; }
+            if idx == 14 && x >= vp.x+14 && x < vp.x+125 {
+                app.field_ = 0;
+                let mut on: F32 = 1.0;
+                if p.autofocus { on = 0.0; }
+                ak_post_edit(&mut app.doc,84,on);
+                return true;
+            }
+            if p.autofocus && (idx == 14 || idx == 15 || idx == 63) { return true; }
             let mut value: F32 = ak_post_control_value(&app.doc,p,idx);
             if ak_rect_hit(r,x,y) {
                 app.text = ak_property_decimal(cast<F64>(value),true);
@@ -319,12 +351,12 @@ native {
         return AkRect(vp.x+14+cast<I32>(i)*87,vp.y+408,83,27);
     }
 
-    fn ak_sky_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
+    fn ak_sky_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32) -> Unit {
         if app.play.active || vp.w < 395 || vp.h < 418 { return; }
         ak_ui_button(canvas,ak_sky_button(vp),"Sky",app.sky_panel && app.sky_page == 0,true);
         ak_ui_button(canvas,ak_post_button(vp),"Post FX",app.sky_panel && app.sky_page != 0,true);
         if !app.sky_panel { return; }
-        if app.sky_page != 0 { ak_post_panel(canvas,app,vp); return; }
+        if app.sky_page != 0 { ak_post_panel(canvas,app,vp,focus); return; }
         let mut w: AkWeather = app.doc.live.scene.world.weather;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }
         let x: I32 = vp.x+8;

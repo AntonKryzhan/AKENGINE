@@ -883,7 +883,15 @@ native {
                 app.land.radius = app.terrain.values[0]; app.land.strength = app.terrain.values[1];
             }
             ak_land_draw(canvas,&*app,vp);
-            ak_sky_draw(canvas,&*app,vp);
+            let mut focus: F32 = target.frame.film.focus;
+            if target.active && len(&target.gpu.live) != 0 {
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                if len(&session.frames) != 0 {
+                    let current: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                    focus = current.post.focus;
+                }
+            } else if target.scaled { focus = target.preview.film.focus; }
+            ak_sky_draw(canvas,&*app,vp,focus);
             if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
                 ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
             }

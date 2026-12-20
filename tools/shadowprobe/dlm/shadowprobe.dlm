@@ -472,6 +472,15 @@ native {
             shadow_object(&mut stand,&mut lib,AkVec3(cast<F32>(i%16)-8.0,0.0,cast<F32>(i/16)+1.0),AkVec3(1.0,y,1.0));
             lib.bindings[i].mesh = 8;
         }
+        // First verify the procedural path, then exercise the phase-shared
+        // triangle fallback explicitly on the same set of 193 instances.
+        {
+            let scene: AkVkScene = ak_vk_scene(&stand,camera,&lib,true);
+            let mut clusters: AkRayPacket = zero<AkRayPacket>();
+            if ak_ray_pack(&mut clusters,&scene.ray_objects,&lib,1048576,true).result != 0 ||
+                clusters.clusters != 2 || len(&clusters.objects) != 2 || len(&clusters.shapes) != 2 { return 138; }
+        }
+        lib.policy.no_clusters = true;
         for j in 0..4 {
             if j == 1 { lib.canvas_time = 0.7; }
             if j == 3 { shadow_move(&mut stand,0.4); }
@@ -496,7 +505,7 @@ native {
     }
 
     fn rtgi_model() -> Bool {
-        if size_of<AkRtGiPush>() != 96 { return false; }
+        if size_of<AkRtGiPush>() != 104 { return false; }
         let odd: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(353,217),134217728);
         let uhd: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(3840,2160),4294967295);
         let tiny: AkPerfRtGi = ak_rtgi_grid(VkExtent2D(1,1),224);
@@ -533,6 +542,7 @@ native {
         let mut last: U64 = 0;
         for i in 0..16 {
             if i == 2 { camera.position.x = 0.15; }
+            if i == 3 { camera.tangent_y = camera.tangent_y*0.99; }
             if i == 4 { camera.cut = 1; }
             if i == 6 { world.entities[4].light.intensity = 0.0; }
             if i == 8 { shadow_move(&mut world,1.4); }
@@ -548,6 +558,7 @@ native {
             let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
             if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,&lib).result != 0 { return 103; }
             let r: AkPerfRays = state.sun.stats.lighting.rays;
+            if state.sun.stats.lighting.faces != 0 || len(&state.sun.dirty) != 0 || len(&state.sun.batches) != 0 { return 109; }
             let gi: AkPerfRtGi = r.gi;
             if r.mode != 7 || gi.width != 177 || gi.height != 109 || gi.bytes != 177*109*208+16 { return 104; }
             if i < 10 && (gi.restir != 1 || gi.passes != 3) { return 105; }

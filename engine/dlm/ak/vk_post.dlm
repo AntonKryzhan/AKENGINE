@@ -13,9 +13,9 @@ native {
     }
     record AkVkPostState repr(C) {
         settings: AkPost; clock: AkFilmClock; output: VkExtent2D; passes: Buffer<AkVkPostPass>; ray_film: Bool;
-        bound: U32;
+        bound: U32; report_lens: Bool; lens_offset: U64; focus: F32;
     }
-    record AkVkPostPlan repr(C) { ids: Array<USize,18>; }
+    record AkVkPostPlan repr(C) { ids: Array<USize,18>; meter: USize; bank: USize; }
     record AkVkPostPush repr(C) {
         params: Array<F32,16>; projection: Array<F32,4>; size: Array<F32,4>;
         rotation: Array<F32,4>; offset: Array<F32,4>;
@@ -31,6 +31,10 @@ native {
             p.params[0] = 1.0; p.params[5] = 1.0; p.params[6] = 1.0;
         }
         p.offset[0] = camera.near;
+        if state.settings.autofocus {
+            p.offset[2] = 1.0;
+            if state.clock.tracking { p.offset[2] = 2.0; }
+        }
         if state.settings.inspect == 2 { p.offset[3] = 1.0; }
         if kind == 4 && state.ray_film { p.offset[1] = 1.0; }
         p.projection = ak_vk_camera_projection(camera);
@@ -54,8 +58,8 @@ native {
     fn ak_vk_film_compatible(a: AkPost, b: AkPost) -> Bool {
         if ak_film_active(a) != ak_film_active(b) { return false; }
         return !ak_film_active(a) || ((a.values[11] > 0.0) == (b.values[11] > 0.0) &&
-            (a.values[13] > 0.0) == (b.values[13] > 0.0) && (a.film[1] > 0.0) == (b.film[1] > 0.0) &&
-            (a.values[15] > 0.0) == (b.values[15] > 0.0) && ak_film_scatter(a) == ak_film_scatter(b) &&
+            (a.values[13] > 0.0) == (b.values[13] > 0.0) && ak_film_metered(a) == ak_film_metered(b) &&
+            ak_film_dof(a) == ak_film_dof(b) && ak_film_scatter(a) == ak_film_scatter(b) &&
             ak_film_lens(a) == ak_film_lens(b));
     }
 
@@ -110,7 +114,9 @@ native {
     fn ak_vk_post_refresh(post: &mut AkVkPostState) -> Bool {
         let mut key: U32 = 1;
         if post.settings.akari[7] > 1.0 { key = key | U32(2); }
-        if ak_film_active(post.settings) && (post.settings.values[13] > 0.0 || post.settings.film[1] > 0.0) {
+        if post.settings.autofocus { key = key | U32(16); }
+        if post.clock.tracking { key = key | U32(32); }
+        if ak_film_active(post.settings) && (post.settings.values[13] > 0.0 || ak_film_metered(post.settings)) {
             if post.clock.valid { key = key | U32(4); }
             if post.clock.history.frame%2 != 0 { key = key | U32(8); }
         }
@@ -149,18 +155,18 @@ native {
             let mut source: OpaqueHandle = main;
             if k > 0 && k < 4 { source = prev; }
             let mut old: OpaqueHandle = source;
-            if (k == 5 || k == 6) && post.clock.valid {
+            if ((k == 5 || k == 6) && post.clock.valid) || (k == 6 && post.clock.tracking) {
                 old = resource_get(&post.passes[ak_vk_post_other(post,i)].image).view;
             }
             let mut views: Array<OpaqueHandle,5> = zero<Array<OpaqueHandle,5>>();
             for j in 0..5 {
                 let mut image: OpaqueHandle = source;
                 if j == 1 { image = old; }
-                if j == 2 && k == 7 { image = meter; }
+                if j == 2 && (k == 7 || ((k == 8 || k == 9) && post.settings.autofocus)) { image = meter; }
                 if k == 15 && j == 0 { image = aux[1]; }
                 if (k == 10 || k == 11) && j == 0 { image = aux[6]; }
                 if (k == 10 || k == 11) && (j == 1 || j == 2) { image = aux[j-1]; }
-                if k == 7 && post.settings.values[15] > 0.0 && j >= 3 { image = aux[j-1]; }
+                if k == 7 && ak_film_dof(post.settings) && j >= 3 { image = aux[j-1]; }
                 if k == 13 && j == 0 { image = aux[4]; }
                 if k == 14 && j == 1 { image = aux[5]; }
                 views[j] = image;
@@ -173,6 +179,23 @@ native {
             else { main = out; }
         }
         ak_vk_post_images(api,frame,tone,array<Array<OpaqueHandle,5>>(main,glow[0],glow[1],glow[2],glow[3]));
+    }
+
+    // Only editors consume this 1x1 RGBA16F sample, after the normal frame fence.
+    unsafe fn ak_vk_lens_read(api: &AkVkApi, post: &mut AkVkPostState, staging: &AkVkMemory) -> AkVkStatus {
+        let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
+        let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
+        if status.result != 0 { return status; }
+        let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
+        if sync.result != 0 { return sync; }
+        let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
+        let ptr: Ptr<U8> = ptr_offset(base,cast<USize>(post.lens_offset));
+        let src: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr)),2);
+        // G stores positive normal binary16 values in [0.35, 14] metres.
+        let half: U32 = src[0] >> 16;
+        let focus: F32 = from_bits<F32>((half+U32(114688)) << 13);
+        if focus >= 0.35 && focus <= 14.0 { post.focus = focus; }
+        return ak_vk_ok();
     }
 
     fn ak_vk_post_plan(graph: &mut AkVkGraph, post: &AkVkPostState, hdr: USize, base: USize, normal: USize,
@@ -201,25 +224,27 @@ native {
             } else if k == 13 { ak_vk_graph_use(graph,aux[4],sampled); }
             else { ak_vk_graph_use(graph,main,sampled); }
             if k == 14 { ak_vk_graph_use(graph,aux[5],sampled); }
-            if k == 7 && post.settings.values[15] > 0.0 {
+            if k == 7 && ak_film_dof(post.settings) {
                 ak_vk_graph_use(graph,aux[2],sampled); ak_vk_graph_use(graph,aux[3],sampled);
             }
-            if (k == 5 || k == 6) && post.clock.valid {
+            if ((k == 5 || k == 6) && post.clock.valid) || (k == 6 && post.clock.tracking) {
                 let image: OpaqueHandle = resource_get(&post.passes[ak_vk_post_other(post,i)].image).image;
                 let prior: USize = ak_vk_graph_image_import(graph,image,1,1,sampled);
                 ak_vk_graph_use(graph,prior,sampled);
             }
             if k >= 4 { ak_vk_graph_use(graph,lights,storage); }
             if k == 4 && indirect { ak_vk_graph_use(graph,probes,storage); }
-            if k == 4 || k == 5 || k == 7 || k == 8 || k == 9 {
+            if k == 4 || k == 5 || k == 6 || k == 7 || k == 8 || k == 9 {
                 if k == 4 { ak_vk_graph_use(graph,base,sampled); ak_vk_graph_use(graph,normal,sampled); }
                 ak_vk_graph_use(graph,emission,sampled);
                 ak_vk_graph_use(graph,depth,AkVkAccess(0x80,0x20,4,false,true));
             }
-            if k == 7 && post.settings.film[1] > 0.0 { ak_vk_graph_use(graph,meter,sampled); }
+            if (k == 7 && ak_film_metered(post.settings)) || ((k == 8 || k == 9) && post.settings.autofocus) {
+                ak_vk_graph_use(graph,meter,sampled);
+            }
             ak_vk_graph_use(graph,out,color);
             if k < 4 { glow[k] = out; prev = out; }
-            else if k == 6 { meter = out; }
+            else if k == 6 { meter = out; result.meter = out; result.bank = i; }
             else if k >= 8 && k <= 13 { aux[k-8] = out; }
             else if k == 15 { aux[6] = out; }
             else { main = out; }

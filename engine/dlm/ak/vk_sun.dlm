@@ -486,7 +486,9 @@ native {
         stats.visible = scene.lamps.visible;
         stats.culled = scene.lamps.culled;
         stats.shadowed = scene.lamps.shadowed;
-        stats.faces = len(&scene.lamps.faces);
+        // An RT frame can reuse a collection with local light descriptors.
+        // The placeholder depth target has no raster face storage.
+        if !policy.no_local && !policy.no_shadows { stats.faces = len(&scene.lamps.faces); }
         let groups: USize = cast<USize>(scene.gpu.words[6330]);
         if groups != 0 { stats.grid = 18432; }
         if !policy.no_volume && scene.gpu.words[6290] != 0 && from_bits<F32>(scene.gpu.words[6311]) > 0.0 {

@@ -12,7 +12,7 @@ native {
     record AkProbeCache repr(C) {
         rebuild: Bool; capacity: USize; occupied: AkAabb;
         center: AkWorldPosition; pitch: F32; frame: USize; cursor: USize;
-        geometry: U64; lighting: U64; stats: AkPerfProbes; surfaces: AkVoxelCache;
+        geometry: U64; lighting: U64; authored: U64; motion: U64; seconds: F64; seen: F64; stats: AkPerfProbes; surfaces: AkVoxelCache;
     }
 
     record AkVkProbes repr(C) {
@@ -57,16 +57,21 @@ native {
 
     // Hash only participating surfaces. Camera rotations, jitter, light edits
     // and screen-space LOD must not cause another geometry upload.
-    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, items: &Buffer<AkVoxelItem>) -> U64 {
+    fn ak_probe_geometry(world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary, items: &Buffer<AkVoxelItem>, motion: &mut U64) -> U64 {
         let mut hash: U64 = ak_sun_mix(lib.generation,lib.geometry_epoch);
         for row in 0..len(items) {
             let e: &AkEntity = &world.entities[items[row].slot];
             let item: AkRasterInstance = items[row].instance;
             let mesh: &AkMesh = &lib.meshes[item.binding.mesh];
-            hash = ak_sun_mix(hash,ak_sun_stamp(ak_ecs_position(e),e.transform.value,camera.position.cell,item.binding));
+            let placement: U64 = ak_sun_stamp(ak_ecs_position(e),e.transform.value,camera.position.cell,item.binding);
+            if e.script.kind != 0 {
+                hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(item.binding.mesh)),cast<U64>(item.binding.material));
+                *motion = ak_sun_mix(*motion,placement);
+            } else { hash = ak_sun_mix(hash,placement); }
             hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(len(&mesh.indices))),cast<U64>(len(&mesh.vertices)));
             if len(&mesh.rig.weights) != 0 {
-                hash = ak_sun_mix(ak_sun_mix(hash,bits(lib.canvas_time)),cast<U64>(e.playback.clip));
+                *motion = ak_sun_mix(*motion,bits(lib.canvas_time));
+                hash = ak_sun_mix(hash,cast<U64>(e.playback.clip));
                 hash = ak_sun_mix(ak_sun_mix(hash,cast<U64>(bits(e.playback.rate))),cast<U64>(bits(e.playback.start)));
             }
         }
@@ -120,9 +125,14 @@ native {
 
     // A donor can be behind the eye, so the view's clustered lists cannot
     // be used for injection. Keep every light intersecting the probe volume.
-    fn ak_probe_lights(words: &mut Buffer<U32>, world: &AkWorld, center: AkWorldPosition, lib: &AkMeshLibrary, pitch: F32) -> U64 {
+    fn ak_probe_lights(words: &mut Buffer<U32>, world: &AkWorld, center: AkWorldPosition, lib: &AkMeshLibrary, pitch: F32, authored: &mut U64) -> U64 {
         let sources: Buffer<AkRasterLight> = ak_raster_sun(world,center,lib);
         let mut hash: U64 = 1;
+        let w: AkWeather = world.weather;
+        if w.enabled {
+            *authored = ak_sun_vec(U64(1),AkVec3(w.hour,w.cycle,w.haze));
+            *authored = ak_sun_mix(*authored,cast<U64>(bits(w.clouds)));
+        }
         words[6347] = cast<U32>(len(&*words));
         for i in 0..len(&sources) {
             let light: AkRasterLight = sources[i];
@@ -142,6 +152,18 @@ native {
             if l.kind != 0 {
                 hash = ak_sun_vec(hash,ak_world_cell_delta(center.cell,light.origin.cell,1024.0));
                 hash = ak_sun_mix(ak_sun_mix(ak_sun_mix(hash,bits(light.origin.x)),bits(light.origin.y)),bits(light.origin.z));
+            }
+            if !light.solar {
+                let mut stable: U64 = ak_sun_mix(*authored,cast<U64>(l.kind));
+                if !light.moving {
+                    if l.kind != 0 {
+                        stable = ak_sun_vec(stable,ak_world_cell_delta(center.cell,light.origin.cell,1024.0));
+                        stable = ak_sun_mix(ak_sun_mix(ak_sun_mix(stable,bits(light.origin.x)),bits(light.origin.y)),bits(light.origin.z));
+                    }
+                    stable = ak_sun_vec(stable,light.forward);
+                }
+                stable = ak_sun_vec(ak_sun_vec(stable,l.color),AkVec3(l.range,inner,outer));
+                *authored = ak_sun_mix(stable,cast<U64>(bits(l.intensity)));
             }
             ak_vk_akari_append(words,p,bits(l.range));
             ak_vk_akari_append(words,light.forward,bits(cast<F32>(l.kind)));
@@ -249,21 +271,28 @@ native {
         camera.view = ak_geo_quat_identity();
         let box_: AkFrustum = ak_vis_orthographic(ak_akari_grey(-5.0*pitch),ak_akari_grey(5.0*pitch));
         let items: Buffer<AkVoxelItem> = ak_voxel_items(world,camera,lib,box_);
-        let geometry: U64 = ak_probe_geometry(world,camera,lib,&items);
+        let mut motion: U64 = 1;
+        let mut authored: U64 = 0;
+        let geometry: U64 = ak_probe_geometry(world,camera,lib,&items,&mut motion);
         let start: USize = len(&*words);
-        let lighting: U64 = ak_probe_lights(words,world,center,lib,pitch);
+        let lighting: U64 = ak_probe_lights(words,world,center,lib,pitch,&mut authored);
         let cold: Bool = cache.frame == 0 || cache.pitch != pitch || cache.stats.mode != policy.probes ||
             cache.stats.filtered == policy.raw_probes;
         let scroll: Bool = ak_geo_length_squared(shift) > 0.0;
-        let rebuild: Bool = cold || scroll || cache.geometry != geometry;
-        let mut changed: Bool = cache.lighting != lighting || cache.geometry != geometry;
+        // Refresh moving surfaces at 12 Hz. Edits, rewinds, scrolling and
+        // newly exposed cells still take effect on the first affected frame.
+        let elapsed: F64 = lib.canvas_time-cache.seconds;
+        let pose: Bool = cache.motion != motion && (lib.canvas_time <= cache.seen || elapsed >= 1.0/12.0);
+        cache.seen = lib.canvas_time;
+        let rebuild: Bool = cold || scroll || cache.geometry != geometry || pose;
+        let mut changed: Bool = cache.authored != authored || cache.geometry != geometry || pose;
         let mut stats: AkPerfProbes = zero<AkPerfProbes>();
         stats.mode = policy.probes;
         stats.count = 256;
         stats.filtered = !policy.raw_probes;
         stats.voxels = cache.stats.voxels;
         stats.lights = cast<USize>(words[6348]);
-        stats.relight = rebuild || changed;
+        stats.relight = rebuild || changed || cache.lighting != lighting;
         if stats.relight { ak_probe_bins(words,pitch); }
         else {
             // The stored surfaces already contain shadowed radiance.
@@ -276,13 +305,13 @@ native {
             if cold || scroll { cache.surfaces = zero<AkVoxelCache>(); }
             let mut bounds: AkAabb = zero<AkAabb>();
             stats.voxels = ak_probe_build(words,&items,lib,box_,pitch,&mut bounds,&mut cache.surfaces,world);
-            cache.occupied = bounds;
+            cache.occupied = bounds; cache.motion = motion; cache.seconds = lib.canvas_time;
             mark = ak_prep_end(prep,4,mark);
         }
         cache.rebuild = rebuild;
         if cache.capacity < 4096 { cache.capacity = 4096; }
         let partial: Bool = rebuild && !cold && !scroll && stats.voxels <= cache.capacity &&
-            cache.lighting == lighting && cache.surfaces.hits != 0 && stats.voxels != 0;
+            cache.authored == authored && cache.surfaces.hits != 0 && stats.voxels != 0;
         while stats.voxels > cache.capacity {
             cache.capacity = cache.capacity*2;
             changed = true;
@@ -329,7 +358,7 @@ native {
         cache.cursor = (cache.cursor+budget)%256;
         cache.frame = cache.frame+1;
         cache.center = center; cache.pitch = pitch;
-        cache.geometry = geometry; cache.lighting = lighting;
+        cache.geometry = geometry; cache.lighting = lighting; cache.authored = authored;
         stats.uploaded = cast<U64>(len(&*words)-start)*4;
         cache.stats = stats;
         return ak_prep_end(prep,5,mark);
