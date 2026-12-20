@@ -458,7 +458,12 @@ native {
             let grass: Bool = index == 8 && mode == 2 && !sections && !library.policy.no_clusters &&
                 len(&bucket.objects) >= 128 && library.materials[material].effect == 1 &&
                 library.materials[material].shader == 0 && library.materials[material].texture.index == 0;
-            if grass {
+            // Reuse the stable four-pass Morton sort for tree stands and
+            // repeated rigid imports. Each 64-lane tile owns conservative bounds.
+            let forest: Bool = !library.policy.no_clusters && !sections && len(&bucket.objects) >= 32 &&
+                ((index == 9 && mode >= 2) || (index >= 10 && mode == 1)) &&
+                !ak_material_blends(library.materials[material].surface);
+            if grass || forest {
                 if i >= len(&cache.grass) { resize(&mut cache.grass,i+1); }
                 ak_grass_order(&mut cache.grass[i],bucket,mesh.bounds,camera.position);
                 ak_grass_bounds(&mut scene.gpu,&cache.grass[i],group,camera);
@@ -482,7 +487,7 @@ native {
                 resize(&mut scene.gpu.words,objects+count*16);
                 for k in 0..count {
                     let mut row: USize = first+k;
-                    if grass { row = cache.grass[i].order[row]; }
+                    if grass || forest { row = cache.grass[i].order[row]; }
                     let item: AkGpuObject = bucket.objects[row];
                     largest = ak_geo_max_scalar(largest,ak_geo_max_scalar(abs(item.scale.x),ak_geo_max_scalar(abs(item.scale.y),abs(item.scale.z))));
                     ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);

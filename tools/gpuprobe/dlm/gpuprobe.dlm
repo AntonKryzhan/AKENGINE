@@ -1,5 +1,6 @@
 module ak.gpuprobe
 import ak.scene
+import ak.residency
 import ak.vk_deferred
 import ak.profile_export
 import std.native_os
@@ -426,7 +427,26 @@ native {
         return len(&bad) == 0;
     }
 
+    fn gpu_forest_residency() -> Bool {
+        if !ak_forest_asset(utf8_bytes("Assets/Vegetation/Oak.obj")) || ak_forest_asset(utf8_bytes("Assets/Building.obj")) { return false; }
+        let mut world: AkWorld = zero<AkWorld>();
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        gpu_add(&mut world,&mut lib,9,AkVec3(700.0,0.0,0.0),AkVec3(1.0,1.0,1.0));
+        world.entities[0].mesh.mesh = ak_text_copy(utf8_bytes("builtin:pine"));
+        let mut state: AkResidency = zero<AkResidency>();
+        state.grid = ak_partition_create(ak_partition_default());
+        ak_residency_sync(&mut state,&world);
+        state.forest.far = 100.0;
+        if !ak_forest_update(&mut state.forest,&world,zero<AkWorldPosition>(),true) || state.forest.demand[0] != 0 { return false; }
+        if !ak_forest_update(&mut state.forest,&world,ak_world_make(270.0,0.0,0.0,1024.0),false) ||
+            state.forest.demand[0] != 1 { return false; }
+        if !ak_forest_update(&mut state.forest,&world,ak_world_make(400.0,0.0,0.0,1024.0),false) ||
+            state.forest.demand[0] != 2 { return false; }
+        return !ak_forest_update(&mut state.forest,&world,ak_world_make(330.0,0.0,0.0,1024.0),false);
+    }
+
     fn main() -> I32 {
+        if !gpu_forest_residency() { return 13; }
         if os_arg_count() != 0 && !gpu_oct_bake() { return 12; }
         if !gpu_oct_views() { return 11; }
         if !gpu_open_lods() { return 10; }

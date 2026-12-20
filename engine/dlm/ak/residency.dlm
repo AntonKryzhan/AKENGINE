@@ -7,7 +7,60 @@ import ak.settings
 native {
     record AkDrawLink repr(C) { index: USize; resolved: Bool; visible: Bool; }
     record AkCellDemand repr(C) { priority: U32; draw: Bool; }
+    record AkForestStream repr(C) {
+        slots: Buffer<USize>; demand: Buffer<U8>; eye: AkWorldPosition; ready: Bool; far: F32;
+    }
+
+    fn ak_forest_asset(path: Slice<U8>) -> Bool {
+        if ak_text_equal(path,utf8_bytes("builtin:pine")) || ak_text_equal(path,utf8_bytes("builtin:grass")) { return true; }
+        let folder: Slice<U8> = utf8_bytes("vegetation");
+        let mut first: USize = 0;
+        for i in 0..len(path) {
+            if path[i] == 47 || path[i] == 92 {
+                if i-first == len(folder) {
+                    let mut match_: Bool = true;
+                    for j in 0..len(folder) { if ak_asset_lower(path[first+j]) != folder[j] { match_ = false; break; } }
+                    if match_ { return true; }
+                }
+                first = i+1;
+            }
+        }
+        return false;
+    }
+
+    // Guard the shadow clipmaps even for a short far plane. Keep one extra
+    // band on retreat so a camera moving across a boundary does not thrash.
+    fn ak_forest_demand(distance2: F32, far: F32, previous: U8) -> U8 {
+        let mut draw: F32 = far+224.0;
+        let mut warm: F32 = far+352.0;
+        if previous == 2 { draw = draw+64.0; }
+        if previous != 0 { warm = warm+64.0; }
+        if distance2 <= draw*draw { return 2; }
+        if distance2 <= warm*warm { return 1; }
+        return 0;
+    }
+
+    fn ak_forest_update(f: &mut AkForestStream, world: &AkWorld, camera: AkWorldPosition, dirty: Bool) -> Bool {
+        if len(&f.slots) == 0 { return false; }
+        if f.ready && !dirty && ak_geo_length_squared(ak_world_relative(camera,f.eye,1024.0)) < 1024.0 { return false; }
+        f.ready = true; f.eye = camera;
+        let mut changed: Bool = false;
+        for i in 0..len(&f.slots) {
+            let slot: USize = f.slots[i];
+            if slot >= len(&world.entities) { continue; }
+            let e: &AkEntity = &world.entities[slot];
+            let delta: AkVec3 = ak_world_relative(ak_ecs_position(e),camera,1024.0);
+            let scale: AkVec3 = e.transform.value.scale;
+            let range: F32 = f.far+8.0*ak_geo_length(scale);
+            let old: U8 = f.demand[slot];
+            let level: U8 = ak_forest_demand(delta.x*delta.x+delta.z*delta.z,range,old);
+            if old != level { changed = true; f.demand[slot] = level; }
+        }
+        return changed;
+    }
+
     record AkResidency repr(C) {
+        forest: AkForestStream;
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>; texture_parts: Buffer<USize>;
         texture_ids: Buffer<AkResourceHandle>; material_keys: Buffer<USize>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
@@ -60,14 +113,25 @@ native {
 
     fn ak_residency_sync(state: &mut AkResidency, world: &AkWorld) -> Unit {
         ak_partition_sync(&mut state.grid,world);
+        state.forest = zero<AkForestStream>();
+        state.forest.demand = buffer<U8>(len(&world.entities));
         state.library.selection.enabled = true;
         resize(&mut state.library.selection.lights,0);
         for i in 0..len(&world.order) {
             let id: U32 = world.order[i];
+            let slot: USize = cast<USize>(id)-1;
+            let e: &AkEntity = &world.entities[slot];
+            if (e.components & U32(5)) == 5 { state.forest.far = ak_geo_max_scalar(state.forest.far,e.camera.far); }
+            state.forest.demand[slot] = 3;
+            if (e.components & U32(17)) == 17 && e.script.kind == 0 && e.terrain.cells == 0 &&
+                ak_forest_asset(slice(&e.mesh.mesh,0,len(&e.mesh.mesh))) {
+                push(&mut state.forest.slots,slot);
+            }
             if (world.entities[cast<USize>(id)-1].components & U32(9)) == U32(9) {
                 push(&mut state.library.selection.lights,id);
             }
         }
+        if state.forest.far <= 0.0 { state.forest.far = 1024.0; }
     }
 
     fn ak_residency_radix(input: &Buffer<U32>, output: &mut Buffer<U32>, shift: U32) -> Unit {
@@ -420,6 +484,15 @@ native {
             let id: AkEntityId = state.grid.cells[at].members[i];
             if ak_ecs_row(world,id) == 0 { continue; }
             let slot: USize = cast<USize>(id.index)-1;
+            if slot < len(&state.forest.demand) {
+                let level: U8 = state.forest.demand[slot];
+                if level == 0 { continue; }
+                if level == 1 {
+                    // A speculative fetch must never block the active cell.
+                    if !state.pressure { ak_residency_member(state,source,world,slot,AkCellDemand(3,false)); }
+                    continue;
+                }
+            }
             if !ak_residency_member(state,source,world,slot,demand) {
                 if state.issue.status != 0 { return false; }
                 ready = false;
@@ -545,7 +618,8 @@ native {
     fn ak_residency_update(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld,
         camera: AkWorldPosition, wait: Bool) -> Bool {
         let completed: Bool = ak_stream_poll(&mut state.stream,wait);
-        let moved: Bool = ak_partition_update(&mut state.grid,camera,state.stream.frame);
+        let forest: Bool = ak_forest_update(&mut state.forest,world,camera,state.grid.dirty);
+        let moved: Bool = ak_partition_update(&mut state.grid,camera,state.stream.frame) || forest;
         if moved { state.pressure = false; }
         let changed: Bool = completed || moved || state.refresh;
         state.refresh = false;
