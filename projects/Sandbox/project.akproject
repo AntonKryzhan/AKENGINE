@@ -1,0 +1,4 @@
+AKPROJECT 1
+assets "Assets"
+start "scene.akscene"
+scene "scene.akscene"

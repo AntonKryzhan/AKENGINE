@@ -1,5 +1,11 @@
 # AK Engine State
 
+## FPS7 · Startup and validation
+
+Added `projects/Sandbox/project.akproject` to open the existing scene with the README commands. The manifest uses the existing AKPROJECT 1 format. The Win64 editor opened Sandbox headlessly in Wine. The Win64 player completed both ASTER scenes in Wine with audio output. Linux software Vulkan passed the editor/player GPU checks and rendered Sandbox. Native Windows presentation and hardware ray queries still need a device run.
+
+A separate CPU harness measured the 1280 × 720 ASTER camera near 36 seconds, across two runs of 20 warm samples each per build. Median preparation dropped from 325.85 ms on FPS1 to 162.25 ms on FPS7. The median DDGI stage took 16.19 ms and AKARI took 134.59 ms on FPS7. These samples exclude GPU execution and presentation. Next, capture the same flight with `Aster/Profile-FPS7.cmd` on Windows and check the AKARI timings and procedural ray hits.
+
 ## FPS7 · Integration checks
 
 The final depth prepass shortlist pins only the selected occluders to LOD0. Local DDGI edits refresh nearby probe neighborhoods while the scheduled sweep continues at the configured budget. Shadow tests count the 32-byte bounds header and the update list. The separate ASTER launchers request a two-pixel error budget without changing project settings.
