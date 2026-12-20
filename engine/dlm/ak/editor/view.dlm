@@ -109,6 +109,24 @@ native {
         doc.library.canvas_time = cast<F64>(u)*cast<F64>(info.span);
     }
 
+    // Start a free orbit at the first shot's subject. Distant scenery and
+    // the water plane should not shrink the set to a dot in the viewport.
+    fn ak_view_open_shot(view: &mut AkView, world: &AkWorld) -> Bool {
+        let shot: AkRasterCamera = ak_shot_camera(world,1,1,true,0.0);
+        if shot.canvas || shot.cut == 0 { return false; }
+        let target: AkEntityId = world.entities[cast<USize>(shot.cut)-1].shot.target;
+        if ak_ecs_row(world,target) == 0 { return false; }
+        let focus: AkWorldPosition = ak_ecs_position(&world.entities[cast<USize>(target.index)-1]);
+        let dir: AkVec3 = ak_world_relative(focus,shot.position,1024.0);
+        let span: F32 = ak_geo_length(dir);
+        if !ak_edit_position_valid(focus) || !is_finite(span) || span < 0.01 || span > 50000000.0 { return false; }
+        view.focus = focus;
+        view.distance = ak_geo_max_scalar(0.1,span*ak_math_clamp(shot.tangent_y/0.466307658,0.5,2.0));
+        view.yaw = atan2(dir.x,dir.z)*57.295779513;
+        view.pitch = ak_math_clamp(-atan2(dir.y,sqrt(dir.x*dir.x+dir.z*dir.z))*57.295779513,-89.9,89.9);
+        return true;
+    }
+
     fn ak_view_frame(view: &mut AkView, doc: &AkDocument, selected: Bool) -> Bool {
         let world: &AkWorld = &doc.live.scene.world;
         if len(&world.order) == 0 { return false; }

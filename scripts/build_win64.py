@@ -48,7 +48,9 @@ def build(args, folder, name):
     # DLM 0.152.1 keeps the innermost checked call in thread-local storage.
     # Only instrument the temporary C translation, retaining the normal unwind.
     diagnostic_flags = []
-    if name in ("ak_editor", "ak_workflows"):
+    if name == "ak_player":
+        diagnostic_flags.append("-DAK_PLAYER_LOG")
+    if name in ("ak_editor", "ak_workflows", "ak_player"):
         translation = base.with_suffix(".c")
         source = translation.read_bytes()
         marker = b"static _Noreturn void dn_fail(const char *s){dn_error_site=dn_current?dn_current->site:NULL;dn_error=s;dn_raise();}"
@@ -59,7 +61,7 @@ def build(args, folder, name):
                 b"dn_raise();", b"ak_editor_dlm_failure(dn_error_site,s);dn_raise();")))
             diagnostic_flags.append("-DAK_DLM_SITES")
     resources = [texgen_resources(args, folder)] if name in ("ak_editor", "ak_workflows") else []
-    if name in ("ak_editor", "ak_workflows", "ak_worldprobe"):
+    if name in ("ak_editor", "ak_workflows", "ak_worldprobe", "ak_player"):
         resources.append(ROOT / "engine/dlm/native/editor_log.c")
     subprocess.run([args.cc, "-std=gnu11", "-O2", *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
                     "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",

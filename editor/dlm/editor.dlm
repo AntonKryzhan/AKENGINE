@@ -100,6 +100,21 @@ native {
                 args.viewport != 0 || args.workers != 0 || len(&args.edits) != 0 { return move args; }
             args.create = 3; args.viewport = 3; args.workers = 1;
         }
+        if args.create == 0 && len(&args.scene) != 0 && len(&args.project) == 0 && len(&args.assets) == 0 {
+            let file: Buffer<U8> = ak_edit_copy(&args.scene);
+            let path: Slice<U8> = slice(&file,0,len(&file));
+            if ak_asset_has_extension(path,utf8_bytes(".akproject")) {
+                args.project = move args.scene;
+                args.scene = buffer<U8>(0);
+            } else {
+                let mut at: USize = 0;
+                let found: AkProject = ak_project_for_scene(path,&mut at);
+                if found.valid {
+                    args.project = ak_edit_copy(&found.root);
+                    args.scene = ak_edit_copy(&found.levels[at].path);
+                }
+            }
+        }
         if len(&args.publish) != 0 && len(&args.project) == 0 { return move args; }
         if len(&args.options.runtime) != 0 && len(&args.publish) == 0 { return move args; }
         if (len(&args.options.dll_dir) != 0 || len(&args.options.libraries) != 0) && !args.options.windows { return move args; }

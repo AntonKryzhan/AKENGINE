@@ -1,4 +1,4 @@
-// Per-process diagnostics. Never write into a project or log text input.
+// Per-process diagnostics. Never log text input or write to scene assets.
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -49,6 +49,7 @@ static void write_site(const char *site)
 
 void ak_editor_dlm_failure(const char *site,const char *reason)
 {
+    if (journal==INVALID_HANDLE_VALUE) return;
     append("DLM runtime error\r\n",19);
     write_site(site);
     write_site(reason);
@@ -58,7 +59,7 @@ void ak_editor_dlm_failure(const char *site,const char *reason)
 
 // A null indirect call returns to the intercepting module. Only record
 // its basename and offset, never the user's installation path.
-static void caller_module(uintptr_t pc)
+static void fault_module(uintptr_t pc, int caller)
 {
     MEMORY_BASIC_INFORMATION region;
     if (!VirtualQuery((LPCVOID)pc,&region,sizeof(region)) || region.Type!=MEM_IMAGE) return;
@@ -67,11 +68,12 @@ static void caller_module(uintptr_t pc)
     if (n && n<MAX_PATH) {
         DWORD first=n;
         while (first && path[first-1]!='\\') --first;
-        append("Return module=",14);
+        if (caller) append("Return module=",14);
+        else append("Fault module=",13);
         append(path+first,n-first);
         append("\r\n",2);
     }
-    value("Return module RVA",pc-(uintptr_t)region.AllocationBase);
+    value(caller ? "Return module RVA" : "Fault module RVA",pc-(uintptr_t)region.AllocationBase);
 }
 
 static LONG WINAPI last_fault(EXCEPTION_POINTERS *info)
@@ -82,6 +84,7 @@ static LONG WINAPI last_fault(EXCEPTION_POINTERS *info)
         value("ms",GetTickCount64()-epoch);
         value("tid",GetCurrentThreadId());
         value("address",(uintptr_t)e->ExceptionAddress);
+        fault_module((uintptr_t)e->ExceptionAddress,0);
         value("ImageBase",image);
         if ((e->ExceptionCode==EXCEPTION_ACCESS_VIOLATION || e->ExceptionCode==EXCEPTION_IN_PAGE_ERROR)
             && e->NumberParameters>=2) {
@@ -101,7 +104,7 @@ static LONG WINAPI last_fault(EXCEPTION_POINTERS *info)
                 uintptr_t pc;
                 SIZE_T got;
                 if (!ReadProcessMemory(GetCurrentProcess(),(void *)(c->Rsp+i*sizeof(pc)),&pc,sizeof(pc),&got) || got!=sizeof(pc)) break;
-                if (!i) { value("[RSP]",pc); caller_module(pc); }
+                if (!i) { value("[RSP]",pc); fault_module(pc,1); }
                 if (pc>=image && pc<limit) {
                     value("candidate stack offset",i*sizeof(pc));
                     value("candidate EXE RVA",pc-image); ++n;
@@ -128,10 +131,16 @@ static LONG WINAPI last_fault(EXCEPTION_POINTERS *info)
 static BOOL CALLBACK begin(PINIT_ONCE token, PVOID arg, PVOID *context)
 {
     (void)token; (void)arg; (void)context;
+#ifdef AK_PLAYER_LOG
+    DWORD n=GetFullPathNameW(L"User\\",MAX_PATH,dump_path,NULL);
+    const wchar_t format[]=L"AKPlayer-%lu-%llu.log";
+#else
     DWORD n=GetTempPathW(MAX_PATH,dump_path);
+    const wchar_t format[]=L"AKEditor-%lu-%llu.log";
+#endif
     epoch=GetTickCount64();
     if (!n || n>=MAX_PATH) return TRUE;
-    int len=swprintf(dump_path+n,96,L"AKEditor-%lu-%llu.log",(unsigned long)GetCurrentProcessId(),(unsigned long long)epoch);
+    int len=swprintf(dump_path+n,96,format,(unsigned long)GetCurrentProcessId(),(unsigned long long)epoch);
     if (len<5) return TRUE;
     journal=CreateFileW(dump_path,FILE_APPEND_DATA,FILE_SHARE_READ,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if (journal==INVALID_HANDLE_VALUE) return TRUE;
@@ -172,6 +181,16 @@ void ak_editor_event_v1(const unsigned char *event, size_t n, int32_t code)
     fprintf(stderr,"AK Editor %.*s [%d]\n",(int)n,(const char*)event,(int)code);
 #endif
 }
+
+#if defined(_WIN32) && defined(AK_PLAYER_LOG)
+static void __attribute__((constructor)) player_diagnostics(void)
+{
+    wchar_t enabled[4];
+    if (GetEnvironmentVariableW(L"AK_PLAYER_DIAGNOSTICS",enabled,4)!=1 || enabled[0]!=L'1') return;
+    const unsigned char tag[]="AK Player startup";
+    ak_editor_event_v1(tag,sizeof(tag)-1,0);
+}
+#endif
 
 #ifdef _WIN32
 // One isolated Vulkan context per editor for Library, Graph and baking.

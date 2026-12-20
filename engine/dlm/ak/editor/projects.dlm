@@ -59,6 +59,32 @@ native {
         return ak_edit_reload(doc);
     }
 
+    // A file chosen in Explorer or Ctrl+O is not relative to the current
+    // project's Assets folder. Only adopt a manifest that owns this scene.
+    fn ak_project_for_scene(path: Slice<U8>, row: &mut USize) -> AkProject {
+        if !ak_asset_has_extension(path,utf8_bytes(".akscene")) { return zero<AkProject>(); }
+        let clean: Buffer<U8> = ak_asset_root(path);
+        let full: Slice<U8> = slice(&clean,0,len(&clean));
+        let mut start: USize = ak_settings_parent(full);
+        while start < len(full) {
+            let dir: Slice<U8> = slice(&full,0,start);
+            let file: Buffer<U8> = ak_asset_join(dir,utf8_bytes("project.akproject"));
+            if !ak_project_unused(slice(&file,0,len(&file))) {
+                let project: AkProject = ak_project_load(dir);
+                if !project.valid { break; }
+                let index: USize = ak_project_index(&project,slice(&full,start,len(full)-start));
+                if index >= len(&project.levels) { break; }
+                *row = index;
+                return move project;
+            }
+            if start <= 1 { break; }
+            let parent: USize = ak_settings_parent(slice(&full,0,start-1));
+            if parent >= start || (parent == 2 && full[1] == 58) { break; }
+            start = parent;
+        }
+        return zero<AkProject>();
+    }
+
     fn ak_project_current(project: &AkProject, doc: &AkDocument) -> USize {
         for i in 0..len(&project.levels) {
             let path: Buffer<U8> = ak_project_level(project,i);

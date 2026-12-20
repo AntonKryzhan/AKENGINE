@@ -156,8 +156,26 @@ def projects(work):
     edit(project, "project.scene " + second, "assets.folder Art/Tile", f"assets.import {texture}",
          "assets.select Art/Tile/tile.bmp", "assets.use Art/Tile/tile.bmp", "project.save", "project.build",
          "view.project", render=work / "project.bmp")
+    # Identical dependencies can be shared. A different file at the same
+    # logical path must still be rejected without overwriting the first one.
+    edit(project, "assets.folder Art/Tile", f"assets.import {texture}")
+    imported = texture.read_bytes()
+    texture.write_bytes(imported[:-4] + bytes([41, 100, 220, 0]))
     edit(project, "assets.folder Art/Tile", f"assets.import {texture}", reject=True)
+    texture.write_bytes(imported)
     assert (root / "Assets/Art/Tile/tile.bmp").read_bytes() == texture.read_bytes()
+    # Explorer, Ctrl+O and the project browser must agree on the asset root
+    # even when the working directory is outside this nested scene.
+    initial = (root / main).read_bytes()
+    edit([root / second], "project.scene " + main, save=work / "direct.akscene")
+    assert (work / "direct.akscene").read_bytes() == initial
+    edit(["--new-3d"], f"scene.open {root / second}", "selection.rename Dock", "edit.undo", "edit.redo", "scene.save")
+    assert b'"Dock"' in (root / second).read_bytes()
+    edit([manifest], "project.scene " + second, save=work / "reopen.akscene")
+    assert (work / "reopen.akscene").read_bytes() == (root / second).read_bytes()
+    assert manifest.read_bytes() == original and (root / main).read_bytes() == initial
+    edit([root / second, "--assets", work / "Missing"], reject=True)
+    edit(project, "project.build")
     package = root / "Build/game.akpak"
     assert b'"Main"' in run(PLAYER, "--project", manifest)
     assert b'"Main"' in run(PLAYER, package)
@@ -340,7 +358,7 @@ def graphics(work):
     run(PLAYER, package, "--renderer", "software", "--save-settings", exported)
     data = exported.read_bytes()
     assert b"graphics.rtShadows=1\n" in data and b"graphics.rtgiRays=3\n" in data
-    assert b"graphics.water=0\n" in data and data.count(b"graphics.") == 49
+    assert b"graphics.water=0\n" in data and data.count(b"graphics.") == 52
     saved = game.read_bytes()
     for bad in ("rtgiRays 0", "rtgiRays 9", "rtgi yes", "probeSpacing 3", "targetFPS 7",
                 "scalePercent 101", "water 3", "preset unknown", "foo 1"):

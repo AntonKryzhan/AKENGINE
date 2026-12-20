@@ -523,7 +523,9 @@ native {
         if camera.canvas {
             app.view.focus = camera.position;
             app.view.distance = camera.tangent_y/0.466307658;
-        } else { ak_view_frame(&mut app.view,&app.doc,false); }
+        } else if !ak_view_open_shot(&mut app.view,&app.doc.live.scene.world) {
+            ak_view_frame(&mut app.view,&app.doc,false);
+        }
     }
 
     fn ak_editor_build_game(app: &mut AkEditor, path: Slice<U8>) -> Bool {
@@ -543,8 +545,20 @@ native {
         doc.settings = ak_edit_copy(&app.doc.settings);
         if id == 38 {
             if !ak_edit_string(path) { return ak_edit_fail(&mut app.doc,"Invalid scene path",path,0); }
-            doc.path = ak_text_copy(path);
-            if !ak_edit_reload(&mut doc) { app.doc.error = move doc.error; return false; }
+            let mut level: USize = 0;
+            let found: AkProject = ak_project_for_scene(path,&mut level);
+            if found.valid {
+                if !app.project.valid || !ak_edit_equal(&app.project.root,slice(&found.root,0,len(&found.root))) ||
+                    app.project.digest != found.digest {
+                    if app.play.active { return false; }
+                    return ak_editor_enter_project(app,move found,level,path);
+                }
+                if !ak_project_document(&mut doc,&app.project,level) { app.doc.error = move doc.error; return false; }
+                app.project_row = level;
+            } else {
+                doc.path = ak_text_copy(path);
+                if !ak_edit_reload(&mut doc) { app.doc.error = move doc.error; return false; }
+            }
         } else {
             doc.path = ak_text_copy(utf8_bytes("Untitled.akscene"));
             if !ak_edit_new(&mut doc,id == 36) { app.doc.error = move doc.error; return false; }
@@ -578,6 +592,10 @@ native {
         if !project.valid { return ak_edit_fail(&mut app.doc,"Invalid project manifest or settings",path,0); }
         let mut at: USize = project.start;
         if len(scene) != 0 { at = ak_project_index(&project,scene); }
+        return ak_editor_enter_project(app,move project,at,scene);
+    }
+
+    fn ak_editor_enter_project(app: &mut AkEditor, project: AkProject, at: USize, scene: Slice<U8>) -> Bool {
         let mut doc: AkDocument = zero<AkDocument>();
         if !ak_project_document(&mut doc,&project,at) {
             if len(&doc.error) != 0 { app.doc.error = move doc.error; return false; }
@@ -593,6 +611,7 @@ native {
         let mut next: AkEditor = zero<AkEditor>();
         next.native_window = app.native_window;
         next.workers = app.workers; next.gpu = app.gpu;
+        next.perf = move app.perf; app.perf = zero<AkProfile>(); next.capture = app.capture;
         next.project = move project; next.doc = move doc;
         next.play.scripts = move scripts; next.bindings = move bindings;
         next.view = ak_view_default(); next.view.aspect = aspect;

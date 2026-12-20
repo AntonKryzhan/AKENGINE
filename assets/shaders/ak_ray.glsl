@@ -185,8 +185,11 @@ vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
     return clamp(c,0.0,65504.0);
 }
 
+#if !defined(AK_GI_TRACE) && !defined(AK_GI_RESAMPLE)
 vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao) {
-    if ((rt[0]&2u)==0u || rough>=.68 || ao<=0.0) return vec4(0);
+    // Helper lanes supply derivatives at primitive edges. Their colour is
+    // discarded, and they must not walk the reflection acceleration structure.
+    if (gl_HelperInvocation || (rt[0]&2u)==0u || rough>=.68 || ao<=0.0) return vec4(0);
     vec3 view=akUnit(-p,vec3(0,0,-1));
     vec3 n=akUnit(normal,view);
     if (dot(n,view)<0.0) n=-n;
@@ -234,4 +237,5 @@ vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao
     float weight=(1.0-smoothstep(.15,.68,rough))*(1.0-smoothstep(.87,1.0,t/akRayRange()));
     return vec4(incident*f*ao*(1.0-.45*rough),weight);
 }
+#endif
 #endif

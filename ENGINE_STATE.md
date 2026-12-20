@@ -1,5 +1,13 @@
 # AK Engine State
 
+## FPS8 · ASTER reflections and editable project scenes
+
+The ASTER hybrid renderer crashed in the Vulkan fragment stage with ray reflections enabled on Mesa lavapipe. Reflection queries now skip helper invocations in the opaque, AKARI, RTGI and transparent paths. The shader change keeps the original RTX settings. The Win64 RTX launcher enables local exception diagnostics in `Aster/User/AKPlayer-*.log` and requests an `Aster-RTX.json` profile. Minidumps are written locally when available.
+
+Opening a registered scene directly or through the editor's Open Scene command now resolves its owning manifest and assets. An explicit asset root still takes precedence at startup. A targeted camera shot sets the opening orbit without changing the authored camera. The workspace probe covers nested scene discovery, edits and reloads. It also checks identical imports separately from conflicting ones and expects the current 52 graphics fields.
+
+The headless-surface Vulkan test sampled the production player loop at 15 camera times from 0 to 76 seconds at 160 × 90 and drew three further frames with a 1280 × 720 output and the original resolution scaling. All samples used RT shadows, reflections and GI with 1,830 instances. Vulkan synchronization validation reported no errors. Editor tests moved the beacon lamp on a copy of ASTER, undid and redid the edit, saved and reopened the scene. Both Windows executables also loaded the project headlessly in Wine and the editor saved a renamed entity. Hardware-specific confirmation on the reporting RTX 4060 is still needed.
+
 ## FPS7 · Startup and validation
 
 Added `projects/Sandbox/project.akproject` to open the existing scene with the README commands. The manifest uses the existing AKPROJECT 1 format. The Win64 editor opened Sandbox headlessly in Wine. The Win64 player completed both ASTER scenes in Wine with audio output. Linux software Vulkan passed the editor/player GPU checks and rendered Sandbox. Native Windows presentation and hardware ray queries still need a device run.

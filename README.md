@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · FPS7**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS7_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS7_Player_Win64.zip)
+**Windows x64 · FPS8**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS8_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS8_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -31,9 +31,11 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### Быстрый старт
 
-Готовые сборки для Windows x64 доступны по ссылкам над роликом. Распакуйте оба архива в одну папку. Для обновления установленной ASTER выберите папку движка, в которой уже лежат `ak_editor.exe` и каталог `Aster`. Обновятся обе копии плеера. Проект ASTER и его ресурсы в обновление не входят.
+Распакуйте оба архива FPS8 в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. В комплект входят редактор, обе копии плеера и два файла запуска. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
 
-Для пролёта в установленной ASTER запустите `Aster\Play-FPS7.cmd`. Профилировщик запускается через `Aster\Profile-FPS7.cmd` и записывает замер в `Aster\User\Aster-FPS7.json`. Оба сценария задают допуск LOD в 2 пикселя для текущего запуска.
+Откройте остров через `Aster\Editor.cmd`. В редакторе нажмите **Ctrl+O** и выберите `Aster.akscene` или `Dawn.akscene`. Редактор найдёт папку ресурсов по файлу `project.akproject` и покажет остров с позиции первой камеры. Для сохранения нажмите **Ctrl+S**.
+
+Для пролёта с трассировкой запустите `Aster\Play-RTX.cmd`. Плеер пишет журнал `Aster\User\AKPlayer-*.log` и при штатном выходе сохраняет профиль `Aster\User\Aster-RTX.json`. При необработанном исключении рядом с журналом может появиться минидамп. Он может содержать фрагменты памяти процесса.
 
 Для сборки нужны DLM 0.152.1 с библиотекой языка, Python 3, MinGW-w64 UCRT x64 с windres и objdump. Добавьте инструменты в PATH и задайте DLM_HOME. При первой сборке скрипт получает ufbx и stb_image с проверкой контрольных сумм. Для автономной сборки задайте AK_CODEC_DIR с исходниками этих библиотек.
 
@@ -70,9 +72,11 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 
 ### Build and run
 
-Download the two Windows x64 archives above the video and extract them to the same directory. For an existing ASTER installation, use the folder containing `ak_editor.exe` and the `Aster` directory. The update replaces both player copies. ASTER project assets are distributed separately.
+Extract both FPS8 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. The update includes the editor, both copies of the player and two launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
 
-Use `Aster\Play-FPS7.cmd` to run the installed demo or `Aster\Profile-FPS7.cmd` to record `Aster\User\Aster-FPS7.json`. Both launchers use a two-pixel LOD error budget for the current run.
+Run `Aster\Editor.cmd` to edit the island, or press **Ctrl+O** in the editor to open `Aster.akscene` or `Dawn.akscene`. The editor locates the asset directory through `project.akproject` and frames the island using the opening shot. Press **Ctrl+S** to save.
+
+Run `Aster\Play-RTX.cmd` for the ray-traced flythrough. The player writes `Aster\User\AKPlayer-*.log` on launch and `Aster\User\Aster-RTX.json` on clean exit. An unhandled exception may also produce a local minidump containing process memory.
 
 Use the PowerShell commands above from the repository root with DLM 0.152.1 and its standard library, Python 3 and MinGW-w64 UCRT x64 including windres and objdump. Put the tools on PATH and set DLM_HOME. The build downloads pinned, checksum-verified ufbx and stb_image sources. For offline builds, point AK_CODEC_DIR at those sources.
 
