@@ -1301,7 +1301,7 @@ native {
                 can_scroll = true;
             }
         }
-        if same && fresh { prep.action = 1; return ak_prep_end(prep,6,begin); }
+        if same && fresh && !g.animated { prep.action = 1; return ak_prep_end(prep,6,begin); }
         let mut mark: U64 = ak_prep_end(prep,6,begin);
         if can_scroll {
             if q.pending { prep.action = 6; return mark; }
@@ -1459,6 +1459,12 @@ native {
 
     fn ak_voxel_take(block: &mut AkVoxelBlock) -> AkVoxelBlock { return move *block; }
     fn ak_voxel_parts(data_: &mut Buffer<AkAkariVoxel>) -> Buffer<AkAkariVoxel> { return move *data_; }
+    fn ak_voxel_damage(bounds: AkAabb, block: &AkVoxelBlock) -> AkAabb {
+        let mut result: AkAabb = bounds;
+        for i in 0..len(&block.surfaces) { result = ak_geo_expand(result,block.surfaces[i].point); }
+        return result;
+    }
+
     fn ak_voxel_pop(data_: &mut AkVoxelCache) -> AkVoxelCache { return move *data_; }
 
     // Keep contiguous runs so ties are resolved exactly as in the serial voxelizer.
@@ -1477,6 +1483,7 @@ native {
         g.geometry = zero<AkVoxelCache>();
         let mut ranges: Buffer<AkVoxelRange> = buffer<AkVoxelRange>(0);
         let mut dest: Buffer<USize> = buffer<USize>(0);
+        let mut damage: AkAabb = ak_geo_empty_aabb();
         let mut row: USize = 0;
         while row < len(items) {
             let first: USize = row;
@@ -1498,6 +1505,7 @@ native {
                 push(&mut g.geometry.blocks,ak_voxel_take(&mut old[slot]));
                 g.geometry.hits = g.geometry.hits+1;
             } else {
+                if g.size == 80 && slot < len(&old) { damage = ak_voxel_damage(damage,&old[slot]); }
                 push(&mut g.geometry.blocks,AkVoxelBlock(items[first].slot,key,buffer<AkAkariVoxel>(0)));
                 push(&mut ranges,AkVoxelRange(first,row));
                 push(&mut dest,slot);
@@ -1518,6 +1526,13 @@ native {
                 }
             }
             at = end;
+        }
+        if g.size == 80 {
+            for i in 0..len(&dest) { damage = ak_voxel_damage(damage,&g.geometry.blocks[dest[i]]); }
+            if len(&g.geometry.blocks) < len(&old) {
+                for i in len(&g.geometry.blocks)..len(&old) { damage = ak_voxel_damage(damage,&old[i]); }
+            }
+            g.geometry.dirty = damage;
         }
         let mut retained: USize = 0;
         for k in 0..len(&g.geometry.blocks) {

@@ -216,6 +216,12 @@ native {
         resize(&mut packet.words,end);
         packet.single_draw = policy.single_draw;
         packet.emits = len(&stream.jobs);
+        // An occluder must use exactly the depth-prepass geometry. Pin only
+        // the final shortlist, after the lowest-scoring entries were replaced.
+        for i in 0..len(&packet.seeds) {
+            let pos: USize = cast<USize>(packet.words[6224+i])+11;
+            packet.words[pos] = packet.words[pos] | U32(1);
+        }
         packet.words[1] = cast<U32>(len(&packet.seeds));
         packet.words[3108] = packet.words[1];
         packet.words[3109] = cast<U32>(stream.clusters);

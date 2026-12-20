@@ -1,5 +1,9 @@
 # AK Engine State
 
+## FPS7 · Integration checks
+
+The final depth prepass shortlist pins only the selected occluders to LOD0. Local DDGI edits refresh nearby probe neighborhoods while the scheduled sweep continues at the configured budget. Shadow tests count the 32-byte bounds header and the update list. The separate ASTER launchers request a two-pixel error budget without changing project settings.
+
 ## FPS7 · Procedural forest BLAS
 
 Vulkan ray queries can intersect procedural grass and pine lobes inside conservative AABBs. Dense eligible buckets use Morton clusters of up to 128 plants. The TLAS moves a cluster as a unit. Content and topology decide which BLAS must refit. Wind is evaluated at the hit, inside fixed bounds. The triangle path remains available with --no-meshlets and for custom materials, skinning and sparse stands. Packet checks and SPIR-V validation ran without hardware ray tracing.

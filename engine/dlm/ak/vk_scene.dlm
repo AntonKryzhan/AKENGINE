@@ -468,7 +468,7 @@ native {
                 ak_grass_order(&mut cache.grass[i],bucket,mesh.bounds,camera.position);
                 ak_grass_bounds(&mut scene.gpu,&cache.grass[i],group,camera);
             }
-            let seed: Bool = !library.policy.no_hiz && mode == 1 && geometry.levels == 1 && parts == 1;
+            let seed: Bool = !library.policy.no_hiz && mode == 1 && parts == 1 && (geometry.levels == 1 || index >= 10);
             let mut first: USize = 0;
             while first < len(&bucket.objects) {
                 let mut count: USize = len(&bucket.objects)-first;

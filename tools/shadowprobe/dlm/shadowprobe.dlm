@@ -233,7 +233,7 @@ native {
             if info.count != 256 || cast<USize>(words[6349])+info.updates != len(&words) { return 62; }
             if i == 0 && (info.voxels == 0 || info.lights != 3 || info.updates != 256 || info.history != 0) { return 63; }
             if i >= 1 && i <= 4 {
-                if info.uploaded != 256 || cache.rebuild || info.history != 64 || info.updates != 64 { return 64; }
+                if words[6349] != 6352+8 || info.uploaded != (64+8)*4 || cache.rebuild || info.history != 64 || info.updates != 64 { return 64; }
                 for j in cast<USize>(words[6349])..len(&words) {
                     let k: USize = cast<USize>(words[j] & U32(255));
                     if seen[k] { return 65; }
@@ -636,6 +636,10 @@ native {
     }
 
     fn main() -> I32 {
+        let first: AkVec3 = AkVec3(12.0,28.0,12.0);
+        let edit: AkAabb = AkAabb(first,first);
+        if !ak_probe_near_edit(0,edit) || ak_probe_near_edit(255,edit) ||
+            ak_probe_near_edit(0,ak_geo_empty_aabb()) { return 102; }
         if !rtgi_model() { return 101; }
         if !ray_model() { return 100; }
         if !shadow_model() { return 3; }

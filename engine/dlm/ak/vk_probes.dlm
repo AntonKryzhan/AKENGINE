@@ -212,6 +212,13 @@ native {
         }
     }
 
+    fn ak_probe_near_edit(i: USize, bounds: AkAabb) -> Bool {
+        if !ak_geo_valid_aabb(bounds) { return false; }
+        let p: AkVec3 = AkVec3(12.0+cast<F32>(i%8)*8.0,28.0+cast<F32>((i/8)%4)*8.0,12.0+cast<F32>(i/32)*8.0);
+        let delta: AkVec3 = ak_geo_max(zero<AkVec3>(),ak_geo_max(ak_geo_subtract(bounds.minimum,p),ak_geo_subtract(p,bounds.maximum)));
+        return ak_geo_length_squared(delta) <= 256.0;
+    }
+
     fn ak_probe_resident(i: USize, delta: AkVec3) -> Bool {
         let x: F32 = cast<F32>(i%8)+delta.x;
         let y: F32 = cast<F32>((i/8)%4)+delta.y;
@@ -274,6 +281,8 @@ native {
         }
         cache.rebuild = rebuild;
         if cache.capacity < 4096 { cache.capacity = 4096; }
+        let partial: Bool = rebuild && !cold && !scroll && stats.voxels <= cache.capacity &&
+            cache.lighting == lighting && cache.surfaces.hits != 0 && stats.voxels != 0;
         while stats.voxels > cache.capacity {
             cache.capacity = cache.capacity*2;
             changed = true;
@@ -305,9 +314,12 @@ native {
         for k in 0..256 {
             let i: USize = ((k+cache.cursor)*73)%256;
             let valid: Bool = !cold && ak_probe_resident(i,shift);
-            if valid && !changed && k >= budget { continue; }
+            // Refresh the old and new neighborhoods immediately. The coprime
+            // sweep still visits every distant donor after a local edit.
+            let dirty: Bool = changed && (!partial || ak_probe_near_edit(i,cache.surfaces.dirty));
+            if valid && !dirty && k >= budget { continue; }
             let mut tag: U32 = cast<U32>(i);
-            if valid && !changed && stats.filtered {
+            if valid && !dirty && stats.filtered {
                 tag = tag | U32(256);
                 stats.history = stats.history+1;
             }

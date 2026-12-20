@@ -134,7 +134,7 @@ uint classify(uint at, uint meta, vec2 tangent) {
     uint rejected = rejectBox(p,e,tangent);
     if (rejected!=0u) return rejected;
     uint levels = word(meta+2);
-    if (levels<2u || p.z-r<=scalar(6) || scalar(3113)==0.0) return 0u;
+    if (levels<2u || (word(at+11u)&1u)!=0u || p.z-r<=scalar(6) || scalar(3113)==0.0) return 0u;
     float offAxis = (length(p.xy)+r)/(p.z-r);
     float px = 0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(scale.x,max(scale.y,scale.z))/(tangent.y*(p.z-r));
     float budget = scalar(3113);

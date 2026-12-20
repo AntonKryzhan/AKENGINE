@@ -10,7 +10,7 @@ native {
     }
     record AkVoxelBlock repr(C) { first: USize; key: U64; surfaces: Buffer<AkAkariVoxel>; }
     record AkVoxelCache repr(C) {
-        blocks: Buffer<AkVoxelBlock>; hits: USize; misses: USize;
+        blocks: Buffer<AkVoxelBlock>; hits: USize; misses: USize; dirty: AkAabb;
     }
     record AkAkariVolume repr(C) {
         anchor: AkWorldPosition; size: USize; cell: F32; start: AkVec3; seconds: F64; stamp: U64;
