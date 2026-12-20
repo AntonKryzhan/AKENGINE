@@ -2,6 +2,8 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
+**Windows x64 · FPS7**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS7_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_FPS7_Player_Win64.zip)
+
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
 **[▶ Смотреть пролёт ASTER · Watch the flythrough · MP4](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)** · [Кадр / Still](docs/media/ASTER.jpg) · [Видео в репозитории / Video file](docs/media/ASTER.mp4)
@@ -28,6 +30,10 @@ AK Engine — игровой движок Антона Крыжана с виз�
 - Для плотных групп встроенной растительности добавлены экспериментальные процедурные пересечения лучей. Их работу на аппаратной трассировке ещё предстоит проверить.
 
 ### Быстрый старт
+
+Готовые сборки для Windows x64 доступны по ссылкам над роликом. Распакуйте оба архива в одну папку. Для обновления установленной ASTER выберите папку движка, в которой уже лежат `ak_editor.exe` и каталог `Aster`. Обновятся обе копии плеера. Проект ASTER и его ресурсы в обновление не входят.
+
+Для пролёта в установленной ASTER запустите `Aster\Play-FPS7.cmd`. Профилировщик запускается через `Aster\Profile-FPS7.cmd` и записывает замер в `Aster\User\Aster-FPS7.json`. Оба сценария задают допуск LOD в 2 пикселя для текущего запуска.
 
 Для сборки нужны DLM 0.152.1 с библиотекой языка, Python 3, MinGW-w64 UCRT x64 с windres и objdump. Добавьте инструменты в PATH и задайте DLM_HOME. При первой сборке скрипт получает ufbx и stb_image с проверкой контрольных сумм. Для автономной сборки задайте AK_CODEC_DIR с исходниками этих библиотек.
 
@@ -63,6 +69,10 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 - Dense built-in stands have experimental procedural ray intersections. Hardware ray tracing validation is pending.
 
 ### Build and run
+
+Download the two Windows x64 archives above the video and extract them to the same directory. For an existing ASTER installation, use the folder containing `ak_editor.exe` and the `Aster` directory. The update replaces both player copies. ASTER project assets are distributed separately.
+
+Use `Aster\Play-FPS7.cmd` to run the installed demo or `Aster\Profile-FPS7.cmd` to record `Aster\User\Aster-FPS7.json`. Both launchers use a two-pixel LOD error budget for the current run.
 
 Use the PowerShell commands above from the repository root with DLM 0.152.1 and its standard library, Python 3 and MinGW-w64 UCRT x64 including windres and objdump. Put the tools on PATH and set DLM_HOME. The build downloads pinned, checksum-verified ufbx and stb_image sources. For offline builds, point AK_CODEC_DIR at those sources.
 
