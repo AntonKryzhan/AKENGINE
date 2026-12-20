@@ -2304,10 +2304,86 @@ native {
     }
 
 
+    fn probe_health_click(a: &mut AkEditor, vp: AkRect, i: USize) -> Bool {
+        let r: AkRect = ak_health_rect(ak_component_box(vp),i);
+        return ak_component_click(a,vp,r.x+r.w/2,r.y+r.h/2,1);
+    }
+
+    fn probe_health_number(a: &mut AkEditor, vp: AkRect, i: USize, text: Utf8) -> Bool {
+        let r: AkRect = ak_health_field(ak_component_box(vp),i);
+        if !ak_component_click(a,vp,r.x+4,r.y+4,1) || a.field_ != 282+i { return false; }
+        a.text = ak_text_copy(utf8_bytes(text));
+        return ak_editor_commit_text(a);
+    }
+
+    fn probe_health() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) || !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 1; }
+        let target: AkEntityId = a.doc.live.selected;
+        let at: USize = cast<USize>(target.index)-1;
+        let vp: AkRect = AkRect(0,0,388,490);
+        let tab: AkRect = ak_health_button(vp);
+        if tab.x+tab.w > vp.w || !ak_component_click(&mut a,vp,tab.x+3,tab.y+4,1) || !a.health.open ||
+            !a.play.panel || !probe_health_click(&mut a,vp,1) || a.doc.live.scene.world.entities[at].health.armor != 50.0 { return 2; }
+        if !probe_health_number(&mut a,vp,4,"12,5") || a.doc.live.scene.world.entities[at].health.resistance[0] != 12.5 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.entities[at].health.resistance[0] != 25.0 ||
+            !ak_edit_history(&mut a.doc,true) || probe_health_number(&mut a,vp,4,"101") ||
+            a.doc.live.scene.world.entities[at].health.resistance[0] != 12.5 { return 3; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,388,490) { return 20; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_health_click(&mut a,vp,5) || a.doc.live.scene.world.entities[at].health.response != 1 ||
+            !probe_health_number(&mut a,vp,2,"10") || !probe_health_number(&mut a,vp,3,"0.05") ||
+            !ak_play_start(&mut a.play,&mut a.doc) { return 4; }
+        a.play.paused = true;
+        if !probe_health_number(&mut a,vp,12,"80") || !probe_health_click(&mut a,vp,14) || a.play.ticks != 1 ||
+            a.doc.live.scene.world.vitals[at].health != 80.0 || a.doc.live.scene.world.vitals[at].armor != 0.0 { return 5; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_health_click(&mut a,vp,19) ||
+            !ak_edit_equal(&a.text_clip,utf8_bytes("let victim: AkScriptRef = c.entity;\nak_damage(c,victim,80.0,0);\n")) { return 6; }
+        for i in 0..3 { if !ak_editor_play_step(&mut a) { return 7; } }
+        if abs(a.doc.live.scene.world.vitals[at].health-80.0) > 0.0001 || !ak_editor_play_step(&mut a) ||
+            a.doc.live.scene.world.vitals[at].health <= 80.1 { return 8; }
+        if !probe_health_click(&mut a,vp,16) || a.doc.live.scene.world.vitals[at].armor != 50.0 ||
+            !probe_health_click(&mut a,vp,15) || a.doc.live.scene.world.vitals[at].health != 100.0 { return 9; }
+        if !probe_health_click(&mut a,vp,13) || !probe_health_click(&mut a,vp,18) ||
+            !probe_health_number(&mut a,vp,13,"7.5") || !probe_health_number(&mut a,vp,12,"100") ||
+            !probe_health_click(&mut a,vp,14) || a.doc.live.scene.world.entities[at].life.state != 4 ||
+            a.doc.live.scene.world.vitals[at].health != 0.0 || a.doc.live.scene.world.vitals[at].armor != 50.0 { return 10; }
+        if !probe_health_click(&mut a,vp,17) || a.doc.live.scene.world.vitals[at].health != 100.0 ||
+            !ak_life_active(&a.doc.live.scene.world.entities[at]) || !ak_play_stop(&mut a.play,&mut a.doc,true) ||
+            len(&a.doc.live.scene.world.vitals) != 0 { return 11; }
+        if !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) ||
+            !ak_body_edit(&mut a.doc,37,utf8_bytes("dynamic")) || !ak_editor_health_preset(&mut a,2) { return 12; }
+        let shard: AkEntityId = a.doc.live.selected;
+        if !ak_editor_pool_set(&mut a,shard,AkPoolProfile(2,0,3.0)) { return 13; }
+        ak_editor_select(&mut a,target);
+        if !probe_health_click(&mut a,vp,8) || a.doc.live.scene.world.entities[at].health.fragments.index != shard.index ||
+            !probe_health_number(&mut a,vp,10,"1") || !probe_health_number(&mut a,vp,11,"12") { return 14; }
+        if !ak_play_start(&mut a.play,&mut a.doc) { return 15; }
+        let pos: AkWorldPosition = zero<AkWorldPosition>();
+        let first: AkEntityId = ak_pool_acquire_at(&mut a.doc.live.scene,&mut a.play.game,shard,pos);
+        if first.index == 0 || !ak_damage_queue(&mut a.play.game.damage,ak_damage_direct(target,first,4,50.0)) ||
+            !ak_editor_play_step(&mut a) || ak_ecs_row(&a.doc.live.scene.world,first) != 0 { return 16; }
+        let next: AkEntityId = ak_pool_acquire_at(&mut a.doc.live.scene,&mut a.play.game,shard,pos);
+        if first.index != next.index || first.generation == next.generation ||
+            !ak_damage_queue(&mut a.play.game.damage,ak_damage_direct(target,first,4,100.0)) ||
+            !ak_editor_play_step(&mut a) || a.play.game.damage.rejected != 1 ||
+            a.doc.live.scene.world.vitals[cast<USize>(next.index)-1].health != 25.0 { return 17; }
+        if !ak_play_stop(&mut a.play,&mut a.doc,false) { return 18; }
+        ak_editor_select(&mut a,shard);
+        if !ak_edit_delete(&mut a.doc) || a.doc.live.scene.world.entities[at].health.pieces != 0 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.entities[at].health.fragments.index != shard.index { return 19; }
+        os_console(utf8_bytes("Health panel, numeric input, undo, regen, impact pool links, defeat, revival and generation reuse passed\n"),false);
+        return 0;
+    }
+
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--health")) { return probe_health(); }
             if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }
             if ak_edit_equal(&mode,utf8_bytes("--pools")) { return probe_pools(); }
             if ak_edit_equal(&mode,utf8_bytes("--queries")) { return probe_queries(); }

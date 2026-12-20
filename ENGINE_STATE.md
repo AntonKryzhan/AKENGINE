@@ -1,5 +1,11 @@
 # AK Engine State
 
+## GAME4 · Health and destruction
+
+Open `Scene → Health` or `view.health`. Use `health.add` with optional `armored` or `breakable`. Only scenes with this component use AKSCENE 33. The health record stores the owner ID, maximum HP, armor, four resistance percentages, regeneration per second, delay in seconds, impulse threshold, damage per N·s above threshold, response, pool ID, piece count and launch speed. Keep (0) leaves the object available to scripts. Hide (1) suspends it until revival. Destroy (2) retires it or returns a pooled instance. The latter two require a standalone object eligible for lifecycle control. Fragments use 1–64 instances of a separate dynamic pool. Only the strongest new impact per step counts, subject to the collider event mask.
+
+`ak_world_health` reads live values. Use `ak_damage`, `ak_radial_damage`, `ak_heal`, `ak_repair_armor` and `ak_revive`. Damage kinds 0–3 are kinetic, heat, shock and blast. Resistance (−100 to 100 percent) applies before armor. Direct (4) bypasses both. Radial damage uses body origins and a layer mask. Events 13 (recipient) and 14 (source) carry the attacker in source and the recipient in peer. Codes 0–6 mean hit, armor broken, defeated, healed, repaired, revived and blocked. Damage from start or fixed runs after physics. Event and after hooks enqueue for the next step. The optional AKSAVE01 tail persists vitals and queued commands. Script ABI layouts are unchanged. Check with `workspaceprobe --health`, `tools/scriptprobe/test_scripts.py` and Player `--stream-stats`.
+
 ## GAME3 · Body actions and contacts
 
 Open `Scene → Physics` or `view.physics`. Choose a zero-based collider with `physics.shape`. Set unsigned 32-bit masks with `physics.layer`, `physics.mask` and `physics.events`. The switches `physics.enabled`, `physics.trigger` and `physics.query_only` accept 0 or 1. Collision masks are bilateral. Each side controls its own notifications. Scene versions and script ABI layouts are unchanged.

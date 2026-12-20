@@ -65,10 +65,15 @@ native {
     fn ak_pool_acquire(scene: &mut AkScene, game: &mut AkGameState, source: AkEntityId, offset: AkVec3) -> AkEntityId {
         if ak_ecs_row(&scene.world,source) == 0 || !ak_geo_vec_finite(offset) { return zero<AkEntityId>(); }
         let base: USize = cast<USize>(source.index)-1;
+        let pos: AkWorldPosition = ak_world_add_offset(ak_ecs_position(&scene.world.entities[base]),offset,1024.0);
+        return ak_pool_acquire_at(scene,game,source,pos);
+    }
+
+    fn ak_pool_acquire_at(scene: &mut AkScene, game: &mut AkGameState, source: AkEntityId, pos: AkWorldPosition) -> AkEntityId {
+        if ak_ecs_row(&scene.world,source) == 0 || !ak_world_is_finite(pos) { return zero<AkEntityId>(); }
+        let base: USize = cast<USize>(source.index)-1;
         let pool: AkLifetime = scene.world.entities[base].life;
         if pool.state != 1 { return zero<AkEntityId>(); }
-        let pos: AkWorldPosition = ak_world_add_offset(ak_ecs_position(&scene.world.entities[base]),offset,1024.0);
-        if !ak_world_is_finite(pos) { return zero<AkEntityId>(); }
         for at in pool.search..pool.first+cast<USize>(pool.profile.capacity) {
             if scene.world.entities[at].life.state != 2 { continue; }
             let id: AkEntityId = ak_pool_id(&scene.world,at);
@@ -87,6 +92,7 @@ native {
             if !ak_game_set_position(scene,id,pos,false) { return zero<AkEntityId>(); }
             scene.world.entities[base].life.search = at+1;
             scene.world.entities[at].life.state = 3;
+            if at < len(&scene.world.vitals) { scene.world.vitals[at] = ak_vital_initial(scene.world.entities[base].health); }
             scene.world.entities[at].life.remaining = cast<F64>(pool.profile.lifetime);
             scene.world.entities[at].life.flags = pool.flags;
             ak_pool_body_on(scene,id);
@@ -154,11 +160,23 @@ native {
             if !ak_pool_reserve(scene,game,id) { scene.world.free_head = free; return false; }
         }
         scene.world.free_head = free;
+        for row in 0..len(&scene.world.order) {
+            let at: USize = cast<USize>(scene.world.order[row])-1;
+            let p: AkHealthProfile = scene.world.entities[at].health;
+            if p.maximum == 0.0 { continue; }
+            if len(&scene.world.vitals) == 0 { resize(&mut scene.world.vitals,len(&scene.world.entities)); }
+            scene.world.vitals[at] = ak_vital_initial(p);
+            if scene.world.entities[at].life.state == 1 { continue; }
+            push(&mut game.damage.members,at);
+            if p.impact > 0.0 { game.damage.impacts = true; }
+            if p.regeneration > 0.0 { game.damage.regenerates = true; }
+        }
         return true;
     }
 
     // Called before Apply Play Changes. Never copy transient objects into the undo history.
     fn ak_pool_strip(scene: &mut AkScene) -> Unit {
+        resize(&mut scene.world.vitals,0);
         let mut n: USize = len(&scene.world.entities);
         while n != 0 && scene.world.entities[n-1].life.source.index != 0 { n = n-1; }
         let removed: USize = len(&scene.world.entities)-n;

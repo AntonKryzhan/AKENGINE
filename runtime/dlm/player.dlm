@@ -560,6 +560,14 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" bodyRejected="),game.actions.rejected);
             ak_player_metric(&mut line,utf8_bytes(" radialHits="),game.actions.radial_hits);
         }
+        if len(&game.damage.members) != 0 || game.damage.rejected != 0 {
+            ak_player_metric(&mut line,utf8_bytes(" healthTargets="),cast<U64>(len(&game.damage.members)));
+            ak_player_metric(&mut line,utf8_bytes(" damageHits="),game.damage.hits);
+            ak_player_metric(&mut line,utf8_bytes(" defeated="),game.damage.defeated);
+            ak_player_metric(&mut line,utf8_bytes(" debrisSpawned="),game.damage.fragments);
+            ak_player_metric(&mut line,utf8_bytes(" debrisMissed="),game.damage.missed);
+            ak_player_metric(&mut line,utf8_bytes(" damageRejected="),game.damage.rejected);
+        }
         if len(&game.pools.templates) != 0 || game.pools.rejected != 0 {
             ak_player_metric(&mut line,utf8_bytes(" pools="),cast<U64>(len(&game.pools.templates)));
             ak_player_metric(&mut line,utf8_bytes(" spawned="),game.pools.spawned);

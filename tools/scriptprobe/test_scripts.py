@@ -396,7 +396,104 @@ native {
     for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
         stats = run(args.player, path, "--headless", "--scripts", manifest, "--ticks", "3", "--save", player, "--stream-stats")
         require("delivered=3" in stats and player.read_bytes() == editor.read_bytes(), "Unilateral trigger delivery mismatch")
-    print("S47-S50 scripts, GAME1 queries, GAME2 object pools and GAME3 physics passed")
+    # Save between a reaction and the next fixed tick, and again with a disabled victim.
+    build("health", source + """
+native {
+    fn Emitter_fixed(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let id: AkScriptRef = c.target;
+        if c.tick == 0 {
+            let hp: AkHealthInfo = ak_world_health(world,id);
+            if !hp.valid || hp.current != 100.0 || hp.armor != 50.0 || hp.resistance[0] != 25.0 ||
+                ak_world_health(world,AkScriptRef(id.index,99)).valid { ak_fail(c,141); }
+            ak_damage(c,id,40.0,0);
+        }
+        if c.tick == 1 { ak_radial_damage(c,AkVec3(-2.0,-1.0,4.0),4.0,20.0,3,2,true,false); }
+        if c.tick == 2 {
+            ak_damage(c,id,12.0,1); ak_heal(c,id,4.0); ak_repair_armor(c,id,6.0);
+        }
+        if c.tick == 3 { ak_damage(c,id,200.0,4); }
+        if c.tick == 4 {
+            if ak_world_active(world,id) || !ak_world_health(world,id).defeated { ak_fail(c,142); }
+            ak_revive(c,id);
+        }
+        if c.tick == 5 { ak_damage(c,id,40.0,2); }
+    }
+    fn Emitter_event(c: &mut AkScriptContext) -> Unit {
+        if !ak_health_dealt(c.event) { return; }
+        if ak_armor_broken(c.event) { c.state[0] = c.state[0]+1.0; }
+        if ak_defeated(c.event) { c.state[1] = c.state[1]+1.0; }
+    }
+    fn Emitter_after(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let hp: AkHealthInfo = ak_world_health(world,c.target);
+        if !hp.valid || ak_world_health(world,AkScriptRef(3,1)).current != 100.0 { ak_fail(c,143); }
+        if c.tick == 0 && (hp.armor != 20.0 || hp.current != 100.0 || hp.absorbed != 30.0 || hp.resisted != 10.0) { ak_fail(c,144); }
+        if c.tick == 1 && (hp.armor != 0.0 || hp.current != 95.0 || hp.kind != 3 || hp.lost != 5.0) { ak_fail(c,145); }
+        if c.tick == 2 && (hp.current != 99.0 || hp.armor != 6.0 || hp.resisted != 12.0) { ak_fail(c,146); }
+        if c.tick == 3 && (!hp.defeated || hp.armor != 6.0) { ak_fail(c,147); }
+        if c.tick == 4 && (hp.defeated || !ak_world_active(world,c.target) || hp.current != 100.0) { ak_fail(c,148); }
+        if c.tick == 5 {
+            if hp.current != 90.0 || hp.resisted != -20.0 || c.state[0] != 2.0 || c.state[1] != 1.0 { ak_fail(c,149); }
+            ak_move(c,AkVec3(9.0,0.0,0.0));
+        }
+    }
+    fn Receiver_event(c: &mut AkScriptContext) -> Unit {
+        if !ak_health_received(c.event) { return; }
+        if c.event.peer.index != c.entity.index { ak_fail(c,150); }
+        if c.tick == 0 && c.event.code == 0 {
+            let id: AkScriptRef = c.entity;
+            ak_damage(c,id,20.0,0);
+        }
+    }
+    fn Broken_event(c: &mut AkScriptContext) -> Unit {
+        if ak_health_received(c.event) && ak_defeated(c.event) { c.state[0] = 1.0; }
+    }
+    fn Broken_stop(c: &mut AkScriptContext) -> Unit {
+        if c.state[0] != 1.0 { ak_fail(c,151); }
+    }
+}
+""")
+    edit(base, "select Box", "set body.type static", "physics.layer 2", "health.add armored", "health.heat 100",
+         "health.blast 0", "health.shock -50", "health.response hide", "script.add Receiver", "select Floor", "health.add",
+         "select Eye", "script.add Emitter", "script.target 2", save=scene, export=package)
+    require(scene.read_text().startswith("AKSCENE 33\n"), "Missing versioned health component")
+    for bad in ("health.maximum 0", "health.armor -1", "health.shock 101", "health.delay nan", "health.pool 3", "health.add"):
+        edit(scene, "select Box", bad, error="")
+    invalid = work / "invalid-health.akscene"
+    prefix = "health 2 1 100 0 0 0 0 0 0 0 0 0 "
+    record = prefix + "0 0 0 0 0\n"
+    invalid.write_text(SCENE.replace("AKSCENE 6", "AKSCENE 32") + record, encoding="utf-8")
+    run(args.player, invalid, "--headless", "--ticks", "1", "--save", player)
+    require("health " not in player.read_text(), "Pre-33 scene incorrectly enabled health")
+    for data in (record * 2, record.replace("100", "nan"), record.replace("100", "0"),
+                 prefix + "3 0 0 0 0\n", prefix + "0 3 1 2 6\n", prefix + "0 9 1 1 6\n",
+                 prefix + "0 2 1 1 6\n", prefix + "0 0 0 1 6\n"):
+        invalid.write_text(SCENE.replace("AKSCENE 6", "AKSCENE 33") + data, encoding="utf-8")
+        run(args.player, invalid, "--headless", "--ticks", "1", error="invalid AKSCENE")
+    edit(scene, "simulate 6", save=editor)
+    require('"Eye" 9 ' in editor.read_text(), "Damage test hooks did not complete")
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        host = [args.player, path, "--headless", "--scripts", manifest]
+        stats = run(*host, "--ticks", "6", "--save", player, "--stream-stats")
+        require("damageHits=5 defeated=1" in stats and player.read_bytes() == editor.read_bytes(), "Health host mismatch")
+        for step in (1, 4):
+            checkpoint = work / f"health-{step}.aksave"
+            run(*host, "--ticks", str(step), "--save-game", checkpoint)
+            run(*host, "--load-game", checkpoint, "--ticks", str(6-step), "--save", player)
+            require(player.read_bytes() == editor.read_bytes(), "Lost health, queued damage or revive during load")
+    edit(base, "scene.new_mesh builtin:cube", "set name Shard", "set scale.x 0.1", "set scale.y 0.1", "set scale.z 0.1",
+         "set body.type dynamic", "pool.set 3 0 0.05", "select Floor", "set body.type static", "select Box", "set position.y 1",
+         "set body.type dynamic", "set body.ccd 1", "set velocity.y -120", "health.add breakable", "health.pool 4",
+         "health.pieces 5", "script.add Broken", save=scene, export=package)
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        host = [args.player, path, "--headless", "--scripts", manifest]
+        stats = run(*host, "--ticks", "6", "--stream-stats")
+        require("damageHits=1 defeated=1 debrisSpawned=3 debrisMissed=2" in stats and
+                "spawned=3 released=3" in stats, "CCD damage, debris capacity or expiry mismatch: " + stats)
+        checkpoint = work / "fracture.aksave"
+        run(*host, "--ticks", "1", "--save-game", checkpoint)
+        stats = run(*host, "--load-game", checkpoint, "--ticks", "5", "--stream-stats")
+        require("spawned=3 released=3" in stats and "defeated=1" in stats, "Debris respawned after load")
+    print("S47-S50 scripts, GAME1 queries, GAME2 pools, GAME3 physics and GAME4 health passed")
 
 
 if __name__ == "__main__":

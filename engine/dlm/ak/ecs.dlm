@@ -86,6 +86,38 @@ native {
         own: U64; inherited: U64; depth: U32; children: U32; bound: Bool; moved: Bool;
     }
 
+    // Authored values are copied with the entity. A simulation owns its current hit points separately.
+    record AkHealthProfile repr(C) {
+        maximum: F32; armor: F32; resistance: Array<F32,4>;
+        regeneration: F32; delay: F32; threshold: F32; impact: F32;
+        response: U32; fragments: AkEntityId; pieces: U32; speed: F32;
+    }
+    record AkVitalState repr(C) {
+        health: F32; armor: F32; cooldown: F32; source: AkEntityId; kind: U32;
+        lost: F32; absorbed: F32; resisted: F32; hit: U64; defeated: U64;
+    }
+
+    fn ak_vital_initial(p: AkHealthProfile) -> AkVitalState {
+        let mut v: AkVitalState = zero<AkVitalState>();
+        v.health = p.maximum; v.armor = p.armor;
+        return v;
+    }
+
+    fn ak_health_valid(p: AkHealthProfile) -> Bool {
+        if !is_finite(p.maximum) || p.maximum <= 0.0 || p.maximum > 1.0e9 || !is_finite(p.armor) ||
+            p.armor < 0.0 || p.armor > 1.0e9 || p.response > 2 || p.pieces > 64 ||
+            !is_finite(p.speed) || p.speed < 0.0 || p.speed > 10000.0 ||
+            (p.fragments.index == 0) != (p.fragments.generation == 0) ||
+            (p.fragments.index == 0) != (p.pieces == 0) { return false; }
+        for i in 0..4 {
+            if !is_finite(p.resistance[i]) || abs(p.resistance[i]) > 100.0 { return false; }
+        }
+        let values: Array<F32,4> = array<Array<F32,4>>(p.regeneration,p.delay,p.threshold,p.impact);
+        for i in 0..4 { if !is_finite(values[i]) || values[i] < 0.0 || values[i] > 1.0e9 { return false; } }
+        return true;
+    }
+
+
     record AkPoolProfile repr(C) { capacity: U32; initial: U32; lifetime: F32; }
     // 0 authored, 1 prototype, 2 available, 3 live, 4 suspended, 5 retired.
     record AkLifetime repr(C) {
@@ -117,13 +149,14 @@ native {
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
-        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime;
+        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime; health: AkHealthProfile;
     }
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkWorld repr(C) {
         hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
+        vitals: Buffer<AkVitalState>;
         order: Buffer<U32>;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
         navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
@@ -158,7 +191,7 @@ native {
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
         return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
             e.widget,ak_ecs_bytes(&e.caption),e.receiver,e.sound,ak_ecs_bytes(&e.clip),move keys,
-            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life);
+            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health);
     }
 
     fn ak_life_active(e: &AkEntity) -> Bool { return e.life.state == 0 || e.life.state == 3; }
@@ -250,6 +283,10 @@ native {
                 if world.entities[slot].behaviours[j].target.index == id.index {
                     world.entities[slot].behaviours[j].target = zero<AkEntityId>();
                 }
+            }
+            if world.entities[slot].health.fragments.index == id.index {
+                world.entities[slot].health.fragments = zero<AkEntityId>();
+                world.entities[slot].health.pieces = 0;
             }
             if world.entities[slot].goal.index == id.index { world.entities[slot].goal = zero<AkEntityId>(); }
             if world.entities[slot].receiver.index == id.index { world.entities[slot].receiver = zero<AkEntityId>(); }

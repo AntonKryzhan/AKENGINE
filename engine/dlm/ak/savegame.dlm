@@ -290,7 +290,7 @@ native {
     // Optional tail. Old scenes with no lifecycle changes retain their exact AKSAVE01 layout.
     fn ak_sync_pools(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState) -> Bool {
         if len(&g.pools.queue) != 0 { return false; }
-        if len(&g.pools.templates) == 0 {
+        if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 {
             if a.reading && a.at == len(&a.bytes) { return true; }
             if !a.reading {
                 let mut changed: Bool = false;
@@ -339,6 +339,47 @@ native {
         return !a.bad;
     }
 
+    // Append only when the authored scene contains health. Commands emitted by
+    // contact, event and after hooks are waiting for the next fixed step.
+    fn ak_sync_damage(a: &mut AkArchive, w: &mut AkWorld, g: &mut AkGameState) -> Bool {
+        let state: &mut AkDamageState = &mut g.damage;
+        if len(&state.members) == 0 { return len(&state.queue) == 0; }
+        let mut tag: U32 = 0x314c5448;
+        ak_sync_u(a,&mut tag);
+        if tag != 0x314c5448 || !ak_sync_count(a,len(&state.members)) { return false; }
+        ak_sync_n(a,&mut state.hits); ak_sync_n(a,&mut state.defeated); ak_sync_n(a,&mut state.fragments);
+        ak_sync_n(a,&mut state.missed); ak_sync_n(a,&mut state.rejected);
+        for i in 0..len(&state.members) {
+            let at: USize = state.members[i];
+            let profile: AkHealthProfile = w.entities[at].health;
+            let v: &mut AkVitalState = &mut w.vitals[at];
+            ak_sync_f(a,&mut v.health); ak_sync_f(a,&mut v.armor); ak_sync_f(a,&mut v.cooldown);
+            ak_sync_id(a,&mut v.source); ak_sync_u(a,&mut v.kind);
+            ak_sync_f(a,&mut v.lost); ak_sync_f(a,&mut v.absorbed); ak_sync_f(a,&mut v.resisted);
+            ak_sync_n(a,&mut v.hit); ak_sync_n(a,&mut v.defeated);
+            if a.bad || v.health < 0.0 || v.health > profile.maximum || v.armor < 0.0 || v.armor > profile.armor ||
+                v.cooldown < 0.0 || v.cooldown > profile.delay || v.kind > 4 || v.lost < 0.0 || v.lost > profile.maximum ||
+                v.absorbed < 0.0 || v.absorbed > profile.armor || abs(v.resisted) > 1.0e9 ||
+                (v.source.index == 0) != (v.source.generation == 0) || v.hit > g.ticks || v.defeated > v.hit ||
+                (v.health == 0.0) != (v.defeated != 0) || (v.defeated != 0 && profile.response != 0 &&
+                ak_life_active(&w.entities[at])) { return false; }
+        }
+        let mut count: USize = len(&state.queue);
+        ak_sync_size(a,&mut count);
+        if a.bad || count > 4096 { return false; }
+        if a.reading { resize(&mut state.queue,count); }
+        for i in 0..count {
+            let d: &mut AkDamageCommand = &mut state.queue[i];
+            ak_sync_id(a,&mut d.source); ak_sync_id(a,&mut d.target);
+            ak_sync_u(a,&mut d.kind); ak_sync_f(a,&mut d.amount); ak_sync_pos(a,&mut d.center);
+            ak_sync_f(a,&mut d.radius); ak_sync_u(a,&mut d.layers);
+            ak_sync_b(a,&mut d.linear); ak_sync_b(a,&mut d.include_self);
+            if a.bad || !ak_damage_valid(*d) { return false; }
+        }
+        return !a.bad;
+    }
+
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -354,7 +395,8 @@ native {
         }
         return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
-            ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g);
+            ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
+            ak_sync_damage(a,&mut s.world,g);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

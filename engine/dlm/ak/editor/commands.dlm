@@ -24,6 +24,10 @@ native {
         query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
     }
 
+    record AkHealthPanel repr(C) {
+        open: Bool; kind: U32; amount: F32; radius: F32; radial: Bool;
+    }
+
     record AkPoolPanel repr(C) {
         open: Bool; target: AkEntityId; revision: U64; draft: AkPoolProfile; page: USize;
     }
@@ -38,7 +42,7 @@ native {
     }
 
     record AkEditor repr(C) {
-        query: AkQueryPanel; pools: AkPoolPanel;
+        query: AkQueryPanel; pools: AkPoolPanel; health: AkHealthPanel;
         nodes_menu: AkNodeMenu; node_overview: Bool;
         selection: AkSelection; clipboard: AkEditState; text_clip: Buffer<U8>; native_window: USize;
         desk: AkDesk;
@@ -87,7 +91,8 @@ native {
     }
 
     fn ak_editor_script_panel(app: &mut AkEditor, query: Bool) -> Unit {
-        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open || app.play.physics_panel.open;
+        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open || app.play.physics_panel.open || app.health.open;
+        app.health.open = false;
         app.play.physics_panel.open = false;
         app.pools.open = false;
         if query && app.query.revision == 0 { app.query = ak_query_defaults(); }
@@ -111,6 +116,125 @@ native {
             app.play.physics_panel.amount = 10.0; app.play.physics_panel.radius = 5.0;
         }
     }
+
+    fn ak_editor_health_panel(app: &mut AkEditor) -> Unit {
+        let open: Bool = !app.play.panel || !app.health.open;
+        ak_editor_script_panel(app,false);
+        app.play.panel = open; app.health.open = open;
+        if app.health.amount <= 0.0 { app.health.amount = 25.0; app.health.radius = 5.0; }
+    }
+
+    fn ak_editor_health_write(app: &mut AkEditor, p: AkHealthProfile) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        if p.maximum != 0.0 && !ak_health_allowed(&app.doc.live.scene,id,p) {
+            return ak_edit_fail(&mut app.doc,"Hide and Destroy need a standalone object. Check the fragment pool.",utf8_bytes(""),0);
+        }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        if !ak_edit_physics(&mut next.scene,&app.doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) { return false; }
+        next.scene.world.entities[cast<USize>(id.index)-1].health = p;
+        return ak_edit_commit(&mut app.doc,move next,false);
+    }
+
+    fn ak_editor_health_preset(app: &mut AkEditor, preset: USize) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 ||
+            app.doc.live.scene.world.entities[cast<USize>(id.index)-1].health.maximum != 0.0 { return false; }
+        let mut p: AkHealthProfile = zero<AkHealthProfile>();
+        p.maximum = 100.0; p.delay = 3.0; p.speed = 6.0;
+        if preset == 1 { p.armor = 50.0; p.resistance[0] = 25.0; p.resistance[3] = 20.0; }
+        if preset == 2 { p.maximum = 25.0; p.response = 2; p.threshold = 10.0; p.impact = 1.0; }
+        return ak_editor_health_write(app,p);
+    }
+
+    fn ak_health_value(p: AkHealthProfile, i: USize) -> F32 {
+        let values: Array<F32,12> = array<Array<F32,12>>(p.maximum,p.armor,p.regeneration,p.delay,
+            p.resistance[0],p.resistance[1],p.resistance[2],p.resistance[3],p.threshold,p.impact,cast<F32>(p.pieces),p.speed);
+        return values[i];
+    }
+
+    fn ak_editor_health_number(app: &mut AkEditor, i: USize, raw: F64) -> Bool {
+        if !is_finite(raw) || abs(raw) > 1.0e9 { return false; }
+        let v: F32 = cast<F32>(raw);
+        if i >= 12 {
+            if !app.play.active || v <= 0.0 { return false; }
+            if i == 12 { app.health.amount = v; } else { app.health.radius = v; }
+            return true;
+        }
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 || app.play.active { return false; }
+        let mut p: AkHealthProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].health;
+        if p.maximum <= 0.0 { return false; }
+        if i == 0 { p.maximum = v; }
+        if i == 1 { p.armor = v; }
+        if i == 2 { p.regeneration = v; }
+        if i == 3 { p.delay = v; }
+        if i >= 4 && i < 8 { p.resistance[i-4] = v; }
+        if i == 8 { p.threshold = v; }
+        if i == 9 { p.impact = v; }
+        if i == 10 {
+            if raw < 1.0 || raw > 64.0 || floor(raw) != raw || p.fragments.index == 0 {
+                return ak_edit_fail(&mut app.doc,"Select a fragment pool and enter 1 to 64 pieces",utf8_bytes(""),0);
+            }
+            p.pieces = cast<U32>(raw);
+        }
+        if i == 11 { p.speed = v; }
+        if !ak_health_valid(p) {
+            return ak_edit_fail(&mut app.doc,"Use positive HP, non-negative values and resistance from -100 to 100",utf8_bytes(""),0);
+        }
+        return ak_editor_health_write(app,p);
+    }
+
+    fn ak_editor_health_pool(app: &mut AkEditor, pool: AkEntityId) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        let mut p: AkHealthProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].health;
+        if p.maximum == 0.0 { return false; }
+        p.fragments = pool;
+        if pool.index == 0 { p.pieces = 0; }
+        else {
+            if !ak_health_fragment_pool(&app.doc.live.scene,pool) || id.index == pool.index { return false; }
+            let cap: U32 = app.doc.live.scene.world.entities[cast<USize>(pool.index)-1].life.profile.capacity;
+            if p.pieces == 0 { p.pieces = 6; }
+            if p.pieces > cap { p.pieces = cap; }
+        }
+        return ak_editor_health_write(app,p);
+    }
+
+    fn ak_editor_health_line(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        if ak_text_equal(key,utf8_bytes("add")) {
+            if len(arg) == 0 { return ak_editor_health_preset(app,0); }
+            if ak_text_equal(arg,utf8_bytes("armored")) { return ak_editor_health_preset(app,1); }
+            if ak_text_equal(arg,utf8_bytes("breakable")) { return ak_editor_health_preset(app,2); }
+            return false;
+        }
+        let mut p: AkHealthProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].health;
+        if p.maximum == 0.0 { return false; }
+        if ak_text_equal(key,utf8_bytes("remove")) && len(arg) == 0 { return ak_editor_health_write(app,zero<AkHealthProfile>()); }
+        if ak_text_equal(key,utf8_bytes("pool")) {
+            let n: AkTextNumber = ak_text_number(arg,10);
+            if !n.valid || n.value > cast<U64>(len(&app.doc.live.scene.world.entities)) { return false; }
+            if n.value == 0 { return ak_editor_health_pool(app,zero<AkEntityId>()); }
+            let pool: AkEntityId = ak_pool_id(&app.doc.live.scene.world,cast<USize>(n.value)-1);
+            return ak_editor_health_pool(app,pool);
+        }
+        if ak_text_equal(key,utf8_bytes("response")) {
+            let modes: Array<Utf8,3> = array<Array<Utf8,3>>("keep","hide","destroy");
+            for i in 0..3 {
+                if ak_text_equal(arg,utf8_bytes(modes[i])) { p.response = cast<U32>(i); return ak_editor_health_write(app,p); }
+            }
+            return false;
+        }
+        let names: Array<Utf8,12> = array<Array<Utf8,12>>("maximum","armor","regen","delay","kinetic","heat","shock","blast",
+            "threshold","impact","pieces","speed");
+        for i in 0..12 {
+            if ak_text_equal(key,utf8_bytes(names[i])) { return ak_editor_health_number(app,i,parse_decimal_f64(arg)); }
+        }
+        return false;
+    }
+
 
     fn ak_editor_shape_number(app: &AkEditor) -> USize {
         let p: &AkPhysicsPanel = &app.play.physics_panel;
@@ -493,6 +617,12 @@ native {
             if !ak_number_parse(&mut app.text,&mut raw) {
                 app.field_ = 0;
                 return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
+            }
+            if f >= 282 && f <= 295 {
+                app.field_ = 0;
+                if ak_editor_health_number(app,f-282,raw) { return true; }
+                if len(&app.doc.error) == 0 { return ak_edit_fail(&mut app.doc,"Invalid health value",utf8_bytes(""),0); }
+                return false;
             }
             if f >= 800 && f <= 816 {
                 app.field_ = 0;
@@ -1473,6 +1603,13 @@ native {
             if !ak_editor_play_start(app) { return false; }
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.health")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_health_panel(app); return true;
+        }
+        if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("health.")) {
+            return ak_editor_health_line(app,slice(&input,command.start+7,command.count-7),arg);
         }
         if ak_scene_equals(input,command,utf8_bytes("view.physics")) {
             if len(arg) != 0 { return false; }

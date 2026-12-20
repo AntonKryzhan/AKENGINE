@@ -257,7 +257,7 @@ native {
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
         let mut next: AkEditState = move candidate;
-        if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool compatibility and scene limit of 4096 slots",utf8_bytes(""),0); }
+        if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool limit, health response and fragment pool links",utf8_bytes(""),0); }
         if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
         doc.next = doc.next + 1;
         next.revision = doc.next;
@@ -522,6 +522,10 @@ native {
             kept = kept+1;
             w.slots[slot].row = cast<U32>(kept);
             let e: &mut AkEntity = &mut w.entities[slot];
+            if e.health.fragments.index != 0 && cast<USize>(e.health.fragments.index) < len(&removed) &&
+                removed[cast<USize>(e.health.fragments.index)] != 0 {
+                e.health.fragments = zero<AkEntityId>(); e.health.pieces = 0;
+            }
             if e.goal.index != 0 && cast<USize>(e.goal.index) < len(&removed) && removed[cast<USize>(e.goal.index)] != 0 { e.goal = zero<AkEntityId>(); }
             if e.receiver.index != 0 && cast<USize>(e.receiver.index) < len(&removed) && removed[cast<USize>(e.receiver.index)] != 0 { e.receiver = zero<AkEntityId>(); }
             if e.shot.target.index != 0 && cast<USize>(e.shot.target.index) < len(&removed) && removed[cast<USize>(e.shot.target.index)] != 0 { e.shot.target = zero<AkEntityId>(); }

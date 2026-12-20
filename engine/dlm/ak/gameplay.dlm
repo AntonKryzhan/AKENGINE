@@ -19,8 +19,23 @@ native {
         templates: Buffer<AkEntityId>; queue: Buffer<AkPoolCommand>; changed: Buffer<AkEntityId>;
         spawned: U64; returned: U64; rejected: U64;
     }
+    // Commands 0..4 apply typed damage, 5 heals, 6 repairs armor and 7 revives.
+    record AkDamageCommand repr(C) {
+        source: AkEntityId; target: AkEntityId; kind: U32; amount: F32; center: AkWorldPosition;
+        radius: F32; layers: U32; linear: Bool; include_self: Bool;
+    }
+    record AkDamageEvent repr(C) {
+        target: AkEntityId; source: AkEntityId; kind: U32; code: U32; amount: F32;
+    }
+    record AkDamageState repr(C) {
+        members: Buffer<USize>; queue: Buffer<AkDamageCommand>; results: Buffer<AkDamageEvent>;
+        deaths: Buffer<AkEntityId>; hits: U64; defeated: U64; fragments: U64; missed: U64; rejected: U64;
+        layers: Buffer<U32>; peak: Buffer<USize>; impacts: Bool; regenerates: Bool;
+    }
+
+
     record AkGameState repr(C) {
-        jobs: AkJobStats;
+        jobs: AkJobStats; damage: AkDamageState;
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
         controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; pools: AkPools; actions: AkBodyActions; ai: AkAiWorld; trails: Bool;

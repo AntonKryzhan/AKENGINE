@@ -126,6 +126,10 @@ native {
         }
         if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
+        if len(&game.damage.members) != 0 {
+            ak_damage_step(scene,game,dt);
+            if !ak_damage_notify(scene,game) { return false; }
+        }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }

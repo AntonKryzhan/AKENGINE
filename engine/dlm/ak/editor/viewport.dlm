@@ -583,6 +583,13 @@ native {
         }
         if app.desk.no_gizmos { return true; }
         if app.play.panel && app.query.open { ak_query_wire(&mut target.frame,app,camera); }
+        if app.play.active && app.play.panel && app.health.open && app.health.radial &&
+            ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].health.maximum > 0.0 {
+            let mut sphere: AkPhysicsShape = zero<AkPhysicsShape>();
+            sphere.a = ak_world_relative(ak_game_position(&app.doc.live.scene,app.doc.live.selected),camera.position,1024.0);
+            sphere.radius = app.health.radius;
+            ak_wire_round(&mut target.frame,AkWireView(camera,app.view.ortho,0xffedb770),sphere,ak_geo_quat_identity());
+        }
         if app.play.active && app.play.panel && app.play.physics_panel.open { ak_contacts_wire(&mut target.frame,app,camera); }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {

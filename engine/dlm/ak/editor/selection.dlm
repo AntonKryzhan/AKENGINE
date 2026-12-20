@@ -125,6 +125,8 @@ native {
             e.family.detail = w.entities[key-1].family.detail;
             e.family.parent = parent;
             e.goal = ak_prefab_target(&ids,e.goal,mode == 2);
+            e.health.fragments = ak_prefab_target(&ids,e.health.fragments,mode == 2);
+            if e.health.fragments.index == 0 { e.health.pieces = 0; }
             e.receiver = ak_prefab_target(&ids,e.receiver,mode == 2);
             e.shot.target = ak_prefab_target(&ids,e.shot.target,mode == 2);
             for j in 0..len(&e.behaviours) {

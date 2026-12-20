@@ -1,9 +1,10 @@
 module ak.script_runtime
-import ak.pool
+import ak.damage
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
-        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails || len(&game.pools.templates) != 0;
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails ||
+            len(&game.pools.templates) != 0 || len(&game.damage.members) != 0;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
@@ -69,6 +70,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 370 && s.channel <= 401 { continue; }
             if s.channel >= 360 && s.channel <= 367 { continue; }
             if (s.channel >= 350 && s.channel <= 355) || s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
             if s.channel >= 310 {
@@ -113,6 +115,33 @@ native {
         return true;
     }
 
+    fn ak_script_damage_decode(o: &AkScriptOutput, i: USize, base: AkWorldPosition, d: &mut AkDamageCommand) -> USize {
+        let s: AkScriptSignal = o.signals[i];
+        if !is_finite(s.value) || abs(s.value) > 1.0e9 { return 0; }
+        if s.channel >= 370 && s.channel <= 377 {
+            if s.code != 0 { return 0; }
+            *d = ak_damage_direct(zero<AkEntityId>(),ak_script_entity(s.target),s.channel-370,cast<F32>(s.value));
+            if !ak_damage_valid(*d) { return 0; }
+            return i+1;
+        }
+        if s.channel < 380 || s.channel > 399 || i+2 >= cast<USize>(o.count) { return 0; }
+        let pair: AkScriptSignal = o.signals[i+1];
+        let end: AkScriptSignal = o.signals[i+2];
+        if pair.channel != 400 || end.channel != 401 || !is_finite(pair.value) || abs(pair.value) > 1.0e9 ||
+            !is_finite(end.value) || end.value <= 0.0 || end.value > 1.0e9 { return 0; }
+        for j in i..i+3 {
+            if o.signals[j].target.index != 0 || o.signals[j].target.generation != 0 { return 0; }
+        }
+        let offset: AkVec3 = AkVec3(cast<F32>(s.value),from_bits<F32>(s.code),cast<F32>(pair.value));
+        if !ak_geo_vec_finite(offset) || ak_geo_length_squared(offset) > 1.0e18 { return 0; }
+        d.center = ak_world_add_offset(base,offset,1024.0); d.radius = from_bits<F32>(end.code);
+        d.kind = (s.channel-380)%5; d.linear = (s.channel-380)%10 >= 5; d.include_self = s.channel >= 390;
+        d.layers = pair.code; d.amount = cast<F32>(end.value);
+        if !ak_damage_valid(*d) { return 0; }
+        return i+3;
+    }
+
+
     fn ak_script_body_decode(o: &AkScriptOutput, i: USize, action: &mut AkBodyAction) -> USize {
         let s: AkScriptSignal = o.signals[i];
         if s.channel < 360 || s.channel > 365 || i+1 >= cast<USize>(o.count) || !is_finite(s.value) ||
@@ -152,6 +181,12 @@ native {
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
+            if signal.channel >= 370 && signal.channel <= 401 {
+                let mut d: AkDamageCommand = zero<AkDamageCommand>();
+                next = ak_script_damage_decode(o,i,zero<AkWorldPosition>(),&mut d);
+                if next == 0 { return false; }
+                continue;
+            }
             if signal.channel >= 360 && signal.channel <= 367 {
                 let mut action: AkBodyAction = zero<AkBodyAction>();
                 next = ak_script_body_decode(o,i,&mut action);
@@ -308,6 +343,14 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel >= 370 && s.channel <= 401 {
+                if s.channel >= 400 { continue; }
+                let mut d: AkDamageCommand = zero<AkDamageCommand>();
+                if ak_script_damage_decode(&c.output,j,origin,&mut d) == 0 { return ak_script_fault(h,i,phase,-27); }
+                d.source = id;
+                if !ak_damage_queue(&mut game.damage,d) { return ak_script_fault(h,i,phase,-28); }
+                continue;
+            }
             if s.channel >= 360 && s.channel <= 367 {
                 if s.channel > 365 { continue; }
                 if len(&game.actions.pending) >= 4096 { return ak_script_fault(h,i,phase,-28); }
@@ -453,6 +496,8 @@ native {
         let first: USize = ak_pool_script_first(&game.host,at);
         if op == 352 {
             if life.state != 4 { return true; }
+            if scene.world.entities[at].health.response == 1 && at < len(&scene.world.vitals) &&
+                scene.world.vitals[at].defeated != 0 { return false; }
             for i in first..len(&game.host.instances) {
                 if game.host.instances[i].id.index != id.index { break; }
                 for j in 0..4 {
@@ -501,6 +546,43 @@ native {
         return true;
     }
 
+    fn ak_damage_notify(scene: &mut AkScene, game: &mut AkGameState) -> Bool {
+        if len(&game.damage.results) > 4096 { return ak_script_fault(&mut game.host,0,4,-28); }
+        for i in 0..len(&game.damage.results) {
+            let e: AkDamageEvent = game.damage.results[i];
+            if e.code == 5 && scene.world.entities[cast<USize>(e.target.index)-1].life.state == 4 &&
+                !ak_pool_control(scene,game,e.target,352) { return false; }
+            let mut msg: AkMessage = zero<AkMessage>();
+            msg.kind = 13; msg.code = e.code; msg.channel = e.kind; msg.value = cast<F64>(e.amount);
+            msg.source = ak_script_ref(e.source); msg.peer = ak_script_ref(e.target);
+            if ak_damage_subscribed(&game.host,e.target) && !ak_script_send(&mut game.host,msg.peer,msg) {
+                return ak_script_fault(&mut game.host,0,4,-28);
+            }
+            if e.source.index == e.target.index || !ak_damage_subscribed(&game.host,e.source) { continue; }
+            msg.kind = 14;
+            if !ak_script_send(&mut game.host,msg.source,msg) { return ak_script_fault(&mut game.host,0,4,-28); }
+        }
+        return true;
+    }
+
+    // The victim receives its final event before Stop, destruction or a pool generation change.
+    fn ak_damage_finish(scene: &mut AkScene, game: &mut AkGameState) -> Bool {
+        for i in 0..len(&game.damage.results) {
+            let e: AkDamageEvent = game.damage.results[i];
+            if e.code == 5 { push(&mut game.pools.changed,e.target); }
+        }
+        for i in 0..len(&game.damage.deaths) {
+            let id: AkEntityId = game.damage.deaths[i];
+            let p: AkHealthProfile = scene.world.entities[cast<USize>(id.index)-1].health;
+            if p.pieces != 0 { ak_damage_debris(scene,game,id,p); }
+            if p.response == 1 && !ak_pool_control(scene,game,id,353) { return false; }
+            if p.response == 2 && !ak_pool_control(scene,game,id,354) { return false; }
+        }
+        resize(&mut game.damage.results,0); resize(&mut game.damage.deaths,0);
+        return true;
+    }
+
+
     fn ak_pool_flush(scene: &mut AkScene, game: &mut AkGameState, seconds: F64) -> Bool {
         resize(&mut game.pools.changed,0);
         for i in 0..len(&game.pools.templates) {
@@ -508,12 +590,15 @@ native {
             if pool.profile.lifetime == 0.0 { continue; }
             for at in pool.first..pool.first+cast<USize>(pool.profile.capacity) {
                 if scene.world.entities[at].life.state != 3 { continue; }
+                if at < len(&scene.world.vitals) && scene.world.vitals[at].defeated == game.ticks+1 &&
+                    scene.world.entities[at].health.response != 0 { continue; }
                 let left: F64 = scene.world.entities[at].life.remaining-seconds;
                 if left > 0.000000001 { scene.world.entities[at].life.remaining = left; continue; }
                 let id: AkEntityId = ak_pool_id(&scene.world,at);
                 if !ak_pool_control(scene,game,id,355) { return false; }
             }
         }
+        if len(&game.damage.members) != 0 && !ak_damage_finish(scene,game) { return false; }
         for i in 0..len(&game.pools.queue) {
             let cmd: AkPoolCommand = game.pools.queue[i];
             if cmd.op == 350 {

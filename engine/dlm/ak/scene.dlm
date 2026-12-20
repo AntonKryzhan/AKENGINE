@@ -167,6 +167,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 33 && ak_scene_equals(input,command,utf8_bytes("health")) { return 50; }
         if version >= 32 && ak_scene_equals(input,command,utf8_bytes("pool")) { return 49; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("autofocus")) { return 48; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("optics")) { return 47; }
@@ -231,7 +232,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 32 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 33 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -242,7 +243,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 32 { return result; }
+        if start > count || version < 1 || version > 33 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -985,7 +986,9 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 49 {
+                if kind == 50 {
+                    if !ak_health_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 49 {
                     let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let cap: U32 = ak_scene_u32(input,&mut cursor);
                     let initial: U32 = ak_scene_u32(input,&mut cursor);
@@ -1539,11 +1542,64 @@ native {
         return true;
     }
 
+    fn ak_health_fragment_pool(scene: &AkScene, id: AkEntityId) -> Bool {
+        if ak_ecs_row(&scene.world,id) == 0 { return false; }
+        let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+        if e.life.profile.capacity == 0 || e.health.pieces != 0 { return false; }
+        let i: USize = ak_physics_body_slot(&scene.physics,id);
+        if i == len(&scene.physics.bodies) || scene.physics.bodies[i].kind != 2 { return false; }
+        if e.life.state == 1 { return (e.life.flags & U32(1)) != 0; }
+        return ak_physics_enabled(scene.physics.bodies[i]);
+    }
+
+    fn ak_health_allowed(scene: &AkScene, id: AkEntityId, p: AkHealthProfile) -> Bool {
+        if !ak_health_valid(p) || (p.response != 0 && !ak_pool_allowed(scene,id)) { return false; }
+        if p.pieces == 0 { return true; }
+        return p.fragments.index != id.index && ak_health_fragment_pool(scene,p.fragments);
+    }
+
+    fn ak_health_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,c,map);
+        if id.index == 0 || scene.world.entities[cast<USize>(id.index)-1].health.maximum != 0.0 { return false; }
+        let mut p: AkHealthProfile = zero<AkHealthProfile>();
+        p.maximum = ak_scene_f32(input,c); p.armor = ak_scene_f32(input,c);
+        for i in 0..4 { p.resistance[i] = ak_scene_f32(input,c); }
+        p.regeneration = ak_scene_f32(input,c); p.delay = ak_scene_f32(input,c);
+        p.threshold = ak_scene_f32(input,c); p.impact = ak_scene_f32(input,c);
+        p.response = ak_scene_u32(input,c);
+        let index: U32 = ak_scene_u32(input,c);
+        let generation: U32 = ak_scene_u32(input,c);
+        if index != 0 || generation != 0 {
+            p.fragments = ak_scene_map_get(map,AkEntityId(index,generation));
+            if p.fragments.index == 0 { return false; }
+        }
+        p.pieces = ak_scene_u32(input,c); p.speed = ak_scene_f32(input,c);
+        if !c.valid || !ak_health_valid(p) { return false; }
+        scene.world.entities[cast<USize>(id.index)-1].health = p;
+        return true;
+    }
+
+    fn ak_health_save(output: &mut Buffer<U8>, id: AkEntityId, p: AkHealthProfile) -> Bool {
+        ak_text_append(output,utf8_bytes("health")); ak_scene_emit_id(output,id);
+        if !ak_scene_emit_real(output,cast<F64>(p.maximum)) || !ak_scene_emit_real(output,cast<F64>(p.armor)) { return false; }
+        for i in 0..4 { if !ak_scene_emit_real(output,cast<F64>(p.resistance[i])) { return false; } }
+        if !ak_scene_emit_real(output,cast<F64>(p.regeneration)) || !ak_scene_emit_real(output,cast<F64>(p.delay)) ||
+            !ak_scene_emit_real(output,cast<F64>(p.threshold)) || !ak_scene_emit_real(output,cast<F64>(p.impact)) { return false; }
+        ak_scene_emit_signed(output,cast<I64>(p.response)); ak_scene_emit_id(output,p.fragments);
+        ak_scene_emit_signed(output,cast<I64>(p.pieces));
+        if !ak_scene_emit_real(output,cast<F64>(p.speed)) { return false; }
+        push(output,U8(10));
+        return true;
+    }
+
+
     fn ak_pool_validate(scene: &AkScene) -> Bool {
         let mut total: U32 = 0;
         for row in 0..len(&scene.world.order) {
             let id: AkEntityId = ak_ecs_id_at(&scene.world,row);
-            let p: AkPoolProfile = scene.world.entities[cast<USize>(id.index)-1].life.profile;
+            let item: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+            if item.health.maximum != 0.0 && item.life.source.index == 0 && !ak_health_allowed(scene,id,item.health) { return false; }
+            let p: AkPoolProfile = item.life.profile;
             if p.capacity == 0 { continue; }
             if !ak_pool_profile_valid(p) || !ak_pool_allowed(scene,id) { return false; }
             total = total+p.capacity;
@@ -1653,9 +1709,11 @@ native {
             }
         }
         for i in 0..len(&scene.world.order) {
-            if scene.world.entities[cast<USize>(scene.world.order[i])-1].life.profile.capacity != 0 { version = 32; break; }
+            let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
+            if item.health.maximum != 0.0 { version = 33; break; }
+            if item.life.profile.capacity != 0 { version = 32; }
         }
-        if version == 32 && !ak_pool_validate(scene) { return -5; }
+        if version >= 32 && !ak_pool_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1749,6 +1807,8 @@ native {
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
+            let health: AkHealthProfile = world.entities[cast<USize>(id.index)-1].health;
+            if health.maximum != 0.0 && !ak_health_save(output,id,health) { return -5; }
             let pool: AkPoolProfile = world.entities[cast<USize>(id.index)-1].life.profile;
             if pool.capacity != 0 {
                 ak_text_append(output,utf8_bytes("pool")); ak_scene_emit_id(output,id);

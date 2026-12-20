@@ -43,7 +43,7 @@ set(dlm_game_modules
     "${dlm_modules}/ak/distribution.dlm" "${dlm_modules}/ak/install_os.dlm" "${dlm_modules}/ak/assets.dlm"
     "${AK_DLM_LIBRARY}/std/native_library.dlm"
     "${dlm_modules}/ak/script_api.dlm" "${dlm_modules}/ak/script_library.dlm"
-    "${dlm_modules}/ak/pool.dlm" "${dlm_modules}/ak/body_actions.dlm"
+    "${dlm_modules}/ak/pool.dlm" "${dlm_modules}/ak/body_actions.dlm" "${dlm_modules}/ak/damage.dlm"
     "${dlm_modules}/ak/script_host.dlm" "${dlm_modules}/ak/script_runtime.dlm"
     "${dlm_modules}/ak/gameplay.dlm" "${dlm_modules}/game/bindings.dlm" "${dlm_modules}/game/scripts.dlm")
 if(AK_GAME_DLM)

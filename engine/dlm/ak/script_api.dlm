@@ -137,6 +137,68 @@ native {
     }
 
 
+    record AkHealthInfo repr(C) {
+        valid: Bool; current: F32; maximum: F32; armor: F32; max_armor: F32;
+        resistance: Array<F32,4>; cooldown: F32; defeated: Bool;
+        source: AkScriptRef; kind: U32; lost: F32; absorbed: F32; resisted: F32;
+    }
+
+    fn ak_world_health(world: &AkScriptWorld, id: AkScriptRef) -> AkHealthInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 12; q.target = id;
+        if !ak_world_request(world,&mut q) { return zero<AkHealthInfo>(); }
+        let resist: Array<F32,4> = array<Array<F32,4>>(q.info.position.x,q.info.position.y,q.info.position.z,q.info.scale.x);
+        return AkHealthInfo(true,q.origin.x,q.origin.y,q.origin.z,q.radius,resist,q.result.distance,q.origin.x == 0.0,
+            q.result.entity,q.required,q.travel.x,q.travel.y,q.travel.z);
+    }
+
+    // Damage types: 0 kinetic, 1 heat, 2 shock, 3 blast, 4 direct (ignores armor and resistance).
+    fn ak_health_command(c: &mut AkScriptContext, target: AkScriptRef, amount: F32, kind: U32) -> Unit {
+        if c.output.count >= 8 || kind > 7 || !is_finite(amount) || amount <= 0.0 || amount > 1.0e9 {
+            c.output.fault = -11; return;
+        }
+        if target.index == 0 && target.generation == 0 { return; }
+        c.output.signals[cast<USize>(c.output.count)] = AkScriptSignal(0,370+kind,cast<F64>(amount),target);
+        c.output.count = c.output.count+1;
+    }
+
+    fn ak_damage(c: &mut AkScriptContext, target: AkScriptRef, amount: F32, kind: U32) -> Unit {
+        if kind > 4 { c.output.fault = -11; return; }
+        ak_health_command(c,target,amount,kind);
+    }
+    fn ak_heal(c: &mut AkScriptContext, target: AkScriptRef, amount: F32) -> Unit {
+        ak_health_command(c,target,amount,5);
+    }
+    fn ak_repair_armor(c: &mut AkScriptContext, target: AkScriptRef, amount: F32) -> Unit {
+        ak_health_command(c,target,amount,6);
+    }
+    fn ak_revive(c: &mut AkScriptContext, target: AkScriptRef) -> Unit {
+        ak_health_command(c,target,1.0,7);
+    }
+
+    // Center is relative to the owner, in metres along world axes.
+    fn ak_radial_damage(c: &mut AkScriptContext, center: AkVec3, radius: F32, amount: F32,
+        kind: U32, layers: U32, linear: Bool, include_self: Bool) -> Unit {
+        if c.output.count > 5 || !ak_geo_vec_finite(center) || ak_geo_length_squared(center) > 1.0e18 ||
+            !is_finite(radius) || radius <= 0.0 || radius > 1.0e9 || !is_finite(amount) ||
+            amount <= 0.0 || amount > 1.0e9 || kind > 4 { c.output.fault = -11; return; }
+        if layers == 0 { return; }
+        let mut op: U32 = 380+kind;
+        if linear { op = op+5; }
+        if include_self { op = op+10; }
+        let i: USize = cast<USize>(c.output.count);
+        c.output.signals[i] = AkScriptSignal(bits(center.y),op,cast<F64>(center.x),zero<AkScriptRef>());
+        c.output.signals[i+1] = AkScriptSignal(layers,400,cast<F64>(center.z),zero<AkScriptRef>());
+        c.output.signals[i+2] = AkScriptSignal(bits(radius),401,cast<F64>(amount),zero<AkScriptRef>());
+        c.output.count = c.output.count+3;
+    }
+
+    fn ak_health_received(e: AkMessage) -> Bool { return e.kind == 13; }
+    fn ak_health_dealt(e: AkMessage) -> Bool { return e.kind == 14; }
+    fn ak_armor_broken(e: AkMessage) -> Bool { return (e.kind == 13 || e.kind == 14) && e.code == 1; }
+    fn ak_defeated(e: AkMessage) -> Bool { return (e.kind == 13 || e.kind == 14) && e.code == 2; }
+
+
     record AkBodyInfo repr(C) {
         valid: Bool; kind: U32; enabled: Bool; sleeping: Bool; driven: Bool; continuous: Bool;
         mass: F32; velocity: AkVec3; force: AkVec3;

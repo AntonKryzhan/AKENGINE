@@ -121,6 +121,24 @@ native {
         return 1;
     }
 
+    fn ak_script_health_read(scene: &AkScene, q: &mut AkWorldRequest) -> I32 {
+        let id: AkEntityId = ak_script_entity(q.target);
+        if ak_ecs_row(&scene.world,id) == 0 { return 0; }
+        let at: USize = cast<USize>(id.index)-1;
+        let entity: &AkEntity = &scene.world.entities[at];
+        let p: AkHealthProfile = entity.health;
+        if p.maximum <= 0.0 || !ak_life_known(entity) { return 0; }
+        let mut v: AkVitalState = ak_vital_initial(p);
+        if at < len(&scene.world.vitals) { v = scene.world.vitals[at]; }
+        q.origin = AkVec3(v.health,p.maximum,v.armor); q.radius = p.armor;
+        q.travel = AkVec3(v.lost,v.absorbed,v.resisted);
+        q.result.entity = ak_script_ref(v.source); q.result.distance = v.cooldown; q.required = v.kind;
+        q.info.position = AkVec3(p.resistance[0],p.resistance[1],p.resistance[2]);
+        q.info.scale.x = p.resistance[3];
+        return 1;
+    }
+
+
     fn ak_script_body_read(scene: &AkScene, base: AkWorldPosition, q: &mut AkWorldRequest) -> I32 {
         let id: AkEntityId = ak_script_entity(q.target);
         if ak_ecs_row(&scene.world,id) == 0 || !ak_life_known(&scene.world.entities[cast<USize>(id.index)-1]) { return 0; }
@@ -179,6 +197,7 @@ native {
         if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
         let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
         if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 || q.op == 8 { return ak_script_lookup(scene,base,q); }
+        if q.op == 12 { return ak_script_health_read(scene,q); }
         if q.op >= 9 && q.op <= 11 { return ak_script_body_read(scene,base,q); }
         let overlap: Bool = q.op == 5;
         if (!overlap && q.op != 4) || q.filter.layers == 0 || !ak_geo_vec_finite(q.origin) ||

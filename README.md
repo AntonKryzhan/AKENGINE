@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · GAME3**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME3_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME3_Player_Win64.zip)
+**Windows x64 · GAME4**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME4_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME4_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -20,6 +20,10 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Отрисовка | PBR, непрямые команды отрисовки, отсечение геометрии, уровни детализации, тени, виртуальные текстуры |
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
+
+### GAME4 · Здоровье и разрушение
+
+В **Scene → Health** выберите объект и добавьте здоровье, броню или профиль разрушаемого объекта. В **Play** проверьте урон по цели или по радиусу. Панель показывает, сколько урона погасило сопротивление, сколько приняла броня и сколько здоровья потерял объект. Для физических обломков создайте отдельный шаблон с телом **Dynamic** в **Pools** и выберите его в **Fragments**.
 
 ### GAME3 · Физика и контакты
 
@@ -61,7 +65,7 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### Быстрый старт
 
-Закройте редактор и плеер. Распакуйте оба архива GAME3 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
+Закройте редактор и плеер. Распакуйте оба архива GAME4 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
 
 Откройте остров через `Aster\Editor.cmd`. В редакторе нажмите **Ctrl+O** и выберите `Aster.akscene` или `Dawn.akscene`. Редактор найдёт папку ресурсов по файлу `project.akproject` и покажет остров с позиции первой камеры. Для сохранения нажмите **Ctrl+S**.
 
@@ -91,6 +95,10 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Renderer | PBR, indirect draws, visibility culling, geometry LOD, shadows and virtual textures |
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
+
+### GAME4 · Health and destruction
+
+Select an object in **Scene → Health** and add health, armor or a breakable preset. In **Play**, test single-target or radial damage. The panel shows damage resisted, armor spent and health lost. For physical debris, create a separate **Dynamic** body template in **Pools** and select it under **Fragments**.
 
 ### GAME3 · Physics and contacts
 
@@ -132,7 +140,7 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 
 ### Build and run
 
-Close the editor and player. Extract both GAME3 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
+Close the editor and player. Extract both GAME4 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
 
 Run `Aster\Editor.cmd` to edit the island, or press **Ctrl+O** in the editor to open `Aster.akscene` or `Dawn.akscene`. The editor locates the asset directory through `project.akproject` and frames the island using the opening shot. Press **Ctrl+S** to save.
 
