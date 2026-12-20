@@ -1,5 +1,13 @@
 # AK Engine State
 
+## GAME3 · Body actions and contacts
+
+Open `Scene → Physics` or `view.physics`. Choose a zero-based collider with `physics.shape`. Set unsigned 32-bit masks with `physics.layer`, `physics.mask` and `physics.events`. The switches `physics.enabled`, `physics.trigger` and `physics.query_only` accept 0 or 1. Collision masks are bilateral. Each side controls its own notifications. Scene versions and script ABI layouts are unchanged.
+
+Use `ak_world_body`, `ak_world_collider` and `ak_world_contact` in world-aware hooks. For colliders and contacts start with cursor 0 and pass `.next` while valid. Read contacts in event or after hooks for this step. Points are relative to the script owner. Normals point from the queried body to its peer. Kind 4 code 8 reports a swept impact with no retained touching pair. A retained pair gets the usual enter or stay with `.swept` set.
+
+`ak_add_force` (N), `ak_accelerate` (m/s²), `ak_impulse` (N·s) and `ak_velocity_change` (m/s) take a context, target and world vector. Each uses two of eight output slots. `ak_radial_impulse` uses three slots and takes an owner-relative centre, radius, signed strength, linear falloff flag, layer mask and optional excluded handle. It acts once per eligible body origin, skipping zero distance. Start and fixed commands drain before physics. Event and after commands drain after physics. Use `workspaceprobe --contacts`, `tools/scriptprobe/test_scripts.py` and Player `--stream-stats` for verification.
+
 ## GAME2 · Object lifecycle and pools
 
 `Scene → Pools` or `view.pools` configures standalone templates. `pool.set 32 0 2` reserves 32 slots on Play, starts empty and releases after two simulated seconds. Capacity is 1–1024 per pool, up to 4096 slots per scene. Only scenes with pools need AKSCENE 32. Temporary instances stay out of scene exports and Apply. Gameplay checkpoints retain generations, suspension and remaining time.

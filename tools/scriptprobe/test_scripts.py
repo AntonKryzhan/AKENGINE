@@ -326,7 +326,77 @@ native {
             player.read_bytes() == editor.read_bytes(), "Expiry, physics or authored snapshot mismatch")
     edit(scene, "select Box", "pool.remove", save=editor)
     require("pool " not in editor.read_text(encoding="utf-8"), "Removed pool persisted")
-    print("S47-S50 scripts, GAME1 queries and GAME2 object pools passed")
+    # GAME3 exercises the actual script ABI, including filter persistence and both fixed-step barriers.
+    build("forces", source + """
+native {
+    fn Thrust_start(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let id: AkScriptRef = c.target;
+        let b: AkBodyInfo = ak_world_body(world,id);
+        let shape: AkColliderInfo = ak_world_collider(world,id,0);
+        if !b.valid || !b.enabled || b.kind != 2 || b.mass != 2.0 || b.driven || !b.continuous ||
+            !shape.valid || shape.layer != 2 || shape.mask != 2147483649 || shape.events != 0 ||
+            !shape.enabled || shape.trigger || shape.query_only || ak_world_collider(world,id,shape.next).valid ||
+            ak_world_body(world,AkScriptRef(id.index,99)).valid { ak_fail(c,121); }
+        ak_impulse(c,id,AkVec3(0.0,6.0,0.0));
+        ak_velocity_change(c,id,AkVec3(0.0,0.0,-2.0));
+        ak_radial_impulse(c,AkVec3(-2.0,-1.0,4.0),4.0,8.0,true,2,zero<AkScriptRef>());
+        ak_move(c,AkVec3(7.0,0.0,0.0));
+    }
+    fn Thrust_fixed(c: &mut AkScriptContext) -> Unit {
+        let id: AkScriptRef = c.target;
+        if c.tick == 0 {
+            ak_add_force(c,id,AkVec3(12.0,0.0,0.0));
+            ak_accelerate(c,id,AkVec3(0.0,8.0,0.0));
+        }
+    }
+    fn Thrust_after(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let id: AkScriptRef = c.target;
+        let b: AkBodyInfo = ak_world_body(world,id);
+        if !b.valid || abs(b.velocity.x-(2.0+6.0*c.dt)) > 0.0001 || abs(b.velocity.y-(3.0+8.0*c.dt)) > 0.0001 ||
+            b.force.x != 0.0 || b.force.y != 0.0 { ak_fail(c,122); }
+        if c.tick == 0 {
+            if b.velocity.z != -2.0 { ak_fail(c,123); }
+            ak_impulse(c,id,AkVec3(0.0,0.0,4.0));
+            ak_impulse(c,AkScriptRef(id.index,99),AkVec3(0.0,0.0,2.0));
+        } else if b.velocity.z != 0.0 { ak_fail(c,124); }
+    }
+    fn Listen_event(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        if c.event.kind != 4 { return; }
+        let hit: AkContactInfo = ak_world_contact(world,c.entity,0);
+        if c.entity.index != 2 || !ak_contact_trigger(c.event) || !hit.valid || !hit.trigger || hit.peer.index != 3 ||
+            hit.code != c.event.code || hit.collider == hit.peer_collider || hit.layer != 2 || hit.peer_layer != 1 ||
+            hit.impulse != 0.0 || ak_contact_impact(c.event) || ak_world_contact(world,c.entity,hit.next).valid ||
+            ak_world_contact(world,hit.peer,0).valid { ak_fail(c,125); }
+        if c.tick == 0 && !ak_contact_entered(c.event) { ak_fail(c,126); }
+        if c.tick == 1 && !ak_contact_stayed(c.event) { ak_fail(c,127); }
+        if c.tick == 1 { ak_move(c,AkVec3(0.0,5.0,0.0)); }
+        if c.tick == 2 && !ak_contact_exited(c.event) { ak_fail(c,128); }
+        c.state[0] = c.state[0]+1.0;
+    }
+    fn Listen_after(c: &mut AkScriptContext) -> Unit {
+        if c.tick == 2 && c.entity.index == 2 && c.state[0] != 3.0 { ak_fail(c,129); }
+    }
+}
+""")
+    edit(base, "select Box", "set body.type dynamic", "set body.mass 2", "set body.gravity 0", "set body.damping 0",
+         "set body.ccd 1", "physics.layer 2", "physics.mask 2147483649", "physics.events 0", "select Eye",
+         "script.add Thrust", "script.target 2", save=scene, export=package)
+    for bad in ("physics.enabled 2", "physics.layer 4294967296", "physics.events -1", "physics.shape 1"):
+        edit(scene, "select Box", bad, error="")
+    edit(scene, "simulate 3", save=editor)
+    require('"Eye" 7 ' in editor.read_text(encoding="utf-8"), "Body action script did not run")
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        stats = run(args.player, path, "--headless", "--scripts", manifest, "--ticks", "3", "--save", player, "--stream-stats")
+        require("bodyActions=6" in stats and "bodyRejected=1" in stats and "radialHits=1" in stats and
+                player.read_bytes() == editor.read_bytes(), "Body action host mismatch: " + stats)
+    edit(base, "select Box", "set body.type dynamic", "set body.gravity 0", "physics.layer 2", "physics.events 1",
+         "physics.trigger 1", "script.add Listen", "select Floor", "set body.type static", "physics.events 0",
+         "script.add Listen", save=scene, export=package)
+    edit(scene, "simulate 3", save=editor)
+    for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+        stats = run(args.player, path, "--headless", "--scripts", manifest, "--ticks", "3", "--save", player, "--stream-stats")
+        require("delivered=3" in stats and player.read_bytes() == editor.read_bytes(), "Unilateral trigger delivery mismatch")
+    print("S47-S50 scripts, GAME1 queries, GAME2 object pools and GAME3 physics passed")
 
 
 if __name__ == "__main__":

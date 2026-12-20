@@ -555,6 +555,11 @@ native {
         if !ak_game_active(game) { return; }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Game"));
         ak_player_metric(&mut line,utf8_bytes(" scripts="),cast<U64>(len(&game.nodes)));
+        if game.actions.applied != 0 || game.actions.rejected != 0 {
+            ak_player_metric(&mut line,utf8_bytes(" bodyActions="),game.actions.applied);
+            ak_player_metric(&mut line,utf8_bytes(" bodyRejected="),game.actions.rejected);
+            ak_player_metric(&mut line,utf8_bytes(" radialHits="),game.actions.radial_hits);
+        }
         if len(&game.pools.templates) != 0 || game.pools.rejected != 0 {
             ak_player_metric(&mut line,utf8_bytes(" pools="),cast<U64>(len(&game.pools.templates)));
             ak_player_metric(&mut line,utf8_bytes(" spawned="),game.pools.spawned);

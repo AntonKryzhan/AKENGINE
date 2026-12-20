@@ -82,6 +82,10 @@ native {
         separation: F32;
         age: U32;
     }
+    record AkPhysicsMeasure repr(C) { speed: F32; impulse: F32; swept: Bool; }
+    record AkPhysicsImpact repr(C) {
+        key: U64; point: AkWorldPosition; normal: AkVec3; speed: F32; impulse: F32;
+    }
     record AkPhysicsStats repr(C) {
         tick: U64; dynamic_bodies: USize; pairs: USize; contacts: USize; points: USize;
         sleeping: USize; sweeps: USize; impacts: USize;
@@ -100,6 +104,8 @@ native {
         supported: Buffer<Bool>;
         events: Buffer<AkPhysicsEvent>;
         stats: AkPhysicsStats;
+        measures: Buffer<AkPhysicsMeasure>; event_measures: Buffer<AkPhysicsMeasure>;
+        swept_hits: Buffer<AkPhysicsImpact>;
     }
 
     fn ak_physics_default() -> AkPhysicsWorld {
@@ -506,6 +512,12 @@ native {
     }
 
     fn ak_physics_ccd(world: &mut AkPhysicsWorld, index: USize, body: AkPhysicsBody, travel: AkVec3) -> AkPhysicsHit {
+        let mut shape: USize = 0;
+        return ak_physics_ccd_shape(world,index,body,travel,&mut shape);
+    }
+
+    fn ak_physics_ccd_shape(world: &mut AkPhysicsWorld, index: USize, body: AkPhysicsBody, travel: AkVec3,
+        shape: &mut USize) -> AkPhysicsHit {
         let mut best: AkPhysicsHit = zero<AkPhysicsHit>();
         best.time = 1.0;
         for i in 0..len(&world.colliders) {
@@ -514,7 +526,7 @@ native {
             if source.kind == 3 && source.radius > 0.0 {
                 world.stats.sweeps = world.stats.sweeps + 1;
                 let hit: AkPhysicsCapsuleSweep = ak_physics_sweep_capsule(&*world,source,body.position,travel,6,zero<AkVec3>(),0.0);
-                if hit.value.hit && (!best.hit || hit.value.time < best.time) { best = hit.value; }
+                if hit.value.hit && (!best.hit || hit.value.time < best.time) { best = hit.value; *shape = i; }
                 continue;
             }
             let local: AkPhysicsShape = ak_physics_shape(body,source,zero<AkVec3>());
@@ -536,6 +548,7 @@ native {
                 if !hit.hit || (best.hit && hit.time >= best.time) || ak_geo_dot(travel,hit.normal) >= -0.0000001 { continue; }
                 let local_hit: AkVec3 = ak_geo_subtract(ak_geo_add(point,ak_geo_scale(travel,hit.time)),
                     ak_geo_scale(hit.normal,radius));
+                *shape = i;
                 best = AkPhysicsHit(other.entity,j,hit.time,ak_world_add_offset(body.position,local_hit,1024.0),hit.normal,true);
             }
         }
@@ -547,7 +560,7 @@ native {
         if !ak_physics_enabled(body) || body.kind == 0 || body.driven { return; }
         if body.kind == 2 {
             world.stats.dynamic_bodies = world.stats.dynamic_bodies + 1;
-            if body.sleeping && ak_geo_length_squared(body.force) > 0.0 {
+            if body.sleeping && (ak_geo_length_squared(body.force) > 0.0 || ak_geo_length_squared(body.velocity) > 0.0) {
                 ak_physics_wake(world,slot);
                 body = world.bodies[slot];
             }
@@ -562,7 +575,8 @@ native {
             let travel: AkVec3 = ak_geo_scale(body.velocity,remaining);
             if ak_geo_length_squared(travel) <= 0.000000000001 { break; }
             let mut hit: AkPhysicsHit = zero<AkPhysicsHit>();
-            if ccd { hit = ak_physics_ccd(world,slot,body,travel); }
+            let mut source: USize = 0;
+            if ccd { hit = ak_physics_ccd_shape(world,slot,body,travel,&mut source); }
             if !hit.hit {
                 body.position = ak_world_add_offset(body.position,travel,1024.0);
                 break;
@@ -571,7 +585,16 @@ native {
             let advance: AkVec3 = ak_geo_add(ak_geo_scale(travel,hit.time),ak_geo_scale(hit.normal,world.config.slop));
             body.position = ak_world_add_offset(body.position,advance,1024.0);
             let inward: F32 = ak_pc_min(0.0,ak_geo_dot(body.velocity,hit.normal));
-            body.velocity = ak_geo_subtract(body.velocity,ak_geo_scale(hit.normal,inward*(1.0 + body.restitution)));
+            let delta: F32 = -inward*(1.0 + body.restitution);
+            if delta > 0.0 {
+                let mut normal: AkVec3 = hit.normal;
+                if source < hit.collider { normal = ak_geo_scale(normal,-1.0); }
+                let momentum: F64 = cast<F64>(delta)/cast<F64>(body.inverse_mass);
+                let mut impulse: F32 = from_bits<F32>(U32(2139095039));
+                if momentum < cast<F64>(impulse) { impulse = cast<F32>(momentum); }
+                push(&mut world.swept_hits,AkPhysicsImpact(ak_physics_pair(source,hit.collider),hit.point,normal,-inward,impulse));
+            }
+            body.velocity = ak_geo_add(body.velocity,ak_geo_scale(hit.normal,delta));
             remaining = remaining*(1.0-hit.time);
         }
         world.bodies[slot] = body;
@@ -586,6 +609,7 @@ native {
 
     fn ak_physics_build_contacts(world: &mut AkPhysicsWorld, dt: F32) -> Unit {
         resize(&mut world.contacts,0);
+        resize(&mut world.measures,0);
         for i in 0..len(&world.pairs) {
             let key: U64 = world.pairs[i];
             let ca: AkPhysicsCollider = world.colliders[ak_physics_pair_a(key)];
@@ -617,6 +641,7 @@ native {
             for j in 0..geom.count { center = ak_geo_add(center,geom.points[j]); }
             center = ak_geo_scale(center,1.0/cast<F32>(geom.count));
             let point: AkWorldPosition = ak_world_add_offset(a.position,center,1024.0);
+            push(&mut world.measures,AkPhysicsMeasure(ak_pc_max(0.0,-speed),0.0,false));
             push(&mut world.contacts,AkPhysicsContact(key,geom,point,target,rest,friction,ak_pc_max(friction,static_friction),
                 0.0,zero<AkVec3>(),trigger,touching));
             world.stats.points = world.stats.points + geom.count;
@@ -726,6 +751,10 @@ native {
     }
 
     fn ak_physics_contact_event(world: &mut AkPhysicsWorld, cached: AkPhysicsCached, kind: U32) -> Unit {
+        ak_physics_report(world,cached,kind,zero<AkPhysicsMeasure>());
+    }
+
+    fn ak_physics_report(world: &mut AkPhysicsWorld, cached: AkPhysicsCached, kind: U32, m: AkPhysicsMeasure) -> Unit {
         let i: USize = ak_physics_pair_a(cached.key);
         let j: USize = ak_physics_pair_b(cached.key);
         let ca: AkPhysicsCollider = world.colliders[i];
@@ -733,7 +762,51 @@ native {
         if (ca.event_mask & cb.layer) == 0 && (cb.event_mask & ca.layer) == 0 { return; }
         let a: AkEntityId = world.bodies[ca.body].entity;
         let b: AkEntityId = world.bodies[cb.body].entity;
+        let index: USize = len(&world.events);
         push(&mut world.events,AkPhysicsEvent(kind,a,b,i,j,cached.point,cached.normal,cached.separation,cached.age));
+        resize(&mut world.event_measures,index+1);
+        world.event_measures[index] = m;
+    }
+
+    // Contacts are already sorted by collider pair. Fold a sweep into the same
+    // contact when the solver also found it, retaining a bounce that left the skin.
+    fn ak_physics_sweep_feedback(world: &mut AkPhysicsWorld) -> Unit {
+        for i in 0..len(&world.swept_hits) {
+            let impact: AkPhysicsImpact = world.swept_hits[i];
+            let mut lo: USize = 0;
+            let mut hi: USize = len(&world.contacts);
+            while lo < hi {
+                let mid: USize = lo+(hi-lo)/2;
+                if world.contacts[mid].key < impact.key { lo = mid+1; } else { hi = mid; }
+            }
+            if lo < len(&world.contacts) && world.contacts[lo].key == impact.key && world.contacts[lo].touching {
+                let m: &mut AkPhysicsMeasure = &mut world.measures[lo];
+                m.speed = ak_pc_max(m.speed,impact.speed);
+                m.impulse = m.impulse+impact.impulse;
+                m.swept = true;
+            } else {
+                let mut e: AkPhysicsCached = zero<AkPhysicsCached>();
+                e.key = impact.key; e.point = impact.point; e.normal = impact.normal; e.age = 1;
+                ak_physics_report(world,e,8,AkPhysicsMeasure(impact.speed,impact.impulse,true));
+            }
+        }
+    }
+
+    // A side can opt out of notifications without turning off collision response.
+    fn ak_physics_listens(w: &AkPhysicsWorld, e: AkPhysicsEvent, side: USize) -> Bool {
+        if e.kind == 6 || e.kind == 7 { return side == 0; }
+        if e.collider_a >= len(&w.colliders) || e.collider_b >= len(&w.colliders) { return false; }
+        let a: AkPhysicsCollider = w.colliders[e.collider_a];
+        let b: AkPhysicsCollider = w.colliders[e.collider_b];
+        if side == 0 { return (a.event_mask & b.layer) != 0; }
+        return (b.event_mask & a.layer) != 0;
+    }
+
+    fn ak_physics_event_measure(w: &AkPhysicsWorld, index: USize) -> AkPhysicsMeasure {
+        if index < len(&w.events) && index < len(&w.event_measures) && w.events[index].kind != 6 && w.events[index].kind != 7 {
+            return w.event_measures[index];
+        }
+        return zero<AkPhysicsMeasure>();
     }
 
     fn ak_physics_end_contact(world: &mut AkPhysicsWorld, entry: AkPhysicsCached) -> Unit {
@@ -769,7 +842,10 @@ native {
             let mut kind: U32 = 0;
             if contact.trigger { kind = 3; }
             if stayed { kind = kind + 1; }
-            ak_physics_contact_event(world,entry,kind);
+            let mut metrics: AkPhysicsMeasure = world.measures[i];
+            metrics.impulse = metrics.impulse+contact.normal_impulse;
+            if !is_finite(metrics.impulse) { metrics.impulse = 0.0; }
+            ak_physics_report(world,entry,kind,metrics);
             if !contact.trigger {
                 let support_a: USize = world.colliders[ak_physics_pair_a(contact.key)].body;
                 let support_b: USize = world.colliders[ak_physics_pair_b(contact.key)].body;
@@ -814,6 +890,8 @@ native {
         world.stats = zero<AkPhysicsStats>();
         world.stats.tick = tick;
         resize(&mut world.events,0);
+        resize(&mut world.event_measures,0);
+        resize(&mut world.swept_hits,0);
         let count: USize = len(&world.bodies);
         resize(&mut world.supported,count);
         for i in 0..count {
@@ -838,6 +916,7 @@ native {
                 }
             }
         }
+        ak_physics_sweep_feedback(world);
         ak_physics_cache_contacts(world);
         ak_physics_sleep(world,dt);
         return true;

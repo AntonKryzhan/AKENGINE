@@ -83,6 +83,7 @@ native {
         for i in 0..len(&physics.colliders) {
             let collider: AkPhysicsCollider = physics.colliders[i];
             let mut body: AkPhysicsBody = physics.bodies[collider.body];
+            if app.play.active && !ak_life_active(&app.doc.live.scene.world.entities[cast<USize>(body.entity.index)-1]) { continue; }
             if app.drag.changed && body.entity.index == app.drag.id.index {
                 let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(body.entity.index)-1];
                 body.position = ak_ecs_position(e);

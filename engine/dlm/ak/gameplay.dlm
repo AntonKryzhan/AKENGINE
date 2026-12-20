@@ -1,5 +1,6 @@
 module ak.gameplay
 import ak.scene
+import ak.body_actions
 import ak.ai_state
 import ak.script_host
 import ak.input
@@ -22,7 +23,7 @@ native {
         jobs: AkJobStats;
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
-        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; pools: AkPools; ai: AkAiWorld; trails: Bool;
+        controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; pools: AkPools; actions: AkBodyActions; ai: AkAiWorld; trails: Bool;
     }
 
     fn ak_game_position(scene: &AkScene, id: AkEntityId) -> AkWorldPosition {

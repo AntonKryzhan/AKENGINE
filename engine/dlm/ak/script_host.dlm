@@ -121,11 +121,65 @@ native {
         return 1;
     }
 
+    fn ak_script_body_read(scene: &AkScene, base: AkWorldPosition, q: &mut AkWorldRequest) -> I32 {
+        let id: AkEntityId = ak_script_entity(q.target);
+        if ak_ecs_row(&scene.world,id) == 0 || !ak_life_known(&scene.world.entities[cast<USize>(id.index)-1]) { return 0; }
+        let w: &AkPhysicsWorld = &scene.physics;
+        let index: USize = ak_physics_body_slot(w,id);
+        if index >= len(&w.bodies) { return 0; }
+        let b: AkPhysicsBody = w.bodies[index];
+        if q.op == 9 {
+            q.info.body_kind = b.kind; q.info.body_enabled = ak_physics_enabled(b);
+            q.info.valid = b.sleeping; q.info.has_body = b.driven; q.required = b.flags;
+            q.info.velocity = b.velocity; q.travel = b.force; q.radius = b.mass;
+            return 1;
+        }
+        if q.op == 11 {
+            if q.cursor >= len(&w.colliders) { return 0; }
+            for i in q.cursor..len(&w.colliders) {
+                let c: AkPhysicsCollider = w.colliders[i];
+                if c.body != index { continue; }
+                q.result.collider = i; q.result.next = i+1; q.info.body_kind = c.kind;
+                q.info.body_enabled = (c.flags & U32(1)) != 0; q.result.trigger = (c.flags & U32(2)) != 0;
+                q.required = c.flags; q.result.layer = c.layer; q.filter.layers = c.mask; q.info.components = c.event_mask;
+                q.origin = c.center; q.travel = c.extent; q.radius = c.radius; q.result.distance = c.half_height;
+                return 1;
+            }
+            return 0;
+        }
+        if q.cursor >= len(&w.events) { return 0; }
+        for i in q.cursor..len(&w.events) {
+            let e: AkPhysicsEvent = w.events[i];
+            if e.kind == 6 || e.kind == 7 { continue; }
+            let mut side: USize = 0;
+            if e.a.index != id.index || e.a.generation != id.generation {
+                if e.b.index != id.index || e.b.generation != id.generation { continue; }
+                side = 1;
+            }
+            if !ak_physics_listens(w,e,side) { continue; }
+            let m: AkPhysicsMeasure = ak_physics_event_measure(w,i);
+            q.required = e.kind; q.result.entity = ak_script_ref(e.b);
+            q.info.next = e.collider_a; q.result.collider = e.collider_b; q.result.normal = e.normal;
+            if side == 1 {
+                q.result.entity = ak_script_ref(e.a); q.result.normal = ak_geo_scale(e.normal,-1.0);
+                q.info.next = e.collider_b; q.result.collider = e.collider_a;
+            }
+            q.filter.layers = w.colliders[q.info.next].layer; q.result.layer = w.colliders[q.result.collider].layer;
+            q.result.point = ak_world_relative(e.point,base,1024.0); q.result.distance = e.separation;
+            q.result.trigger = e.kind >= 3 && e.kind <= 5; q.result.next = i+1;
+            q.origin = AkVec3(m.speed,m.impulse,0.0); q.info.components = e.age; q.info.body_enabled = m.swept;
+            return 1;
+        }
+        return 0;
+    }
+
+
     fn ak_script_query(scene: &AkScene, q: &mut AkWorldRequest) -> I32 {
         let owner: AkEntityId = ak_script_entity(q.owner);
         if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
         let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
         if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 || q.op == 8 { return ak_script_lookup(scene,base,q); }
+        if q.op >= 9 && q.op <= 11 { return ak_script_body_read(scene,base,q); }
         let overlap: Bool = q.op == 5;
         if (!overlap && q.op != 4) || q.filter.layers == 0 || !ak_geo_vec_finite(q.origin) ||
             !ak_geo_vec_finite(q.travel) || !is_finite(q.radius) || q.radius < 0.0 || q.radius > 1.0e9 ||

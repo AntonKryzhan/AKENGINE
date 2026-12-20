@@ -5,7 +5,7 @@ import ak.editor.texgen_library
 import ak.editor.canvas
 import ak.editor.commands
 import ak.editor.colliders
-import ak.editor.queries
+import ak.editor.contacts
 
 native {
     record AkViewStamp repr(C) {
@@ -583,6 +583,7 @@ native {
         }
         if app.desk.no_gizmos { return true; }
         if app.play.panel && app.query.open { ak_query_wire(&mut target.frame,app,camera); }
+        if app.play.active && app.play.panel && app.play.physics_panel.open { ak_contacts_wire(&mut target.frame,app,camera); }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
         for row in 0..len(&world.order) {
             let index: U32 = world.order[row];

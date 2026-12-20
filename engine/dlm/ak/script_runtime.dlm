@@ -69,6 +69,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 360 && s.channel <= 367 { continue; }
             if (s.channel >= 350 && s.channel <= 355) || s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
             if s.channel >= 310 {
                 if s.channel > 312 || ak_ecs_row(&*world,ak_script_entity(s.target)) == 0 { return false; }
@@ -112,6 +113,31 @@ native {
         return true;
     }
 
+    fn ak_script_body_decode(o: &AkScriptOutput, i: USize, action: &mut AkBodyAction) -> USize {
+        let s: AkScriptSignal = o.signals[i];
+        if s.channel < 360 || s.channel > 365 || i+1 >= cast<USize>(o.count) || !is_finite(s.value) ||
+            abs(s.value) > 1.0e9 || (s.target.index == 0) != (s.target.generation == 0) { return 0; }
+        let tail: AkScriptSignal = o.signals[i+1];
+        if tail.channel != 366 || tail.target.index != s.target.index || tail.target.generation != s.target.generation ||
+            !is_finite(tail.value) || abs(tail.value) > 1.0e9 { return 0; }
+        action.target = ak_script_entity(s.target);
+        action.mode = s.channel-360;
+        action.value = AkVec3(cast<F32>(s.value),from_bits<F32>(s.code),cast<F32>(tail.value));
+        if !ak_geo_vec_finite(action.value) || ak_geo_length_squared(action.value) > 1.0e18 { return 0; }
+        if action.mode < 4 {
+            if tail.code != 0 { return 0; }
+            return i+2;
+        }
+        if i+2 >= cast<USize>(o.count) { return 0; }
+        let radial: AkScriptSignal = o.signals[i+2];
+        if radial.channel != 367 || radial.target.index != s.target.index || radial.target.generation != s.target.generation ||
+            !is_finite(radial.value) || abs(radial.value) > 1.0e9 { return 0; }
+        action.radius = from_bits<F32>(radial.code); action.strength = cast<F32>(radial.value); action.layers = tail.code;
+        if !is_finite(action.radius) || action.radius <= 0.0 || action.radius > 1.0e9 { return 0; }
+        return i+3;
+    }
+
+
     fn ak_script_output_valid(scene: &AkScene, o: &AkScriptOutput) -> Bool {
         if o.count > 8 || o.timer_mask > 15 || o.flags > 127 || !is_finite(o.sample) ||
             !ak_geo_vec_finite(o.delta) || !ak_geo_vec_finite(o.velocity) || !ak_geo_vec_finite(o.spin) ||
@@ -126,6 +152,12 @@ native {
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
+            if signal.channel >= 360 && signal.channel <= 367 {
+                let mut action: AkBodyAction = zero<AkBodyAction>();
+                next = ak_script_body_decode(o,i,&mut action);
+                if next == 0 { return false; }
+                continue;
+            }
             if signal.channel >= 350 && signal.channel <= 355 {
                 if signal.channel == 351 || !is_finite(signal.value) { return false; }
                 if signal.channel == 350 {
@@ -243,6 +275,8 @@ native {
             for j in 0..cast<USize>(c.output.count) { if c.output.signals[j].channel <= 255 { messages = messages+1; } }
             if messages > 4096 { return ak_script_fault(h,i,phase,-28); }
         }
+        let mut origin: AkWorldPosition = zero<AkWorldPosition>();
+        if c.output.count >= 3 { origin = ak_game_position(&*scene,id); }
         if phase != 6 && (c.output.flags & U32(31)) != 0 {
             if !ak_script_apply(scene,id,&c.output,dt) { return ak_script_fault(h,i,phase,-29); }
             h.instances[i].moved = true;
@@ -274,6 +308,15 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel >= 360 && s.channel <= 367 {
+                if s.channel > 365 { continue; }
+                if len(&game.actions.pending) >= 4096 { return ak_script_fault(h,i,phase,-28); }
+                let mut action: AkBodyAction = zero<AkBodyAction>();
+                if ak_script_body_decode(&c.output,j,&mut action) == 0 { return ak_script_fault(h,i,phase,-27); }
+                if action.mode >= 4 { action.center = ak_world_add_offset(origin,action.value,1024.0); }
+                push(&mut game.actions.pending,action);
+                continue;
+            }
             if s.channel >= 350 && s.channel <= 355 {
                 if s.channel == 351 { continue; }
                 if len(&game.pools.queue) >= 4096 { return ak_script_fault(h,i,phase,-28); }
@@ -376,6 +419,7 @@ native {
         for i in 0..len(&scene.physics.events) {
             let e: AkPhysicsEvent = scene.physics.events[i];
             for side in 0..2 {
+                if !ak_physics_listens(&scene.physics,e,side) { continue; }
                 let mut id: AkEntityId = e.a;
                 let mut other: AkEntityId = e.b;
                 let mut normal: AkVec3 = e.normal;

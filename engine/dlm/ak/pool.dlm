@@ -173,6 +173,7 @@ native {
             resize(&mut scene.physics.colliders,shapes); resize(&mut scene.physics.bodies,bodies);
             if len(&scene.physics.entity_to_body) > n+1 { resize(&mut scene.physics.entity_to_body,n+1); }
             resize(&mut scene.physics.cache,0); resize(&mut scene.physics.contacts,0); resize(&mut scene.physics.events,0);
+            resize(&mut scene.physics.measures,0); resize(&mut scene.physics.event_measures,0); resize(&mut scene.physics.swept_hits,0);
         }
         for i in 0..n {
             if scene.world.entities[i].life.state == 0 { continue; }

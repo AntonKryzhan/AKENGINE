@@ -2209,10 +2209,106 @@ native {
         return 0;
     }
 
+    fn probe_contacts_click(a: &mut AkEditor, vp: AkRect, i: USize) -> Bool {
+        let box: AkRect = ak_component_box(vp);
+        let mut r: AkRect = ak_contacts_rect(box,i);
+        if a.play.active { r = ak_contacts_live_rect(box,i); }
+        return ak_component_click(a,vp,r.x+r.w/2,r.y+r.h/2,1);
+    }
+
+    fn probe_contacts() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) || !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 1; }
+        let vp: AkRect = AkRect(0,0,720,500);
+        let tab: AkRect = ak_physics_button(vp);
+        if !ak_component_click(&mut a,vp,tab.x+2,tab.y+4,1) || !a.play.panel || !a.play.physics_panel.open ||
+            !probe_contacts_click(&mut a,vp,2) || !probe_contacts_click(&mut a,vp,9) { return 2; }
+        let id: AkEntityId = a.doc.live.selected;
+        let slot: USize = ak_physics_body_slot(&a.doc.live.scene.physics,id);
+        if slot >= len(&a.doc.live.scene.physics.bodies) || a.doc.live.scene.physics.bodies[slot].kind != 2 ||
+            (a.doc.live.scene.physics.bodies[slot].flags & U32(4)) == 0 { return 3; }
+        if !probe_contacts_click(&mut a,vp,46) || !probe_contacts_click(&mut a,vp,44) ||
+            ak_editor_collider(&a,0).layer != 2147483648 || !ak_edit_history(&mut a.doc,false) ||
+            ak_editor_collider(&a,0).layer != 0 || !ak_edit_history(&mut a.doc,true) { return 4; }
+        if !probe_contacts_click(&mut a,vp,12) || !probe_contacts_click(&mut a,vp,46) ||
+            !probe_contacts_click(&mut a,vp,14) || !probe_contacts_click(&mut a,vp,7) { return 5; }
+        let shape: AkColliderInfo = ak_editor_collider(&a,0);
+        if shape.layer != 2147483648 || shape.events != 2 || shape.mask != 4294967295 || !shape.trigger { return 6; }
+        if !probe_contacts_click(&mut a,vp,7) || !probe_contacts_click(&mut a,vp,8) ||
+            !ak_editor_collider(&a,0).query_only || !probe_contacts_click(&mut a,vp,8) { return 7; }
+        let mut duplicate: AkPhysicsCollider = a.doc.live.scene.physics.colliders[shape.index];
+        duplicate.center.x = 0.25;
+        if !ak_physics_add_collider(&mut a.doc.live.scene.physics,duplicate) || !probe_contacts_click(&mut a,vp,4) ||
+            !probe_contacts_click(&mut a,vp,45) || ak_editor_collider(&a,1).events != 4294967295 ||
+            ak_editor_collider(&a,0).events != 2 || !probe_contacts_click(&mut a,vp,3) { return 8; }
+        if !ak_body_edit(&mut a.doc,39,utf8_bytes("2")) || !ak_play_start(&mut a.play,&mut a.doc) ||
+            !probe_contacts_click(&mut a,vp,15) || a.play.physics_panel.affected != 1 ||
+            a.doc.live.scene.physics.bodies[slot].velocity.y != 5.0 { return 9; }
+        if !probe_contacts_click(&mut a,vp,16) ||
+            !ak_edit_equal(&a.text_clip,utf8_bytes("let body: AkScriptRef = c.entity;\nak_impulse(c,body,AkVec3(0.0,10.0,0.0));\n")) { return 24; }
+        if !probe_contacts_click(&mut a,vp,3) || !probe_contacts_click(&mut a,vp,10) || !probe_contacts_click(&mut a,vp,15) ||
+            a.doc.live.scene.physics.bodies[slot].velocity.y != -5.0 || !ak_play_stop(&mut a.play,&mut a.doc,false) ||
+            a.doc.live.scene.physics.bodies[slot].velocity.y != 0.0 { return 10; }
+        let mut act: AkBodyActions = zero<AkBodyActions>();
+        let mut cmd: AkBodyAction = zero<AkBodyAction>();
+        cmd.mode = 5; cmd.strength = 8.0; cmd.radius = 4.0; cmd.layers = 2147483648;
+        let mut w: AkPhysicsWorld = move a.doc.live.scene.physics;
+        w.bodies[slot].position.cell.x = 6000000;
+        cmd.center = ak_world_add_offset(w.bodies[slot].position,AkVec3(-2.0,0.0,0.0),1024.0);
+        if ak_body_perform(&mut w,&mut act,cmd) != 1 || w.bodies[slot].velocity.x != 2.0 || act.radial_hits != 1 { return 11; }
+        cmd.target = id;
+        if ak_body_perform(&mut w,&mut act,cmd) != 0 { return 12; }
+        cmd.target = zero<AkEntityId>(); cmd.layers = 1;
+        if ak_body_perform(&mut w,&mut act,cmd) != 0 { return 13; }
+        cmd.layers = 2147483648; cmd.mode = 4; cmd.strength = -4.0; act.stamp = 4294967295;
+        if ak_body_perform(&mut w,&mut act,cmd) != 1 || w.bodies[slot].velocity.x != 0.0 { return 14; }
+        w.colliders[shape.index].flags = 3; w.colliders[shape.index+1].flags = 5;
+        if ak_body_perform(&mut w,&mut act,cmd) != 0 { return 15; }
+        w.bodies[slot].flags = 0;
+        if ak_body_vector(&mut w,slot,2,AkVec3(0.0,6.0,0.0)) { return 16; }
+
+        let mut test: AkPhysicsWorld = ak_physics_default();
+        let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+        b.entity = AkEntityId(1,1); b.kind = 2; b.mass = 2.0; b.flags = 7; b.sleeping = true;
+        b.restitution = 1.0; b.rotation = ak_geo_quat_identity();
+        if !ak_physics_add_body(&mut test,b) { return 17; }
+        b.entity = AkEntityId(2,1); b.kind = 0; b.sleeping = false;
+        b.position = ak_world_add_offset(b.position,AkVec3(2.0,0.0,0.0),1024.0);
+        if !ak_physics_add_body(&mut test,b) { return 18; }
+        duplicate.body = 0; duplicate.kind = 0; duplicate.radius = 0.25; duplicate.center = zero<AkVec3>();
+        duplicate.layer = 1; duplicate.event_mask = 2;
+        if !ak_physics_add_collider(&mut test,duplicate) { return 19; }
+        duplicate.body = 1; duplicate.layer = 2; duplicate.event_mask = 0; duplicate.kind = 1;
+        duplicate.extent = AkVec3(0.05,1.0,1.0);
+        if !ak_physics_add_collider(&mut test,duplicate) || !ak_body_vector(&mut test,0,2,AkVec3(240.0,0.0,0.0)) ||
+            !ak_physics_step(&mut test,0.025) { return 20; }
+        if len(&test.events) != 2 || test.events[0].kind != 7 || test.events[1].kind != 8 ||
+            test.bodies[0].velocity.x >= 0.0 || !ak_physics_listens(&test,test.events[1],0) ||
+            ak_physics_listens(&test,test.events[1],1) || test.events[1].normal.x < 0.99 { return 21; }
+        let hit: AkPhysicsMeasure = ak_physics_event_measure(&test,1);
+        if !hit.swept || abs(hit.speed-120.0) > 0.001 || abs(hit.impulse-480.0) > 0.001 ||
+            ak_physics_event_measure(&test,0).impulse != 0.0 { return 22; }
+        if !ak_physics_step(&mut test,0.025) || len(&test.events) != 0 { return 23; }
+        test.bodies[0].position = zero<AkWorldPosition>(); test.bodies[0].restitution = 0.0;
+        test.bodies[0].velocity = AkVec3(120.0,0.0,0.0);
+        if !ak_physics_step(&mut test,0.025) || len(&test.events) != 1 || test.events[0].kind != 0 { return 25; }
+        let stopped: AkPhysicsMeasure = ak_physics_event_measure(&test,0);
+        if !stopped.swept || abs(stopped.impulse-240.0) > 0.001 || abs(stopped.speed-120.0) > 0.001 { return 26; }
+        resize(&mut test.events,0);
+        if ak_physics_event_measure(&test,0).swept { return 27; }
+        test.colliders[0].event_mask = 0;
+        test.bodies[0].position = zero<AkWorldPosition>(); test.bodies[0].velocity = AkVec3(120.0,0.0,0.0);
+        if !ak_physics_step(&mut test,0.025) || len(&test.events) != 0 || test.bodies[0].velocity.x != 0.0 { return 28; }
+        os_console(utf8_bytes("Physics panel, masks, compound radial impulses, wake and CCD impact passed\n"),false);
+        return 0;
+    }
+
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }
             if ak_edit_equal(&mode,utf8_bytes("--pools")) { return probe_pools(); }
             if ak_edit_equal(&mode,utf8_bytes("--queries")) { return probe_queries(); }
             if ak_edit_equal(&mode,utf8_bytes("--graphics")) { return probe_graphics(); }

@@ -87,7 +87,8 @@ native {
     }
 
     fn ak_editor_script_panel(app: &mut AkEditor, query: Bool) -> Unit {
-        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open;
+        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open || app.play.physics_panel.open;
+        app.play.physics_panel.open = false;
         app.pools.open = false;
         if query && app.query.revision == 0 { app.query = ak_query_defaults(); }
         app.query.open = query;
@@ -100,6 +101,77 @@ native {
         app.play.panel = open; app.pools.open = open; app.pools.page = 0;
         app.pools.target = zero<AkEntityId>();
     }
+
+    fn ak_editor_physics_panel(app: &mut AkEditor) -> Unit {
+        let open: Bool = !app.play.panel || !app.play.physics_panel.open;
+        ak_editor_script_panel(app,false);
+        app.play.panel = open; app.play.physics_panel.open = open;
+        if app.play.physics_panel.radius == 0.0 {
+            app.play.physics_panel.mode = 2; app.play.physics_panel.axis = 4;
+            app.play.physics_panel.amount = 10.0; app.play.physics_panel.radius = 5.0;
+        }
+    }
+
+    fn ak_editor_shape_number(app: &AkEditor) -> USize {
+        let p: &AkPhysicsPanel = &app.play.physics_panel;
+        if app.doc.live.selected.index != p.selected.index || app.doc.live.selected.generation != p.selected.generation { return 0; }
+        return p.shape;
+    }
+
+    fn ak_editor_collider(app: &AkEditor, number: USize) -> AkColliderInfo {
+        let who: AkScriptRef = ak_script_ref(app.doc.live.selected);
+        let reader: AkScriptWorld = ak_script_world(&app.doc.live.scene,who);
+        let mut c: AkColliderInfo = zero<AkColliderInfo>();
+        for i in 0..number+1 {
+            let at: USize = c.next;
+            c = ak_world_collider(&reader,who,at);
+            if !c.valid { break; }
+        }
+        return c;
+    }
+
+    fn ak_editor_shape_select(app: &mut AkEditor, number: USize) -> Bool {
+        if !ak_editor_collider(&*app,number).valid { return false; }
+        app.play.physics_panel.selected = app.doc.live.selected;
+        app.play.physics_panel.shape = number;
+        return true;
+    }
+
+    fn ak_editor_collision(app: &mut AkEditor, field_: USize, value: U32) -> Bool {
+        if app.play.active || field_ > 5 || (field_ > 2 && value > 1) { return false; }
+        let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
+        if !info.valid { return false; }
+        let mut c: AkPhysicsCollider = app.doc.live.scene.physics.colliders[info.index];
+        if field_ == 0 { c.layer = value; }
+        if field_ == 1 { c.mask = value; }
+        if field_ == 2 { c.event_mask = value; }
+        if field_ > 2 {
+            let bit: U32 = U32(1) << cast<U32>(field_-3);
+            c.flags = (c.flags & ~bit) | (bit*value);
+            let controller: USize = ak_body_controller(&app.doc.live.scene,c.body);
+            if controller < len(&app.doc.live.scene.characters.controllers) &&
+                app.doc.live.scene.characters.controllers[controller].collider == info.index && c.flags != 1 {
+                return ak_edit_fail(&mut app.doc,"Character controller needs a solid capsule",utf8_bytes(""),0);
+            }
+        }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        if !ak_edit_physics(&mut next.scene,&app.doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) { return false; }
+        if info.index >= len(&next.scene.physics.colliders) || next.scene.physics.colliders[info.index].body != c.body { return false; }
+        next.scene.physics.colliders[info.index] = c;
+        return ak_edit_commit(&mut app.doc,move next,false);
+    }
+
+    fn ak_editor_physics_line(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
+        let n: AkTextNumber = ak_text_number(arg,10);
+        if !n.valid || n.value > 4294967295 || app.play.active { return false; }
+        if ak_text_equal(key,utf8_bytes("shape")) { return ak_editor_shape_select(app,cast<USize>(n.value)); }
+        let fields: Array<Utf8,6> = array<Array<Utf8,6>>("layer","mask","events","enabled","trigger","query_only");
+        for i in 0..6 {
+            if ak_text_equal(key,utf8_bytes(fields[i])) { return ak_editor_collision(app,i,cast<U32>(n.value)); }
+        }
+        return false;
+    }
+
 
     fn ak_editor_pool_target(app: &AkEditor) -> AkEntityId {
         let w: &AkWorld = &app.doc.live.scene.world;
@@ -1401,6 +1473,13 @@ native {
             if !ak_editor_play_start(app) { return false; }
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.physics")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_physics_panel(app); return true;
+        }
+        if command.count > 8 && ak_text_equal(slice(&input,command.start,8),utf8_bytes("physics.")) {
+            return ak_editor_physics_line(app,slice(&input,command.start+8,command.count-8),arg);
         }
         if ak_scene_equals(input,command,utf8_bytes("view.pools")) {
             if len(arg) != 0 { return false; }

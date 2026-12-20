@@ -137,6 +137,94 @@ native {
     }
 
 
+    record AkBodyInfo repr(C) {
+        valid: Bool; kind: U32; enabled: Bool; sleeping: Bool; driven: Bool; continuous: Bool;
+        mass: F32; velocity: AkVec3; force: AkVec3;
+    }
+    record AkColliderInfo repr(C) {
+        valid: Bool; index: USize; kind: U32; enabled: Bool; trigger: Bool; query_only: Bool;
+        layer: U32; mask: U32; events: U32; center: AkVec3; extent: AkVec3; radius: F32; half_height: F32; next: USize;
+    }
+    record AkContactInfo repr(C) {
+        valid: Bool; code: U32; peer: AkScriptRef; collider: USize; peer_collider: USize; layer: U32; peer_layer: U32;
+        point: AkVec3; normal: AkVec3; separation: F32; closing_speed: F32; impulse: F32;
+        trigger: Bool; swept: Bool; age: U32; next: USize;
+    }
+
+    // Extra operations use the existing v2 exchange buffer. No native pointer escapes a query.
+    fn ak_world_body(world: &AkScriptWorld, id: AkScriptRef) -> AkBodyInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 9; q.target = id;
+        if !ak_world_request(world,&mut q) { return zero<AkBodyInfo>(); }
+        return AkBodyInfo(true,q.info.body_kind,q.info.body_enabled,q.info.valid,q.info.has_body,
+            (q.required & U32(4)) != 0,q.radius,q.info.velocity,q.travel);
+    }
+
+    fn ak_world_collider(world: &AkScriptWorld, id: AkScriptRef, cursor: USize) -> AkColliderInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 11; q.target = id; q.cursor = cursor;
+        if !ak_world_request(world,&mut q) { return zero<AkColliderInfo>(); }
+        return AkColliderInfo(true,q.result.collider,q.info.body_kind,q.info.body_enabled,q.result.trigger,
+            (q.required & U32(4)) != 0,q.result.layer,q.filter.layers,q.info.components,q.origin,q.travel,
+            q.radius,q.result.distance,q.result.next);
+    }
+
+    // Current fixed-step notifications for this object, filtered by its own event mask.
+    // Start at 0 and pass next until valid is false. Points are relative to the script owner.
+    fn ak_world_contact(world: &AkScriptWorld, id: AkScriptRef, cursor: USize) -> AkContactInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 10; q.target = id; q.cursor = cursor;
+        if !ak_world_request(world,&mut q) { return zero<AkContactInfo>(); }
+        return AkContactInfo(true,q.required,q.result.entity,q.info.next,q.result.collider,q.filter.layers,q.result.layer,
+            q.result.point,q.result.normal,q.result.distance,q.origin.x,q.origin.y,q.result.trigger,q.info.body_enabled,
+            q.info.components,q.result.next);
+    }
+
+    fn ak_contact_entered(e: AkMessage) -> Bool { return e.kind == 4 && (e.code == 0 || e.code == 3); }
+    fn ak_contact_stayed(e: AkMessage) -> Bool { return e.kind == 4 && (e.code == 1 || e.code == 4); }
+    fn ak_contact_exited(e: AkMessage) -> Bool { return e.kind == 4 && (e.code == 2 || e.code == 5); }
+    fn ak_contact_trigger(e: AkMessage) -> Bool { return e.kind == 4 && e.code >= 3 && e.code <= 5; }
+    fn ak_contact_impact(e: AkMessage) -> Bool { return e.kind == 4 && (e.code == 0 || e.code == 8); }
+
+    fn ak_body_command(c: &mut AkScriptContext, target: AkScriptRef, mode: U32, value: AkVec3) -> Unit {
+        if c.output.count > 6 || mode > 5 || !ak_geo_vec_finite(value) || ak_geo_length_squared(value) > 1.0e18 {
+            c.output.fault = -11; return;
+        }
+        let i: USize = cast<USize>(c.output.count);
+        c.output.signals[i] = AkScriptSignal(bits(value.y),360+mode,cast<F64>(value.x),target);
+        c.output.signals[i+1] = AkScriptSignal(0,366,cast<F64>(value.z),target);
+        c.output.count = c.output.count+2;
+    }
+
+    fn ak_add_force(c: &mut AkScriptContext, target: AkScriptRef, newtons: AkVec3) -> Unit {
+        ak_body_command(c,target,0,newtons);
+    }
+    fn ak_accelerate(c: &mut AkScriptContext, target: AkScriptRef, acceleration: AkVec3) -> Unit {
+        ak_body_command(c,target,1,acceleration);
+    }
+    fn ak_impulse(c: &mut AkScriptContext, target: AkScriptRef, momentum: AkVec3) -> Unit {
+        ak_body_command(c,target,2,momentum);
+    }
+    fn ak_velocity_change(c: &mut AkScriptContext, target: AkScriptRef, delta: AkVec3) -> Unit {
+        ak_body_command(c,target,3,delta);
+    }
+
+    // Center is in world axes relative to the caller. A negative strength attracts.
+    fn ak_radial_impulse(c: &mut AkScriptContext, center: AkVec3, radius: F32, strength: F32,
+        linear: Bool, layers: U32, exclude: AkScriptRef) -> Unit {
+        if c.output.count > 5 || !is_finite(radius) || radius <= 0.0 || radius > 1.0e9 ||
+            !is_finite(strength) || abs(strength) > 1.0e9 { c.output.fault = -11; return; }
+        let mut mode: U32 = 4;
+        if linear { mode = 5; }
+        ak_body_command(c,exclude,mode,center);
+        if c.output.fault != 0 { return; }
+        let i: USize = cast<USize>(c.output.count);
+        c.output.signals[i-1].code = layers;
+        c.output.signals[i] = AkScriptSignal(bits(radius),367,cast<F64>(strength),exclude);
+        c.output.count = c.output.count+1;
+    }
+
+
     fn ak_world_active(world: &AkScriptWorld, id: AkScriptRef) -> Bool {
         let mut q: AkWorldRequest = zero<AkWorldRequest>();
         q.op = 8; q.target = id;

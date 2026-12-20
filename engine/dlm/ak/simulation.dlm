@@ -115,6 +115,7 @@ native {
         ak_game_begin(game,&*scene);
         let custom: Bool = len(&game.host.instances) != 0;
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
+        if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
@@ -127,6 +128,7 @@ native {
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
+        if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
         if !ak_pool_flush(scene,game,seconds) { return false; }
         game.ticks = wrapping_add(game.ticks,U64(1));
         game.elapsed = game.elapsed+seconds;

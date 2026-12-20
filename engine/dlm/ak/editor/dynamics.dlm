@@ -8,10 +8,38 @@ import ak.level_runtime
 import ak.level_overlay
 
 native {
+    record AkPhysicsPanel repr(C) {
+        open: Bool; selected: AkEntityId; shape: USize; channel: USize;
+        mode: USize; axis: USize; amount: F32; radius: F32; tested: Bool; affected: USize;
+        owner: AkEntityId; tick: U64; contact: AkContactInfo; point: AkWorldPosition;
+    }
+
+    fn ak_physics_monitor(p: &mut AkPhysicsPanel, scene: &AkScene, id: AkEntityId, tick: U64) -> Unit {
+        if p.owner.index != id.index || p.owner.generation != id.generation {
+            p.contact = zero<AkContactInfo>(); p.owner = id; p.tested = false;
+        }
+        if id.index == 0 || len(&scene.physics.events) == 0 { return; }
+        let who: AkScriptRef = ak_script_ref(id);
+        let reader: AkScriptWorld = ak_script_world(scene,who);
+        let mut cursor: USize = 0;
+        while cursor < len(&scene.physics.events) {
+            let hit: AkContactInfo = ak_world_contact(&reader,who,cursor);
+            if !hit.valid { break; }
+            cursor = hit.next;
+            // Keep the peak readable during resting contacts. New entries and exits take priority.
+            let stay: Bool = hit.code == 1 || hit.code == 4;
+            if stay && p.contact.valid && p.contact.impulse > hit.impulse && tick-p.tick < 45 { continue; }
+            if p.tick == tick && p.contact.valid && p.contact.impulse > hit.impulse { continue; }
+            p.contact = hit; p.tick = tick; p.point = scene.physics.events[hit.next-1].point;
+        }
+    }
+
+
     record AkPlaySession repr(C) {
         flow: AkFlow; stage: AkLevelStage; resident: AkResidency; images: AkRenderStore;
         original_assets: Buffer<AkMeshLibrary>; settings: AkProjectSettings; entered: U64;
         preferences: AkPreferences; controls: AkControlState; pad: AkPadDevice;
+        physics_panel: AkPhysicsPanel;
         scripts: Buffer<U8>; panel: Bool; focus: USize; inspect: USize;
         break_tick: U64; break_code: U32; break_event: Bool; invalid: Bool;
         original: AkEditState; active: Bool; paused: Bool; ticks: U64;
@@ -292,6 +320,8 @@ native {
         session.active = true;
         session.paused = false;
         session.ticks = 0;
+        session.physics_panel.owner = zero<AkEntityId>(); session.physics_panel.tested = false;
+        session.physics_panel.contact = zero<AkContactInfo>();
         session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.settings.reversed_z,0.0);
         session.players = ak_simulation_players(&doc.live.scene.world);
         let authored: USize = len(&doc.live.scene.world.entities);
@@ -400,6 +430,7 @@ native {
                 session.camera = ak_shot_camera(&doc.live.scene.world,1,1,session.settings.reversed_z,0.0);
                 session.timing = ak_clock_reset(session.config);
                 session.previous = os_monotonic_ns(); session.entered = session.ticks;
+                session.physics_panel.contact = zero<AkContactInfo>(); session.physics_panel.tested = false;
                 session.inspect = 0; session.focus = 0;
                 session.game.host.break_tick = session.break_tick;
                 session.game.host.break_event = session.break_event;
@@ -449,6 +480,9 @@ native {
         }
         ak_prof_ecs(p,session.game.jobs);
         session.ticks = session.ticks+1;
+        if session.panel && session.physics_panel.open {
+            ak_physics_monitor(&mut session.physics_panel,&doc.live.scene,doc.live.selected,session.ticks);
+        }
         let selected: USize = cast<USize>(doc.live.selected.index);
         if selected != 0 && selected <= len(&doc.live.scene.world.entities) {
             let l: AkLifetime = doc.live.scene.world.entities[selected-1].life;
