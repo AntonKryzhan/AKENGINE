@@ -560,6 +560,18 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" bodyRejected="),game.actions.rejected);
             ak_player_metric(&mut line,utf8_bytes(" radialHits="),game.actions.radial_hits);
         }
+        if len(&game.arsenal.members) != 0 || game.arsenal.rejected != 0 {
+            ak_player_metric(&mut line,utf8_bytes(" shots="),game.arsenal.fired);
+            ak_player_metric(&mut line,utf8_bytes(" shotHits="),game.arsenal.hits);
+            ak_player_metric(&mut line,utf8_bytes(" penetrated="),game.arsenal.pierced);
+            ak_player_metric(&mut line,utf8_bytes(" ricochets="),game.arsenal.bounced);
+            ak_player_metric(&mut line,utf8_bytes(" reloads="),game.arsenal.reloads);
+            ak_player_metric(&mut line,utf8_bytes(" emptyShots="),game.arsenal.empty);
+            ak_player_metric(&mut line,utf8_bytes(" shotRejected="),game.arsenal.rejected);
+            ak_player_metric(&mut line,utf8_bytes(" sweeps="),game.arsenal.casts);
+            ak_player_metric(&mut line,utf8_bytes(" shapeTests="),game.arsenal.narrow);
+            ak_player_metric(&mut line,utf8_bytes(" inFlight="),cast<U64>(len(&game.arsenal.flights)));
+        }
         if len(&game.damage.members) != 0 || game.damage.rejected != 0 {
             ak_player_metric(&mut line,utf8_bytes(" healthTargets="),cast<U64>(len(&game.damage.members)));
             ak_player_metric(&mut line,utf8_bytes(" damageHits="),game.damage.hits);

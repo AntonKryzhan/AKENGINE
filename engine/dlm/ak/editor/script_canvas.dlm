@@ -1,31 +1,36 @@
 module ak.editor.script_canvas
 import ak.editor.sky_canvas
-import ak.editor.health
+import ak.editor.arms
 
 native {
     fn ak_component_button(vp: AkRect) -> AkRect {
-        if vp.w < 846 { return AkRect(vp.x+8,vp.y+38,70,26); }
-        return AkRect(vp.x+283,vp.y+7,70,26);
+        if vp.w < 846 { return AkRect(vp.x+8,vp.y+38,60,26); }
+        return AkRect(vp.x+283,vp.y+7,60,26);
     }
 
     fn ak_query_button(vp: AkRect) -> AkRect {
         let r: AkRect = ak_component_button(vp);
-        return AkRect(r.x+r.w+4,r.y,r.w,r.h);
+        return AkRect(r.x+r.w+4,r.y,62,r.h);
     }
 
     fn ak_pool_button(vp: AkRect) -> AkRect {
         let r: AkRect = ak_query_button(vp);
-        return AkRect(r.x+r.w+4,r.y,r.w,r.h);
+        return AkRect(r.x+r.w+4,r.y,49,r.h);
     }
 
     fn ak_physics_button(vp: AkRect) -> AkRect {
         let r: AkRect = ak_pool_button(vp);
-        return AkRect(r.x+r.w+4,r.y,r.w,r.h);
+        return AkRect(r.x+r.w+4,r.y,60,r.h);
     }
 
     fn ak_health_button(vp: AkRect) -> AkRect {
         let r: AkRect = ak_physics_button(vp);
-        return AkRect(r.x+r.w+4,r.y,r.w,r.h);
+        return AkRect(r.x+r.w+4,r.y,55,r.h);
+    }
+
+    fn ak_arms_button(vp: AkRect) -> AkRect {
+        let r: AkRect = ak_health_button(vp);
+        return AkRect(r.x+r.w+4,r.y,62,r.h);
     }
 
     fn ak_component_box(vp: AkRect) -> AkRect {
@@ -203,14 +208,16 @@ native {
 
     fn ak_component_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
         if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return; }
-        ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel && !app.query.open && !app.pools.open && !app.play.physics_panel.open && !app.health.open,true);
+        ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel && !app.query.open && !app.pools.open && !app.play.physics_panel.open && !app.health.open && !app.arms.open,true);
         ak_ui_button(canvas,ak_query_button(vp),"Queries",app.play.panel && app.query.open,true);
+        ak_ui_button(canvas,ak_arms_button(vp),"Weapon",app.play.panel && app.arms.open,true);
         ak_ui_button(canvas,ak_health_button(vp),"Health",app.play.panel && app.health.open,true);
         ak_ui_button(canvas,ak_physics_button(vp),"Physics",app.play.panel && app.play.physics_panel.open,true);
         ak_ui_button(canvas,ak_pool_button(vp),"Pools",app.play.panel && app.pools.open,true);
         if !app.play.panel { return; }
         let r: AkRect = ak_component_box(vp);
         ak_rect(&mut canvas.frame,r,0xff101b26);
+        if app.arms.open { ak_arms_draw(canvas,app,r); return; }
         if app.health.open { ak_health_draw(canvas,app,r); return; }
         if app.play.physics_panel.open { ak_contacts_draw(canvas,app,r); return; }
         if app.pools.open { ak_pool_draw(canvas,app,r); return; }
@@ -234,6 +241,11 @@ native {
 
     fn ak_component_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
         if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return false; }
+        if button == 1 && ak_rect_hit(ak_arms_button(vp),x,y) {
+            let mut page: USize = 0;
+            if app.arms.open { page = app.arms.page; }
+            ak_editor_arms_panel(app,page); return true;
+        }
         if button == 1 && ak_rect_hit(ak_health_button(vp),x,y) { ak_editor_health_panel(app); return true; }
         if button == 1 && ak_rect_hit(ak_physics_button(vp),x,y) { ak_editor_physics_panel(app); return true; }
         if button == 1 && ak_rect_hit(ak_pool_button(vp),x,y) { ak_editor_pool_panel(app); return true; }
@@ -250,6 +262,7 @@ native {
         }
         if button != 1 { return true; }
         ak_editor_reset_message(app);
+        if app.arms.open { ak_arms_click(app,r,x,y); return true; }
         if app.health.open { ak_health_click(app,r,x,y); return true; }
         if app.play.physics_panel.open { ak_contacts_click(app,r,x,y); return true; }
         if app.pools.open { ak_pool_click(app,r,x,y); return true; }

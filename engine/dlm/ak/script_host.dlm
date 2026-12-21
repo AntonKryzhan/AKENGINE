@@ -121,6 +121,33 @@ native {
         return 1;
     }
 
+    fn ak_script_weapon_read(scene: &AkScene, q: &mut AkWorldRequest) -> I32 {
+        let id: AkEntityId = ak_script_entity(q.target);
+        if ak_ecs_row(&scene.world,id) == 0 { return 0; }
+        let at: USize = cast<USize>(id.index)-1;
+        if !ak_life_known(&scene.world.entities[at]) { return 0; }
+        if q.op == 14 {
+            if q.cursor >= len(&scene.physics.colliders) { return 0; }
+            let c: AkPhysicsCollider = scene.physics.colliders[q.cursor];
+            if c.body != ak_physics_body_slot(&scene.physics,id) { return 0; }
+            let b: AkBarrier = c.barrier;
+            q.required = b.preset; q.origin = AkVec3(c.material.density,b.sound,b.strength);
+            q.travel = AkVec3(b.modulus,b.loss,b.deformation);
+            q.info.position = AkVec3(b.dissipation,b.thickness,b.wear);
+            return 1;
+        }
+        let p: AkWeaponProfile = scene.world.entities[at].weapon;
+        if p.magazine == 0 { return 0; }
+        let mut m: AkMagazine = ak_magazine_new(p);
+        if at < len(&scene.world.magazines) { m = scene.world.magazines[at]; }
+        q.required = m.rounds; q.result.layer = m.spare; q.info.components = p.magazine; q.info.body_kind = p.mode;
+        q.result.hit = m.held; q.origin = AkVec3(cast<F32>(m.timer),cast<F32>(m.loading),0.0); q.info.next = cast<USize>(m.shots);
+        q.behaviour.channel = m.last; q.filter.layers = m.material;
+        q.travel = AkVec3(m.distance,m.path,m.spent); q.radius = m.remaining;
+        return 1;
+    }
+
+
     fn ak_script_health_read(scene: &AkScene, q: &mut AkWorldRequest) -> I32 {
         let id: AkEntityId = ak_script_entity(q.target);
         if ak_ecs_row(&scene.world,id) == 0 { return 0; }
@@ -197,6 +224,7 @@ native {
         if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
         let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
         if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 || q.op == 8 { return ak_script_lookup(scene,base,q); }
+        if q.op == 13 || q.op == 14 { return ak_script_weapon_read(scene,q); }
         if q.op == 12 { return ak_script_health_read(scene,q); }
         if q.op >= 9 && q.op <= 11 { return ak_script_body_read(scene,base,q); }
         let overlap: Bool = q.op == 5;

@@ -1,5 +1,6 @@
 module ak.ecs
 import ak.transform
+import ak.armory
 import ak.jobs
 import ak.media
 import ak.ai_types
@@ -149,14 +150,15 @@ native {
         widget: AkWidget; caption: Buffer<U8>; receiver: AkEntityId;
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
-        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime; health: AkHealthProfile;
+        vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime; health: AkHealthProfile; weapon: AkWeaponProfile;
     }
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
+    record AkShotPath repr(C) { a: AkWorldPosition; b: AkWorldPosition; width: F32; life: F32; code: U32; }
     record AkWorld repr(C) {
         hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;
-        vitals: Buffer<AkVitalState>;
+        vitals: Buffer<AkVitalState>; magazines: Buffer<AkMagazine>; tracers: Buffer<AkShotPath>;
         order: Buffer<U32>;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
         navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
@@ -191,7 +193,7 @@ native {
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
         return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
             e.widget,ak_ecs_bytes(&e.caption),e.receiver,e.sound,ak_ecs_bytes(&e.clip),move keys,
-            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health);
+            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health,e.weapon);
     }
 
     fn ak_life_active(e: &AkEntity) -> Bool { return e.life.state == 0 || e.life.state == 3; }

@@ -119,6 +119,7 @@ native {
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
+        if len(&game.arsenal.members) != 0 { ak_ballistics(scene,game,seconds); }
         if len(&scene.physics.bodies) != 0 {
             let input: AkCharacterInput = ak_ai_input(&*scene,&game.ai,command);
             if !ak_simulation_tick(scene,input,seconds) { return false; }

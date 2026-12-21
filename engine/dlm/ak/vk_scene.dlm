@@ -668,6 +668,22 @@ native {
 
     fn ak_vk_append_ribbons(draws: &mut Buffer<AkVkDraw>, vertices: &mut Buffer<AkVkVertex>, indices: &mut Buffer<U32>,
         world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
+        if len(&world.tracers) != 0 {
+            let base: USize = len(&*vertices); let start: USize = len(&*indices);
+            let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
+            m.surface.particle = true; m.surface.blend = true; m.effect = 2;
+            push(draws,AkVkDraw(cast<U32>(start),cast<U32>(6*len(&world.tracers)),cast<I32>(base),m,zero<AkGpuCall>(),0));
+            for i in 0..len(&world.tracers) {
+                let quad: Array<AkRibbonVertex,4> = ak_tracer_quad(world.tracers[i],camera,false);
+                for j in 0..4 {
+                    let v: AkRibbonVertex = quad[j];
+                    push(vertices,AkVkVertex(v.p,v.color,v.side,v.opacity));
+                }
+                let n: U32 = cast<U32>(i*4);
+                push(indices,n); push(indices,n+1); push(indices,n+2);
+                push(indices,n+2); push(indices,n+1); push(indices,n+3);
+            }
+        }
         let mut strip: AkRibbon = zero<AkRibbon>();
         for i in 0..len(&world.trails) {
             let e: &AkEntity = &world.entities[world.trails[i]];
@@ -691,7 +707,7 @@ native {
     }
 
     fn ak_vk_ribbons(scene: &mut AkVkScene, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary) -> Unit {
-        if len(&world.trails) == 0 { return; }
+        if len(&world.trails) == 0 && len(&world.tracers) == 0 { return; }
         if scene.keep_meshes {
             // Only this frame's trail strips change. They never enter the resident mesh ranges.
             ak_vk_append_ribbons(&mut scene.draws,&mut scene.ribbon_vertices,&mut scene.ribbon_indices,world,camera,lib);
@@ -720,7 +736,7 @@ native {
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
             if e.vfx.cpu != 0 || point { return AkVkEmitterRoute(true,false); }
             if e.vfx.shape != 0 { other = true; continue; }
-            if other || len(&world.trails) != 0 { return AkVkEmitterRoute(true,false); }
+            if other || len(&world.trails) != 0 || len(&world.tracers) != 0 { return AkVkEmitterRoute(true,false); }
             for i in 0..len(&scene.draws) {
                 if ak_material_blends(scene.draws[i].material.surface) { return AkVkEmitterRoute(true,false); }
             }

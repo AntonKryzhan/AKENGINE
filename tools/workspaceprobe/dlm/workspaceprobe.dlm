@@ -2304,6 +2304,107 @@ native {
     }
 
 
+    fn probe_arms_click(a: &mut AkEditor, vp: AkRect, i: USize) -> Bool {
+        let r: AkRect = ak_arms_rect(ak_component_box(vp),i);
+        return ak_component_click(a,vp,r.x+r.w/2,r.y+r.h/2,1);
+    }
+
+    fn probe_arms_number(a: &mut AkEditor, vp: AkRect, i: USize, text: Utf8) -> Bool {
+        let r: AkRect = ak_arms_field(ak_component_box(vp),i);
+        if !ak_component_click(a,vp,r.x+4,r.y+4,1) || a.field_ != 850+i { return false; }
+        a.text = ak_text_copy(utf8_bytes(text));
+        return ak_editor_commit_text(a);
+    }
+
+    fn probe_weapons() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) || !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 1; }
+        let id: AkEntityId = a.doc.live.selected;
+        let at: USize = cast<USize>(id.index)-1;
+        let vp: AkRect = AkRect(0,0,388,490);
+        let tab: AkRect = ak_arms_button(vp);
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,388,490) || tab.x+tab.w > vp.w ||
+            !ak_component_click(&mut a,vp,tab.x+4,tab.y+3,1) || !a.arms.open || !a.play.panel { return 2; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_arms_click(&mut a,vp,15) || !probe_arms_number(&mut a,vp,0,"9") ||
+            a.doc.live.scene.world.entities[at].weapon.magazine != 9 || !ak_edit_history(&mut a.doc,false) ||
+            a.doc.live.scene.world.entities[at].weapon.magazine != 30 || !ak_edit_history(&mut a.doc,true) ||
+            probe_arms_number(&mut a,vp,0,"9.5") || probe_arms_number(&mut a,vp,5,"33") { return 3; }
+        if !probe_arms_click(&mut a,vp,6) || !probe_arms_number(&mut a,vp,3,"0,05") ||
+            !probe_arms_number(&mut a,vp,2,"900") || !probe_arms_click(&mut a,vp,1) ||
+            !probe_arms_number(&mut a,vp,11,"10") || !probe_arms_number(&mut a,vp,36,"5") ||
+            !probe_arms_number(&mut a,vp,22,"4294967295") || probe_arms_number(&mut a,vp,10,"0") { return 4; }
+        ak_component_draw(&mut canvas,&a,vp);
+        let physics: AkRect = ak_physics_button(vp);
+        if !ak_component_click(&mut a,vp,physics.x+2,physics.y+4,1) || !probe_contacts_click(&mut a,vp,2) ||
+            !ak_component_click(&mut a,vp,tab.x+2,tab.y+4,1) || !probe_arms_click(&mut a,vp,2) ||
+            !probe_arms_click(&mut a,vp,13) || !a.arms.library || !probe_arms_click(&mut a,vp,26) || a.arms.list != 4 { return 5; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_arms_click(&mut a,vp,25) || a.arms.library || a.doc.live.scene.physics.colliders[0].barrier.preset != 40 ||
+            !probe_arms_click(&mut a,vp,13) || !probe_arms_click(&mut a,vp,27) || !probe_arms_click(&mut a,vp,18) ||
+            !probe_arms_number(&mut a,vp,24,"2.5") || probe_arms_number(&mut a,vp,30,"1.1") ||
+            probe_arms_number(&mut a,vp,25,"0") { return 6; }
+        ak_component_draw(&mut canvas,&a,vp);
+        let mut layer: AkPhysicsCollider = a.doc.live.scene.physics.colliders[0];
+        if layer.barrier.preset != 1 || abs(layer.barrier.thickness-0.0025) > 0.000001 { return 7; }
+        if !ak_physics_add_collider(&mut a.doc.live.scene.physics,layer) ||
+            !probe_arms_click(&mut a,vp,12) || !probe_arms_click(&mut a,vp,13) || !probe_arms_click(&mut a,vp,20) ||
+            a.doc.live.scene.physics.colliders[0].barrier.preset != 1 || a.doc.live.scene.physics.colliders[1].barrier.preset != 3 { return 8; }
+        for i in 1..41 {
+            let s: AkSolidProfile = ak_solid_profile(cast<U32>(i));
+            if s.density <= 0.0 || s.friction < 0.0 || s.restitution > 1.0 ||
+                !ak_barrier_valid(AkBarrier(cast<U32>(i),s.sound,s.strength,s.modulus,s.loss,s.deformation,0.1,0.0,0.0)) { return 9; }
+        }
+        let axis: AkVec3 = AkVec3(0.0,0.0,1.0);
+        let mut shape: AkPhysicsShape = zero<AkPhysicsShape>();
+        shape.radius = 1.0;
+        if abs(ak_flight_chord(shape,AkVec3(0.6,0.0,-0.8),axis)-1.6) > 0.001 { return 10; }
+        shape.kind = 3; shape.b = AkVec3(0.0,0.0,2.0);
+        if abs(ak_flight_chord(shape,AkVec3(0.0,0.0,-1.0),axis)-4.0) > 0.001 { return 11; }
+        shape.kind = 1;
+        shape.box_ = AkPhysicsBox(zero<AkVec3>(),AkVec3(0.8,0.0,0.6),AkVec3(0.0,1.0,0.0),AkVec3(-0.6,0.0,0.8),AkVec3(2.0,2.0,0.4));
+        if abs(ak_flight_chord(shape,AkVec3(0.0,0.0,-0.5),axis)-1.0) > 0.001 { return 12; }
+        let p: AkWeaponProfile = ak_weapon_default(0);
+        let mut f: AkFlight = zero<AkFlight>();
+        f.velocity = ak_geo_scale(axis,p.speed);
+        let mut hit: AkFlightHit = AkFlightHit(true,0,id,0.0,AkVec3(0.0,0.0,-1.0),1.0);
+        let through: AkImpactResult = ak_flight_response(layer,p,&f,hit);
+        if through.code != 2 || abs(through.spent+through.retained-0.5*p.mass*p.speed*p.speed) > 0.01 { return 13; }
+        hit.normal = AkVec3(0.6,0.0,-0.8);
+        let slope: AkImpactResult = ak_flight_response(layer,p,&f,hit);
+        if slope.spent <= through.spent || abs(slope.path*0.8-through.path) > 0.00001 { return 14; }
+        layer.barrier.thickness = 0.0;
+        if ak_flight_response(layer,p,&f,hit).code != 1 { return 15; }
+        hit.normal = ak_geo_normalize(AkVec3(1.0,0.0,-0.05),axis);
+        let bounce: AkImpactResult = ak_flight_response(layer,p,&f,hit);
+        if bounce.code != 3 || ak_geo_dot(hit.normal,bounce.direction) <= 0.0 || bounce.spent <= 0.0 ||
+            abs(bounce.spent+bounce.retained-0.5*p.mass*p.speed*p.speed) > 0.01 { return 16; }
+        f.bounces = 2;
+        if ak_flight_response(layer,p,&f,hit).code != 1 { return 17; }
+        if !probe_arms_click(&mut a,vp,34) || !probe_arms_number(&mut a,vp,37,"8") ||
+            !probe_arms_number(&mut a,vp,38,"45") || probe_arms_number(&mut a,vp,38,"91") ||
+            a.arms.depth != 8.0 || a.arms.angle != 45.0 || !probe_arms_click(&mut a,vp,27) || a.arms.list != 1 ||
+            a.doc.live.scene.physics.colliders[0].barrier.wear != 0.0 { return 25; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_arms_click(&mut a,vp,3) || !probe_arms_click(&mut a,vp,33) || len(&a.text_clip) == 0 ||
+            !ak_play_start(&mut a.play,&mut a.doc) { return 18; }
+        a.play.paused = true;
+        if !probe_arms_click(&mut a,vp,28) || a.play.ticks != 1 || a.doc.live.scene.world.magazines[at].rounds != 8 ||
+            a.doc.live.scene.physics.bodies[0].velocity.z >= 0.0 || len(&a.doc.live.scene.world.tracers) == 0 { return 19; }
+        for i in 0..9 { if !ak_editor_play_step(&mut a) { return 20; } }
+        if a.doc.live.scene.world.magazines[at].rounds != 6 || !probe_arms_click(&mut a,vp,31) { return 21; }
+        for i in 0..3 { if !ak_editor_play_step(&mut a) { return 22; } }
+        if a.doc.live.scene.world.magazines[at].rounds != 9 || a.doc.live.scene.world.magazines[at].spare != 117 ||
+            !probe_arms_click(&mut a,vp,32) || a.doc.live.scene.world.magazines[at].spare != 126 { return 23; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !ak_play_stop(&mut a.play,&mut a.doc,false) || len(&a.doc.live.scene.world.magazines) != 0 ||
+            len(&a.doc.live.scene.world.tracers) != 0 || !probe_arms_click(&mut a,vp,0) ||
+            !probe_arms_click(&mut a,vp,10) || a.doc.live.scene.world.entities[at].weapon.magazine != 0 { return 24; }
+        return 0;
+    }
+
+
     fn probe_health_click(a: &mut AkEditor, vp: AkRect, i: USize) -> Bool {
         let r: AkRect = ak_health_rect(ak_component_box(vp),i);
         return ak_component_click(a,vp,r.x+r.w/2,r.y+r.h/2,1);
@@ -2383,6 +2484,7 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--weapons")) { return probe_weapons(); }
             if ak_edit_equal(&mode,utf8_bytes("--health")) { return probe_health(); }
             if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }
             if ak_edit_equal(&mode,utf8_bytes("--pools")) { return probe_pools(); }

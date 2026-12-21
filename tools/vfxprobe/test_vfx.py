@@ -46,9 +46,11 @@ def edit(path, *commands, save=None, render=None, export=None, reject=False):
     run(*args, reject=reject)
 
 
-def frame(path, renderer="software", ticks=60):
+def frame(path, renderer="software", ticks=60, hold=None):
     out = root / "frame.bmp"
     args = [PLAYER, path, "--stream-stats", "--ticks", str(ticks), "--renderer", renderer, "--render", out]
+    if hold is not None:
+        args.extend(("--hold", str(hold)))
     if path.suffix != ".akpak":
         args.extend(("--assets", assets))
     stats = run(*args)
@@ -199,4 +201,11 @@ akari 3 0.9 1 1 0.35 3.8 0.4 0 0.056 0.65 0.11 0.39 1 0 0.5 0.95 1.73 1.46 2.1 0
         strip, _ = frame(scene, mode, 80)
         assert rgb(strip, 640, 360)[2] > 100 and coverage(strip) > 160
         assert coverage(frame(scene, mode, 420)[0]) == 0
-    print("VFX scene, editor, packages, projection, trace expiry and renderer tests passed", *modes)
+    original.write_text(BASE + 'entity 2 1 "Emitter" -2 0 0 0 90 0 1 1 1\n')
+    edit(original, "select Emitter", "weapon.add auto", "weapon.input 1", "weapon.tracer_mm 64",
+         "weapon.range 4", save=scene)
+    for mode in modes:
+        beam, stats = frame(scene, mode, 1, 0x30001)
+        assert stats["shots"] == 1 and stats["inFlight"] == 0 and coverage(beam) > 20, (mode, coverage(beam))
+        assert coverage(frame(scene, mode, 6, 0x30001)[0]) == 0
+    print("VFX scene, editor, packages, projection, tracer expiry and renderer tests passed", *modes)

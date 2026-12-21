@@ -583,6 +583,16 @@ native {
         }
         if app.desk.no_gizmos { return true; }
         if app.play.panel && app.query.open { ak_query_wire(&mut target.frame,app,camera); }
+        if app.play.panel && app.arms.open && app.arms.page != 2 && !app.play.active && ak_ecs_row(world,app.doc.live.selected) != 0 {
+            let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
+            if e.weapon.magazine != 0 {
+                let axis: AkVec3 = ak_weapon_direction(e,zero<AkVec3>());
+                let point: AkVec3 = ak_world_relative(ak_ecs_position(e),camera.position,1024.0);
+                let muzzle: AkVec3 = ak_geo_add(point,ak_geo_scale(axis,e.weapon.muzzle));
+                let end: AkVec3 = ak_geo_add(muzzle,ak_geo_scale(axis,ak_pc_min(e.weapon.range,50.0)));
+                ak_wire_segment(&mut target.frame,AkWireView(camera,app.view.ortho,0xffefa942),muzzle,end);
+            }
+        }
         if app.play.active && app.play.panel && app.health.open && app.health.radial &&
             ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].health.maximum > 0.0 {
             let mut sphere: AkPhysicsShape = zero<AkPhysicsShape>();

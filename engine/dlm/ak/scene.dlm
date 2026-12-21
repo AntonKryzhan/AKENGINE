@@ -167,6 +167,8 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 34 && ak_scene_equals(input,command,utf8_bytes("weapon")) { return 51; }
+        if version >= 34 && ak_scene_equals(input,command,utf8_bytes("barrier")) { return 52; }
         if version >= 33 && ak_scene_equals(input,command,utf8_bytes("health")) { return 50; }
         if version >= 32 && ak_scene_equals(input,command,utf8_bytes("pool")) { return 49; }
         if version >= 30 && ak_scene_equals(input,command,utf8_bytes("autofocus")) { return 48; }
@@ -232,7 +234,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 33 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 34 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -243,7 +245,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 33 { return result; }
+        if start > count || version < 1 || version > 34 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -986,7 +988,11 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 50 {
+                if kind == 52 {
+                    if !ak_barrier_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 51 {
+                    if !ak_weapon_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 50 {
                     if !ak_health_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 } else if kind == 49 {
                     let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
@@ -1487,6 +1493,7 @@ native {
         ak_scene_emit_signed(output,cast<I64>(m.friction_combine));
         ak_scene_emit_signed(output,cast<I64>(m.restitution_combine));
         push(output,U8(10));
+        if c.barrier.preset != 0 { return c.material.density > 0.0 && ak_barrier_save(output,entity,c.barrier); }
         return true;
     }
 
@@ -1557,6 +1564,69 @@ native {
         if p.pieces == 0 { return true; }
         return p.fragments.index != id.index && ak_health_fragment_pool(scene,p.fragments);
     }
+
+    fn ak_weapon_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,c,map);
+        if id.index == 0 { return false; }
+        let at: USize = cast<USize>(id.index)-1;
+        if scene.world.entities[at].weapon.magazine != 0 { return false; }
+        let mut p: AkWeaponProfile = zero<AkWeaponProfile>();
+        p.magazine = ak_scene_u32(input,c); p.reserve = ak_scene_u32(input,c); p.mode = ak_scene_u32(input,c);
+        p.burst = ak_scene_u32(input,c); p.pellets = ak_scene_u32(input,c); p.kind = ak_scene_u32(input,c);
+        p.layers = ak_scene_u32(input,c); p.passes = ak_scene_u32(input,c); p.bounces = ak_scene_u32(input,c);
+        p.instant = ak_scene_u32(input,c); p.input = ak_scene_u32(input,c); p.tracer = ak_scene_f32(input,c);
+        p.rpm = ak_scene_f32(input,c); p.reload = ak_scene_f32(input,c); p.speed = ak_scene_f32(input,c);
+        p.mass = ak_scene_f32(input,c); p.diameter = ak_scene_f32(input,c); p.drag = ak_scene_f32(input,c);
+        p.gravity = ak_scene_f32(input,c); p.range = ak_scene_f32(input,c); p.power = ak_scene_f32(input,c);
+        p.spread = ak_scene_f32(input,c); p.recoil = ak_scene_f32(input,c); p.muzzle = ak_scene_f32(input,c);
+        p.air = ak_scene_f32(input,c); p.wind = ak_scene_read_vec3(input,c); p.blast = ak_scene_f32(input,c);
+        if !c.valid || !ak_weapon_valid(p) { return false; }
+        scene.world.entities[at].weapon = p;
+        return true;
+    }
+
+    fn ak_weapon_save(out: &mut Buffer<U8>, id: AkEntityId, p: AkWeaponProfile) -> Bool {
+        if !ak_weapon_valid(p) { return false; }
+        ak_text_append(out,utf8_bytes("weapon")); ak_scene_emit_id(out,id);
+        let counts: Array<U32,10> = array<Array<U32,10>>(p.magazine,p.reserve,p.mode,p.burst,p.pellets,p.kind,
+            p.layers,p.passes,p.bounces,p.instant);
+        for i in 0..10 { ak_scene_emit_signed(out,cast<I64>(counts[i])); }
+        ak_scene_emit_signed(out,cast<I64>(p.input));
+        if !ak_scene_emit_real(out,cast<F64>(p.tracer)) { return false; }
+        let v: Array<F32,17> = array<Array<F32,17>>(p.rpm,p.reload,p.speed,p.mass,p.diameter,p.drag,p.gravity,p.range,
+            p.power,p.spread,p.recoil,p.muzzle,p.air,p.wind.x,p.wind.y,p.wind.z,p.blast);
+        for i in 0..17 { if !ak_scene_emit_real(out,cast<F64>(v[i])) { return false; } }
+        push(out,U8(10));
+        return true;
+    }
+
+    // Immediately follows its collider. This keeps compound shapes independent on copy and remap.
+    fn ak_barrier_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,c,map);
+        let n: USize = len(&scene.physics.colliders);
+        if id.index == 0 || n == 0 { return false; }
+        let col: &mut AkPhysicsCollider = &mut scene.physics.colliders[n-1];
+        let body: AkEntityId = scene.physics.bodies[col.body].entity;
+        if col.barrier.preset != 0 || body.index != id.index || body.generation != id.generation || col.material.density <= 0.0 { return false; }
+        let mut b: AkBarrier = zero<AkBarrier>();
+        b.preset = ak_scene_u32(input,c); b.sound = ak_scene_f32(input,c); b.strength = ak_scene_f32(input,c);
+        b.modulus = ak_scene_f32(input,c); b.loss = ak_scene_f32(input,c); b.deformation = ak_scene_f32(input,c);
+        b.dissipation = ak_scene_f32(input,c); b.thickness = ak_scene_f32(input,c);
+        if !c.valid || !ak_barrier_valid(b) { return false; }
+        col.barrier = b;
+        return true;
+    }
+
+    fn ak_barrier_save(out: &mut Buffer<U8>, id: AkEntityId, b: AkBarrier) -> Bool {
+        if !ak_barrier_valid(b) { return false; }
+        ak_text_append(out,utf8_bytes("barrier")); ak_scene_emit_id(out,id);
+        ak_scene_emit_signed(out,cast<I64>(b.preset));
+        let v: Array<F32,7> = array<Array<F32,7>>(b.sound,b.strength,b.modulus,b.loss,b.deformation,b.dissipation,b.thickness);
+        for i in 0..7 { if !ak_scene_emit_real(out,cast<F64>(v[i])) { return false; } }
+        push(out,U8(10));
+        return true;
+    }
+
 
     fn ak_health_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
         let id: AkEntityId = ak_scene_read_id(input,c,map);
@@ -1710,8 +1780,12 @@ native {
         }
         for i in 0..len(&scene.world.order) {
             let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
-            if item.health.maximum != 0.0 { version = 33; break; }
-            if item.life.profile.capacity != 0 { version = 32; }
+            if item.weapon.magazine != 0 { version = 34; break; }
+            if item.health.maximum != 0.0 { version = 33; }
+            if item.life.profile.capacity != 0 && version < 32 { version = 32; }
+        }
+        for i in 0..len(&scene.physics.colliders) {
+            if scene.physics.colliders[i].barrier.preset != 0 { version = 34; break; }
         }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
@@ -1807,6 +1881,8 @@ native {
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
+            let weapon: AkWeaponProfile = world.entities[cast<USize>(id.index)-1].weapon;
+            if weapon.magazine != 0 && !ak_weapon_save(output,id,weapon) { return -5; }
             let health: AkHealthProfile = world.entities[cast<USize>(id.index)-1].health;
             if health.maximum != 0.0 && !ak_health_save(output,id,health) { return -5; }
             let pool: AkPoolProfile = world.entities[cast<USize>(id.index)-1].life.profile;

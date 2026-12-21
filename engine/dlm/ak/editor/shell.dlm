@@ -151,7 +151,7 @@ native {
         if !show { return; }
         if id == 181 { app.land = AkLandTools(true,0,3.0,0.7); }
         if id == 182 || id == 183 { app.sky_panel = true; app.sky_page = i-1; }
-        if id == 184 { app.play.panel = true; app.query.open = false; app.pools.open = false; app.play.physics_panel.open = false; app.health.open = false; }
+        if id == 184 { app.play.panel = true; app.query.open = false; app.pools.open = false; app.play.physics_panel.open = false; app.health.open = false; app.arms.open = false; }
         if id == 185 { app.material_panel = true; app.material_map = 0; }
         if id == 186 { app.graph.open = true; }
     }

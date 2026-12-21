@@ -373,7 +373,7 @@ def graphics(work):
 
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
-        for mode in ("--live", "--graphs", "--land", "--texgen", "--node-ui"):
+        for mode in ("--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))

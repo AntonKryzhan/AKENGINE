@@ -39,7 +39,7 @@ native {
         half_height: F32;
         contact_offset: F32;
         rest_offset: F32;
-        material: AkPhysicsMaterial;
+        material: AkPhysicsMaterial; barrier: AkBarrier;
     }
     record AkPhysicsDistance repr(C) {
         a: USize; b: USize; anchor_a: AkVec3; anchor_b: AkVec3;
@@ -164,7 +164,8 @@ native {
             !is_finite(m.rolling) || m.rolling < 0.0 || m.rolling > 8.0 ||
             !is_finite(m.density) || m.density < 0.0 || m.density > 100000.0 ||
             !is_finite(m.hardness) || m.hardness < 0.0 || m.hardness > 1000.0 ||
-            m.friction_combine > 3 || m.restitution_combine > 3 { return false; }
+            m.friction_combine > 3 || m.restitution_combine > 3 ||
+            (collider.barrier.preset != 0 && (m.density <= 0.0 || !ak_barrier_valid(collider.barrier))) { return false; }
         push(&mut world.colliders,collider);
         return true;
     }

@@ -290,7 +290,7 @@ native {
     // Optional tail. Old scenes with no lifecycle changes retain their exact AKSAVE01 layout.
     fn ak_sync_pools(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState) -> Bool {
         if len(&g.pools.queue) != 0 { return false; }
-        if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 {
+        if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 && len(&g.arsenal.members) == 0 && len(&g.arsenal.surfaces) == 0 {
             if a.reading && a.at == len(&a.bytes) { return true; }
             if !a.reading {
                 let mut changed: Bool = false;
@@ -380,6 +380,68 @@ native {
     }
 
 
+    fn ak_sync_arsenal(a: &mut AkArchive, s: &mut AkScene, g: &mut AkArsenal) -> Bool {
+        if len(&g.members) == 0 && len(&g.surfaces) == 0 { return len(&g.commands) == 0 && len(&g.flights) == 0; }
+        let mut tag: U32 = 0x314e5547;
+        ak_sync_u(a,&mut tag);
+        if tag != 0x314e5547 || !ak_sync_count(a,len(&g.members)) || !ak_sync_count(a,len(&g.surfaces)) { return false; }
+        ak_sync_n(a,&mut g.fired); ak_sync_n(a,&mut g.hits); ak_sync_n(a,&mut g.pierced); ak_sync_n(a,&mut g.bounced);
+        ak_sync_n(a,&mut g.empty); ak_sync_n(a,&mut g.reloads); ak_sync_n(a,&mut g.rejected);
+        ak_sync_n(a,&mut g.casts); ak_sync_n(a,&mut g.narrow);
+        for i in 0..len(&g.surfaces) {
+            let b: &mut AkBarrier = &mut s.physics.colliders[g.surfaces[i]].barrier;
+            ak_sync_f(a,&mut b.wear);
+            if a.bad || !ak_barrier_valid(*b) { return false; }
+        }
+        for i in 0..len(&g.members) {
+            let at: USize = g.members[i];
+            let p: AkWeaponProfile = s.world.entities[at].weapon;
+            let m: &mut AkMagazine = &mut s.world.magazines[at];
+            ak_sync_u(a,&mut m.rounds); ak_sync_u(a,&mut m.spare); ak_sync_u(a,&mut m.burst);
+            ak_sync_b(a,&mut m.held); ak_sync_vec(a,&mut m.aim); ak_sync_d(a,&mut m.timer); ak_sync_d(a,&mut m.loading);
+            ak_sync_n(a,&mut m.shots); ak_sync_u(a,&mut m.last); ak_sync_u(a,&mut m.material);
+            ak_sync_f(a,&mut m.distance); ak_sync_f(a,&mut m.path); ak_sync_f(a,&mut m.spent); ak_sync_f(a,&mut m.remaining);
+            if a.bad || m.rounds > p.magazine || m.spare > 10000000 || m.burst > p.burst || !ak_geo_vec_finite(m.aim) ||
+                ak_geo_length_squared(m.aim) > 1.0e18 || m.timer < 0.0 || m.timer > 60.0 || m.loading < 0.0 ||
+                m.loading > cast<F64>(p.reload) || m.last > 3 || m.material > 40 || m.distance < 0.0 ||
+                m.path < 0.0 || m.spent < 0.0 || m.remaining < 0.0 { return false; }
+        }
+        let mut n: USize = len(&g.commands);
+        ak_sync_size(a,&mut n);
+        if a.bad || n > 4096 { return false; }
+        if a.reading { resize(&mut g.commands,n); }
+        for i in 0..n {
+            let cmd: &mut AkWeaponCommand = &mut g.commands[i];
+            ak_sync_id(a,&mut cmd.id); ak_sync_u(a,&mut cmd.op); ak_sync_vec(a,&mut cmd.aim); ak_sync_u(a,&mut cmd.count);
+            if a.bad || cmd.id.index == 0 || cmd.id.generation == 0 || cmd.op > 4 || cmd.count > 10000000 ||
+                !ak_geo_vec_finite(cmd.aim) || ak_geo_length_squared(cmd.aim) > 1.0e18 { return false; }
+        }
+        n = len(&g.flights);
+        ak_sync_size(a,&mut n);
+        if a.bad || n > 4096 { return false; }
+        if a.reading { resize(&mut g.flights,n); }
+        for i in 0..n {
+            let f: &mut AkFlight = &mut g.flights[i];
+            ak_sync_id(a,&mut f.owner); ak_sync_pos(a,&mut f.position); ak_sync_vec(a,&mut f.velocity);
+            ak_sync_f(a,&mut f.distance); ak_sync_f(a,&mut f.age);
+            ak_sync_u(a,&mut f.passes); ak_sync_u(a,&mut f.bounces); ak_sync_size(a,&mut f.count);
+            if a.bad || f.owner.index == 0 || f.owner.generation == 0 || cast<USize>(f.owner.index) > len(&s.world.entities) ||
+                !ak_world_is_finite(f.position) || !ak_geo_vec_finite(f.velocity) || !is_finite(ak_geo_length_squared(f.velocity)) ||
+                f.age < 0.0 || f.age >= 60.0 || f.count > 8 || f.count != cast<USize>(f.passes) { return false; }
+            // A projectile may outlive a pooled shooter. Keep its old generation for attribution.
+            let at: USize = cast<USize>(f.owner.index)-1;
+            let p: AkWeaponProfile = s.world.entities[at].weapon;
+            if p.magazine == 0 || p.instant != 0 || f.passes > p.passes || f.bounces > p.bounces ||
+                f.distance < 0.0 || f.distance >= p.range || f.owner.generation > s.world.slots[at].generation { return false; }
+            for j in 0..f.count {
+                ak_sync_size(a,&mut f.inside[j]); ak_sync_u(a,&mut f.generation[j]);
+                if a.bad || f.inside[j] >= len(&s.physics.colliders) || f.generation[j] == 0 { return false; }
+            }
+        }
+        return !a.bad;
+    }
+
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -396,7 +458,7 @@ native {
         return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
             ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
-            ak_sync_damage(a,&mut s.world,g);
+            ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

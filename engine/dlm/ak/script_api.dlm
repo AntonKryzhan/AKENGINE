@@ -137,6 +137,59 @@ native {
     }
 
 
+    record AkWeaponInfo repr(C) {
+        valid: Bool; rounds: U32; reserve: U32; capacity: U32; mode: U32; held: Bool; cooldown: F32; reload: F32;
+        shots: U64; impact: U32; material: U32; distance: F32; path: F32; spent: F32; remaining: F32;
+    }
+    record AkBarrierInfo repr(C) {
+        valid: Bool; preset: U32; density: F32; sound: F32; strength: F32; modulus: F32; loss: F32;
+        deformation: F32; dissipation: F32; thickness: F32; wear: F32;
+    }
+
+    fn ak_world_weapon(world: &AkScriptWorld, id: AkScriptRef) -> AkWeaponInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 13; q.target = id;
+        if !ak_world_request(world,&mut q) { return zero<AkWeaponInfo>(); }
+        return AkWeaponInfo(true,q.required,q.result.layer,q.info.components,q.info.body_kind,q.result.hit,q.origin.x,
+            q.origin.y,cast<U64>(q.info.next),q.behaviour.channel,q.filter.layers,q.travel.x,q.travel.y,q.travel.z,q.radius);
+    }
+
+    fn ak_world_barrier(world: &AkScriptWorld, id: AkScriptRef, collider: USize) -> AkBarrierInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 14; q.target = id; q.cursor = collider;
+        if !ak_world_request(world,&mut q) { return zero<AkBarrierInfo>(); }
+        return AkBarrierInfo(true,q.required,q.origin.x,q.origin.y,q.origin.z,q.travel.x,q.travel.y,q.travel.z,
+            q.info.position.x,q.info.position.y,q.info.position.z);
+    }
+
+    // A zero aim follows local +Z. Other directions use world axes.
+    fn ak_weapon_signal(c: &mut AkScriptContext, id: AkScriptRef, op: U32, aim: AkVec3, count: U32) -> Unit {
+        if c.output.count >= 8 || op > 4 || count > 10000000 || !ak_geo_vec_finite(aim) ||
+            ak_geo_length_squared(aim) > 1.0e18 || (op < 2 && c.output.count > 6) {
+            c.output.fault = -11; return;
+        }
+        let i: USize = cast<USize>(c.output.count);
+        if op < 2 {
+            c.output.signals[i] = AkScriptSignal(bits(aim.y),410+op,cast<F64>(aim.x),id);
+            c.output.signals[i+1] = AkScriptSignal(0,415,cast<F64>(aim.z),id);
+            c.output.count = c.output.count+2;
+        } else {
+            c.output.signals[i] = AkScriptSignal(count,410+op,0.0,id);
+            c.output.count = c.output.count+1;
+        }
+    }
+
+    fn ak_fire(c: &mut AkScriptContext, id: AkScriptRef, aim: AkVec3) -> Unit { ak_weapon_signal(c,id,0,aim,0); }
+    fn ak_trigger(c: &mut AkScriptContext, id: AkScriptRef, held: Bool, aim: AkVec3) -> Unit {
+        if held { ak_weapon_signal(c,id,1,aim,0); } else { ak_weapon_signal(c,id,2,zero<AkVec3>(),0); }
+    }
+    fn ak_reload(c: &mut AkScriptContext, id: AkScriptRef) -> Unit { ak_weapon_signal(c,id,3,zero<AkVec3>(),0); }
+    fn ak_supply_ammo(c: &mut AkScriptContext, id: AkScriptRef, count: U32) -> Unit {
+        ak_weapon_signal(c,id,4,zero<AkVec3>(),count);
+    }
+    fn ak_weapon_event(e: AkMessage) -> Bool { return e.kind == 15; }
+
+
     record AkHealthInfo repr(C) {
         valid: Bool; current: F32; maximum: F32; armor: F32; max_armor: F32;
         resistance: Array<F32,4>; cooldown: F32; defeated: Bool;

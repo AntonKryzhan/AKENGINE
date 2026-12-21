@@ -1016,6 +1016,18 @@ native {
         material.diffuse = AkVec3(1.0,1.0,1.0); material.surface.particle = true; material.surface.blend = true;
         material.surface.opacity = 1.0; material.texture = ak_texture_map();
         pass_.forward = true;
+        for j in 0..len(&world.tracers) {
+            let quad: Array<AkRibbonVertex,4> = ak_tracer_quad(world.tracers[j],camera,pass_.orthographic);
+            material.effect = 1;
+            pass_.entity = 0;
+            let mut a: AkRasterVertex = zero<AkRasterVertex>(); let mut b: AkRasterVertex = zero<AkRasterVertex>();
+            for i in 0..4 {
+                let v: AkRibbonVertex = quad[i];
+                let c: AkRasterVertex = AkRasterVertex(v.p,v.color,cast<F64>(v.side),cast<F64>(v.opacity));
+                if i >= 2 { ak_raster_triangle_pass(frame,camera,a,b,c,material,library,pass_); }
+                a = b; b = c;
+            }
+        }
         for row in 0..len(&world.trails) {
             let at: USize = world.trails[row]; let e: &AkEntity = &world.entities[at];
             ak_ribbon(&mut strip,e,camera,library.canvas_time,pass_.orthographic);
@@ -1928,7 +1940,7 @@ native {
                 ak_raster_geometry(frame,world,camera,library,pass_);
                 pass_.forward = false;
             }
-            if len(&world.trails) != 0 && !debug { ak_raster_ribbons(frame,world,library,camera,pass_); }
+            if (len(&world.trails) != 0 || len(&world.tracers) != 0) && !debug { ak_raster_ribbons(frame,world,library,camera,pass_); }
             if library.particles && !debug {
                 let items: Buffer<AkBillboard> = ak_billboards(world,library,camera,pass_.orthographic);
                 for i in 0..len(&items) { ak_raster_billboard(frame,items[i],library,camera,pass_); }

@@ -493,7 +493,85 @@ native {
         run(*host, "--ticks", "1", "--save-game", checkpoint)
         stats = run(*host, "--load-game", checkpoint, "--ticks", "5", "--stream-stats")
         require("spawned=3 released=3" in stats and "defeated=1" in stats, "Debris respawned after load")
-    print("S47-S50 scripts, GAME1 queries, GAME2 pools, GAME3 physics and GAME4 health passed")
+    # A shot crosses one panel then stops at another body. Save mid-reload and in flight.
+    build("arsenal", source + """
+native {
+    fn Ranger_fixed(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let gun: AkScriptRef = c.entity;
+        if c.tick == 0 || c.tick == 16 { ak_fire(c,gun,zero<AkVec3>()); }
+        if c.tick == 1 { ak_reload(c,gun); }
+        if c.tick == 6 { ak_supply_ammo(c,gun,4); }
+    }
+    fn Ranger_event(c: &mut AkScriptContext) -> Unit {
+        if ak_weapon_event(c.event) && c.event.code == 2 && c.event.channel == 2 {
+            c.state[0] = c.state[0]+1.0;
+        }
+    }
+    fn Ranger_after(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let gun: AkWeaponInfo = ak_world_weapon(world,c.entity);
+        if !gun.valid || gun.capacity != 2 || gun.shots == 0 { ak_fail(c,160); }
+        if c.tick == 6 && (gun.reserve != 5 || gun.rounds != 2) { ak_fail(c,161); }
+        if c.tick == 33 {
+            let pane: AkScriptRef = AkScriptRef(2,1);
+            let layer: AkBarrierInfo = ak_world_barrier(world,pane,ak_world_collider(world,pane,0).index);
+            if !layer.valid || layer.preset != 2 || layer.wear <= 0.0 || gun.impact != 1 ||
+                gun.shots != 2 || gun.rounds != 1 || c.state[0] != 2.0 || gun.spent <= 0.0 ||
+                ak_world_health(world,AkScriptRef(3,1)).current >= 100.0 { ak_fail(c,162); }
+            ak_move(c,AkVec3(8.0,0.0,0.0));
+        }
+    }
+}
+""")
+    for mode, speed in (("ray", "320"), ("auto", "36")):
+        edit(base, "select Eye", "set position.y 0", "weapon.add " + mode, "weapon.speed " + speed,
+             "weapon.drag 0", "weapon.gravity 0", "weapon.magazine 2", "weapon.reserve 2", "weapon.reload 0.05",
+             "script.add Ranger", "select Box", "set body.type static", "barrier.set Wood",
+             "barrier.thickness_mm 0.5", "health.add", "select Floor", "set position.y 0", "set position.z 3",
+             "set body.type static", "health.add", save=scene, export=package)
+        require(scene.read_text().startswith("AKSCENE 34"), "Missing weapon scene version")
+        edit(scene, "simulate 34", save=editor)
+        require('"Eye" 8 ' in editor.read_text(), "Weapon event or query failed")
+        for path, manifest in ((scene, module), (package, f"{package}.akdlm")):
+            host = [args.player, path, "--headless", "--scripts", manifest]
+            stats = run(*host, "--ticks", "34", "--save", player, "--stream-stats")
+            require("shots=2 shotHits=4 penetrated=2 ricochets=0 reloads=1" in stats and
+                    "damageHits=4" in stats and player.read_bytes() == editor.read_bytes(), "Ballistics mismatch " + stats)
+            for step in (2, 6, 18):
+                checkpoint = work / "travel.aksave"
+                run(*host, "--ticks", str(step), "--save-game", checkpoint)
+                stats = run(*host, "--load-game", checkpoint, "--ticks", str(34-step), "--save", player, "--stream-stats")
+                require("shots=2 shotHits=4 penetrated=2" in stats and player.read_bytes() == editor.read_bytes(),
+                        "Lost weapon or material state across load " + stats)
+    # Bound Primary, deterministic spread and particles still in flight across a checkpoint.
+    edit(base, "select Eye", "set position.y 0", "weapon.add auto", "weapon.input 1", "weapon.spread 1",
+         "select Box", "set body.type static", "barrier.set sTeEl", "barrier.thickness_mm 2", save=scene)
+    host = [args.player, scene, "--headless", "--hold", str(0x30001)]
+    full, split = work / "full.aksave", work / "split.aksave"
+    stats = run(*host, "--ticks", "60", "--stream-stats", "--save-game", full)
+    require("shots=10 shotHits=10 penetrated=10" in stats and "inFlight=10" in stats, "Held fire mismatch " + stats)
+    run(*host, "--ticks", "21", "--save-game", checkpoint)
+    run(*host, "--ticks", "39", "--load-game", checkpoint, "--save-game", split)
+    require(full.read_bytes() == split.read_bytes(), "Spread, wear or in-flight state lost")
+    text = scene.read_text()
+    weapon = next(s for s in text.splitlines() if s.startswith("weapon "))
+    barrier = next(s for s in text.splitlines() if s.startswith("barrier "))
+    for bad in (text + weapon + "\n", text + barrier + "\n", text.replace(weapon, weapon.replace("30 ", "0 ", 1)),
+                text.replace(barrier, "barrier 3 1 " + barrier.split(" ", 3)[-1]),
+                text.replace(barrier, barrier.replace("5100 ", "nan ")), text.replace("barrier 2 1 1 ", "barrier 2 1 41 ")):
+        invalid.write_text(bad, encoding="utf-8")
+        run(args.player, invalid, "--headless", "--ticks", "1", error="invalid AKSCENE")
+    invalid.write_text(text.replace("AKSCENE 34", "AKSCENE 33"), encoding="utf-8")
+    run(args.player, invalid, "--headless", "--ticks", "1", "--save", player)
+    require("weapon " not in player.read_text() and "barrier " not in player.read_text(), "Legacy components enabled")
+    edit(scene, "select Eye", "weapon.layers 2", "weapon.magazine 1", "weapon.reserve 0", save=player)
+    stats = run(args.player, player, "--headless", "--ticks", "60", "--hold", str(0x30001), "--stream-stats")
+    require("shots=1 shotHits=0" in stats, "Mask or empty magazine mismatch " + stats)
+    edit(scene, "select Eye", "weapon.remove", "weapon.add scatter", "weapon.input 2", "weapon.spread 0",
+         "select Box", "barrier.set 0", "health.add", save=player)
+    stats = run(args.player, player, "--headless", "--ticks", "12", "--hold", str(0x30003), "--stream-stats")
+    require("shots=1 shotHits=8 penetrated=0" in stats and "inFlight=0" in stats, "Pellet accounting mismatch " + stats)
+
+    print("S47-S50 scripts, GAME1 queries, GAME2 pools, GAME3 physics, GAME4 health and GAME5 ballistics passed")
 
 
 if __name__ == "__main__":

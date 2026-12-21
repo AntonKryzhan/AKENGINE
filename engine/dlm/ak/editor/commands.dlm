@@ -24,6 +24,7 @@ native {
         query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
     }
 
+    record AkArmsPanel repr(C) { open: Bool; page: USize; library: Bool; list: USize; depth: F32; angle: F32; }
     record AkHealthPanel repr(C) {
         open: Bool; kind: U32; amount: F32; radius: F32; radial: Bool;
     }
@@ -42,7 +43,7 @@ native {
     }
 
     record AkEditor repr(C) {
-        query: AkQueryPanel; pools: AkPoolPanel; health: AkHealthPanel;
+        query: AkQueryPanel; pools: AkPoolPanel; health: AkHealthPanel; arms: AkArmsPanel;
         nodes_menu: AkNodeMenu; node_overview: Bool;
         selection: AkSelection; clipboard: AkEditState; text_clip: Buffer<U8>; native_window: USize;
         desk: AkDesk;
@@ -91,8 +92,8 @@ native {
     }
 
     fn ak_editor_script_panel(app: &mut AkEditor, query: Bool) -> Unit {
-        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open || app.play.physics_panel.open || app.health.open;
-        app.health.open = false;
+        app.play.panel = !app.play.panel || app.query.open != query || app.pools.open || app.play.physics_panel.open || app.health.open || app.arms.open;
+        app.health.open = false; app.arms.open = false;
         app.play.physics_panel.open = false;
         app.pools.open = false;
         if query && app.query.revision == 0 { app.query = ak_query_defaults(); }
@@ -284,6 +285,195 @@ native {
         next.scene.physics.colliders[info.index] = c;
         return ak_edit_commit(&mut app.doc,move next,false);
     }
+
+    fn ak_editor_arms_panel(app: &mut AkEditor, page: USize) -> Unit {
+        let open: Bool = !app.play.panel || !app.arms.open || app.arms.page != page;
+        ak_editor_script_panel(app,false);
+        app.play.panel = open; app.arms.open = open; app.arms.page = page; app.arms.library = false;
+        if app.arms.depth <= 0.0 { app.arms.depth = 25.0; }
+    }
+
+    fn ak_editor_weapon_write(app: &mut AkEditor, p: AkWeaponProfile) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 || (p.magazine != 0 && !ak_weapon_valid(p)) { return false; }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        next.scene.world.entities[cast<USize>(id.index)-1].weapon = p;
+        return ak_edit_apply(&mut app.doc,move next,false,false);
+    }
+
+    fn ak_editor_barrier_write(app: &mut AkEditor, at: USize, c: AkPhysicsCollider) -> Bool {
+        let m: AkPhysicsMaterial = c.material;
+        if app.play.active || (c.barrier.preset != 0 && (!ak_barrier_valid(c.barrier) || m.density <= 0.0 ||
+            m.density > 100000.0 || m.static_friction < m.friction || m.static_friction > 8.0 || m.friction < 0.0 ||
+            m.rolling < 0.0 || m.rolling > 8.0 || m.restitution < 0.0 || m.restitution > 1.0)) { return false; }
+        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        if !ak_edit_physics(&mut next.scene,&app.doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) ||
+            at >= len(&next.scene.physics.colliders) || next.scene.physics.colliders[at].body != c.body { return false; }
+        next.scene.physics.colliders[at] = c;
+        return ak_edit_commit(&mut app.doc,move next,false);
+    }
+
+    fn ak_editor_solid_apply(c: &mut AkPhysicsCollider, preset: U32) -> Unit {
+        if preset == 0 { c.barrier = zero<AkBarrier>(); }
+        else {
+            let p: AkSolidProfile = ak_solid_profile(preset);
+            c.barrier = AkBarrier(preset,p.sound,p.strength,p.modulus,p.loss,p.deformation,0.1,c.barrier.thickness,0.0);
+            c.material.density = p.density; c.material.friction = p.friction;
+            c.material.static_friction = p.friction*1.2; c.material.restitution = p.restitution;
+            c.material.hardness = ak_pc_min(1000.0,p.strength); c.material.rolling = 0.01;
+        }
+    }
+
+    fn ak_editor_solid(app: &mut AkEditor, preset: U32) -> Bool {
+        let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
+        if !info.valid || preset > 40 { return false; }
+        let mut c: AkPhysicsCollider = app.doc.live.scene.physics.colliders[info.index];
+        ak_editor_solid_apply(&mut c,preset);
+        return ak_editor_barrier_write(app,info.index,c);
+    }
+
+    fn ak_arms_value(p: AkWeaponProfile, c: AkPhysicsCollider, i: USize) -> F64 {
+        if i == 22 { return cast<F64>(p.layers); }
+        let b: AkBarrier = c.barrier; let m: AkPhysicsMaterial = c.material;
+        let values: Array<F32,36> = array<Array<F32,36>>(cast<F32>(p.magazine),cast<F32>(p.reserve),p.rpm,p.reload,
+            cast<F32>(p.burst),cast<F32>(p.pellets),p.power,p.blast,p.recoil,p.muzzle,
+            p.speed,p.mass*1000.0,p.diameter*1000.0,p.drag,p.gravity,p.range,p.spread*57.2957795,p.air,
+            p.wind.x,p.wind.y,p.wind.z,cast<F32>(p.bounces),0.0,cast<F32>(p.passes),
+            b.thickness*1000.0,m.density,b.strength,b.modulus,b.sound,b.deformation*1000.0,b.loss,b.dissipation,
+            m.static_friction,m.friction,m.restitution,m.rolling);
+        if i == 36 { return cast<F64>(p.tracer*1000.0); }
+        return cast<F64>(values[i]);
+    }
+
+    fn ak_arms_integer(i: USize) -> Bool {
+        return i == 0 || i == 1 || i == 4 || i == 5 || (i >= 21 && i <= 23);
+    }
+
+    fn ak_arms_number(app: &mut AkEditor, i: USize, raw: F64) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if !is_finite(raw) { return false; }
+        if i == 37 && raw >= 0.001 && raw <= 1000000.0 { app.arms.depth = cast<F32>(raw); return true; }
+        if i == 38 && raw >= 0.0 && raw <= 90.0 { app.arms.angle = cast<F32>(raw); return true; }
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 || abs(raw) > 4294967295.0 || i > 36 { return false; }
+        if ak_arms_integer(i) && (raw < 0.0 || floor(raw) != raw) { return false; }
+        let v: F32 = cast<F32>(raw);
+        if i >= 24 && i < 36 {
+            let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
+            if !info.valid { return false; }
+            let mut c: AkPhysicsCollider = app.doc.live.scene.physics.colliders[info.index];
+            if c.barrier.preset == 0 { return false; }
+            if i == 24 { c.barrier.thickness = v/1000.0; }
+            if i == 25 { c.material.density = v; }
+            if i == 26 { c.barrier.strength = v; c.material.hardness = ak_pc_min(1000.0,v); }
+            if i == 27 { c.barrier.modulus = v; }
+            if i == 28 { c.barrier.sound = v; }
+            if i == 29 { c.barrier.deformation = v/1000.0; }
+            if i == 30 { c.barrier.loss = v; }
+            if i == 31 { c.barrier.dissipation = v; }
+            if i == 32 { c.material.static_friction = v; }
+            if i == 33 { c.material.friction = v; }
+            if i == 34 { c.material.restitution = v; }
+            if i == 35 { c.material.rolling = v; }
+            return ak_editor_barrier_write(app,info.index,c);
+        }
+        let mut p: AkWeaponProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].weapon;
+        if p.magazine == 0 { return false; }
+        if i == 0 { p.magazine = cast<U32>(raw); }
+        if i == 1 { p.reserve = cast<U32>(raw); }
+        if i == 2 { p.rpm = v; }
+        if i == 3 { p.reload = v; }
+        if i == 4 { p.burst = cast<U32>(raw); }
+        if i == 5 { p.pellets = cast<U32>(raw); }
+        if i == 6 { p.power = v; }
+        if i == 7 { p.blast = v; }
+        if i == 8 { p.recoil = v; }
+        if i == 9 { p.muzzle = v; }
+        if i == 10 { p.speed = v; }
+        if i == 11 { p.mass = v/1000.0; }
+        if i == 12 { p.diameter = v/1000.0; }
+        if i == 13 { p.drag = v; }
+        if i == 14 { p.gravity = v; }
+        if i == 15 { p.range = v; }
+        if i == 16 { p.spread = v*0.0174532925; }
+        if i == 17 { p.air = v; }
+        if i == 18 { p.wind.x = v; }
+        if i == 19 { p.wind.y = v; }
+        if i == 20 { p.wind.z = v; }
+        if i == 21 { p.bounces = cast<U32>(raw); }
+        if i == 22 { p.layers = cast<U32>(raw); }
+        if i == 23 { p.passes = cast<U32>(raw); }
+        if i == 36 { p.tracer = v/1000.0; }
+        if !ak_weapon_valid(p) { return false; }
+        return ak_editor_weapon_write(app,p);
+    }
+
+    fn ak_editor_trigger(app: &mut AkEditor, op: U32) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if !app.play.active || app.play.invalid || app.play.flow.mode != 0 ||
+            ak_ecs_row(&app.doc.live.scene.world,id) == 0 || !ak_weapon_ready(&app.doc.live.scene.world,cast<USize>(id.index)-1) { return false; }
+        let p: AkWeaponProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].weapon;
+        let cmd: AkWeaponCommand = AkWeaponCommand(id,op,zero<AkVec3>(),p.magazine);
+        if !ak_weapon_queue(&mut app.play.game.arsenal,cmd) { return false; }
+        if app.play.paused { return ak_editor_play_step(app); }
+        return true;
+    }
+
+    fn ak_editor_arms_line(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>, surface: Bool) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        let mut p: AkWeaponProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].weapon;
+        if surface {
+            if ak_text_equal(key,utf8_bytes("set")) {
+                for i in 0..41 {
+                    let label: Slice<U8> = utf8_bytes(ak_solid_name(cast<U32>(i)));
+                    if len(label) != len(arg) { continue; }
+                    let mut match_: Bool = true;
+                    for j in 0..len(label) {
+                        if ak_asset_lower(label[j]) != ak_asset_lower(arg[j]) { match_ = false; break; }
+                    }
+                    if match_ { return ak_editor_solid(app,cast<U32>(i)); }
+                }
+                let n: AkTextNumber = ak_text_number(arg,10);
+                return n.valid && n.value <= 40 && ak_editor_solid(app,cast<U32>(n.value));
+            }
+        } else {
+            if ak_text_equal(key,utf8_bytes("add")) {
+                if p.magazine != 0 { return false; }
+                if len(arg) == 0 || ak_text_equal(arg,utf8_bytes("auto")) { return ak_editor_weapon_write(app,ak_weapon_default(0)); }
+                if ak_text_equal(arg,utf8_bytes("ray")) { return ak_editor_weapon_write(app,ak_weapon_default(1)); }
+                if ak_text_equal(arg,utf8_bytes("scatter")) { return ak_editor_weapon_write(app,ak_weapon_default(2)); }
+                return false;
+            }
+            if p.magazine == 0 { return false; }
+            if ak_text_equal(key,utf8_bytes("remove")) && len(arg) == 0 { return ak_editor_weapon_write(app,zero<AkWeaponProfile>()); }
+            let actions: Array<Utf8,5> = array<Array<Utf8,5>>("fire","hold","release","reload_now","supply");
+            for i in 0..5 {
+                if ak_text_equal(key,utf8_bytes(actions[i])) && len(arg) == 0 { return ak_editor_trigger(app,cast<U32>(i)); }
+            }
+            let switches: Array<Utf8,4> = array<Array<Utf8,4>>("mode","kind","instant","input");
+            for i in 0..4 {
+                if !ak_text_equal(key,utf8_bytes(switches[i])) { continue; }
+                let n: AkTextNumber = ak_text_number(arg,10);
+                if !n.valid || n.value > 4 { return false; }
+                if i == 0 { p.mode = cast<U32>(n.value); }
+                if i == 1 { p.kind = cast<U32>(n.value); }
+                if i == 2 { p.instant = cast<U32>(n.value); }
+                if i == 3 { p.input = cast<U32>(n.value); }
+                return ak_editor_weapon_write(app,p);
+            }
+        }
+        let names: Array<Utf8,37> = array<Array<Utf8,37>>("magazine","reserve","rpm","reload","burst","pellets","power","blast",
+            "recoil","muzzle","speed","mass_g","diameter_mm","drag","gravity","range","spread","air","wind_x","wind_y","wind_z",
+            "bounces","layers","passes","thickness_mm","density","strength","modulus","sound","deform_mm","loss","dissipation",
+            "static","friction","bounce","rolling","tracer_mm");
+        for i in 0..37 {
+            if surface == (i >= 24 && i < 36) && ak_text_equal(key,utf8_bytes(names[i])) {
+                return ak_arms_number(app,i,parse_decimal_f64(arg));
+            }
+        }
+        return false;
+    }
+
 
     fn ak_editor_physics_line(app: &mut AkEditor, key: Slice<U8>, arg: Slice<U8>) -> Bool {
         let n: AkTextNumber = ak_text_number(arg,10);
@@ -617,6 +807,11 @@ native {
             if !ak_number_parse(&mut app.text,&mut raw) {
                 app.field_ = 0;
                 return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
+            }
+            if f >= 850 && f <= 888 {
+                app.field_ = 0;
+                if ak_arms_number(app,f-850,raw) { return true; }
+                return ak_edit_fail(&mut app.doc,"Value outside the allowed range. Previous value kept",utf8_bytes(""),0);
             }
             if f >= 282 && f <= 295 {
                 app.field_ = 0;
@@ -1603,6 +1798,28 @@ native {
             if !ak_editor_play_start(app) { return false; }
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,1280,720,app.doc.live.revision,true) { return false; }
             return ak_ui_click(&mut app.ui.hud,&mut app.play.game.host,&mut app.doc.live.scene.world,arg);
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.weapon")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,0); return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.matrix")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,4); app.arms.list = 0; return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.flight")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,1); return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.barrier")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,2); return true;
+        }
+        if command.count > 7 && ak_text_equal(slice(&input,command.start,7),utf8_bytes("weapon.")) {
+            return ak_editor_arms_line(app,slice(&input,command.start+7,command.count-7),arg,false);
+        }
+        if command.count > 8 && ak_text_equal(slice(&input,command.start,8),utf8_bytes("barrier.")) {
+            return ak_editor_arms_line(app,slice(&input,command.start+8,command.count-8),arg,true);
         }
         if ak_scene_equals(input,command,utf8_bytes("view.health")) {
             if len(arg) != 0 { return false; }

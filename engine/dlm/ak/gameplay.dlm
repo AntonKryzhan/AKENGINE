@@ -34,8 +34,27 @@ native {
     }
 
 
+    record AkWeaponCommand repr(C) { id: AkEntityId; op: U32; aim: AkVec3; count: U32; }
+    record AkFlight repr(C) {
+        owner: AkEntityId; position: AkWorldPosition; velocity: AkVec3; distance: F32; age: F32; delay: F32;
+        passes: U32; bounces: U32; inside: Array<USize,8>; generation: Array<U32,8>; count: USize;
+    }
+    record AkShotEvent repr(C) {
+        owner: AkEntityId; other: AkEntityId; code: U32; material: U32; energy: F32;
+        point: AkWorldPosition; normal: AkVec3;
+    }
+    record AkArsenal repr(C) {
+        members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;
+        flights: Buffer<AkFlight>; events: Buffer<AkShotEvent>;
+        proxies: Buffer<AkPhysicsProxy>; shapes: Buffer<AkPhysicsShape>; motion: Buffer<AkVec3>;
+        farthest: Buffer<USize>;
+        fired: U64; hits: U64; pierced: U64; bounced: U64; empty: U64; reloads: U64;
+        rejected: U64; casts: U64; narrow: U64;
+    }
+
+
     record AkGameState repr(C) {
-        jobs: AkJobStats; damage: AkDamageState;
+        jobs: AkJobStats; damage: AkDamageState; arsenal: AkArsenal;
         nodes: Buffer<AkGameNode>; channels: Buffer<AkGameChannel>; events: Buffer<AkGameEvent>;
         elapsed: F64; ticks: U64; score: U64; pickups: U64; respawns: U64; goals: U64;
         controlled: Bool; camera: AkEntityId; changed: Bool; host: AkScriptHost; pools: AkPools; actions: AkBodyActions; ai: AkAiWorld; trails: Bool;

@@ -68,6 +68,23 @@ native {
         return move batch;
     }
 
+    fn ak_tracer_quad(line: AkShotPath, camera: AkRasterCamera, ortho: Bool) -> Array<AkRibbonVertex,4> {
+        let a: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(line.a,camera.position,1024.0));
+        let b: AkVec3 = ak_geo_rotate(camera.view,ak_world_relative(line.b,camera.position,1024.0));
+        let mut eye: AkVec3 = b;
+        if ortho { eye = AkVec3(0.0,0.0,1.0); }
+        let side: AkVec3 = ak_geo_normalize(ak_geo_cross(ak_geo_subtract(b,a),eye),AkVec3(1.0,0.0,0.0));
+        let h: AkVec3 = ak_geo_scale(side,0.5*line.width);
+        let t: F32 = ak_math_saturate(line.life/0.06);
+        let tail: AkVec3 = AkVec3(1.0,0.28,0.04);
+        let mut tip: AkVec3 = AkVec3(4.0,2.0,0.55);
+        if line.code == 3 { tip = AkVec3(2.0,3.0,4.0); }
+        return array<Array<AkRibbonVertex,4>>(
+            AkRibbonVertex(ak_geo_subtract(a,h),tail,-1.0,0.28*t),AkRibbonVertex(ak_geo_add(a,h),tail,1.0,0.28*t),
+            AkRibbonVertex(ak_geo_subtract(b,h),tip,-1.0,t),AkRibbonVertex(ak_geo_add(b,h),tip,1.0,t));
+    }
+
+
     fn ak_trail_view(s: &AkVfxState, at: USize, camera: AkRasterCamera) -> AkVec3 {
         return ak_geo_rotate(camera.view,ak_world_relative(s.points[(s.first+at)%256].position,camera.position,1024.0));
     }

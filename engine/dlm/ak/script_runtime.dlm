@@ -1,10 +1,10 @@
 module ak.script_runtime
-import ak.damage
+import ak.ballistics
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
         return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails ||
-            len(&game.pools.templates) != 0 || len(&game.damage.members) != 0;
+            len(&game.pools.templates) != 0 || len(&game.damage.members) != 0 || len(&game.arsenal.members) != 0;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
@@ -70,6 +70,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 410 && s.channel <= 415 { continue; }
             if s.channel >= 370 && s.channel <= 401 { continue; }
             if s.channel >= 360 && s.channel <= 367 { continue; }
             if (s.channel >= 350 && s.channel <= 355) || s.channel == 320 || s.channel == 321 || (s.channel >= 330 && s.channel <= 341) { continue; }
@@ -114,6 +115,26 @@ native {
         }
         return true;
     }
+
+    fn ak_weapon_decode(o: &AkScriptOutput, i: USize, cmd: &mut AkWeaponCommand) -> USize {
+        let sig: AkScriptSignal = o.signals[i];
+        if sig.channel < 410 || sig.channel > 414 || sig.target.index == 0 || sig.target.generation == 0 ||
+            !is_finite(sig.value) || abs(sig.value) > 1.0e9 { return 0; }
+        cmd.id = ak_script_entity(sig.target); cmd.op = sig.channel-410;
+        if cmd.op >= 2 {
+            if sig.code > 10000000 || (cmd.op != 4 && sig.code != 0) || sig.value != 0.0 { return 0; }
+            cmd.count = sig.code;
+            return i+1;
+        }
+        if i+1 >= cast<USize>(o.count) { return 0; }
+        let pair: AkScriptSignal = o.signals[i+1];
+        if pair.channel != 415 || pair.code != 0 || pair.target.index != sig.target.index ||
+            pair.target.generation != sig.target.generation || !is_finite(pair.value) || abs(pair.value) > 1.0e9 { return 0; }
+        cmd.aim = AkVec3(cast<F32>(sig.value),from_bits<F32>(sig.code),cast<F32>(pair.value));
+        if !ak_geo_vec_finite(cmd.aim) || ak_geo_length_squared(cmd.aim) > 1.0e18 { return 0; }
+        return i+2;
+    }
+
 
     fn ak_script_damage_decode(o: &AkScriptOutput, i: USize, base: AkWorldPosition, d: &mut AkDamageCommand) -> USize {
         let s: AkScriptSignal = o.signals[i];
@@ -181,6 +202,12 @@ native {
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
+            if signal.channel >= 410 && signal.channel <= 415 {
+                let mut cmd: AkWeaponCommand = zero<AkWeaponCommand>();
+                next = ak_weapon_decode(o,i,&mut cmd);
+                if next == 0 { return false; }
+                continue;
+            }
             if signal.channel >= 370 && signal.channel <= 401 {
                 let mut d: AkDamageCommand = zero<AkDamageCommand>();
                 next = ak_script_damage_decode(o,i,zero<AkWorldPosition>(),&mut d);
@@ -343,6 +370,13 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel >= 410 && s.channel <= 415 {
+                if s.channel == 415 { continue; }
+                let mut cmd: AkWeaponCommand = zero<AkWeaponCommand>();
+                if ak_weapon_decode(&c.output,j,&mut cmd) == 0 { return ak_script_fault(h,i,phase,-27); }
+                if !ak_weapon_queue(&mut game.arsenal,cmd) { return ak_script_fault(h,i,phase,-28); }
+                continue;
+            }
             if s.channel >= 370 && s.channel <= 401 {
                 if s.channel >= 400 { continue; }
                 let mut d: AkDamageCommand = zero<AkDamageCommand>();
@@ -452,6 +486,15 @@ native {
     }
 
     fn ak_script_after(game: &mut AkGameState, scene: &mut AkScene, input: AkCharacterInput, dt: F32) -> Bool {
+        for i in 0..len(&game.arsenal.events) {
+            let e: AkShotEvent = game.arsenal.events[i];
+            if ak_ecs_row(&scene.world,e.owner) == 0 { continue; }
+            let mut msg: AkMessage = zero<AkMessage>();
+            msg.kind = 15; msg.code = e.code; msg.channel = e.material; msg.value = cast<F64>(e.energy);
+            msg.source = ak_script_ref(e.owner); msg.peer = ak_script_ref(e.other); msg.normal = e.normal;
+            msg.point = ak_world_relative(e.point,ak_game_position(&*scene,e.owner),1024.0);
+            if !ak_script_send(&mut game.host,msg.source,msg) { return ak_script_fault(&mut game.host,0,4,-28); }
+        }
         for i in 0..len(&game.events) {
             let e: AkGameEvent = game.events[i];
             let mut msg: AkMessage = zero<AkMessage>();
