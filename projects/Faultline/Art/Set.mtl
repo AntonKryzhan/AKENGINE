@@ -1,0 +1,68 @@
+newmtl Iron
+Kd 0.0850 0.1100 0.1450
+Ns 150
+newmtl Dark
+Kd 0.0240 0.0310 0.0450
+Ns 12
+newmtl Edge
+Kd 0.2500 0.2900 0.3200
+Ns 150
+newmtl Warm
+Kd 0.4200 0.3000 0.1800
+Ns 12
+newmtl Brass
+Kd 0.9100 0.4800 0.0700
+Ns 150
+newmtl Ivory
+Kd 0.7500 0.7600 0.6700
+Ns 12
+newmtl Grip
+Kd 0.0540 0.0530 0.0500
+Ns 12
+newmtl Red
+Kd 0.9400 0.1250 0.0260
+Ke 1.35 0.063 0.005
+Ns 12
+newmtl Sand
+Kd 0.4700 0.4000 0.2900
+Ns 12
+newmtl Green
+Kd 0.2150 0.2900 0.1300
+Ns 12
+newmtl LED
+Kd 0.0450 0.8300 0.9100
+Ke 0.02 1.7 2.1
+Ns 12
+newmtl Fir
+Kd 0.0470 0.1450 0.1020
+Ns 12
+newmtl Fir2
+Kd 0.0780 0.2250 0.1300
+Ns 12
+newmtl Fir3
+Kd 0.1250 0.2690 0.1370
+Ns 12
+newmtl Bark
+Kd 0.2300 0.1260 0.0660
+Ns 12
+newmtl Dust
+Kd 0.5000 0.3900 0.2600
+Ns 12
+newmtl Grass
+Kd 0.4000 0.4300 0.1800
+Ns 12
+newmtl Grass2
+Kd 0.6700 0.5700 0.2600
+Ns 12
+newmtl Leaf
+Kd 0.1600 0.3100 0.1100
+Ns 12
+newmtl Rock
+Kd 0.3800 0.3600 0.3300
+Ns 12
+newmtl Rock2
+Kd 0.5000 0.4600 0.4200
+Ns 12
+newmtl Rock3
+Kd 0.2900 0.2800 0.2550
+Ns 12

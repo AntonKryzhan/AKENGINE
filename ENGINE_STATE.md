@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Faultline · Villa 07
+
+`projects/Faultline/Play.cmd` runs the native DLM game at a fixed 60 Hz. The scene uses AKSCENE 35. Keep the identifiers in section names when editing. `S` precedes a three-digit ID, four three-digit support IDs (000 for empty) and the minimum surviving support count. Each support must precede its dependent by ID. `D` plus a three-digit ID attaches fittings to a section. The project approximates support failure and uses the physics solver for released bodies. This is a gameplay model.
+
+`AkArsenal.capture_shots` opts native game loops into shot events without a script subscriber and defaults to false. Build from the repo root with `python projects/Faultline/src/build.py --lib <DLM-SDK>/lib` using MinGW UCRT. Run `Faultline.exe --test` from the project directory to check input, firing, reload, movement, reset and collapse. For a Vulkan capture use `Faultline.exe 2 50 impact.bmp`.
+
 ## GAME6 · Local fracture, thermal response and spin
 
 `view.fracture`, `barrier.break 1`, `view.spin`, `weapon.spin 1`. Opt-in AKSCENE 35 stores per-collider profiles and projectile rotor controls. Save games preserve occupancy, sparse heat, angular momentum, debris and pending strikes. DLM scripts use `ak_world_fracture` and `ak_fracture_hit` with a world query hit. An authored static primitive needs a single centered solid collider. The visible mesh is smoothed and the solver uses merged cells. Chips use one-way sweeps, sleep and billboards. The shared limits are 128 impacted primitives, 32 strikes per tick, 4096 pending strikes, 96 active collision chips and 1536 chips overall. Check `pendingCuts`, `cutOverflow` and `visualFallback` in `--stream-stats`.

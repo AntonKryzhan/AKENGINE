@@ -45,7 +45,7 @@ native {
         point: AkWorldPosition; normal: AkVec3;
     }
     record AkArsenal repr(C) {
-        cutting: Bool; thermo: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
+        cutting: Bool; thermo: Bool; capture_shots: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
         members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;
         flights: Buffer<AkFlight>; events: Buffer<AkShotEvent>;
         proxies: Buffer<AkPhysicsProxy>; shapes: Buffer<AkPhysicsShape>; motion: Buffer<AkVec3>;

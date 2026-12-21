@@ -24,7 +24,7 @@ native {
 
     fn ak_weapon_note(g: &mut AkGameState, id: AkEntityId, other: AkEntityId, code: U32, material: U32,
         energy: F32, point: AkWorldPosition, normal: AkVec3) -> Unit {
-        if !ak_damage_subscribed(&g.host,id) { return; }
+        if !g.arsenal.capture_shots && !ak_damage_subscribed(&g.host,id) { return; }
         if len(&g.arsenal.events) <= 4096 { push(&mut g.arsenal.events,AkShotEvent(id,other,code,material,energy,point,normal)); }
     }
 

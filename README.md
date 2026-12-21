@@ -21,6 +21,14 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
 
+### FAULTLINE · Villa 07
+
+[Скачать игру для Windows x64](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Faultline_Win64.zip). Распакуйте архив и запустите `projects/Faultline/Play.cmd`. Зайдите в дом через центральную дверь. Слева есть лестница. Разбейте стекло очередью, затем выстрелите из RPG по двум соседним колоннам под одним пролётом. Клавиша T замедляет обрушение, F5 восстанавливает дом.
+
+WASD — движение, Shift — бег, пробел — прыжок. Мышь управляет обзором. ЛКМ — огонь, ПКМ — прицел. 1, 2 или колесо меняют оружие. R — перезарядка, F1 — интерфейс, M — звук, Esc — пауза и управление.
+
+Для редактирования распакуйте архив в корень GAME6 и запустите `Edit.cmd`. Сохраните сцену и перезапустите `Play.cmd`. Игровую логику выполняет отдельный `Faultline.exe`.
+
 ### GAME6 · Разрушение примитивов
 
 В архиве Player запустите `projects/FractureLab/Play.cmd`. ЛКМ пробивает бетон, дерево и сталь, ПКМ оставляет вмятину в стали. Для настройки панелей откройте `Edit.cmd` после установки редактора.
@@ -109,6 +117,14 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Renderer | PBR, indirect draws, visibility culling, geometry LOD, shadows and virtual textures |
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
+
+### FAULTLINE · Villa 07
+
+[Download the Win64 game](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Faultline_Win64.zip). Extract and run `projects/Faultline/Play.cmd`. Enter through the central doorway and take the stairs on the left. Try a burst through the glass, then hit two adjacent columns under one span with the RPG. Press T to slow the collapse and F5 to rebuild.
+
+Use WASD to move, Shift to sprint, Space to jump and the mouse to look. Left click fires, right click aims. Press 1 or 2 or use the wheel to switch weapons. R reloads, F1 toggles the HUD, M toggles sound and Esc opens the pause menu.
+
+To edit the villa, extract into the GAME6 engine root and run `Edit.cmd`. Save and restart `Play.cmd` to play your changes. The standalone `Faultline.exe` runs the game logic.
 
 ### GAME6 · Primitive fracture
 
