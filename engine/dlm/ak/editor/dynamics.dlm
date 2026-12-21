@@ -312,6 +312,7 @@ native {
         let mut copy: AkEditState = ak_edit_branch(&doc.live);
         if !ak_tree_compile(&mut copy.scene.world) { return ak_edit_fail(doc,"Invalid hierarchy",utf8_bytes(""),0); }
         if !ak_edit_physics(&mut copy.scene,&doc.live.scene,zero<AkEntityId>(),zero<AkEntityId>()) { return false; }
+        ak_modules_start(&mut copy.scene);
         copy.revision = doc.live.revision;
         ak_edit_exchange(&mut doc.live,&mut copy);
         session.original = move copy;
@@ -370,6 +371,37 @@ native {
         return true;
     }
 
+    // Apply Play copies motion and script edits. Rehydrate only fields hidden
+    // by module switches, keyed by generation so a reused slot stays untouched.
+    fn ak_play_restore_modules(scene: &mut AkScene, original: &AkScene) -> Unit {
+        for row in 0..len(&scene.world.order) {
+            let id: AkEntityId = ak_ecs_id_at(&scene.world,row);
+            let at: USize = cast<USize>(id.index)-1;
+            let mask: U32 = scene.world.entities[at].modules;
+            if mask == 0 || ak_ecs_row(&original.world,id) == 0 { continue; }
+            let source: &AkEntity = &original.world.entities[at];
+            let e: &mut AkEntity = &mut scene.world.entities[at];
+            if (mask & U32(4)) != 0 { e.components = e.components | (source.components & U32(80)); }
+            if (mask & U32(8)) != 0 { e.components = e.components | (source.components & U32(4)); }
+            if (mask & U32(16)) != 0 { e.components = e.components | (source.components & U32(8)); }
+            if (mask & U32(64)) != 0 { e.surface.enabled = source.surface.enabled; }
+            if (mask & U32(256)) != 0 { e.emitter.mode = source.emitter.mode; }
+            if (mask & U32(512)) != 0 { e.script = source.script; }
+            if (mask & U32(1024)) != 0 {
+                let b: USize = ak_physics_body_slot(&scene.physics,id);
+                let old: USize = ak_physics_body_slot(&original.physics,id);
+                if b < len(&scene.physics.bodies) && old < len(&original.physics.bodies) {
+                    scene.physics.bodies[b].flags = (scene.physics.bodies[b].flags & ~U32(1)) | (original.physics.bodies[old].flags & U32(1));
+                }
+            }
+            if (mask & U32(16384)) != 0 { e.health = source.health; }
+            if (mask & U32(32768)) != 0 { e.weapon = source.weapon; }
+            if (mask & U32(131072)) != 0 && len(&e.behaviours) == len(&source.behaviours) {
+                for j in 0..len(&e.behaviours) { e.behaviours[j].enabled = source.behaviours[j].enabled; }
+            }
+        }
+    }
+
     fn ak_play_stop(session: &mut AkPlaySession, doc: &mut AkDocument, apply: Bool) -> Bool {
         if !session.active { return false; }
         if apply && session.flow.activated != 0 { return ak_edit_fail(doc,"Cannot apply a different level to the source scene",utf8_bytes(""),0); }
@@ -401,6 +433,7 @@ native {
         }
         if apply && !valid { return ak_edit_fail(doc,"Discarded invalid simulation",utf8_bytes(""),session.game.host.fault); }
         if apply && session.ticks != 0 {
+            ak_play_restore_modules(&mut result.scene,&doc.live.scene);
             for i in 0..len(&result.scene.world.order) {
                 let at: USize = cast<USize>(result.scene.world.order[i])-1;
                 result.scene.world.entities[at].fx_state = zero<AkVfxState>();

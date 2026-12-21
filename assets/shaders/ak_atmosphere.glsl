@@ -66,7 +66,15 @@ vec3 akSky(AkAtmosphere f,vec3 ray,bool cloudLayer) {
     vec3 source=betaR*(0.0596831*(1.0+mu*mu))+betaM*akMie(mu,0.79);
     vec3 rgb=f.tint*source*(1.0-exp(-mass*optical))/optical*(25.0*f.day);
     rgb+=f.tint*(smoothstep(0.99992,0.999985,mu)*32.0*f.day);
-    rgb+=vec3(0.34,0.55,1.0)*(0.018+smoothstep(0.9997,0.99994,-mu)*1.3*(1.0-f.day));
+    uint packedMoon=akWord(6333u);
+    float lunar=-mu, phase=1.0;
+    if (packedMoon!=0u && h>0.0 && f.day<1.0) {
+        vec2 a=(vec2((packedMoon&65535u)-1u,packedMoon>>16u)/65534.0-0.5)*vec2(6.283185307,3.141592654);
+        vec3 moon=vec3(sin(a.x)*cos(a.y),sin(a.y),cos(a.x)*cos(a.y));
+        lunar=dot(ray,moon);
+        phase=clamp(0.5-0.5*dot(f.sun,moon),0.0,1.0);
+    }
+    rgb+=vec3(0.34,0.55,1.0)*(0.018+smoothstep(0.9997,0.99994,lunar)*1.3*(1.0-f.day)*phase);
     if (h>0.001 && cloudLayer) {
         float stars=akHash(ivec2(floor(ray.xz*710.0)),728u);
         rgb+=max(stars-0.9988,0.0)*740.0*(1.0-f.day)*h;

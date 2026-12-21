@@ -91,8 +91,13 @@ native {
     }
 
     fn ak_texture_build_mode(image: AkImage, linear: &Array<F32,256>, raw: Bool) -> AkTexture {
+        return ak_texture_build_semantic(move image,linear,raw,false);
+    }
+
+    fn ak_texture_build_semantic(image: AkImage, linear: &Array<F32,256>, raw: Bool, normal: Bool) -> AkTexture {
         let mut texture: AkTexture = zero<AkTexture>();
-        if !image.valid { return move texture; }
+        if !image.valid || image.width == 0 || image.height == 0 || image.height > len(&image.pixels)/image.width ||
+            len(&image.pixels) != image.width*image.height { return move texture; }
         let mut width: USize = image.width;
         let mut height: USize = image.height;
         let mut total: USize = 0;
@@ -115,11 +120,111 @@ native {
             for y in 0..dst.height {
                 for x in 0..dst.width {
                     let texel: U32 = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear,raw);
-                    texture.pixels[dst.offset+y*dst.width+x] = texel;
+                    if normal {
+                        let v: AkVec3 = ak_texture_raw_pixel(texel).color;
+                        let n: AkVec3 = ak_geo_normalize(ak_geo_subtract(ak_geo_scale(v,2.0),AkVec3(1.0,1.0,1.0)),AkVec3(0.0,0.0,1.0));
+                        texture.pixels[dst.offset+y*dst.width+x] = ak_image_rgba(ak_texture_byte(0.5+0.5*n.x),
+                            ak_texture_byte(0.5+0.5*n.y),ak_texture_byte(0.5+0.5*n.z),255);
+                    } else { texture.pixels[dst.offset+y*dst.width+x] = texel; }
                 }
             }
         }
         return move texture;
+    }
+
+    // BC3 color endpoints are RGB565. Pick the diagonal with the largest
+    // weighted range and fit the indices against the quantized palette.
+    fn ak_bc_color(p: U32) -> U32 {
+        return (((p & 255)*31+127)/255 << 11) | ((((p >> 8) & 255)*63+127)/255 << 5) | ((((p >> 16) & 255)*31+127)/255);
+    }
+
+    fn ak_bc_decode(p: U32) -> AkVec3 {
+        return AkVec3(cast<F32>((p >> 11) & 31)*(255.0/31.0),cast<F32>((p >> 5) & 63)*(255.0/63.0),cast<F32>(p & 31)*(255.0/31.0));
+    }
+
+    fn ak_bc3_block(texels: &Array<U32,16>) -> Array<U32,4> {
+        let mut low: U32 = 255; let mut high: U32 = 0;
+        let mut colors: Array<AkVec3,16> = zero<Array<AkVec3,16>>();
+        let mut lo: Array<F32,4> = array<Array<F32,4>>(2048.0,2048.0,2048.0,2048.0);
+        let mut hi: Array<F32,4> = array<Array<F32,4>>(-2048.0,-2048.0,-2048.0,-2048.0);
+        let mut a: Array<U32,4> = zero<Array<U32,4>>();
+        let mut b: Array<U32,4> = zero<Array<U32,4>>();
+        for i in 0..16 {
+            let p: U32 = texels[i];
+            let alpha: U32 = p >> 24;
+            if alpha < low { low = alpha; }
+            if alpha > high { high = alpha; }
+            let r: F32 = cast<F32>(p & 255);
+            let g: F32 = cast<F32>((p >> 8) & 255);
+            let z: F32 = cast<F32>((p >> 16) & 255);
+            colors[i] = AkVec3(r,g,z);
+            let v: Array<F32,4> = array<Array<F32,4>>(r+2.0*g+z,r+2.0*g-z,r-2.0*g+z,r-2.0*g-z);
+            for j in 0..4 {
+                if v[j] < lo[j] { lo[j] = v[j]; a[j] = p; }
+                if v[j] > hi[j] { hi[j] = v[j]; b[j] = p; }
+            }
+        }
+        let mut axis: USize = 0;
+        for i in 1..4 { if hi[i]-lo[i] > hi[axis]-lo[axis] { axis = i; } }
+        let first: U32 = ak_bc_color(b[axis]);
+        let second: U32 = ak_bc_color(a[axis]);
+        let c0: AkVec3 = ak_bc_decode(first);
+        let c1: AkVec3 = ak_bc_decode(second);
+        let palette: Array<AkVec3,4> = array<Array<AkVec3,4>>(c0,c1,
+            ak_geo_scale(ak_geo_add(ak_geo_scale(c0,2.0),c1),0.333333333),
+            ak_geo_scale(ak_geo_add(c0,ak_geo_scale(c1,2.0)),0.333333333));
+        let mut indices: U32 = 0;
+        let mut opacity: U64 = cast<U64>(high | (low << 8));
+        for i in 0..16 {
+            let mut nearest: F32 = 300000.0;
+            let mut index: U32 = 0;
+            for j in 0..4 {
+                let d: AkVec3 = ak_geo_subtract(palette[j],colors[i]);
+                let err: F32 = d.x*d.x+2.0*d.y*d.y+d.z*d.z;
+                if err < nearest { nearest = err; index = cast<U32>(j); }
+            }
+            indices = indices | (index << cast<U32>(i*2));
+            if high != low {
+                let rank: U32 = ((high-(texels[i] >> 24))*7+(high-low)/2)/(high-low);
+                let mut k: U32 = rank+1;
+                if rank == 0 { k = 0; }
+                if rank == 7 { k = 1; }
+                opacity = opacity | (cast<U64>(k) << cast<U64>(16+3*i));
+            }
+        }
+        return array<Array<U32,4>>(cast<U32>(opacity & U64(4294967295)),cast<U32>(opacity >> 32),first | (second << 16),indices);
+    }
+
+    fn ak_bc3_size(l: AkTextureLevel) -> USize { return ((l.width+3)/4)*((l.height+3)/4)*16; }
+
+    fn ak_bc3_eligible(t: &AkTexture, requested: Bool, supported: Bool) -> Bool {
+        if !requested || !supported || t.raw || len(&t.levels) == 0 { return false; }
+        let mut bytes: USize = 15;
+        for i in 0..len(&t.levels) { bytes = bytes+ak_bc3_size(t.levels[i]); }
+        // The aligned stream fits within the existing staging reservation even
+        // after adding the shadow tables. Tiny textures stay uncompressed.
+        return bytes <= len(&t.pixels)*4;
+    }
+
+    fn ak_bc3_texels(t: &AkTexture, m: AkTextureLevel, x: USize, y: USize, linear: &Array<F32,256>) -> Array<U32,16> {
+        let mut block: Array<U32,16> = zero<Array<U32,16>>();
+        for j in 0..4 {
+            let mut row: USize = y+j;
+            if row >= m.height { row = m.height-1; }
+            for i in 0..4 {
+                let mut col: USize = x+i;
+                if col >= m.width { col = m.width-1; }
+                let p: U32 = t.pixels[m.offset+row*m.width+col];
+                let alpha: U32 = p >> 24;
+                if alpha == 255 { block[j*4+i] = p; }
+                else {
+                    let texel: AkTextureSample = ak_texture_unpack(p,linear);
+                    block[j*4+i] = ak_image_rgba(ak_texture_srgb(texel.color.x),ak_texture_srgb(texel.color.y),
+                        ak_texture_srgb(texel.color.z),alpha);
+                }
+            }
+        }
+        return block;
     }
 
     fn ak_texture_address(index: I64, size: USize, clamp_: Bool) -> USize {

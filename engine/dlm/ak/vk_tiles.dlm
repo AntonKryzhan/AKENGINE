@@ -283,6 +283,7 @@ native {
                 size = VkExtent3D(cast<U32>(m.width),cast<U32>(m.height),1);
                 levels = cast<U32>(len(&lib.textures[i].levels));
                 if lib.textures[i].raw { format = 37; }
+                if ak_bc3_eligible(&lib.textures[i],lib.policy.bc3,device.adapter.bc3) { format = 138; }
             }
             v.maps[i].physical = len(&*images);
             let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);

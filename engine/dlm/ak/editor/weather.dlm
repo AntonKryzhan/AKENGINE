@@ -228,6 +228,37 @@ native {
         return v[i];
     }
 
+    fn ak_weather_clock(w: AkWeather) -> AkGeoClock {
+        if w.geo.values[3] != 0.0 { return w.geo; }
+        let mut c: AkGeoClock = zero<AkGeoClock>();
+        c.values = array<Array<F32,10>>(55.7558,37.6173,180.0,2026.0,6.0,21.0,12.0,0.0,0.0,0.0);
+        if w.enabled {
+            let sec: U32 = cast<U32>(floor(w.hour*3600.0+0.5))%86400;
+            c.values[6] = cast<F32>(sec/3600);
+            c.values[7] = cast<F32>((sec/60)%60);
+            c.values[8] = cast<F32>(sec%60);
+        }
+        return c;
+    }
+
+    fn ak_weather_geo(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
+        let mut w: AkWeather = doc.live.scene.world.weather;
+        if !ak_weather_valid(w) { w = ak_weather_default(); }
+        let mut c: AkGeoClock = ak_weather_clock(w);
+        if key == 10 { c.active = !c.active; }
+        else if key < 10 {
+            c.values[key] = value;
+            if key != 9 { c.active = true; }
+        } else { return false; }
+        if !ak_geo_clock_valid(c) { return ak_edit_fail(doc,"Check coordinates, UTC minutes, date (1901-2099) and time",utf8_bytes(""),0); }
+        if c.active && !w.geo.active { w.cycle = 0.0; }
+        w.geo = c; w.enabled = true;
+        if c.active { w.hour = c.values[6]+c.values[7]/60.0+c.values[8]/3600.0; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.weather = w;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
     fn ak_weather_adjust(original: AkWeather, key: USize, value: F32) -> AkWeather {
         let mut w: AkWeather = original;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); }
@@ -235,7 +266,15 @@ native {
         else {
             w.enabled = true;
             if key == 12 { w.water = value != 0.0; }
-            else if key == 0 { w.hour = value; }
+            else if key == 0 {
+                w.hour = value;
+                if w.geo.values[3] != 0.0 {
+                    let sec: U32 = cast<U32>(floor(ak_math_clamp(value,0.0,24.0)*3600.0+0.5))%86400;
+                    w.geo.values[6] = cast<F32>(sec/3600);
+                    w.geo.values[7] = cast<F32>((sec/60)%60);
+                    w.geo.values[8] = cast<F32>(sec%60);
+                }
+            }
             else if key == 1 { w.cycle = value; }
             else if key == 2 { w.haze = value; }
             else if key == 3 { w.clouds = value; }

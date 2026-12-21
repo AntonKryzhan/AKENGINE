@@ -3,7 +3,7 @@ import ak.gltf_data
 
 native {
     record AkGlMaterials repr(C) { entries: Buffer<AkMeshMaterial>; images: Buffer<AkTexture>; bytes: USize; }
-    record AkGlImageSlot repr(C) { opaque: USize; raw: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
+    record AkGlImageSlot repr(C) { opaque: USize; raw: USize; normal: USize; blend: USize; mask: USize; cutoff: F32; alpha: F32; }
     record AkGlTextureTable repr(C) { images: Buffer<USize>; textures: Buffer<USize>; samplers: Buffer<USize>; cache: Buffer<AkGlImageSlot>; }
 
     fn ak_gl_bitmap(bytes: Slice<U8>) -> AkImage {
@@ -36,7 +36,8 @@ native {
                 ak_gl_uint(&file.json,table.samplers[sampler],"wrapT",10497) == 33071;
         }
         let mut slot: AkGlImageSlot = table.cache[image_id];
-        if mode == 3 { item.texture.index = slot.raw; }
+        if mode == 4 { item.texture.index = slot.normal; }
+        else if mode == 3 { item.texture.index = slot.raw; }
         else if mode == 0 { item.texture.index = slot.opaque; }
         else if mode == 2 { item.texture.index = slot.blend; }
         else if slot.cutoff == cutoff && slot.alpha == alpha { item.texture.index = slot.mask; }
@@ -52,12 +53,13 @@ native {
             }
         }
         let linear: Array<F32,256> = ak_texture_linear();
-        let map: AkTexture = ak_texture_build_mode(move image,&linear,mode == 3);
+        let map: AkTexture = ak_texture_build_semantic(move image,&linear,mode >= 3,mode == 4);
         let size: USize = len(&map.pixels)*4+len(&map.levels)*size_of<AkTextureLevel>();
         if size > 268435456-out.bytes { return false; }
         out.bytes = out.bytes+size;
         item.texture.index = len(&out.images)+1;
-        if mode == 3 { slot.raw = item.texture.index; }
+        if mode == 4 { slot.normal = item.texture.index; }
+        else if mode == 3 { slot.raw = item.texture.index; }
         else if mode == 0 { slot.opaque = item.texture.index; }
         else if mode == 2 { slot.blend = item.texture.index; }
         else { slot.mask = item.texture.index; slot.cutoff = cutoff; slot.alpha = alpha; }
@@ -120,6 +122,7 @@ native {
                 if maps[j] == 0 { continue; }
                 let mut sample: AkMeshMaterial = base;
                 let mut usage: USize = 3;
+                if j == 0 { usage = 4; }
                 if j == 3 { usage = 0; }
                 if !ak_gl_texture(file,source,owner,&mut table,maps[j],usage,0.0,1.0,out,&mut sample) { return false; }
                 item.maps.images[j] = sample.texture.index;

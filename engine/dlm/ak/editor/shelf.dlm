@@ -28,6 +28,16 @@ native {
             ak_desk_note(&mut app.desk,slice(&line,0,len(&line)),false);
             app.desk.revision = app.doc.live.revision; app.desk.history_line = 0;
         }
+        if app.desk.playing != app.play.active || app.desk.design != app.ui.open {
+            let mut context: Buffer<U8> = ak_text_copy(utf8_bytes("Edit"));
+            if app.ui.open { context = ak_text_copy(utf8_bytes("UI Designer")); }
+            if app.play.active { context = ak_text_copy(utf8_bytes("Play")); }
+            ak_text_append(&mut context,utf8_bytes("   Entities ")); ak_text_unsigned(&mut context,cast<U64>(len(&app.doc.live.scene.world.order)));
+            ak_text_append(&mut context,utf8_bytes("   Bodies ")); ak_text_unsigned(&mut context,cast<U64>(len(&app.doc.live.scene.physics.bodies)));
+            ak_text_append(&mut context,utf8_bytes("   Widgets ")); ak_text_unsigned(&mut context,cast<U64>(len(&app.doc.live.scene.world.widgets)));
+            ak_desk_note(&mut app.desk,slice(&context,0,len(&context)),false);
+            app.desk.playing = app.play.active; app.desk.design = app.ui.open;
+        }
         let error: Bool = len(&app.doc.error) != 0;
         let mut digest: U64 = 0;
         if error { digest = ak_edit_digest(&app.doc.error); }
@@ -210,12 +220,49 @@ native {
             }
         }
     }
+    fn ak_console_report(app: &AkEditor) -> Buffer<U8> {
+        let d: &AkDesk = &app.desk;
+        let s: &AkScene = &app.doc.live.scene;
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("AK Engine / Editor\r\nScene  "));
+        ak_text_append(&mut line,slice(&app.doc.path,0,len(&app.doc.path)));
+        ak_text_append(&mut line,utf8_bytes("\r\nRevision ")); ak_text_unsigned(&mut line,app.doc.live.revision);
+        ak_text_append(&mut line,utf8_bytes("   entities ")); ak_text_unsigned(&mut line,cast<U64>(len(&s.world.order)));
+        ak_text_append(&mut line,utf8_bytes("   bodies ")); ak_text_unsigned(&mut line,cast<U64>(len(&s.physics.bodies)));
+        ak_text_append(&mut line,utf8_bytes("   widgets ")); ak_text_unsigned(&mut line,cast<U64>(len(&s.world.widgets)));
+        ak_text_append(&mut line,utf8_bytes("   ticks ")); ak_text_unsigned(&mut line,cast<U64>(app.play.ticks));
+        if app.play.active {
+            ak_text_append(&mut line,utf8_bytes("   PLAY\r\nFlights ")); ak_text_unsigned(&mut line,cast<U64>(len(&app.play.game.arsenal.flights)));
+            ak_text_append(&mut line,utf8_bytes("   ricochets ")); ak_text_unsigned(&mut line,app.play.game.arsenal.bounced);
+            ak_text_append(&mut line,utf8_bytes("   projectile pairs ")); ak_text_unsigned(&mut line,app.play.game.arsenal.intercepts);
+            ak_text_append(&mut line,utf8_bytes("   pair caps ")); ak_text_unsigned(&mut line,app.play.game.arsenal.pair_limits);
+        }
+        if app.ui.open { ak_text_append(&mut line,utf8_bytes("   UI Designer")); }
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&s.world,id) != 0 {
+            let e: &AkEntity = &s.world.entities[cast<USize>(id.index)-1];
+            ak_text_append(&mut line,utf8_bytes("\r\nSelected #")); ak_text_unsigned(&mut line,cast<U64>(id.index));
+            push(&mut line,U8(47)); ak_text_unsigned(&mut line,cast<U64>(id.generation));
+            push(&mut line,U8(32)); ak_text_append(&mut line,slice(&e.name,0,len(&e.name)));
+            ak_text_append(&mut line,utf8_bytes("   components ")); ak_text_unsigned(&mut line,cast<U64>(e.components));
+            ak_text_append(&mut line,utf8_bytes("   modules ")); ak_text_unsigned(&mut line,cast<U64>(e.modules));
+        }
+        for i in 0..len(&d.log) {
+            let entry: &AkDeskMessage = &d.log[(d.head+i)%len(&d.log)];
+            ak_text_append(&mut line,utf8_bytes("\r\n+")); ak_text_unsigned(&mut line,entry.ms-d.log[d.head].ms);
+            if entry.error { ak_text_append(&mut line,utf8_bytes(" ms  ERROR  ")); }
+            else { ak_text_append(&mut line,utf8_bytes(" ms  Info   ")); }
+            ak_text_append(&mut line,slice(&entry.text,0,len(&entry.text)));
+        }
+        return move line;
+    }
+
     fn ak_shelf_history(c: &mut AkCanvas, app: &mut AkEditor, r: AkWorkspace) -> Unit {
         let d: &AkDesk = &app.desk;
         let doc: &AkDocument = &app.doc;
         let history: Bool = d.dock.tab == 2;
         let n: USize = cast<USize>((r.shelf.h-34)/24);
         if !history {
+            ak_ui_button(c,r.shelf_tools[4],"Copy",false,true);
             ak_ui_button(c,r.shelf_tools[1],"Clear",false,true);
             ak_ui_button(c,r.shelf_tools[2],"Errors",d.error_only,true);
         }
@@ -252,7 +299,7 @@ native {
                 let mut title: Utf8 = "Info";
                 if entry.error { color = 0xffff9692; title = "Error"; }
                 ak_ink(c,AkRect(13,y,58,24),title,color);
-                ak_ui_text(c,AkRect(78,y,r.shelf.w-272,24),slice(&entry.text,0,len(&entry.text)),15,color);
+                ak_ui_text(c,AkRect(78,y,r.shelf.w-365,24),slice(&entry.text,0,len(&entry.text)),15,color);
             }
             row = row+1;
         }
@@ -363,6 +410,12 @@ native {
             return;
         }
         if app.desk.dock.tab == 1 {
+            if ak_rect_hit(r.shelf_tools[4],x,y) {
+                app.text_clip = ak_console_report(&*app);
+                if app.native_window != 0 && !ak_clip_system(app.native_window,&mut app.text_clip,false) {
+                    app.doc.error = ak_text_copy(utf8_bytes("Cannot copy console to Windows clipboard"));
+                } else { app.notice = ak_text_copy(utf8_bytes("Diagnostics copied")); }
+            }
             if ak_rect_hit(r.shelf_tools[1],x,y) { resize(&mut app.desk.log,0); app.desk.head = 0; app.desk.console_line = 0; }
             if ak_rect_hit(r.shelf_tools[2],x,y) { app.desk.error_only = !app.desk.error_only; app.desk.console_line = 0; }
             return;

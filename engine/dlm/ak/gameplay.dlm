@@ -64,7 +64,9 @@ native {
         free_: Buffer<U32>; runs: Buffer<AkCutRun>; regions: Buffer<AkCutRegion>;
     }
 
+    record AkRoundSweep repr(C) { speed: AkVec3; radius: F32; layers: U32; end_: F32; checked: Bool; }
     record AkArsenal repr(C) {
+        sweeps: Buffer<AkRoundSweep>; rounds: Buffer<AkPhysicsProxy>; intercepts: U64; pair_limits: U64;
         cutting: Bool; thermo: Bool; capture_shots: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
         members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;
         flights: Buffer<AkFlight>; events: Buffer<AkShotEvent>;
@@ -180,6 +182,31 @@ native {
         if d > 0.000000000001 && is_finite(d) { t = ak_math_saturate(-ak_geo_dot(a,delta)/d); }
         let nearest: AkVec3 = ak_geo_add(a,ak_geo_scale(delta,t));
         return ak_geo_length_squared(nearest) <= radius*radius;
+    }
+
+    // Apply the authored switches only to the simulation copy. The editor keeps the full profiles.
+    fn ak_modules_start(scene: &mut AkScene) -> Unit {
+        for row in 0..len(&scene.world.order) {
+            let id: AkEntityId = ak_ecs_id_at(&scene.world,row);
+            let e: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+            let mask: U32 = e.modules;
+            if mask == 0 { continue; }
+            if (mask & U32(4)) != 0 { e.components = e.components & ~U32(80); }
+            if (mask & U32(8)) != 0 { e.components = e.components & ~U32(4); }
+            if (mask & U32(16)) != 0 { e.components = e.components & ~U32(8); }
+            if (mask & U32(64)) != 0 { e.surface.enabled = false; }
+            if (mask & U32(256)) != 0 { e.emitter.mode = 0; }
+            if (mask & U32(512)) != 0 { e.script = zero<AkScript>(); }
+            if (mask & U32(1024)) != 0 {
+                let body: USize = ak_physics_body_slot(&scene.physics,id);
+                if body < len(&scene.physics.bodies) { scene.physics.bodies[body].flags = scene.physics.bodies[body].flags & ~U32(1); }
+            }
+            if (mask & U32(16384)) != 0 { e.health = zero<AkHealthProfile>(); }
+            if (mask & U32(32768)) != 0 { e.weapon = zero<AkWeaponProfile>(); }
+            if (mask & U32(131072)) != 0 {
+                for j in 0..len(&e.behaviours) { e.behaviours[j].enabled = false; }
+            }
+        }
     }
 
     fn ak_game_begin_scene(scene: &AkScene) -> AkGameState {

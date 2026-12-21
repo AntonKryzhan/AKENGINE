@@ -10,7 +10,8 @@ native {
     fn ak_graphics_policy(g: &AkGraphics, cli: AkGpuPolicy) -> AkGpuPolicy {
         let mut p: AkGpuPolicy = cli;
         if !g.configured { return p; }
-        let v: Array<U32,52> = g.values;
+        let v: Array<U32,53> = g.values;
+        p.bc3 = v[52] != 0;
         p.forward_plus = cli.forward_plus || v[0] != 0;
         p.no_grid = cli.no_grid || v[1] == 0;
         p.no_volume = cli.no_volume || v[2] == 0;
@@ -54,7 +55,7 @@ native {
     fn ak_graphics_weather(g: &AkGraphics, source: AkWeather) -> AkWeather {
         if !g.configured { return source; }
         let mut w: AkWeather = source;
-        let v: Array<U32,52> = g.values;
+        let v: Array<U32,53> = g.values;
         if v[32] == 1 { w.enabled = false; return w; }
         if v[32] == 2 || v[33] == 2 || v[34] == 2 || v[35] == 2 {
             if !ak_weather_valid(w) { w = ak_weather_default(); }
@@ -69,7 +70,7 @@ native {
     fn ak_graphics_post(g: &AkGraphics, source: AkPost) -> AkPost {
         if !g.configured { return source; }
         let mut p: AkPost = source;
-        let v: Array<U32,52> = g.values;
+        let v: Array<U32,53> = g.values;
         if v[36] == 1 { p.enabled = false; return p; }
         let mut enable: Bool = v[48] != 0;
         for i in 36..48 { if v[i] == 2 { enable = true; } }

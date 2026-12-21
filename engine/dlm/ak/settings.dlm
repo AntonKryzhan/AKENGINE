@@ -5,25 +5,25 @@ import ak.clock
 native {
     // Graphics overrides are optional AKSETTINGS 1 fields. The same keys drive the
     // inspector, headless edits and the player. Effects use 0=scene, 1=off, 2=on.
-    record AkGraphics repr(C) { configured: Bool; values: Array<U32,52>; }
+    record AkGraphics repr(C) { configured: Bool; values: Array<U32,53>; }
     record AkGraphicsRange repr(C) { low: U32; high: U32; step: U32; }
 
     fn ak_graphics_defaults() -> AkGraphics {
-        return AkGraphics(false,array<Array<U32,52>>(
+        return AkGraphics(false,array<Array<U32,53>>(
             0,1,1,48,1,1,1,801,0,0,4096,0,
             1,256,1,1,1,1,32,0,0,1,2,64,
             0,0,0,128,2,24,1,1,
-            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,9));
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,9,0));
     }
 
     fn ak_graphics_key(i: USize) -> Utf8 {
-        let keys: Array<Utf8,52> = array<Array<Utf8,52>>(
+        let keys: Array<Utf8,53> = array<Array<Utf8,53>>(
             "forwardPlus","clustered","volumetrics","volumeSlices","hiZ","meshlets","multiDraw","lodCentiPx",
             "virtualTextures","vramMB","uploadKB","targetFPS","shadows","shadowPages","pcss","contactShadows",
             "shadowCache","localShadows","localFaces","irradianceProbes","reflectionProbes","probeDenoise","probeSpacing","probeBudget",
             "rtShadows","rtReflections","rtgi","rtDistance","rtgiRays","rtgiHistory","restir","svgf",
             "atmosphere","clouds","fog","water","hdr","bloom","gtao","indirect","voxelGI","ssr","taa","motionBlur",
-            "depthOfField","sharpen","autoExposure","lut","scalePercent","rtSoftShadows","rtPenumbra","shadowPenumbra");
+            "depthOfField","sharpen","autoExposure","lut","scalePercent","rtSoftShadows","rtPenumbra","shadowPenumbra","textureBC3");
         return keys[i];
     }
 
@@ -46,7 +46,7 @@ native {
     }
 
     fn ak_graphics_valid(i: USize, n: U64) -> Bool {
-        if i >= 52 { return false; }
+        if i >= 53 { return false; }
         let r: AkGraphicsRange = ak_graphics_range(i);
         if n < cast<U64>(r.low) || n > cast<U64>(r.high) { return false; }
         if i == 22 { return (n & (n-1)) == 0; }
@@ -56,13 +56,13 @@ native {
     }
 
     fn ak_graphics_index(key: Slice<U8>) -> USize {
-        for i in 0..52 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
-        return 52;
+        for i in 0..53 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
+        return 53;
     }
 
     fn ak_graphics_same(a: &AkGraphics, b: &AkGraphics) -> Bool {
         if a.configured != b.configured { return false; }
-        if a.configured { for i in 0..52 { if a.values[i] != b.values[i] { return false; } } }
+        if a.configured { for i in 0..53 { if a.values[i] != b.values[i] { return false; } } }
         return true;
     }
 
@@ -102,7 +102,7 @@ native {
         if !is_finite(settings.clock.max_frame_delta) || settings.clock.max_frame_delta <= 0.0 { result.errors = result.errors | 64; }
         if settings.clock.max_steps == 0 { result.errors = result.errors | 128; }
         if settings.graphics.configured {
-            for i in 0..52 {
+            for i in 0..53 {
                 if !ak_graphics_valid(i,cast<U64>(settings.graphics.values[i])) { result.errors = result.errors | 256; }
             }
         }
@@ -219,7 +219,7 @@ native {
         let mut result: AkSettingsLoad = AkSettingsLoad(ak_settings_default(),0,0,zero<AkSettingsReport>());
         let mut pos: USize = 0;
         let mut header: Bool = false;
-        let mut seen: Array<Bool,52> = zero<Array<Bool,52>>();
+        let mut seen: Array<Bool,53> = zero<Array<Bool,53>>();
         while pos < len(text) {
             let from: USize = pos;
             while pos < len(text) && text[pos] != 10 { pos = pos + 1; }
@@ -243,7 +243,7 @@ native {
             let key: AkSettingsRange = ak_settings_trim(text,line.at,eq);
             if key.count >= 9 && ak_text_equal(slice(&text,key.at,9),utf8_bytes("graphics.")) {
                 let i: USize = ak_graphics_index(slice(&text,key.at+9,key.count-9));
-                if i == 52 { continue; }
+                if i == 53 { continue; }
                 let part: AkSettingsRange = ak_settings_trim(text,eq+1,end);
                 let n: AkTextNumber = ak_text_number(slice(&text,part.at,part.count),10);
                 if seen[i] || !n.valid || !ak_graphics_valid(i,n.value) { result.status = -13; return move result; }
@@ -299,7 +299,7 @@ native {
 
     fn ak_graphics_write(output: &mut Buffer<U8>, g: &AkGraphics) -> Unit {
         if !g.configured { return; }
-        for i in 0..52 {
+        for i in 0..53 {
             ak_text_append(output,utf8_bytes("graphics."));
             ak_text_append(output,utf8_bytes(ak_graphics_key(i)));
             ak_settings_write_uint(output,utf8_bytes("="),cast<U64>(g.values[i]));

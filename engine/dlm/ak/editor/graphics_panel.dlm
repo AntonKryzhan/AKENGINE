@@ -14,7 +14,7 @@ native {
     }
 
     fn ak_gfx_label(i: USize) -> Utf8 {
-        let names: Array<Utf8,52> = array<Array<Utf8,52>>(
+        let names: Array<Utf8,53> = array<Array<Utf8,53>>(
             "Forward+","Clustered lights","Volumetric light","Volume slices","Hi-Z occlusion","Meshlets","Multi-draw indirect",
             "LOD error (px)","Virtual textures","Texture cache (MiB)","Upload (KiB/frame)","Adaptive target (FPS)",
             "Raster shadows","Virtual shadow pages","Soft shadows (PCSS)","Contact shadows","Shadow cache","Local light shadows","Local shadow faces",
@@ -22,7 +22,7 @@ native {
             "RT shadows","RT reflections","Global illumination (RTGI)","Ray distance (m)","Rays per cell","History (frames)","ReSTIR GI","SVGF denoising",
             "Atmosphere","Clouds","Height fog","Water","HDR / post-processing","Bloom","AKARI ambient occlusion","AKARI indirect light",
             "Voxel GI","Screen reflections","Temporal AA","Motion blur","Depth of field","Sharpen","Auto exposure","Color LUT","Render scale (%)",
-            "RT soft shadows","RT penumbra (mrad)","Penumbra (mrad)");
+            "RT soft shadows","RT penumbra (mrad)","Penumbra (mrad)","BC3 color textures");
         return names[i];
     }
 
@@ -37,7 +37,7 @@ native {
     fn ak_gfx_order(tab: USize, row: USize) -> USize {
         let start: Array<USize,8> = array<Array<USize,8>>(0,7,12,19,24,32,36,53);
         if tab == 1 {
-            let order: Array<USize,7> = array<Array<USize,7>>(52,11,48,7,8,9,10);
+            let order: Array<USize,8> = array<Array<USize,8>>(63,11,48,7,8,9,10,52);
             return order[row];
         }
         if tab == 2 {
@@ -56,7 +56,7 @@ native {
         let h: I32 = ak_desk_clamp(r.height-16,288,584);
         let top: I32 = ak_desk_clamp(67,8,r.height-h-8);
         let b: AkRect = AkRect(r.width-w-8,top,w,h);
-        let counts: Array<USize,8> = array<Array<USize,8>>(7,7,8,5,10,4,12,10);
+        let counts: Array<USize,8> = array<Array<USize,8>>(7,8,8,5,10,4,12,10);
         let n: USize = counts[panel.tab];
         let nav: I32 = ak_desk_clamp((h-153)/8,16,36);
         let step: I32 = ak_desk_clamp((h-186)/cast<I32>(n),27,38);
@@ -89,7 +89,7 @@ native {
     fn ak_gfx_value(row: AkRect, i: USize, segment: USize) -> AkRect {
         let x: I32 = row.x+row.w-4;
         let y: I32 = row.y+(row.h-24)/2;
-        if i == 52 {
+        if i == 63 {
             let w: I32 = (row.w-16)/4;
             return AkRect(row.x+4+cast<I32>(segment)*(w+3),y,w,24);
         }
@@ -131,7 +131,7 @@ native {
         let panel: &AkGraphicsPanel = &app.graphics;
         let g: &AkGraphics = &panel.draft[panel.scope];
         if hot { ak_chrome_box(c,r,0xff303b49); }
-        if i == 52 {
+        if i == 63 {
             let index: USize = ak_gfx_preset_index(g);
             for j in 0..4 { ak_desk_toggle(c,ak_gfx_value(r,i,j),ak_gfx_preset_name(j),0,false,j == index,true); }
             return;
@@ -364,8 +364,8 @@ native {
         else if hit >= 101 {
             let row: AkRect = ak_gfx_row(l,hit-101);
             let i: USize = ak_gfx_order(app.graphics.tab,l.first+(hit-101));
-            if i >= 53 { ak_gfx_scene(app,r,i-53); return true; }
-            if i == 52 {
+            if i >= 53 && i < 63 { ak_gfx_scene(app,r,i-53); return true; }
+            if i == 63 {
                 for j in 0..4 {
                     if ak_rect_hit(ak_gfx_value(row,i,j),x,y) { app.graphics.draft[scope] = ak_graphics_preset(j); }
                 }

@@ -208,6 +208,10 @@ native {
 
     fn ak_component_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
         if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return; }
+        if !app.play.panel {
+            ak_ui_button(canvas,ak_component_button(vp),"Systems",false,true);
+            return;
+        }
         ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel && !app.query.open && !app.pools.open && !app.play.physics_panel.open && !app.health.open && !app.arms.open,true);
         ak_ui_button(canvas,ak_query_button(vp),"Queries",app.play.panel && app.query.open,true);
         ak_ui_button(canvas,ak_arms_button(vp),"Weapon",app.play.panel && app.arms.open,true);

@@ -37,7 +37,7 @@ native {
         forward_plus: Bool; local_faces: USize; no_local: Bool; no_grid: Bool; no_volume: Bool; volume_slices: USize;
         shadow_pages: USize; no_shadows: Bool; no_pcss: Bool; no_contact: Bool; no_shadow_cache: Bool;
         rt_soft: Bool; rt_penumbra: U32; penumbra: U32;
-        virtual_mode: U32; texture_mb: USize; upload_kb: USize; target_ns: U64;
+        virtual_mode: U32; bc3: Bool; texture_mb: USize; upload_kb: USize; target_ns: U64;
         no_hiz: Bool; no_clusters: Bool; single_draw: Bool; lod_override: Bool; error_px: F32;
     }
     record AkGroundItem repr(C) { binding: AkMeshBinding; position: AkWorldPosition; rotation: AkVec3; scale: AkVec3; }

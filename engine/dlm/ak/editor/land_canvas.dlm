@@ -452,7 +452,7 @@ native {
                 for j in 0..len(&entity.maps) {
                     let file: &Buffer<U8> = &entity.maps[j].path;
                     if len(file) == 0 { continue; }
-                    images[j] = ak_render_texture_mode(&mut store_,&mut source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4);
+                    images[j] = ak_render_texture_semantic(&mut store_,&mut source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4,j == 1);
                     if images[j] == 0 { break; }
                 }
                 if store_.issue.status == 0 {

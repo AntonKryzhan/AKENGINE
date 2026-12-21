@@ -81,7 +81,7 @@ native {
         ak_ui_button(canvas,ak_designer_tool(vp,9),modes[app.ui.preview],true,true);
         ak_ui_button(canvas,ak_designer_tool(vp,10),"Snap 8",app.view.snap,true);
         let screen: AkRect = ak_designer_screen(vp,app.ui.preview);
-        if screen.h < 4 { return true; }
+        if screen.h < 4 || screen.w < 4 { return true; }
         ak_rect(&mut canvas.frame,screen,0xff172332);
         for x in 0..cast<USize>(screen.w/24+1) {
             ak_rect(&mut canvas.frame,AkRect(screen.x+cast<I32>(x)*24,screen.y,1,screen.h),0xff1d2c3e);
@@ -97,7 +97,7 @@ native {
             app.ui.hud.invalid = true;
         }
         let ok: Bool = ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(screen.w),cast<USize>(screen.h),app.doc.live.revision,false);
-        if ok {
+        if ok && len(&app.doc.live.scene.world.widgets) != 0 {
             ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library);
             ak_ui_compose(&mut canvas.frame,&app.ui.hud.layer,screen.x,screen.y);
             ak_designer_select(canvas,&*app,screen);

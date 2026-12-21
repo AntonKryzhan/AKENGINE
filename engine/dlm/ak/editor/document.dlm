@@ -258,6 +258,21 @@ native {
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
         let mut next: AkEditState = move candidate;
+        for i in 0..len(&next.scene.world.entities) {
+            let item: &mut AkEntity = &mut next.scene.world.entities[i];
+            if item.modules == 0 { continue; }
+            if item.life.profile.capacity == 0 { item.modules = item.modules & ~U32(65536); }
+            if item.health.maximum == 0.0 { item.modules = item.modules & ~U32(16384); }
+            if item.weapon.magazine == 0 { item.modules = item.modules & ~U32(32768); }
+            if item.script.kind == 0 { item.modules = item.modules & ~U32(512); }
+            if item.emitter.mode == 0 { item.modules = item.modules & ~U32(256); }
+            if !item.surface.enabled { item.modules = item.modules & ~U32(64); }
+            if len(&item.behaviours) == 0 { item.modules = item.modules & ~U32(131072); }
+            if (item.modules & U32(1024)) != 0 {
+                let key: USize = i+1;
+                if key >= len(&next.scene.physics.entity_to_body) || next.scene.physics.entity_to_body[key] == 0 { item.modules = item.modules & ~U32(1024); }
+            }
+        }
         if !ak_break_validate(&next.scene) { return ak_edit_fail(doc,"Disable Break before changing the static primitive or its fitted collider",utf8_bytes(""),0); }
         if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool limit, health response and fragment pool links",utf8_bytes(""),0); }
         if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }

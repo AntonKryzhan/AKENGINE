@@ -273,6 +273,46 @@ native {
         return drag;
     }
 
+    // The projected circle has a major axis perpendicular to the screen normal.
+    // Keep an edge-on ring pickable and use exactly the same ellipse for input and paint.
+    fn ak_ring_basis(view: AkView, h: AkHandle) -> AkVec3 {
+        let n: AkVec3 = ak_geo_rotate(ak_view_camera(view).view,h.direction);
+        let l: F32 = sqrt(n.x*n.x+n.y*n.y);
+        let mut depth: F32 = -n.z;
+        if depth >= 0.0 && depth < 0.12 { depth = 0.12; }
+        if depth < 0.0 && depth > -0.12 { depth = -0.12; }
+        if view.ortho && h.direction.y == 1.0 { return AkVec3(1.0,0.0,-1.0); }
+        if l < 0.0001 { return AkVec3(1.0,0.0,depth); }
+        return AkVec3(n.y/l,n.x/l,depth);
+    }
+
+    fn ak_ring_point(b: AkVec3, i: USize) -> AkVec3 {
+        let a: F32 = cast<F32>(i)*0.0981747704;
+        let x: F32 = 64.0*cos(a);
+        let y: F32 = 64.0*sin(a)*b.z;
+        return AkVec3(x*b.x-y*b.y,x*b.y+y*b.x,0.0);
+    }
+
+    fn ak_ring_angle(b: AkVec3, x: F32, y: F32) -> F32 {
+        return atan2((y*b.x-x*b.y)/b.z,x*b.x+y*b.y)*57.295779513;
+    }
+
+    fn ak_ring_hit(b: AkVec3, x: F32, y: F32) -> F32 {
+        let mut a: AkVec3 = ak_ring_point(b,0);
+        let mut d: F32 = 100.0;
+        for i in 1..65 {
+            let p: AkVec3 = ak_ring_point(b,i);
+            let u: F32 = p.x-a.x;
+            let v: F32 = p.y-a.y;
+            let along: F32 = ak_math_clamp(((x-a.x)*u+(y-a.y)*v)/(u*u+v*v),0.0,1.0);
+            let dx: F32 = x-a.x-along*u;
+            let dy: F32 = y-a.y-along*v;
+            if dx*dx+dy*dy < d { d = dx*dx+dy*dy; }
+            a = p;
+        }
+        return sqrt(d);
+    }
+
     fn ak_drag_handle(drag: &mut AkDrag, doc: &AkDocument, width: F32, height: F32) -> Bool {
         let selected: AkEntityId = doc.live.selected;
         if ak_ecs_row(&doc.live.scene.world,selected) == 0 { return false; }
@@ -285,6 +325,16 @@ native {
         let mut best: F32 = 9.0;
         for axis in 0..3 {
             let h: AkHandle = ak_view_handle(drag.view,e,axis,p,height);
+            if h.units == 0.0 { continue; }
+            if drag.view.tool == 19 {
+                let b: AkVec3 = ak_ring_basis(drag.view,h);
+                let gap: F32 = ak_ring_hit(b,dx,dy);
+                if gap < best {
+                    drag.axis = axis; drag.id = selected; best = gap;
+                    drag.handle_ = AkHandle(dx,dy,h.direction,ak_ring_angle(b,dx,dy));
+                }
+                continue;
+            }
             let along: F32 = dx*h.x+dy*h.y;
             let distance: F32 = abs(dx*h.y-dy*h.x);
             if along < 10.0 || along > 76.0 || distance >= best { continue; }
@@ -292,6 +342,10 @@ native {
             drag.handle_ = h;
             drag.id = selected;
             best = distance;
+        }
+        if drag.view.tool == 20 && abs(dx) <= 8.0 && abs(dy) <= 8.0 {
+            drag.id = selected; drag.axis = 3;
+            drag.handle_ = AkHandle(0.70710678,-0.70710678,zero<AkVec3>(),1.0);
         }
         if drag.id.index == 0 { return false; }
         drag.transform = e.transform;
@@ -350,7 +404,8 @@ native {
             if !ak_edit_position_valid(point) { return; }
             ak_edit_position(entity,point);
         } else if view.tool == 19 {
-            let mut angle: F32 = pixels*0.75;
+            if abs(h.x+dx)+abs(h.y+dy) < 1.0 { return; }
+            let mut angle: F32 = ak_ring_angle(ak_ring_basis(drag.view,h),h.x+dx,h.y+dy)-h.units;
             if view.snap { angle = floor(angle/15.0+0.5)*15.0; }
             angle = ak_math_wrap_angle(angle);
             if angle == 0.0 { return; }
@@ -359,6 +414,16 @@ native {
             } else {
                 let delta: AkQuat = ak_geo_axis_angle(h.direction,angle*0.0174532925199433);
                 t.rotation = ak_view_euler(ak_geo_quat_multiply(delta,ak_transform_quat_from_euler(t.rotation)));
+            }
+            ak_ecs_set_transform(entity,t);
+        } else if drag.axis == 3 {
+            let mut factor: F32 = ak_math_clamp(1.0+pixels/90.0,0.001,10000.0);
+            if view.snap { factor = floor(factor*10.0+0.5)*0.1; }
+            if factor <= 0.0 || factor == 1.0 { return; }
+            t.scale = ak_geo_scale(t.scale,factor);
+            for axis in 0..3 {
+                let size: F32 = abs(ak_edit_axis(t.scale,axis));
+                if size < 0.0001 || size > 1000000.0 { return; }
             }
             ak_ecs_set_transform(entity,t);
         } else {

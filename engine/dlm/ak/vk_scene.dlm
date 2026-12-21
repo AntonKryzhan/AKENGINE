@@ -1017,6 +1017,14 @@ native {
                 scene.gpu.words[6301] = bits(sky.sun.y);
                 scene.gpu.words[6302] = bits(sky.sun.z);
                 scene.gpu.words[6303] = bits(sky.day);
+                scene.gpu.words[6333] = 0;
+                if w.geo.active {
+                    let az: F32 = atan2(sky.moon.x,sky.moon.z);
+                    let el: F32 = atan2(sky.moon.y,sqrt(sky.moon.x*sky.moon.x+sky.moon.z*sky.moon.z));
+                    let lon: U32 = cast<U32>(floor(ak_math_saturate(az*0.159154943+0.5)*65534.0+0.5));
+                    let lat: U32 = cast<U32>(floor(ak_math_saturate(el*0.318309886+0.5)*65534.0+0.5));
+                    scene.gpu.words[6333] = (lon+1) | (lat << 16);
+                }
                 scene.gpu.words[6304] = bits(sky.tint.x);
                 scene.gpu.words[6305] = bits(sky.tint.y);
                 scene.gpu.words[6306] = bits(sky.tint.z);
@@ -1124,6 +1132,25 @@ native {
         }
         for i in 1..len(&plan.offsets) {
             if plan.offsets[i] == 0 { continue; }
+            if ak_bc3_eligible(&library.textures[i],library.policy.bc3,staging.bc3) {
+                let t: &AkTexture = &library.textures[i];
+                let aligned: USize = (cast<USize>(plan.offsets[i])+15)/16*16;
+                let dst: OpaqueHandle = handle(ptr_offset(base,aligned));
+                let mut compressed: ForeignBuffer<U32> = foreign(handle_ptr<U32>(dst),len(&t.pixels)-4);
+                let mut pos: USize = 0;
+                for l in 0..len(&t.levels) {
+                    let m: AkTextureLevel = t.levels[l];
+                    for y in 0..(m.height+3)/4 {
+                        for x in 0..(m.width+3)/4 {
+                            let block: Array<U32,16> = ak_bc3_texels(t,m,x*4,y*4,&library.linear);
+                            let words: Array<U32,4> = ak_bc3_block(&block);
+                            for k in 0..4 { compressed[pos+k] = words[k]; }
+                            pos = pos+4;
+                        }
+                    }
+                }
+                continue;
+            }
             let source: &Buffer<U32> = &library.textures[i].pixels;
             let start: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[i])));
             let mut target: ForeignBuffer<U32> = foreign(handle_ptr<U32>(start),len(source));
@@ -1193,6 +1220,7 @@ native {
             }
             let mut format: U32 = 43;
             if i != 0 && library.textures[i].raw { format = 37; }
+            if i != 0 && ak_bc3_eligible(&library.textures[i],library.policy.bc3,device.adapter.bc3) { format = 138; }
             let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),size,format,levels,6,1);
             if status.result != 0 { return status; }
             push(images,move owner);
@@ -1217,11 +1245,15 @@ native {
                 regions[0] = VkBufferImageCopy(start,0,0,VkImageSubresourceLayers(1,0,0,1),zero_offset,VkExtent3D(1,1,1));
             } else {
                 let levels: &Buffer<AkTextureLevel> = &library.textures[i].levels;
+                let bc: Bool = ak_bc3_eligible(&library.textures[i],library.policy.bc3,resource_get(&images[physical]).bc3);
+                let mut block_at: U64 = ((start+15)/16)*16;
                 resize(&mut regions,len(levels));
                 for j in 0..len(levels) {
                     let mip: AkTextureLevel = levels[j];
                     let extent: VkExtent3D = VkExtent3D(cast<U32>(mip.width),cast<U32>(mip.height),1);
-                    regions[j] = VkBufferImageCopy(start+cast<U64>(mip.offset)*4,0,0,
+                    let mut at: U64 = start+cast<U64>(mip.offset)*4;
+                    if bc { at = block_at; block_at = block_at+cast<U64>(ak_bc3_size(mip)); }
+                    regions[j] = VkBufferImageCopy(at,0,0,
                         VkImageSubresourceLayers(1,cast<U32>(j),0,1),zero_offset,extent);
                 }
             }

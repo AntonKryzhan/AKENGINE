@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Editor · Components and geographic sky
+
+Use GameObject → Null Object for a transform, Add Component for optional object systems, and Systems for scene tools. The inspector can disable runtime modules without discarding authored values. Bounds and World cell expose the spatial data owned by the engine. Scene rotation and scale support axis dragging. Console → Copy includes the current selection and diagnostic history.
+
+Sky → Geo / time uses local civil time, UTC offset in minutes and a north rotation. Geographic sky and module masks opt into AKSCENE 36. Graphics → Quality → BC3 color textures applies to ordinary Vulkan color textures on supported devices. Data maps and virtual pages retain their formats. Flight contacts have a shared per-step limit of 64 pair impacts and 262144 candidate pairs. Run the workspace probe with `--studio-modules` and `--weapons` and the texture probe with `--vulkan`.
+
 ## GAME5 + GAME6 · Impact and separation
 
 Projectile blasts use one closest surface per eligible body, including cut geometry. A single visibility ray applies the strongest intervening cover. `AkArsenal.capture_shots` also exposes this tick's `pulses`. Scripted radial damage keeps its existing behavior. Matrix samples a horizontal +Z launch at 60 Hz. Range and wear are temporary editor values.

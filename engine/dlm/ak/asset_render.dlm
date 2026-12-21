@@ -10,7 +10,7 @@ import ak.gltf
 native {
     record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; }
     record AkRenderMaterialFile repr(C) { path: Buffer<U8>; entries: Buffer<AkRenderMaterialEntry>; }
-    record AkRenderFileIndex repr(C) { path: Buffer<U8>; index: USize; }
+    record AkRenderFileIndex repr(C) { path: Buffer<U8>; index: USize; normal: Bool; }
     record AkRenderIssue repr(C) { path: Buffer<U8>; offset: USize; status: I32; }
     record AkRenderStore repr(C) {
         library: AkMeshLibrary;
@@ -33,12 +33,17 @@ native {
 
     fn ak_render_texture_mode(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
         reference: Slice<U8>, raw: Bool) -> USize {
+        return ak_render_texture_semantic(store_,source,owner,reference,raw,false);
+    }
+
+    fn ak_render_texture_semantic(store_: &mut AkRenderStore, source: &mut AkAssetSource, owner: Slice<U8>,
+        reference: Slice<U8>, raw: Bool, normal: Bool) -> USize {
         let logical: Buffer<U8> = ak_model_reference(owner,reference);
         let path: Slice<U8> = slice(&logical,0,len(&logical));
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.textures) {
             let cached: &AkRenderFileIndex = &store_.textures[i];
-            if store_.library.textures[cached.index].raw == raw &&
+            if cached.normal == normal && store_.library.textures[cached.index].raw == raw &&
                 ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
         }
         let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
@@ -55,9 +60,9 @@ native {
         else { image = ak_image_composite(content); }
         if !image.valid { return ak_render_fail(store_,path,0,-19); }
         let index: USize = len(&store_.library.textures);
-        let loaded: AkTexture = ak_texture_build_mode(move image,&store_.library.linear,raw);
+        let loaded: AkTexture = ak_texture_build_semantic(move image,&store_.library.linear,raw,normal);
         push(&mut store_.library.textures,move loaded);
-        push(&mut store_.textures,AkRenderFileIndex(ak_text_copy(path),index));
+        push(&mut store_.textures,AkRenderFileIndex(ak_text_copy(path),index,normal));
         return index;
     }
 
@@ -192,7 +197,7 @@ native {
                 let name: Buffer<U8> = ak_gl_take(&mut gl.dependencies[i]);
                 push(&mut store_.dependencies,AkGlBlob(move name));
             }
-            push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),slot));
+            push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),slot,false));
             return slot;
         }
         let mut model: AkObjModel = ak_obj_parse(slice(&bytes.bytes,0,len(&bytes.bytes)));
@@ -200,7 +205,7 @@ native {
         if !ak_render_mesh_materials(store_,source,path,&mut model) { return 0; }
         let index: USize = len(&store_.library.meshes);
         push(&mut store_.library.meshes,move model.mesh);
-        push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),index));
+        push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),index,false));
         return index;
     }
 
@@ -257,7 +262,7 @@ native {
             for j in 0..len(&entity.maps) {
                 let file: &Buffer<U8> = &entity.maps[j].path;
                 if len(file) == 0 { continue; }
-                images[j] = ak_render_texture_mode(&mut store_,source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4);
+                images[j] = ak_render_texture_semantic(&mut store_,source,utf8_bytes(""),slice(file,0,len(file)),j > 0 && j < 4,j == 1);
                 if images[j] == 0 { return move store_; }
             }
             let paint: USize = ak_mesh_land_texture(&mut store_.library,&entity.terrain,entity.surface.color);

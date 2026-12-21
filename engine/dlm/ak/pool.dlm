@@ -160,7 +160,8 @@ native {
         if !ak_pool_validate(&*scene) { return false; }
         for i in 0..len(&scene.world.order) {
             let id: AkEntityId = ak_ecs_id_at(&scene.world,i);
-            if scene.world.entities[cast<USize>(id.index)-1].life.profile.capacity != 0 { push(&mut game.pools.templates,id); }
+            let e: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+            if e.life.profile.capacity != 0 && (e.modules & U32(65536)) == 0 { push(&mut game.pools.templates,id); }
         }
         let free: U32 = scene.world.free_head;
         scene.world.free_head = 0;

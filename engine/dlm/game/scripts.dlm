@@ -3,6 +3,7 @@ import ak.pool
 
 native {
     fn ak_scripts_start(scene: &mut AkScene) -> AkGameState {
+        ak_modules_start(scene);
         let mut game: AkGameState = ak_game_begin_scene(&*scene);
         if !ak_pool_prepare(scene,&mut game) { game.host.fault = -90; return move game; }
         if len(&game.nodes) == 0 { return move game; }

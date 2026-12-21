@@ -5,7 +5,7 @@ import std.native_os
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
-        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool;
+        physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool; bc3: Bool;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
@@ -167,7 +167,7 @@ native {
                 device.rt.enabled = rays.alignment != 0;
                 device.rt.limits = rays;
                 device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
-                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false);
+                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false);
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -220,6 +220,11 @@ native {
         } else { device.adapter.indirect_limit = 1; }
         // Fragment feedback is optional. Devices without fragment stores
         // continue to use conventional images and the original shader set.
+        if supported[22] != 0 && (ak_vk_format_features(api,device.adapter.physical,138) & U32(0x1001)) == U32(0x1001) {
+            enabled[22] = 1;
+            device.adapter.bc3 = true;
+            logical.pEnabledFeatures = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&enabled[0]))));
+        }
         if supported[26] != 0 {
             enabled[26] = 1;
             device.adapter.feedback = true;

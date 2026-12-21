@@ -60,7 +60,7 @@ native {
         target.preview.film.clock.history.frame = 0;
         // Only allocation or pipeline layout changes require a new frame.
         // Light lists, probe budgets and draw flags are packed per draw.
-        let rebuild: Bool = last.virtual_mode != policy.virtual_mode || last.texture_mb != policy.texture_mb ||
+        let rebuild: Bool = last.virtual_mode != policy.virtual_mode || last.bc3 != policy.bc3 || last.texture_mb != policy.texture_mb ||
             last.upload_kb != policy.upload_kb || last.shadow_pages != policy.shadow_pages || last.no_shadows != policy.no_shadows ||
             (last.rays == 0) != (policy.rays == 0) || (last.rays & 4) != (policy.rays & 4) ||
             (last.rays & 1) != (policy.rays & 1) || (last.forward_plus != policy.forward_plus && (policy.rays & 1) != 0);
@@ -455,18 +455,23 @@ native {
             if h.units == 0.0 { continue; }
             let mut color: U32 = colors[axis];
             if drag.button == 1 && drag.axis == axis { color = 0xffffe578; }
+            if view.tool == 19 {
+                let b: AkVec3 = ak_ring_basis(view,h);
+                let mut a: AkVec3 = ak_ring_point(b,0);
+                for i in 1..65 {
+                    let p: AkVec3 = ak_ring_point(b,i);
+                    ak_line(frame,point.x+a.x,point.y+a.y,point.x+p.x,point.y+p.y,color);
+                    ak_line(frame,point.x+a.x+1.0,point.y+a.y,point.x+p.x+1.0,point.y+p.y,color);
+                    a = p;
+                }
+                continue;
+            }
             let x: F32 = point.x+68.0*h.x;
             let y: F32 = point.y+68.0*h.y;
             ak_line(frame,point.x,point.y,x,y,color);
             ak_line(frame,point.x+h.y,point.y-h.x,x+h.y,y-h.x,color);
             if view.tool == 20 { ak_rect(frame,AkRect(cast<I32>(floor(x+0.5))-4,cast<I32>(floor(y+0.5))-4,9,9),color); }
-            else if view.tool == 19 {
-                for j in 0..24 {
-                    let a: F32 = cast<F32>(j)*0.261799388;
-                    let b: F32 = a+0.261799388;
-                    ak_line(frame,x+cos(a)*6.0,y+sin(a)*6.0,x+cos(b)*6.0,y+sin(b)*6.0,color);
-                }
-            } else {
+            else {
                 for j in 0..10 {
                     let t: F32 = cast<F32>(j);
                     let u: F32 = x-h.x*t;
@@ -474,6 +479,11 @@ native {
                     ak_line(frame,u-h.y*t*0.45,v+h.x*t*0.45,u+h.y*t*0.45,v-h.x*t*0.45,color);
                 }
             }
+        }
+        if view.tool == 20 {
+            let mut tint: U32 = 0xffe6ebf0;
+            if drag.button == 1 && drag.axis == 3 { tint = 0xffffe578; }
+            ak_rect(frame,AkRect(cast<I32>(floor(point.x+0.5))-7,cast<I32>(floor(point.y+0.5))-7,15,15),tint);
         }
         ak_rect(frame,AkRect(cast<I32>(floor(point.x+0.5))-2,cast<I32>(floor(point.y+0.5))-2,5,5),0xfff8fbff);
     }

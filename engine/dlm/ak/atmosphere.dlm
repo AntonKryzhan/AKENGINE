@@ -3,19 +3,94 @@ import ak.world
 import ak.shader_graph
 
 native {
+    // Latitude, east longitude, UTC offset (minutes), Y/M/D, H/M/S, world north (degrees).
+    record AkGeoClock repr(C) { active: Bool; values: Array<F32,10>; }
+    record AkCelestial repr(C) { sun: AkVec3; moon: AkVec3; }
+
+    fn ak_geo_clock_valid(c: AkGeoClock) -> Bool {
+        let v: Array<F32,10> = c.values;
+        for i in 0..10 {
+            if !is_finite(v[i]) || (i >= 2 && i <= 8 && v[i] != floor(v[i])) { return false; }
+        }
+        if abs(v[0]) > 90.0 || abs(v[1]) > 180.0 || v[2] < -720.0 || v[2] > 840.0 ||
+            v[3] < 1901.0 || v[3] > 2099.0 || v[4] < 1.0 || v[4] > 12.0 || v[5] < 1.0 ||
+            v[6] < 0.0 || v[6] >= 24.0 || v[7] < 0.0 || v[7] >= 60.0 || v[8] < 0.0 || v[8] >= 60.0 || abs(v[9]) > 360.0 { return false; }
+        let lengths: Array<F32,12> = array<Array<F32,12>>(31.0,28.0,31.0,30.0,31.0,30.0,31.0,31.0,30.0,31.0,30.0,31.0);
+        if v[4] == 2.0 && cast<U32>(v[3])%4 == 0 { return v[5] <= 29.0; }
+        return v[5] <= lengths[cast<USize>(v[4])-1];
+    }
+
+    fn ak_orbit_eccentric(mean: F64, e: F64) -> F64 {
+        let mut a: F64 = mean;
+        for i in 0..4 { a = a-(a-e*sin(a)-mean)/(1.0-e*cos(a)); }
+        return a;
+    }
+
+    fn ak_horizon(lon: F64, lat: F64, ob: F64, sid: F64, phi: F64, parallax: F64, north: F64) -> AkVec3 {
+        let x: F64 = cos(lon)*cos(lat);
+        let y: F64 = sin(lon)*cos(lat)*cos(ob)-sin(lat)*sin(ob);
+        let z: F64 = sin(lon)*cos(lat)*sin(ob)+sin(lat)*cos(ob);
+        let east: F64 = y*cos(sid)-x*sin(sid);
+        let meridian: F64 = x*cos(sid)+y*sin(sid);
+        let up: F64 = meridian*cos(phi)+z*sin(phi)-parallax;
+        let pole: F64 = z*cos(phi)-meridian*sin(phi);
+        return ak_geo_normalize(AkVec3(cast<F32>(east*cos(north)+pole*sin(north)),cast<F32>(up),
+            cast<F32>(pole*cos(north)-east*sin(north))),AkVec3(0.0,1.0,0.0));
+    }
+
+    // Low precision orbital elements and lunar perturbations after P. Schlyter.
+    // Epoch 1999-12-31 00:00 UT. Use f64 throughout so advancing one second survives range reduction.
+    fn ak_geo_ephemeris(c: AkGeoClock, elapsed_days: F64) -> AkCelestial {
+        let v: Array<F32,10> = c.values;
+        let y: F64 = cast<F64>(v[3]);
+        let m: F64 = cast<F64>(v[4]);
+        let utc: F64 = (cast<F64>(v[6])*3600.0+(cast<F64>(v[7])-cast<F64>(v[2]))*60.0+cast<F64>(v[8]))/86400.0+elapsed_days;
+        let d: F64 = 367.0*y-floor(7.0*(y+floor((m+9.0)/12.0))/4.0)+floor(275.0*m/9.0)+cast<F64>(v[5])-730530.0+utc;
+        let rad: F64 = 0.017453292519943295;
+        let phi: F64 = cast<F64>(v[0])*rad;
+        let north: F64 = cast<F64>(v[9])*rad;
+        let sid: F64 = (280.46061837+360.98564736629*(d-1.5)+cast<F64>(v[1]))*rad;
+        let ob: F64 = (23.4393-0.0000003563*d)*rad;
+        let peri: F64 = (282.9404+0.0000470935*d)*rad;
+        let ms: F64 = (356.0470+0.9856002585*d)*rad;
+        let ecc: F64 = 0.016709-0.000000001151*d;
+        let es: F64 = ak_orbit_eccentric(ms,ecc);
+        let sl: F64 = atan2(sqrt(1.0-ecc*ecc)*sin(es),cos(es)-ecc)+peri;
+        let sun: AkVec3 = ak_horizon(sl,0.0,ob,sid,phi,0.0,north);
+        let node: F64 = (125.1228-0.0529538083*d)*rad;
+        let inc: F64 = 5.1454*rad;
+        let arg: F64 = (318.0634+0.1643573223*d)*rad;
+        let mm: F64 = (115.3654+13.0649929509*d)*rad;
+        let em: F64 = ak_orbit_eccentric(mm,0.05490);
+        let u: F64 = atan2(sqrt(1.0-0.0549*0.0549)*sin(em),cos(em)-0.0549)+arg;
+        let f: F64 = arg+mm;
+        let elong: F64 = node+f-peri-ms;
+        let h: F64 = 2.0*elong;
+        let dl: F64 = -1.274*sin(mm-h)+0.658*sin(h)-0.186*sin(ms)-0.059*sin(2.0*mm-h)-0.057*sin(mm-h+ms)+
+            0.053*sin(mm+h)+0.046*sin(h-ms)+0.041*sin(mm-ms)-0.035*sin(elong)-0.031*sin(mm+ms)-
+            0.015*sin(2.0*f-h)+0.011*sin(mm-2.0*h);
+        let db: F64 = -0.173*sin(f-h)-0.055*sin(mm-f-h)-0.046*sin(mm+f-h)+0.033*sin(f+h)+0.017*sin(2.0*mm+f);
+        let r: F64 = 60.2666*(1.0-0.0549*cos(em))-0.58*cos(mm-h)-0.46*cos(h);
+        let ml: F64 = node+atan2(sin(u)*cos(inc),cos(u))+dl*rad;
+        let mz: F64 = sin(u)*sin(inc);
+        let mb: F64 = atan2(mz,sqrt(1.0-mz*mz))+db*rad;
+        return AkCelestial(sun,ak_horizon(ml,mb,ob,sid,phi,1.0/r,north));
+    }
+
     record AkWeather repr(C) {
         enabled: Bool; hour: F32; cycle: F32; haze: F32; clouds: F32; wind: F32;
-        fog: F32; falloff: F32; floor_: F32; water: Bool; level: F32; waves: F32; absorption: F32;
+        fog: F32; falloff: F32; floor_: F32; water: Bool; level: F32; waves: F32; absorption: F32; geo: AkGeoClock;
     }
     record AkSkyFrame repr(C) {
-        settings: AkWeather; eye: AkVec3; sun: AkVec3; tint: AkVec3; day: F32; seconds: F32; strength: F32;
+        settings: AkWeather; eye: AkVec3; sun: AkVec3; tint: AkVec3; day: F32; seconds: F32; strength: F32; moon: AkVec3; phase: F32;
     }
 
     fn ak_weather_default() -> AkWeather {
-        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36);
+        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36,zero<AkGeoClock>());
     }
 
     fn ak_weather_valid(w: AkWeather) -> Bool {
+        if (w.geo.active || w.geo.values[3] != 0.0) && !ak_geo_clock_valid(w.geo) { return false; }
         return w.hour >= 0.0 && w.hour <= 24.0 && w.cycle >= 0.0 && w.cycle <= 864000.0 &&
             w.haze >= 0.0 && w.haze <= 10.0 && w.clouds >= 0.0 && w.clouds <= 1.0 && abs(w.wind) <= 100.0 &&
             w.fog >= 0.0 && w.fog <= 5.0 && w.falloff >= 0.0 && w.falloff <= 8.0 && abs(w.floor_) <= 1000000.0 &&
@@ -32,14 +107,24 @@ native {
         let mut day: F64 = cast<F64>(w.hour)/24.0;
         if w.cycle > 0.0 { day = day+time/cast<F64>(w.cycle); }
         let angle: F32 = cast<F32>((day-floor(day)-0.25)*6.283185307179586);
-        let sun: AkVec3 = AkVec3(cos(angle),sin(angle)*0.8660254,sin(angle)*0.5);
+        let az: F32 = w.geo.values[9]*0.01745329252;
+        let mut sun: AkVec3 = AkVec3(cos(angle)*cos(az)+sin(angle)*0.5*sin(az),sin(angle)*0.8660254,sin(angle)*0.5*cos(az)-cos(angle)*sin(az));
+        let mut moon: AkVec3 = ak_geo_scale(sun,-1.0);
+        let mut phase: F32 = 1.0;
+        if w.geo.active {
+            let mut days: F64 = 0.0;
+            if w.cycle > 0.0 { days = time/cast<F64>(w.cycle); }
+            let sky: AkCelestial = ak_geo_ephemeris(w.geo,days);
+            sun = sky.sun; moon = sky.moon;
+            phase = ak_math_saturate(0.5-0.5*ak_geo_dot(sun,moon));
+        }
         let daylight: F32 = ak_sky_fade(-0.15,0.16,sun.y);
         let strength: F32 = ak_sky_fade(-0.045,0.19,sun.y)*(2.4+3.0*ak_math_saturate(sun.y));
         let path: F32 = 1.0/ak_geo_max_scalar(sun.y+0.07,0.04);
         let tint: AkVec3 = AkVec3(exp(-0.013*path),exp(-0.082*path),exp(-0.185*path));
         let pos: AkVec3 = AkVec3(cast<F32>(cast<F64>(eye.cell.x%4096)*1024.0+eye.x),
             cast<F32>(cast<F64>(eye.cell.y)*1024.0+eye.y),cast<F32>(cast<F64>(eye.cell.z%4096)*1024.0+eye.z));
-        return AkSkyFrame(w,pos,sun,tint,daylight,cast<F32>(time-floor(time/65536.0)*65536.0),strength);
+        return AkSkyFrame(w,pos,sun,tint,daylight,cast<F32>(time-floor(time/65536.0)*65536.0),strength,moon,phase);
     }
 
     fn ak_sky_ambient(f: AkSkyFrame) -> AkVec3 {
@@ -70,7 +155,7 @@ native {
         let sky: AkVec3 = AkVec3(ak_sky_channel(0.058,mie,rp,mp,mass,f.tint.x),
             ak_sky_channel(0.135,mie,rp,mp,mass,f.tint.y),ak_sky_channel(0.310,mie,rp,mp,mass,f.tint.z));
         let disc: F32 = ak_sky_fade(0.99992,0.999985,mu)*32.0*f.day;
-        let moon: F32 = ak_sky_fade(0.9997,0.99994,-mu)*1.3*(1.0-f.day);
+        let moon: F32 = ak_sky_fade(0.9997,0.99994,ak_geo_dot(f.moon,ray))*1.3*(1.0-f.day)*f.phase;
         let mut rgb: AkVec3 = ak_geo_add(ak_geo_scale(sky,25.0*f.day),ak_geo_scale(f.tint,disc));
         rgb = ak_geo_add(rgb,ak_geo_scale(AkVec3(0.34,0.55,1.0),0.018+moon));
         if h > 0.001 && clouds {

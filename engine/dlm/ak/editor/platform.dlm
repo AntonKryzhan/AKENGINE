@@ -38,6 +38,62 @@ native {
         return move out;
     }
 
+    record AkFolderRequest repr(C) {
+        owner: USize; root: USize; display: Ptr<U16>; title: Ptr<U16>; flags: U32;
+        callback: USize; param: USize; image: I32;
+    }
+    extern "C" fn SHBrowseForFolderW(req: Ptr<AkFolderRequest>) -> USize from "ak.dialogs" guarantees(NoUnwind);
+    extern "C" fn SHGetPathFromIDListEx(list: USize, dest: Ptr<U16>, cap: U32, flags: U32) -> I32 from "ak.dialogs" guarantees(NoUnwind);
+    extern "C" fn CoTaskMemFree(memory: USize) -> Unit from "ak.dialogs" guarantees(NoUnwind);
+    extern "C" fn AkFullPathW(name: Ptr<U16>, cap: U32, dest: Ptr<U16>, file: Ptr<U8>) -> U32 from "ak.dialogs" guarantees(NoUnwind);
+
+    fn ak_file_full(path: Slice<U8>) -> Buffer<U8> {
+        unsafe {
+            let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+            if !os_library_is_open(&kernel) { return buffer<U8>(0); }
+            let api: RawFnPtr = os_library_procedure(&kernel,utf8_bytes("GetFullPathNameW"));
+            if api == zero<RawFnPtr>() { return buffer<U8>(0); }
+            let mut wide: Buffer<U16> = ak_install_wide(&kernel,path);
+            if len(path) == 0 { wide = ak_install_wide(&kernel,utf8_bytes(".")); }
+            if len(&wide) == 0 { return buffer<U8>(0); }
+            let mut full: Buffer<U16> = buffer<U16>(32768);
+            let n: U32 = call_trusted(AkFullPathW,api,data(&mut wide),32768,data(&mut full),null<U8>());
+            if n == 0 || n >= 32768 { return buffer<U8>(0); }
+            return ak_file_utf8(&kernel,data(&mut full),cast<USize>(n));
+        }
+    }
+
+    fn ak_folder_pick(owner: USize, create: Bool) -> AkFileChoice {
+        let mut result: AkFileChoice = AkFileChoice(buffer<U8>(0),1);
+        unsafe {
+            let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+            let shell: OsLibrary = os_open_system_library(utf8_bytes("shell32.dll"));
+            let ole: OsLibrary = os_open_system_library(utf8_bytes("ole32.dll"));
+            if !os_library_is_open(&kernel) || !os_library_is_open(&shell) || !os_library_is_open(&ole) { return move result; }
+            let pick: RawFnPtr = os_library_procedure(&shell,utf8_bytes("SHBrowseForFolderW"));
+            let path: RawFnPtr = os_library_procedure(&shell,utf8_bytes("SHGetPathFromIDListEx"));
+            let free_: RawFnPtr = os_library_procedure(&ole,utf8_bytes("CoTaskMemFree"));
+            if pick == zero<RawFnPtr>() || path == zero<RawFnPtr>() || free_ == zero<RawFnPtr>() { return move result; }
+            let mut title: Utf8 = "Select a folder inside Assets";
+            if create { title = "Choose an empty project folder"; }
+            let mut msg: Buffer<U16> = ak_install_wide(&kernel,utf8_bytes(title));
+            let mut display: Buffer<U16> = buffer<U16>(32768);
+            let mut req: AkFolderRequest = zero<AkFolderRequest>();
+            req.owner = owner; req.flags = 17; req.display = data(&mut display); req.title = data(&mut msg);
+            let list: USize = call_trusted(SHBrowseForFolderW,pick,as_raw(borrowed_ptr(&mut req)));
+            if list == 0 { result.error = 0; return move result; }
+            let ok: I32 = call_trusted(SHGetPathFromIDListEx,path,list,data(&mut display),32768,0);
+            call_trusted(CoTaskMemFree,free_,list);
+            if ok != 0 {
+                let mut n: USize = 0;
+                while n < len(&display) && display[n] != 0 { n = n+1; }
+                result.path = ak_file_utf8(&kernel,data(&mut display),n);
+                if len(&result.path) != 0 { result.error = 0; }
+            }
+        }
+        return move result;
+    }
+
     fn ak_file_confirm(owner: USize, path: Slice<U8>) -> I32 {
         if owner == 0 || !os_path_separator(U8(92)) { return 2; }
         unsafe {
@@ -106,6 +162,24 @@ native {
             } else if kind == 6 {
                 caption = "Play - Select a trusted script module";
                 pattern = "AK Engine module (*.akdlm)|*.akdlm|"; suffix = "akdlm";
+            } else if kind == 7 {
+                caption = "Instantiate prefab";
+                if save { caption = "Save prefab in Assets"; }
+                pattern = "Prefab (*.akprefab)|*.akprefab|"; suffix = "akprefab";
+            } else if kind == 8 {
+                caption = "Export game"; pattern = "AK game package|*.akpak|"; suffix = "akpak";
+            } else if kind == 9 {
+                caption = "Load color LUT"; pattern = "3D LUT|*.cube|"; suffix = "cube";
+            } else if kind == 10 {
+                caption = "Select texture"; pattern = "Texture|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd|"; suffix = "png";
+            } else if kind == 11 {
+                caption = "Select audio clip"; pattern = "Wave audio|*.wav|"; suffix = "wav";
+            } else if kind == 12 {
+                caption = "Select material"; pattern = "Material|*.akmat;*.mtl;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|"; suffix = "akmat";
+            } else if kind == 13 {
+                caption = "Select mesh"; pattern = "Model|*.obj;*.fbx;*.gltf;*.glb|"; suffix = "obj";
+            } else if kind == 14 {
+                caption = "Open project"; pattern = "AK project|project.akproject|"; suffix = "akproject";
             } else if kind == 5 {
                 caption = "Import into Assets";
                 pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB)|*.obj;*.fbx;*.gltf;*.glb|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";

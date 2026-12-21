@@ -8,7 +8,7 @@ native {
         hidden: Bool; list: Bool; maximized: Bool;
     }
     record AkSelectionTrail repr(C) { items: Array<AkEntityId,32>; used: USize; at: USize; }
-    record AkDeskMessage repr(C) { text: Buffer<U8>; error: Bool; }
+    record AkDeskMessage repr(C) { text: Buffer<U8>; error: Bool; ms: U64; }
     record AkThumb repr(C) { key: USize; stamp: U64; image: AkFrameBuffer; }
     record AkDesk repr(C) {
         dock: AkDock; split: U32; before: AkDock; offset: I32;
@@ -18,7 +18,7 @@ native {
         line: USize; folder_line: USize; history_line: USize; console_line: USize;
         last_click: U64; click: USize; last_action: U32;
         trail: AkSelectionTrail; paste: Bool; copied: AkEulerTransform; point: AkWorldPosition;
-        log: Buffer<AkDeskMessage>; head: USize; digest: U64; revision: U64; error_only: Bool;
+        log: Buffer<AkDeskMessage>; head: USize; digest: U64; revision: U64; error_only: Bool; playing: Bool; design: Bool;
         thumbs: Buffer<AkThumb>; clock: U64; attempted: Bool; pending_thumb: Bool; folder_hash: U64;
     }
 
@@ -117,7 +117,7 @@ native {
     fn ak_desk_note(d: &mut AkDesk, value: Slice<U8>, error: Bool) -> Unit {
         let mut n: USize = len(value);
         if n > 1024 { n = 1024; }
-        let entry: AkDeskMessage = AkDeskMessage(ak_text_copy(slice(&value,0,n)),error);
+        let entry: AkDeskMessage = AkDeskMessage(ak_text_copy(slice(&value,0,n)),error,os_monotonic_ns()/1000000);
         if len(&d.log) < 128 { push(&mut d.log,move entry); }
         else { d.log[d.head] = move entry; d.head = (d.head+1)%128; }
         d.console_line = 0;

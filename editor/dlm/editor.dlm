@@ -204,13 +204,15 @@ native {
         while !app.quit {
             let now: U64 = os_monotonic_ns();
             if ak_view_boot_poll(target) { redraw = true; }
-            let tex: Bool = app.tex.open && !app.play.active;
+            let design: Bool = app.ui.open && !app.play.active;
+            let tex: Bool = (app.tex.open && !app.play.active) || design;
             let mut path: U32 = 0;
-            if tex { path = 10+cast<U32>(app.tex.tab); }
+            if design { path = 1; }
+            else if tex { path = 10+cast<U32>(app.tex.tab); }
             if app.play.active { path = 20+app.play.flow.mode; }
             if mode != path {
                 mode = path; detail = 4; report_at = 0;
-                ak_editor_event("View 0=edit 10+=tex 20+=play",cast<I32>(path));
+                ak_editor_event("View 0=edit 1=UI 10+=tex 20+=play",cast<I32>(path));
                 ak_editor_event("Frame slots",cast<I32>(len(&target.gpu.live)));
                 ak_editor_event("RT flags",cast<I32>(target.policy.rays));
             }
@@ -282,7 +284,8 @@ native {
                         continue;
                     }
                     if tex != tex_canvas {
-                        if tex { ak_editor_event("TEXGEN first canvas",cast<I32>(app.tex.width)); }
+                        if design { ak_editor_event("UI Designer canvas",cast<I32>(len(&app.doc.live.scene.world.widgets))); }
+                        else if tex { ak_editor_event("TEXGEN first canvas",cast<I32>(app.tex.width)); }
                         else { ak_editor_event("TEXGEN returned to scene",0); }
                     }
                     tex_canvas = tex;
@@ -331,6 +334,7 @@ native {
             }
             let mut timeout: USize = 100;
             if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
+            if design && busy && timeout > 8 { timeout = 8; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
             if ((!tex && (ak_view_starting(&*target) || len(&target.lighting) != 0)) || (tex && (len(&target.tex_jobs) != 0 ||
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
@@ -353,7 +357,7 @@ native {
                 } else if busy && timeout != 0 && !retry {
                     event = window_poll(window,0);
                     if event[0] == 0 {
-                        if ak_view_wait(&*target,&mut app.perf) { event = window_poll(window,0); }
+                        if !design && ak_view_wait(&*target,&mut app.perf) { event = window_poll(window,0); }
                         else { event = ak_frame_poll(window,&frame_wait,timeout,wake); }
                     }
                 } else {
@@ -421,7 +425,7 @@ native {
                     if (kind == 2 || (kind == 3 && app.drop.active)) && target.resize_at != 0 {
                         target.resize_at = 0; redraw = true;
                     }
-                    if visible && (!app.tex.open || app.play.active) && (ak_view_needs_id(&*target,&*app,layout,&event) ||
+                    if visible && ((!app.tex.open && !app.ui.open) || app.play.active) && (ak_view_needs_id(&*target,&*app,layout,&event) ||
                         (kind == 2 && event[3] == 1 && redraw && !ak_rect_hit(ak_tex_tab(layout),cast<I32>(event[1]),cast<I32>(event[2])))) {
                         click = event; waiting = true; refresh = redraw;
                     } else {

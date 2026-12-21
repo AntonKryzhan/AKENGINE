@@ -154,7 +154,7 @@ native {
     fn ak_weapon_default(style: U32) -> AkWeaponProfile {
         let mut p: AkWeaponProfile = zero<AkWeaponProfile>();
         p.magazine = 30; p.reserve = 120; p.mode = 1; p.burst = 3; p.pellets = 1;
-        p.layers = 4294967295; p.passes = 4; p.bounces = 2;
+        p.layers = 4294967295; p.passes = 4; p.bounces = 4;
         p.rpm = 600.0; p.reload = 1.8; p.speed = 320.0; p.mass = 0.008; p.diameter = 0.008;
         p.drag = 0.32; p.gravity = 1.0; p.range = 600.0; p.power = 35.0; p.recoil = 1.0; p.air = 1.2; p.tracer = 0.025;
         if style == 1 {

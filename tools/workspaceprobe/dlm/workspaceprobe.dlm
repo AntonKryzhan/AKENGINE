@@ -324,7 +324,7 @@ native {
         ak_menu_open(&mut app,2,70,25);
         desk_key(&mut app,small,0x1ff52); desk_key(&mut app,small,0x1ff0d);
         if !app.graphics.open { return 131; }
-        let mut seen: Array<Bool,52> = zero<Array<Bool,52>>();
+        let mut seen: Array<Bool,53> = zero<Array<Bool,53>>();
         for tab in 0..8 {
             l = ak_gfx_layout(small,&app.graphics);
             desk_click(&mut app,small,ak_gfx_button(l,10+tab));
@@ -333,14 +333,14 @@ native {
             if l.visible == 0 || l.first != 0 { return 133; }
             for j in 0..l.count {
                 let i: USize = ak_gfx_order(tab,j);
-                if i < 52 { seen[i] = true; }
+                if i < 53 { seen[i] = true; }
             }
             if l.count > l.visible {
                 desk_pointer(&mut app,small,8,l.rows.x,l.rows.y,2);
                 if app.graphics.first == 0 { return 134; }
             }
         }
-        for i in 0..52 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
+        for i in 0..53 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
         for j in 0..5 {
             let mut cfg: AkProjectSettings = ak_settings_default();
             cfg.graphics = ak_graphics_preset(j);
@@ -2593,7 +2593,10 @@ native {
         let bounce: AkImpactResult = ak_flight_response(layer,p,&f,hit);
         if bounce.code != 3 || ak_geo_dot(hit.normal,bounce.direction) <= 0.0 || bounce.spent <= 0.0 ||
             abs(bounce.spent+bounce.retained-0.5*p.mass*p.speed*p.speed) > 0.01 { return 16; }
-        f.bounces = 2;
+        if p.bounces < 3 { return 17; }
+        f.bounces = p.bounces-1;
+        if ak_flight_response(layer,p,&f,hit).code != 3 { return 17; }
+        f.bounces = p.bounces;
         if ak_flight_response(layer,p,&f,hit).code != 1 { return 17; }
         if !probe_arms_click(&mut a,vp,34) || !probe_arms_number(&mut a,vp,37,"8") ||
             !probe_arms_number(&mut a,vp,38,"45") || probe_arms_number(&mut a,vp,38,"91") ||
@@ -2696,10 +2699,142 @@ native {
     }
 
 
+    fn probe_rounds() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) { return 61; }
+        let mut p: AkWeaponProfile = ak_weapon_default(0);
+        p.gravity = 0.0; p.drag = 0.0; p.diameter = 0.02;
+        let mut g: AkGameState = zero<AkGameState>();
+        for i in 0..2 {
+            if !ak_edit_create(&mut a.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) || !ak_editor_weapon_write(&mut a,p) { return 62; }
+            let mut f: AkFlight = zero<AkFlight>();
+            f.owner = a.doc.live.selected;
+            f.position = ak_world_make(510.0+cast<F64>(i)*4.0,0.0,0.0,1024.0);
+            f.velocity = AkVec3(200.0-400.0*cast<F32>(i),0.0,0.0);
+            push(&mut g.arsenal.flights,f);
+        }
+        let one: AkFlight = g.arsenal.flights[0];
+        let two: AkFlight = g.arsenal.flights[1];
+        resize(&mut a.doc.live.scene.world.magazines,len(&a.doc.live.scene.world.entities));
+        g.arsenal.capture_shots = true;
+        ak_round_contacts(&mut a.doc.live.scene,&mut g,0.02);
+        let x: AkFlight = g.arsenal.flights[0]; let y: AkFlight = g.arsenal.flights[1];
+        if g.arsenal.intercepts != 1 || g.arsenal.bounced != 2 || len(&g.arsenal.events) != 2 ||
+            x.velocity.x >= 0.0 || x.velocity.x <= -200.0 || abs(x.velocity.x+y.velocity.x) > 0.001 ||
+            x.delay < 0.009 || x.delay >= 0.01 || x.bounces != 1 || y.bounces != 1 { return 63; }
+        g.arsenal.flights[0] = one; g.arsenal.flights[1] = two;
+        g.arsenal.flights[1].delay = 0.019;
+        g.arsenal.flights[1].position.y = 0.04;
+        ak_round_contacts(&mut a.doc.live.scene,&mut g,0.02);
+        if g.arsenal.intercepts != 1 { return 64; }
+        g.arsenal.flights[1] = two;
+        if !ak_edit_create(&mut a.doc,2,ak_world_make(511.0,0.0,0.0,1024.0),utf8_bytes("builtin:cube")) ||
+            !ak_body_edit(&mut a.doc,37,utf8_bytes("static")) { return 65; }
+        ak_flight_index(&a.doc.live.scene.physics,&mut g.arsenal,0.02);
+        ak_round_contacts(&mut a.doc.live.scene,&mut g,0.02);
+        if g.arsenal.intercepts != 1 { return 66; }
+        return 0;
+    }
+
+    fn probe_studio_modules() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) { return 1; }
+        let at: USize = cast<USize>(app.doc.live.selected.index)-1;
+        let rows: AkPanelRows = ak_panel_rows(&app);
+        if len(&rows.fields) != 5 || rows.fields[1] != 901 { return 2; }
+        if !ak_desk_component(&mut app.doc,71) { return 3; }
+        let camera: AkPanelRows = ak_panel_rows(&app);
+        for i in 0..len(&camera.fields) {
+            if camera.fields[i] >= 909 { return 4; }
+        }
+        ak_module_add(&mut app,194); ak_module_add(&mut app,195);
+        if (app.doc.live.scene.world.entities[at].modules & U32(6144)) != 6144 { return 5; }
+        ak_module_add(&mut app,188); ak_module_add(&mut app,189);
+        if app.doc.live.scene.world.entities[at].health.maximum <= 0.0 || app.doc.live.scene.world.entities[at].weapon.magazine == 0 { return 6; }
+        if !ak_module_change(&mut app,14,false) || !ak_module_change(&mut app,15,false) ||
+            !ak_module_change(&mut app,3,false) { return 7; }
+        if !ak_weather_geo(&mut app.doc,0,0.0) || !ak_weather_geo(&mut app.doc,1,0.0) ||
+            !ak_weather_geo(&mut app.doc,2,0.0) || !ak_weather_geo(&mut app.doc,4,3.0) ||
+            !ak_weather_geo(&mut app.doc,5,20.0) || !ak_weather_geo(&mut app.doc,6,12.0) ||
+            ak_weather_geo(&mut app.doc,8,60.0) || !ak_weather_geo(&mut app.doc,8,9.0) { return 8; }
+        let w: AkWeather = app.doc.live.scene.world.weather;
+        let noon: AkCelestial = ak_geo_ephemeris(w.geo,0.0);
+        let morn: AkCelestial = ak_geo_ephemeris(w.geo,-0.25);
+        let eve: AkCelestial = ak_geo_ephemeris(w.geo,0.25);
+        if noon.sun.y < 0.995 || morn.sun.x < 0.98 || eve.sun.x > -0.98 ||
+            abs(ak_geo_length(noon.moon)-1.0) > 0.0001 || ak_geo_dot(noon.sun,noon.moon) < -0.999 { return 9; }
+        let mut clock: AkGeoClock = w.geo;
+        clock.values[2] = 180.0; clock.values[6] = 15.0;
+        if ak_geo_length(ak_geo_subtract(ak_geo_ephemeris(clock,0.0).sun,noon.sun)) > 0.00001 { return 10; }
+        clock.values[4] = 2.0; clock.values[5] = 29.0;
+        if ak_geo_clock_valid(clock) { return 11; }
+        clock.values[3] = 2024.0;
+        if !ak_geo_clock_valid(clock) { return 12; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut bytes) != 0 { return 13; }
+        let mut loaded: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        if loaded.status != 0 { os_console(slice(&bytes,0,len(&bytes)),true); return 14; }
+        if loaded.scene.world.weather.geo.values[8] != 9.0 || !loaded.scene.world.weather.geo.active ||
+            loaded.scene.world.entities[at].modules != app.doc.live.scene.world.entities[at].modules { return 15; }
+        ak_modules_start(&mut loaded.scene);
+        if loaded.scene.world.entities[at].weapon.magazine != 0 || loaded.scene.world.entities[at].health.maximum != 0.0 ||
+            (loaded.scene.world.entities[at].components & 4) != 0 || app.doc.live.scene.world.entities[at].weapon.magazine == 0 { return 16; }
+        if !ak_play_start(&mut app.play,&mut app.doc) || !ak_editor_play_step(&mut app) || !ak_play_stop(&mut app.play,&mut app.doc,true) ||
+            app.doc.live.scene.world.entities[at].weapon.magazine == 0 || (app.doc.live.scene.world.entities[at].components & 4) == 0 { return 28; }
+        if !ak_module_change(&mut app,14,true) || app.doc.live.scene.world.entities[at].health.maximum != 0.0 ||
+            !ak_edit_history(&mut app.doc,false) || app.doc.live.scene.world.entities[at].health.maximum <= 0.0 { return 17; }
+        app.play.panel = false;
+        app.view.tool = 20;
+        let mut drag: AkDrag = ak_drag_begin(app.view,1,450.0,300.0);
+        if !ak_drag_handle(&mut drag,&app.doc,900.0,600.0) || drag.axis != 3 { return 18; }
+        ak_drag_move(&mut drag,&mut app.view,&mut app.doc,499.0,251.0,600.0);
+        if !ak_drag_finish(&mut app.doc,&mut drag,true) { return 19; }
+        let scale: AkVec3 = app.doc.live.scene.world.entities[at].transform.value.scale;
+        if scale.x < 1.5 || scale.y != scale.x || scale.z != scale.x { return 20; }
+        app.view.tool = 19; app.view.yaw = 0.0; app.view.pitch = 0.0;
+        drag = ak_drag_begin(app.view,1,495.0,345.0);
+        if !ak_drag_handle(&mut drag,&app.doc,900.0,600.0) || drag.axis != 2 { return 21; }
+        ak_drag_move(&mut drag,&mut app.view,&mut app.doc,405.0,345.0,600.0);
+        if !ak_drag_finish(&mut app.doc,&mut drag,true) ||
+            abs(abs(app.doc.live.scene.world.entities[at].transform.value.rotation.z)-90.0) > 0.05 { return 22; }
+        let r: AkWorkspace = ak_workspace(960,640);
+        let mut target: AkViewport = zero<AkViewport>(); target.mode = 1;
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,960,640) { return 23; }
+        for i in 0..6 {
+            app.desk.menu = 5; app.desk.item = 2;
+            ak_menu_run(&mut app,r);
+            if !app.ui.open || app.desk.menu != 0 || !ak_studio_draw(&mut canvas,&mut target,&mut app,r) ||
+                !ak_desk_action(&mut app,46) || app.ui.open { return 24; }
+        }
+        for i in 0..143 { ak_desk_note(&mut app.desk,utf8_bytes("Entry"),i == 142); }
+        app.desk.dock.tab = 1;
+        ak_shelf_press(&mut app,r,r.shelf_tools[4].x+3,r.shelf_tools[4].y+4);
+        if len(&app.text_clip) < 1200 || !ak_text_contains(slice(&app.text_clip,0,len(&app.text_clip)),utf8_bytes("ERROR")) { return 25; }
+        let mut pixels: Buffer<U32> = buffer<U32>(99);
+        for i in 0..99 { pixels[i] = U32(0xff0000ff); }
+        let linear: Array<F32,256> = ak_texture_linear();
+        let texture: AkTexture = ak_texture_build(AkImage(11,9,move pixels,true),&linear);
+        if len(&texture.levels) != 4 || texture.levels[3].width != 1 ||
+            !ak_bc3_eligible(&texture,true,true) || ak_bc3_eligible(&texture,true,false) { return 26; }
+        let edge: Array<U32,16> = ak_bc3_texels(&texture,texture.levels[0],8,8,&linear);
+        let block: Array<U32,4> = ak_bc3_block(&edge);
+        if block[2] != U32(0xf800f800) || block[0] != 65535 { return 27; }
+        let mut pair: Buffer<U32> = buffer<U32>(2);
+        pair[0] = ak_image_rgba(255,128,128,255);
+        pair[1] = ak_image_rgba(128,255,128,255);
+        let normal: AkTexture = ak_texture_build_semantic(AkImage(2,1,move pair,true),&linear,true,true);
+        let n: AkVec3 = ak_texture_raw_pixel(normal.pixels[2]).color;
+        if abs(n.x-0.854) > 0.01 || abs(n.y-n.x) > 0.001 || ak_bc3_eligible(&normal,true,true) { return 29; }
+        return probe_rounds();
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--studio-modules")) { return probe_studio_modules(); }
             if ak_edit_equal(&mode,utf8_bytes("--weapons")) { return probe_weapons(); }
             if ak_edit_equal(&mode,utf8_bytes("--health")) { return probe_health(); }
             if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }

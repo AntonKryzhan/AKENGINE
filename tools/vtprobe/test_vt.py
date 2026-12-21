@@ -68,7 +68,31 @@ def compare(actual, reference):
     assert len(set(reference)) > 32
 
 
+def bc3(root, scene, player):
+    pattern(root, 259, 137)
+    material(root)
+    defaults = root / "defaults.aksettings"
+    run(player, scene, "--save-settings", defaults)
+    settings = root / "test.aksettings"
+    for enabled in (0, 1):
+        settings.write_bytes(defaults.read_bytes()+f"graphics.textureBC3={enabled}\n".encode())
+        rows, pixels = capture(player, scene, 2, "--no-vt", "--settings", settings)
+        size = rows[-1]["textureBytes"]
+        if not enabled:
+            reference, raw = pixels, size
+            continue
+        if size == raw:
+            compare(pixels, reference)
+            print("BC3 unavailable, uncompressed fallback OK")
+            return
+        assert 0 < size < raw and len(reference) == len(pixels)
+        error = sum(abs(a-b) for a, b in zip(pixels, reference))/len(pixels)
+        assert error < 3, error
+        print("BC3 odd extents OK, bytes", raw, "to", size, "mean delta", error)
+
+
 def gpu(root, scene, player, editor):
+    bc3(root, scene, player)
     pattern(root, 1025, 769)
     material(root)
     direct, expected = capture(player, scene, 1, "--no-vt")

@@ -442,7 +442,19 @@ native {
         let d: AkVec3 = ak_geo_normalize(f.velocity,AkVec3(0.0,0.0,1.0));
         let mut r: AkImpactResult = AkImpactResult(1,d,0.0,energy,hit.path,0.0);
         let b: AkBarrier = c.barrier;
-        if b.preset == 0 || energy <= 0.0 { return r; }
+        if energy <= 0.0 { return r; }
+        if b.preset == 0 {
+            let vn: F32 = ak_geo_dot(f.velocity,hit.normal);
+            if f.bounces < p.bounces && c.material.restitution > 0.0 && vn < 0.0 && vn*vn < 0.16*v2 {
+                let reflected: AkVec3 = ak_geo_subtract(f.velocity,ak_geo_scale(hit.normal,(1.0+c.material.restitution)*vn));
+                let keep: F32 = 0.5*p.mass*ak_geo_length_squared(reflected)*(1.0-0.25*ak_math_saturate(c.material.friction));
+                if keep > 0.5*p.mass {
+                    r.direction = ak_geo_normalize(reflected,d); r.retained = ak_pc_min(energy,keep);
+                    r.spent = energy-r.retained; r.code = 3;
+                }
+            }
+            return r;
+        }
         let incidence: F32 = ak_math_saturate(abs(ak_geo_dot(d,hit.normal)));
         if b.thickness > 0.0 { r.path = b.thickness/ak_pc_max(incidence,0.001); }
         let area: F32 = 0.78539816*p.diameter*p.diameter;
@@ -803,6 +815,149 @@ native {
         return false;
     }
 
+    // Sweep finite-size projectiles over their common interval. Keep the relative
+    // calculation in a local cell, even when both bodies cross a cell boundary.
+    fn ak_round_time(a: AkFlight, b: AkFlight, x: AkRoundSweep, y: AkRoundSweep) -> F32 {
+        if (x.layers & y.layers) == 0 { return -1.0; }
+        let start: F32 = ak_pc_max(a.delay,b.delay);
+        let end: F32 = ak_pc_min(x.end_,y.end_);
+        if start >= end { return -1.0; }
+        let delta: AkVec3 = ak_geo_add(ak_world_relative(b.position,a.position,1024.0),
+            ak_geo_subtract(ak_geo_scale(y.speed,start-b.delay),ak_geo_scale(x.speed,start-a.delay)));
+        let v: AkVec3 = ak_geo_subtract(y.speed,x.speed);
+        let vx: F64 = cast<F64>(v.x); let vy: F64 = cast<F64>(v.y); let vz: F64 = cast<F64>(v.z);
+        let dx: F64 = cast<F64>(delta.x); let dy: F64 = cast<F64>(delta.y); let dz: F64 = cast<F64>(delta.z);
+        let closing: F64 = -(vx*dx+vy*dy+vz*dz);
+        if closing <= 0.0 { return -1.0; }
+        let radius: F64 = cast<F64>(x.radius+y.radius);
+        let c: F64 = dx*dx+dy*dy+dz*dz-radius*radius;
+        if c <= 0.0 {
+            if a.owner.index == b.owner.index && a.bounces == 0 && b.bounces == 0 { return -1.0; }
+            return start;
+        }
+        let det: F64 = closing*closing-(vx*vx+vy*vy+vz*vz)*c;
+        if det <= 0.0 { return -1.0; }
+        let time: F64 = c/(closing+sqrt(det));
+        if time >= cast<F64>(end-start) { return -1.0; }
+        return start+cast<F32>(time);
+    }
+
+    fn ak_round_sweeps(s: &AkScene, a: &mut AkArsenal, dt: F32) -> Unit {
+        resize(&mut a.rounds,0);
+        resize(&mut a.sweeps,len(&a.flights));
+        for i in 0..len(&a.flights) {
+            let f: AkFlight = a.flights[i];
+            let p: AkWeaponProfile = s.world.entities[cast<USize>(f.owner.index)-1].weapon;
+            if p.instant != 0 || f.bounces >= p.bounces || f.delay >= dt || p.range <= f.distance || f.age >= 60.0 { continue; }
+            let v: AkVec3 = ak_flight_velocity(p,f.velocity,s.physics.config.gravity,(dt-f.delay)*0.5);
+            let duration: F32 = ak_pc_min(dt-f.delay,(p.range-f.distance)/ak_pc_max(0.000001,ak_geo_length(v)));
+            let span: AkVec3 = ak_geo_scale(v,duration);
+            let r: F32 = 0.5*p.diameter;
+            let pad: AkVec3 = AkVec3(r,r,r);
+            let lo: AkVec3 = ak_geo_subtract(ak_geo_min(span,zero<AkVec3>()),pad);
+            let hi: AkVec3 = ak_geo_add(ak_geo_max(span,zero<AkVec3>()),pad);
+            a.sweeps[i] = AkRoundSweep(v,r,p.layers,f.delay+duration,false);
+            push(&mut a.rounds,AkPhysicsProxy(ak_world_add_offset(f.position,lo,1024.0),ak_world_add_offset(f.position,hi,1024.0),i));
+        }
+        ak_physics_proxy_sort(&mut a.rounds);
+    }
+
+    // Only candidates with a real time of impact incur a scene cast. A wall
+    // takes priority and clips subsequent tests for this trajectory.
+    fn ak_round_clear(w: &AkPhysicsWorld, a: &mut AkArsenal, i: USize, time: F32) -> Bool {
+        let q: AkRoundSweep = a.sweeps[i];
+        if !q.checked {
+            let f: AkFlight = a.flights[i];
+            let span: F32 = q.end_-f.delay;
+            let hit: AkFlightHit = ak_flight_cast(w,a,&f,ak_geo_scale(q.speed,span),f.delay,span,q.layers);
+            if hit.hit { a.sweeps[i].end_ = f.delay+span*hit.time; }
+            a.sweeps[i].checked = true;
+        }
+        return time < a.sweeps[i].end_;
+    }
+
+    fn ak_round_advance(f: &mut AkFlight, v: AkVec3, time: F32, p: AkWeaponProfile, gravity: AkVec3) -> Unit {
+        let step: F32 = time-f.delay;
+        let delta: AkVec3 = ak_geo_scale(v,step);
+        f.position = ak_world_add_offset(f.position,delta,1024.0);
+        let before: AkVec3 = f.velocity;
+        f.velocity = ak_flight_velocity(p,before,gravity,step);
+        if p.rotor.length > 0.0 { ak_rotor_advance(f,p,before,gravity,step); }
+        f.age = f.age+step; f.delay = time; f.distance = f.distance+ak_geo_length(delta);
+    }
+
+    fn ak_round_report(s: &mut AkScene, g: &mut AkGameState, index: USize, f: AkFlight, other: AkEntityId, p: AkWeaponProfile,
+        normal: AkVec3, loss: F32) -> Unit {
+        let from: AkWorldPosition = g.arsenal.flights[index].position;
+        if p.tracer > 0.0 && len(&s.world.tracers) < 4096 {
+            push(&mut s.world.tracers,AkShotPath(from,f.position,p.tracer,0.06,3));
+        }
+        g.arsenal.flights[index] = f;
+        let m: &mut AkMagazine = &mut s.world.magazines[cast<USize>(f.owner.index)-1];
+        m.last = 3; m.material = 0; m.distance = f.distance; m.path = 0.0;
+        m.spent = loss; m.remaining = 0.5*p.mass*ak_geo_length_squared(f.velocity);
+        ak_weapon_note(g,f.owner,other,3,0,loss,f.position,normal);
+    }
+
+    fn ak_round_collide(s: &mut AkScene, g: &mut AkGameState, i: USize, j: USize, time: F32) -> Bool {
+        let mut a: AkFlight = g.arsenal.flights[i];
+        let mut b: AkFlight = g.arsenal.flights[j];
+        let p: AkWeaponProfile = s.world.entities[cast<USize>(a.owner.index)-1].weapon;
+        let q: AkWeaponProfile = s.world.entities[cast<USize>(b.owner.index)-1].weapon;
+        ak_round_advance(&mut a,g.arsenal.sweeps[i].speed,time,p,s.physics.config.gravity);
+        ak_round_advance(&mut b,g.arsenal.sweeps[j].speed,time,q,s.physics.config.gravity);
+        let v: AkVec3 = ak_geo_subtract(a.velocity,b.velocity);
+        let delta: AkVec3 = ak_world_relative(b.position,a.position,1024.0);
+        let n: AkVec3 = ak_geo_normalize(delta,ak_geo_normalize(v,AkVec3(1.0,0.0,0.0)));
+        let approach: F32 = ak_geo_dot(v,n);
+        if approach <= 0.0 { return false; }
+        let inv: F32 = 1.0/p.mass+1.0/q.mass;
+        let restitution: F32 = 0.72;
+        let impulse: F32 = (1.0+restitution)*approach/inv;
+        let lost: F32 = 0.5*(1.0-restitution*restitution)*approach*approach/inv;
+        a.velocity = ak_geo_subtract(a.velocity,ak_geo_scale(n,impulse/p.mass));
+        b.velocity = ak_geo_add(b.velocity,ak_geo_scale(n,impulse/q.mass));
+        let correction: F32 = (0.00001+ak_pc_max(0.0,0.5*(p.diameter+q.diameter)-ak_geo_length(delta)))/inv;
+        a.position = ak_world_add_offset(a.position,ak_geo_scale(n,-correction/p.mass),1024.0);
+        b.position = ak_world_add_offset(b.position,ak_geo_scale(n,correction/q.mass),1024.0);
+        a.bounces = a.bounces+1; b.bounces = b.bounces+1;
+        ak_round_report(s,g,i,a,b.owner,p,ak_geo_scale(n,-1.0),lost*q.mass/(p.mass+q.mass));
+        ak_round_report(s,g,j,b,a.owner,q,n,lost*p.mass/(p.mass+q.mass));
+        g.arsenal.bounced = wrapping_add(g.arsenal.bounced,U64(2));
+        g.arsenal.intercepts = wrapping_add(g.arsenal.intercepts,U64(1));
+        return true;
+    }
+
+    fn ak_round_contacts(s: &mut AkScene, g: &mut AkGameState, dt: F32) -> Unit {
+        if len(&g.arsenal.flights) < 2 { return; }
+        let mut budget: USize = 262144;
+        for pass in 0..64 {
+            ak_round_sweeps(&*s,&mut g.arsenal,dt);
+            let mut first: F32 = dt;
+            let mut i: USize = 0; let mut j: USize = 0;
+            for k in 0..len(&g.arsenal.rounds) {
+                let x: AkPhysicsProxy = g.arsenal.rounds[k];
+                for h in k+1..len(&g.arsenal.rounds) {
+                    let y: AkPhysicsProxy = g.arsenal.rounds[h];
+                    if ak_physics_axis_before(x.high.cell.x,x.high.x,y.low.cell.x,y.low.x) { break; }
+                    if budget == 0 { g.arsenal.pair_limits = wrapping_add(g.arsenal.pair_limits,U64(1)); return; }
+                    budget = budget-1;
+                    if ak_physics_axis_before(x.high.cell.y,x.high.y,y.low.cell.y,y.low.y) ||
+                        ak_physics_axis_before(y.high.cell.y,y.high.y,x.low.cell.y,x.low.y) ||
+                        ak_physics_axis_before(x.high.cell.z,x.high.z,y.low.cell.z,y.low.z) ||
+                        ak_physics_axis_before(y.high.cell.z,y.high.z,x.low.cell.z,x.low.z) { continue; }
+                    let a: USize = x.collider; let b: USize = y.collider;
+                    let t: F32 = ak_round_time(g.arsenal.flights[a],g.arsenal.flights[b],g.arsenal.sweeps[a],g.arsenal.sweeps[b]);
+                    if t < 0.0 || t >= first { continue; }
+                    if !ak_round_clear(&s.physics,&mut g.arsenal,a,t) || !ak_round_clear(&s.physics,&mut g.arsenal,b,t) { continue; }
+                    first = t; i = a; j = b;
+                }
+            }
+            if first == dt || !ak_round_collide(s,g,i,j,first) { return; }
+        }
+        g.arsenal.pair_limits = wrapping_add(g.arsenal.pair_limits,U64(1));
+    }
+
     fn ak_ballistics(s: &mut AkScene, g: &mut AkGameState, seconds: F64) -> Unit {
         ak_weapon_update(s,g,seconds);
         let mut paths: USize = 0;
@@ -815,6 +970,7 @@ native {
         if len(&g.arsenal.flights) == 0 { return; }
         let dt: F32 = cast<F32>(seconds);
         ak_flight_index(&s.physics,&mut g.arsenal,dt);
+        ak_round_contacts(s,g,dt);
         let mut kept: USize = 0;
         for i in 0..len(&g.arsenal.flights) {
             let mut f: AkFlight = g.arsenal.flights[i];

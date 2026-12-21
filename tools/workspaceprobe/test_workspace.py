@@ -103,6 +103,18 @@ def hierarchy(work):
         broken = work / "invalid.akscene"
         broken.write_bytes(tree.read_bytes() + bad.encode() + b"\n")
         edit([broken], reject=True)
+    modular = work / "modules.akscene"
+    data = SCENE.replace("AKSCENE 6", "AKSCENE 36") + "modules 2 1 4\nmodules 3 1 6144\n"
+    modular.write_text(data, encoding="utf-8")
+    edit([modular, "--assets", assets], "select Child", "parent.id 2", "select Root",
+         "prefab.save Kit/Modules.akprefab", save=copy)
+    assert sorted(row[-1] for row in rows(assets / "Kit/Modules.akprefab", "modules")) == ["4", "6144"]
+    edit([copy, "--assets", assets], "prefab.spawn Kit/Modules.akprefab", "prefab.revert", "prefab.unpack",
+         save=work / "instances.akscene")
+    assert sorted(row[-1] for row in rows(work / "instances.akscene", "modules")) == ["4", "4", "6144", "6144"]
+    for bad in ("modules 2 1 4", "modules 3 1 18", "modules 1 1 2147483648", "modules 500 1 8"):
+        modular.write_text(data + bad + "\n", encoding="utf-8")
+        edit([modular, "--assets", assets], reject=True)
     falling = work / "fall.akscene"
     edit(source, "select Child", "parent Root", "select Root", "set body.type dynamic", "set body.shape box", save=falling)
     edit([falling], "simulate 60", save=copy)
@@ -351,17 +363,18 @@ def graphics(work):
     assert game.read_bytes() == baseline and b"graphics.water=2\n" in editor.read_bytes()
     local = editor.read_bytes()
     edit(project, "graphics.game preset high", "graphics.game rtShadows 1", "graphics.game rtgi 1",
-         "graphics.game rtgiRays 3", "graphics.save", "graphics.close", "project.build")
+         "graphics.game rtgiRays 3", "graphics.game textureBC3 1", "graphics.save", "graphics.close", "project.build")
     assert extra in game.read_bytes() and editor.read_bytes() == local and scene.read_bytes() == original
     package = root / "Build/game.akpak"
     exported = work / "export.aksettings"
     run(PLAYER, package, "--renderer", "software", "--save-settings", exported)
     data = exported.read_bytes()
     assert b"graphics.rtShadows=1\n" in data and b"graphics.rtgiRays=3\n" in data
-    assert b"graphics.water=0\n" in data and data.count(b"graphics.") == 52
+    assert b"graphics.water=0\n" in data and data.count(b"graphics.") == 53
+    assert b"graphics.textureBC3=1\n" in data
     saved = game.read_bytes()
     for bad in ("rtgiRays 0", "rtgiRays 9", "rtgi yes", "probeSpacing 3", "targetFPS 7",
-                "scalePercent 101", "water 3", "preset unknown", "foo 1"):
+                "scalePercent 101", "water 3", "textureBC3 2", "preset unknown", "foo 1"):
         edit(project, "graphics.game " + bad, "graphics.save", reject=True)
     assert game.read_bytes() == saved and editor.read_bytes() == local
     edit(project, "graphics.game preset default", "graphics.save")
@@ -373,7 +386,7 @@ def graphics(work):
 
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
-        for mode in ("--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
+        for mode in ("--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))

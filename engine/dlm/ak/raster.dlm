@@ -1108,9 +1108,9 @@ native {
         let mut sun: AkRasterLight = AkRasterLight(AkEntityLight(0,sky.strength,sky.tint,1.0,0.0,0.0),
             zero<AkVec3>(),ak_geo_scale(sky.sun,-1.0),ambient,origin,false,true);
         if sky.sun.y < -0.045 {
-            sun.data_.intensity = 0.21*ak_sky_fade(0.045,0.35,-sky.sun.y);
+            sun.data_.intensity = 0.21*ak_sky_fade(0.045,0.35,sky.moon.y)*sky.phase;
             sun.data_.color = AkVec3(0.47,0.68,1.0);
-            sun.forward = sky.sun;
+            sun.forward = ak_geo_scale(sky.moon,-1.0);
         }
         for i in 0..len(&lights) {
             if lights[i].data_.kind == 0 { lights[i] = sun; return move lights; }

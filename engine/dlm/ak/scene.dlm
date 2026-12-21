@@ -169,6 +169,8 @@ native {
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("rotor")) { return 53; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("fracture")) { return 54; }
+        if version >= 36 && ak_scene_equals(input,command,utf8_bytes("geosky")) { return 56; }
+        if version >= 36 && ak_scene_equals(input,command,utf8_bytes("modules")) { return 55; }
         if version >= 34 && ak_scene_equals(input,command,utf8_bytes("weapon")) { return 51; }
         if version >= 34 && ak_scene_equals(input,command,utf8_bytes("barrier")) { return 52; }
         if version >= 33 && ak_scene_equals(input,command,utf8_bytes("health")) { return 50; }
@@ -236,7 +238,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 35 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 36 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -247,7 +249,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 35 { return result; }
+        if start > count || version < 1 || version > 36 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -991,7 +993,22 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 54 {
+                if kind == 56 {
+                    let active: U32 = ak_scene_u32(input,&mut cursor);
+                    let mut clock: AkGeoClock = zero<AkGeoClock>();
+                    clock.active = active != 0;
+                    for k in 0..10 { clock.values[k] = ak_scene_f32(input,&mut cursor); }
+                    if !cursor.valid || active > 1 || !scene.world.weather.enabled || scene.world.weather.geo.values[3] != 0.0 ||
+                        !ak_geo_clock_valid(clock) { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    scene.world.weather.geo = clock;
+                } else if kind == 55 {
+                    let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
+                    let mask: U32 = ak_scene_u32(input,&mut cursor);
+                    if id.index == 0 || mask == 0 || (mask & ~U32(253788)) != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    let e: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
+                    if e.modules != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    e.modules = mask;
+                } else if kind == 54 {
                     if !ak_break_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 } else if kind == 53 {
                     if !ak_rotor_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
@@ -1881,6 +1898,11 @@ native {
             if scene.physics.colliders[i].fracture.cells != 0 { version = 35; break; }
             if scene.physics.colliders[i].barrier.preset != 0 && version < 34 { version = 34; }
         }
+        for i in 0..len(&scene.world.order) {
+            let id: AkEntityId = ak_ecs_id_at(&scene.world,i);
+            if scene.world.entities[cast<USize>(id.index)-1].modules != 0 { version = 36; break; }
+        }
+        if scene.world.weather.enabled && scene.world.weather.geo.values[3] != 0.0 { version = 36; }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
         if version >= 35 && !ak_break_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
@@ -1965,6 +1987,11 @@ native {
             if !ak_scene_emit_real(output,cast<F64>(w.level)) { return -5; }
             if !ak_scene_emit_real(output,cast<F64>(w.waves)) { return -5; }
             if !ak_scene_emit_real(output,cast<F64>(w.absorption)) { return -5; }
+            if w.geo.values[3] != 0.0 {
+                push(output,U8(10)); ak_text_append(output,utf8_bytes("geosky"));
+                if w.geo.active { ak_scene_emit_signed(output,1); } else { ak_scene_emit_signed(output,0); }
+                for k in 0..10 { if !ak_scene_emit_real(output,cast<F64>(w.geo.values[k])) { return -5; } }
+            }
             push(output,U8(10));
         }
         let mut count: USize = len(&world.order);
@@ -1976,6 +2003,11 @@ native {
         }
         for row in 0..count {
             let id: AkEntityId = ak_ecs_id_at(world, row);
+            let modules: U32 = world.entities[cast<USize>(id.index)-1].modules;
+            if modules != 0 {
+                ak_text_append(output,utf8_bytes("modules")); ak_scene_emit_id(output,id);
+                ak_scene_emit_signed(output,cast<I64>(modules)); push(output,U8(10));
+            }
             let weapon: AkWeaponProfile = world.entities[cast<USize>(id.index)-1].weapon;
             if weapon.magazine != 0 && !ak_weapon_save(output,id,weapon) { return -5; }
             if weapon.rotor.length != 0.0 && !ak_rotor_save(output,id,weapon.rotor) { return -5; }

@@ -129,8 +129,8 @@ native {
     }
 
     fn ak_section(id: USize) -> Utf8 {
-        let names: Array<Utf8,15> = array<Array<Utf8,15>>("Object","Transform","Mesh Renderer","Camera","Light","Sprite",
-            "Material","Animation","Particles","Behaviour","Physics","World cell","Bounds","Rect Transform","Component");
+        let names: Array<Utf8,18> = array<Array<Utf8,18>>("Object","Transform","Mesh Renderer","Camera","Light","Sprite",
+            "Material","Animation","Particles","Behaviour","Physics","World cell","Bounds","Rect Transform","Health","Weapon","Object Pool","Scripts");
         return names[id];
     }
 
@@ -171,7 +171,20 @@ native {
     fn ak_inspect_groups(app: &AkEditor, rows: &mut AkPanelRows) -> Unit {
         let mut result: Buffer<USize> = buffer<USize>(0);
         let filter: Bool = ak_inspect_filtering(app);
-        for section in 0..13 {
+        if ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) == 0 { return; }
+        let entity: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
+        for section in 0..18 {
+            if section == 9 && entity.script.kind == 0 { continue; }
+            if section == 8 && entity.emitter.mode == 0 { continue; }
+            if section == 6 && !entity.surface.enabled { continue; }
+            if section == 10 && ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected) >= len(&app.doc.live.scene.physics.bodies) { continue; }
+            if (section == 11 || section == 12) && (entity.modules & (U32(1) << cast<U32>(section))) == 0 { continue; }
+            if section >= 14 {
+                if ((section == 14 && entity.health.maximum > 0.0) || (section == 15 && entity.weapon.magazine != 0) ||
+                    (section == 16 && entity.life.profile.capacity != 0) || (section == 17 && len(&entity.behaviours) != 0)) &&
+                    (!filter || ak_inspect_match(app,ak_section(section))) { push(&mut result,900+section); }
+                continue;
+            }
             let mut shown: Bool = false;
             let closed: Bool = !filter && (app.desk.groups & (U32(1) << cast<U32>(section))) != 0;
             let all: Bool = !filter || ak_inspect_match(app,ak_section(section));
@@ -558,7 +571,21 @@ native {
                 let mut shape: U32 = 93;
                 if !ak_inspect_filtering(app) && (app.desk.groups & (U32(1) << cast<U32>(section))) != 0 { shape = 111; }
                 ak_symbol(canvas,r.x,y+6,shape,0xffbdc7d7);
-                ak_ink(canvas,AkRect(r.x+23,y,r.w-59,27),ak_section(section),0xffe4ebf6);
+                if ak_module_header(section) {
+                    let mut right: I32 = r.x+r.w-25;
+                    ak_ink_center(canvas,AkRect(right,y,24,27),utf8_bytes("x"),16,0xffffa992);
+                    if ak_module_panel(section) {
+                        right = right-42;
+                        ak_ink_center(canvas,AkRect(right,y,41,27),utf8_bytes("Edit"),14,0xff8bcaff);
+                    }
+                    if ak_module_switch(section) {
+                        right = right-39;
+                        let off: Bool = (entity.modules & (U32(1) << cast<U32>(section))) != 0;
+                        if off { ak_ink_center(canvas,AkRect(right,y,38,27),utf8_bytes("Off"),14,0xffffad83); }
+                        else { ak_ink_center(canvas,AkRect(right,y,38,27),utf8_bytes("On"),14,0xff80e2c6); }
+                    }
+                    ak_ink(canvas,AkRect(r.x+23,y,right-r.x-25,27),ak_section(section),0xffe4ebf6);
+                } else { ak_ink(canvas,AkRect(r.x+23,y,r.w-59,27),ak_section(section),0xffe4ebf6); }
                 if section == 1 { ak_ink(canvas,AkRect(r.x+r.w-29,y-2,27,26),"...",0xffced7e5); }
                 continue;
             }
