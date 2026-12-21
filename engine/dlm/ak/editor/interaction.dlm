@@ -159,7 +159,7 @@ native {
         if app.field_ == 36 { ak_palette_press(app,layout,x,y); return; }
         if app.field_ == 67 || app.field_ == 68 { app.field_ = 0; return; }
         if app.field_ != 0 {
-            let overlay: Bool = (app.arms.open && app.play.panel && app.field_ >= 850 && app.field_ <= 909) ||
+            let overlay: Bool = (app.arms.open && app.play.panel && app.field_ >= 850 && app.field_ <= 911) ||
                 (app.health.open && app.play.panel && app.field_ >= 282 && app.field_ <= 295) ||
                 (app.pools.open && app.play.panel && app.field_ >= 266 && app.field_ <= 268) ||
                 (app.query.open && app.play.panel && (app.field_ == 264 || app.field_ == 265)) ||

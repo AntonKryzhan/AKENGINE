@@ -44,12 +44,33 @@ native {
         owner: AkEntityId; other: AkEntityId; code: U32; material: U32; energy: F32;
         point: AkWorldPosition; normal: AkVec3;
     }
+    // The flight index is derived data. Profile edits and cut occupancy are read live at narrow phase.
+    record AkFlightStamp repr(C) {
+        enabled: Bool; shape: U32; body: USize; origin: AkWorldPosition; rotation: AkQuat;
+        local: AkQuat; center: AkVec3; half: AkVec3; radius: F32; height: F32; slot: USize;
+    }
+    record AkBlastContact repr(C) {
+        source: AkEntityId; target: AkEntityId; collider: USize; point: AkWorldPosition;
+        normal: AkVec3; direction: AkVec3; velocity: AkVec3; weight: F32; distance: F32;
+    }
+    record AkImpactStats repr(C) {
+        rebuilds: U64; refits: U64; reused: U64; blasts: U64; covered: U64; affected: U64;
+        separated: U64; detached: U64; reawakened: U64; refreshed: U64; kicked: U64;
+    }
+
+    record AkCutRun repr(C) { column: USize; mask: U32; }
+    record AkCutRegion repr(C) { first: USize; last: USize; size: USize; }
+    record AkCutSearch repr(C) {
+        free_: Buffer<U32>; runs: Buffer<AkCutRun>; regions: Buffer<AkCutRegion>;
+    }
+
     record AkArsenal repr(C) {
         cutting: Bool; thermo: Bool; capture_shots: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
         members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;
         flights: Buffer<AkFlight>; events: Buffer<AkShotEvent>;
         proxies: Buffer<AkPhysicsProxy>; shapes: Buffer<AkPhysicsShape>; motion: Buffer<AkVec3>;
-        farthest: Buffer<USize>;
+        farthest: Buffer<USize>; changes: Buffer<USize>; stamps: Buffer<AkFlightStamp>; index_dt: F32;
+        search: AkCutSearch; impacts: AkImpactStats; pulses: Buffer<AkBlastContact>; nearest: Buffer<USize>; chip_layers: Buffer<U32>; receivers: Buffer<AkBlastContact>;
         fired: U64; hits: U64; pierced: U64; bounced: U64; empty: U64; reloads: U64;
         rejected: U64; casts: U64; narrow: U64;
     }

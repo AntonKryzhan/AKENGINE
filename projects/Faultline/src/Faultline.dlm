@@ -213,39 +213,6 @@ native {
 
     fn ft_explode(f: &mut FtState, s: &mut AkScene, g: &mut AkGameState, p: AkWorldPosition, n: AkVec3) -> Unit {
         let center: AkWorldPosition = ak_world_add_offset(p,ak_geo_scale(n,0.13),1024.0);
-        let radius: F32 = ak_pc_max(0.25,s.world.entities[f.rpg].weapon.blast);
-        for j in 1..len(&f.parts) {
-            let m: FtMember = f.parts[j];
-            if m.profile == 0 || m.state == 3 { continue; }
-            let b: AkPhysicsBody = s.physics.bodies[m.body];
-            let c: AkPhysicsCollider = s.physics.colliders[m.col];
-            let toward: AkVec3 = ak_world_relative(center,b.position,1024.0);
-            let near: AkVec3 = ak_pc_closest_box(ak_cut_inverse(b.rotation,toward),c.extent);
-            let offset: AkVec3 = ak_geo_rotate(b.rotation,near);
-            let gap: F32 = ak_geo_length(ak_geo_subtract(toward,offset));
-            if gap > radius { continue; }
-            let dir: AkVec3 = ak_geo_normalize(ak_geo_subtract(AkVec3(0.0,0.48,0.0),toward),n);
-            let power: F32 = (1.0-gap/radius);
-            let falloff: F32 = power*power;
-            // Blast impulse over the visible projected area. Use the local box inertia about its centre.
-            let v: AkVec3 = ak_cut_inverse(b.rotation,dir);
-            let h: AkVec3 = c.extent;
-            let area: F32 = 4.0*(abs(v.x)*h.y*h.z+abs(v.y)*h.x*h.z+abs(v.z)*h.x*h.y);
-            let dv: F32 = ak_pc_min(12.0,falloff*area*820.0/ak_pc_max(1.0,b.mass));
-            let impulse: AkVec3 = ak_geo_scale(dir,dv);
-            let torque: AkVec3 = ak_cut_inverse(b.rotation,ak_geo_cross(offset,impulse));
-            let angular: AkVec3 = AkVec3(3.0*torque.x/ak_pc_max(0.01,h.y*h.y+h.z*h.z),
-                3.0*torque.y/ak_pc_max(0.01,h.x*h.x+h.z*h.z),3.0*torque.z/ak_pc_max(0.01,h.x*h.x+h.y*h.y));
-            f.parts[j].spin = ak_character_limit(ak_geo_add(m.spin,ak_geo_rotate(b.rotation,angular)),4.0);
-            ft_wound(&mut f.parts[j],2.52*falloff,impulse);
-            if m.state == 2 {
-                ak_physics_wake(&mut s.physics,m.body);
-                s.physics.bodies[m.body].velocity = ak_geo_add(b.velocity,impulse);
-            } else if falloff > 0.075 && f.parts[j].strength > 0.0 {
-                let point: AkWorldPosition = ak_world_add_offset(b.position,offset,1024.0);
-                ak_cut_queue(&mut g.arsenal,AkStrike(m.col,point,dir,ak_geo_scale(dir,-1.0),2700.0*falloff,1));
-            }
-        }
         for j in 1..4 { ft_fx(f,s,j,center,g.elapsed,1.0); }
         let eye: AkWorldPosition = s.physics.bodies[f.body].position;
         let distance: F32 = ak_geo_length(ak_world_relative(center,eye,1024.0));
@@ -255,6 +222,23 @@ native {
     }
 
     fn ft_shots(f: &mut FtState, s: &mut AkScene, g: &mut AkGameState) -> Unit {
+        // Structural links belong to the villa. Exposure, impulses and surface cuts are shared engine results.
+        for i in 0..len(&g.arsenal.pulses) {
+            let h: AkBlastContact = g.arsenal.pulses[i];
+            let at: USize = cast<USize>(h.target.index)-1;
+            if at >= len(&f.map_) || f.map_[at] == 0 { continue; }
+            let j: USize = f.map_[at];
+            let m: FtMember = f.parts[j];
+            if m.state == 3 { continue; }
+            let b: AkPhysicsBody = s.physics.bodies[m.body];
+            let e: AkVec3 = s.physics.colliders[m.col].extent;
+            let lever: AkVec3 = ak_world_relative(h.point,b.position,1024.0);
+            let torque: AkVec3 = ak_cut_inverse(b.rotation,ak_geo_cross(lever,h.velocity));
+            let angular: AkVec3 = AkVec3(3.0*torque.x/ak_pc_max(0.01,e.y*e.y+e.z*e.z),
+                3.0*torque.y/ak_pc_max(0.01,e.x*e.x+e.z*e.z),3.0*torque.z/ak_pc_max(0.01,e.x*e.x+e.y*e.y));
+            f.parts[j].spin = ak_character_limit(ak_geo_add(m.spin,ak_geo_rotate(b.rotation,angular)),4.0);
+            ft_wound(&mut f.parts[j],2.52*h.weight,h.velocity);
+        }
         for j in 0..len(&g.arsenal.events) {
             let shot: AkShotEvent = g.arsenal.events[j];
             let rocket: Bool = shot.owner.index == cast<U32>(f.rpg+1);
@@ -350,25 +334,13 @@ native {
             }
             f.parts[j] = m;
         }
-        // Stagger support checks. A sleeping chip can lose its floor during a later collapse.
-        let phase: USize = cast<USize>(f.ticks%20);
-        let mut piece: USize = phase;
-        while piece < len(&s.world.pieces) {
-            let p: AkPiece = s.world.pieces[piece];
-            if p.flags == 2 {
-                let radius: F32 = ak_pc_min(p.half.x,ak_pc_min(p.half.y,p.half.z))*0.72;
-                let contact: AkPhysicsHit = ak_physics_sweep(&s.physics,p.origin,AkVec3(0.0,-0.047,0.0),
-                    radius,10,zero<AkEntityId>());
-                if !contact.hit && g.arsenal.fracture.physical < 96 {
-                    s.world.pieces[piece].flags = 1;
-                    s.world.pieces[piece].velocity = AkVec3(0.0,-0.28,0.0);
-                    g.arsenal.fracture.physical = g.arsenal.fracture.physical+1;
-                    if g.arsenal.fracture.sleeping != 0 { g.arsenal.fracture.sleeping = g.arsenal.fracture.sleeping-1; }
-                } else if contact.hit && g.arsenal.fracture.sleeping < 384 && p.life < 45.0 {
-                    s.world.pieces[piece].life = 45.0;
-                }
+        // Keep a bounded bed of rubble. The engine wakes sleeping chips when their support disappears.
+        if g.arsenal.fracture.sleeping < 384 {
+            let mut k: USize = cast<USize>(f.ticks%20);
+            while k < len(&s.world.pieces) {
+                if s.world.pieces[k].flags == 2 && s.world.pieces[k].life < 45.0 { s.world.pieces[k].life = 45.0; }
+                k = k+20;
             }
-            piece = piece+20;
         }
         for k in 0..len(&f.trim) {
             let d: FtTrim = f.trim[k]; let parent: FtMember = f.parts[d.parent];
@@ -871,6 +843,10 @@ native {
         ft_num(" released=",cast<U64>(f.detached)); ft_num(" shattered=",cast<U64>(f.broken));
         ft_num(" chips=",cast<U64>(len(&s.world.pieces))); ft_num(" overflow=",g.arsenal.fracture.overflow);
         ft_num(" reloads=",g.arsenal.reloads);
+        ft_num(" builds=",g.arsenal.impacts.rebuilds); ft_num(" refits=",g.arsenal.impacts.refits); ft_num(" reuse=",g.arsenal.impacts.reused);
+        ft_num(" targets=",g.arsenal.impacts.affected); ft_num(" cover=",g.arsenal.impacts.covered);
+        ft_num(" split=",g.arsenal.impacts.separated); ft_num(" wake=",g.arsenal.impacts.reawakened);
+        ft_num(" meshes=",g.arsenal.impacts.refreshed); ft_num(" kicks=",g.arsenal.impacts.kicked);
         let at: AkVec3 = ak_world_relative(s.physics.bodies[f.body].position,zero<AkWorldPosition>(),1024.0);
         ft_num(" heightCm=",cast<U64>(floor(ak_pc_max(0.0,100.0*at.y))));
         os_console(utf8_bytes("\n"),false);

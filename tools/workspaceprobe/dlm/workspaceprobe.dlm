@@ -2316,7 +2316,188 @@ native {
         return ak_editor_commit_text(a);
     }
 
+    fn probe_flight_order() -> I32 {
+        let mut w: AkPhysicsWorld = ak_physics_default();
+        let mut cached: AkArsenal = zero<AkArsenal>();
+        let dt: F32 = 1.0/60.0;
+        for i in 0..24 {
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = AkEntityId(cast<U32>(i+1),1); b.kind = 2; b.mass = 8.0; b.flags = 1;
+            b.position = ak_world_make(1000.0+cast<F64>(i)*2.0,0.0,0.0,1024.0);
+            b.rotation = ak_geo_quat_identity();
+            if !ak_physics_add_body(&mut w,b) { return 67; }
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.body = i; c.layer = 1; c.flags = 1; c.kind = 1; c.rotation = b.rotation;
+            c.extent = AkVec3(1.0,0.5,0.5);
+            if i == 7 { c.extent.x = 40.0; }
+            if !ak_physics_add_collider(&mut w,c) { return 68; }
+            if i == 0 {
+                c.center.x = 0.75;
+                if !ak_physics_add_collider(&mut w,c) { return 69; }
+            }
+        }
+        for tick in 0..72 {
+            for j in 0..5 {
+                let x: F64 = 980.0+cast<F64>((tick*31+j*19)%100);
+                w.bodies[j].position = ak_world_make(x,0.0,0.0,1024.0);
+                w.bodies[j].velocity.x = cast<F32>(j+tick)-25.0;
+            }
+            if tick == 16 { w.colliders[8].layer = 0; }
+            if tick == 31 { w.colliders[8].layer = 2; }
+            if tick == 45 { w.colliders[6].rotation = ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),0.7); }
+            ak_flight_index(&w,&mut cached,dt);
+            let mut cold: AkArsenal = zero<AkArsenal>();
+            ak_flight_index(&w,&mut cold,dt);
+            if len(&cold.proxies) != len(&cached.proxies) { return 70; }
+            for i in 0..len(&cold.proxies) {
+                let a: AkPhysicsProxy = cached.proxies[i];
+                let b: AkPhysicsProxy = cold.proxies[i];
+                if a.collider != b.collider || cached.stamps[a.collider].slot != i || cold.farthest[i] != cached.farthest[i] ||
+                    !ak_world_cells_equal(a.low.cell,b.low.cell) || !ak_world_cells_equal(a.high.cell,b.high.cell) ||
+                    a.low.x != b.low.x || a.high.x != b.high.x || a.low.z != b.low.z || a.high.z != b.high.z ||
+                    ak_flight_begin(&cached,b.low) != ak_flight_begin(&cold,b.low) { return 71; }
+            }
+        }
+        if cached.impacts.rebuilds != 3 || cached.impacts.refits != 69 { return 72; }
+        return 0;
+    }
+
+    fn probe_cut_regions() -> I32 {
+        let mut v: AkCutVolume = zero<AkCutVolume>();
+        let mut work: AkCutSearch = zero<AkCutSearch>();
+        v.nx = 2; v.ny = 2; v.nz = 32;
+        resize(&mut v.bits_,4);
+        v.bits_[0] = 2147483649; v.bits_[3] = 1; v.remaining = 3;
+        ak_cut_regions(&v,&mut work);
+        if len(&work.regions) != 3 || ak_cut_popcount(U32(4294967295)) != 32 { return 40; }
+        v.bits_[1] = 4294967295; v.remaining = 35;
+        ak_cut_regions(&v,&mut work);
+        if len(&work.regions) != 1 || work.regions[0].size != 35 { return 41; }
+        // A single incoming row can touch several disjoint runs, also from their middle.
+        v.bits_[0] = 196; v.bits_[1] = 495; v.bits_[3] = 0; v.remaining = 11;
+        ak_cut_regions(&v,&mut work);
+        if len(&work.regions) != 2 || work.regions[0].size != 5 || work.regions[1].size != 6 { return 42; }
+        v.remaining = 0;
+        ak_cut_regions(&v,&mut work);
+        if len(&work.regions) != 0 || len(&work.runs) != 0 { return 43; }
+        return 0;
+    }
+
+    fn probe_impacts() -> I32 {
+        let code: I32 = probe_cut_regions();
+        if code != 0 { return code; }
+        let mut s: AkScene = zero<AkScene>();
+        let mut g: AkGameState = zero<AkGameState>();
+        s.physics = ak_physics_default();
+        resize(&mut s.world.entities,2);
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,1023.0,1024.0);
+        let axis: AkVec3 = AkVec3(0.0,0.0,1.0);
+        let ray: AkVec3 = ak_geo_scale(axis,3.5);
+        let dt: F32 = 1.0/60.0;
+        let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        c.kind = 1; c.flags = 1; c.layer = 1; c.mask = 1; c.rotation = ak_geo_quat_identity();
+        c.extent = AkVec3(0.5,0.5,0.5);
+        ak_editor_solid_apply(&mut c,1);
+        for i in 0..2 {
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = AkEntityId(cast<U32>(i+1),1); b.flags = 1;
+            b.position = ak_world_add_offset(origin,ak_geo_scale(axis,2.0+2.0*cast<F32>(i)),1024.0);
+            b.rotation = ak_geo_quat_identity(); b.mass = 8.0;
+            if i == 1 { b.kind = 2; }
+            if !ak_physics_add_body(&mut s.physics,b) { return 44; }
+            c.body = i;
+            if !ak_physics_add_collider(&mut s.physics,c) { return 45; }
+        }
+        c.center.z = 0.125;
+        if !ak_physics_add_collider(&mut s.physics,c) { return 46; }
+        ak_flight_index(&s.physics,&mut g.arsenal,dt);
+        ak_flight_index(&s.physics,&mut g.arsenal,dt);
+        if g.arsenal.impacts.rebuilds != 1 || g.arsenal.impacts.reused != 1 { return 47; }
+        ak_blast_collect(&s.physics,&mut g.arsenal,zero<AkEntityId>(),origin,3.8,axis,1);
+        if len(&g.arsenal.receivers) != 2 || g.arsenal.nearest[1] == 0 { return 48; }
+        let target: AkBlastContact = g.arsenal.receivers[g.arsenal.nearest[1]-1];
+        if abs(target.distance-3.5) > 0.001 || target.collider != 1 ||
+            ak_blast_cover(&s.physics,&g.arsenal,origin,ray,1,1) != 0.0 { return 49; }
+        ak_blast_collect(&s.physics,&mut g.arsenal,zero<AkEntityId>(),origin,5.0,axis,2);
+        if len(&g.arsenal.receivers) != 0 || ak_blast_cover(&s.physics,&g.arsenal,origin,ray,1,2) != 1.0 { return 50; }
+        s.physics.bodies[1].velocity.x = 2.0;
+        if ak_flight_scan(&s.physics,&mut g.arsenal,dt) && len(&g.arsenal.changes) == 0 { return 51; }
+        s.physics.bodies[1].velocity.x = 0.0;
+        s.physics.colliders[0].flags = 0;
+        if ak_flight_scan(&s.physics,&mut g.arsenal,dt) && len(&g.arsenal.changes) == 0 { return 52; }
+        s.physics.colliders[0].flags = 1;
+        s.physics.colliders[0].extent.x = 0.75;
+        if ak_flight_scan(&s.physics,&mut g.arsenal,dt) && len(&g.arsenal.changes) == 0 { return 53; }
+        s.physics.colliders[0].extent.x = 0.5;
+        let saved: AkWorldPosition = s.physics.bodies[0].position;
+        s.physics.bodies[0].position = ak_world_add_offset(saved,AkVec3(1024.0,0.0,0.0),1024.0);
+        if ak_flight_scan(&s.physics,&mut g.arsenal,dt) && len(&g.arsenal.changes) == 0 { return 54; }
+        s.physics.bodies[0].position = saved;
+        if ak_flight_scan(&s.physics,&mut g.arsenal,dt*2.0) { return 55; }
+        s.world.entities[0].mesh.mesh = ak_text_copy(utf8_bytes("builtin:cube"));
+        s.world.entities[0].transform.value.scale = AkVec3(1.0,1.0,1.0);
+        s.physics.colliders[0].fracture = ak_break_default(1);
+        s.physics.colliders[0].fracture.cells = 8;
+        if ak_cut_attach(&mut s,0) != 1 || s.physics.cuts[0].remaining != 512 { return 56; }
+        for y in 3..5 {
+            for x in 3..5 {
+                for z in 0..8 { ak_cut_mark(&mut s.physics.cuts[0],x+y*8,z); }
+            }
+        }
+        ak_cut_split(&mut s,&mut g,0);
+        let workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_cut_refresh(&mut s,&mut g,0,&workers);
+        if g.arsenal.impacts.separated != 0 || !ak_flight_scan(&s.physics,&mut g.arsenal,dt) || len(&g.arsenal.changes) != 0 ||
+            ak_blast_cover(&s.physics,&g.arsenal,origin,ray,1,1) != 1.0 { return 57; }
+        let mut p: AkWeaponProfile = ak_weapon_default(0);
+        p.power = 0.0; p.blast = 5.0; p.layers = 1;
+        g.arsenal.capture_shots = true;
+        ak_weapon_blast(&mut s,&mut g,zero<AkEntityId>(),p,origin,axis,0);
+        if len(&g.arsenal.pulses) != 2 || s.physics.bodies[1].velocity.z <= 0.0 ||
+            abs(s.physics.bodies[1].velocity.z-g.arsenal.pulses[1].velocity.z) > 0.0001 { return 58; }
+        for k in 0..64 {
+            if (s.physics.cuts[0].bits_[k] & U32(8)) != 0 { ak_cut_mark(&mut s.physics.cuts[0],k,3); }
+        }
+        ak_cut_heat(&mut s.physics.cuts[0],0,200000.0);
+        ak_cut_split(&mut s,&mut g,0);
+        ak_cut_refresh(&mut s,&mut g,0,&workers);
+        if s.physics.cuts[0].remaining != 240 || s.physics.cuts[0].bits_[0] != 240 ||
+            g.arsenal.impacts.separated != 1 || g.arsenal.impacts.detached != 180 ||
+            len(&s.world.pieces) != 1 || len(&s.world.broken[0].mesh.indices) == 0 { return 59; }
+        let layer: AkPhysicsCollider = s.physics.colliders[0];
+        ak_cut_cool(&mut s.physics.cuts[0],layer,0.06);
+        if len(&s.physics.cuts[0].active) != 0 { return 60; }
+        let mut chip: AkPiece = s.world.pieces[0];
+        chip.origin = ak_world_add_offset(origin,axis,1024.0); chip.flags = 2; chip.age = 0.1;
+        chip.velocity = zero<AkVec3>();
+        s.world.pieces[0] = chip; g.arsenal.fracture.sleeping = 1; g.arsenal.fracture.physical = 0;
+        ak_cut_support(&mut s,&mut g);
+        if s.world.pieces[0].flags != 1 || s.world.pieces[0].velocity.y >= 0.0 || g.arsenal.fracture.sleeping != 0 { return 61; }
+        resize(&mut s.world.pieces,0);
+        for k in 0..40 { push(&mut s.world.pieces,chip); }
+        g.arsenal.fracture.physical = 0; g.arsenal.fracture.sleeping = 40;
+        ak_blast_chips(&mut s,&mut g,origin,p);
+        if g.arsenal.fracture.physical != 32 || g.arsenal.fracture.sleeping != 8 || g.arsenal.impacts.kicked != 32 { return 62; }
+        g.arsenal.fracture.physical = 96;
+        s.world.pieces[0].flags = 2; s.world.pieces[0].origin = origin;
+        ak_blast_chips(&mut s,&mut g,origin,p);
+        if s.world.pieces[0].flags != 2 || g.arsenal.fracture.physical != 96 { return 63; }
+        let sample: AkFlight = ak_flight_sample(p,120.0,s.physics.config.gravity);
+        if sample.distance != 120.0 || sample.age <= 0.0 || sample.velocity.z >= p.speed || sample.velocity.y >= 0.0 ||
+            ak_flight_sample(p,p.range+0.1,s.physics.config.gravity).velocity.z != 0.0 { return 64; }
+        p.instant = 1;
+        if ak_flight_sample(p,p.range,s.physics.config.gravity).velocity.z != p.speed { return 65; }
+        let fresh: AkImpactResult = ak_arms_compare(p,1,0.5,0.0);
+        let worn: AkImpactResult = ak_arms_material_test(p,1,0.5,0.0,100.0);
+        if worn.retained <= fresh.retained { return 66; }
+        return 0;
+    }
+
     fn probe_weapons() -> I32 {
+        let order: I32 = probe_flight_order();
+        if order != 0 { return order; }
+        let checks: I32 = probe_impacts();
+        if checks != 0 { return checks; }
         let mut a: AkEditor = zero<AkEditor>();
         if !ak_edit_new(&mut a.doc,false) || !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:cube")) { return 1; }
         let id: AkEntityId = a.doc.live.selected;
@@ -2416,6 +2597,9 @@ native {
         if ak_flight_response(layer,p,&f,hit).code != 1 { return 17; }
         if !probe_arms_click(&mut a,vp,34) || !probe_arms_number(&mut a,vp,37,"8") ||
             !probe_arms_number(&mut a,vp,38,"45") || probe_arms_number(&mut a,vp,38,"91") ||
+            !probe_arms_number(&mut a,vp,60,"80") || !probe_arms_number(&mut a,vp,61,"32.5") ||
+            probe_arms_number(&mut a,vp,61,"101") || probe_arms_number(&mut a,vp,60,"-1") ||
+            a.arms.distance != 80.0 || a.arms.wear != 32.5 ||
             a.arms.depth != 8.0 || a.arms.angle != 45.0 || !probe_arms_click(&mut a,vp,27) || a.arms.list != 1 ||
             a.doc.live.scene.physics.colliders[0].barrier.wear != 0.0 { return 25; }
         ak_component_draw(&mut canvas,&a,vp);

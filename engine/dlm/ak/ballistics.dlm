@@ -110,7 +110,7 @@ native {
     }
 
     fn ak_weapon_update(s: &mut AkScene, g: &mut AkGameState, seconds: F64) -> Unit {
-        resize(&mut g.arsenal.events,0);
+        resize(&mut g.arsenal.events,0); resize(&mut g.arsenal.pulses,0);
         for i in 0..len(&g.arsenal.commands) {
             let cmd: AkWeaponCommand = g.arsenal.commands[i];
             let at: USize = cast<USize>(cmd.id.index)-1;
@@ -168,33 +168,132 @@ native {
         }
     }
 
-    // Cache target bounds once for the entire active batch. Keep the broad phase in world cells.
-    fn ak_flight_index(w: &AkPhysicsWorld, a: &mut AkArsenal, seconds: F32) -> Unit {
-        resize(&mut a.proxies,0); resize(&mut a.shapes,len(&w.colliders)); resize(&mut a.motion,len(&w.bodies));
-        for i in 0..len(&w.bodies) {
-            a.motion[i] = zero<AkVec3>();
-            if w.bodies[i].kind != 0 && !w.bodies[i].sleeping { a.motion[i] = w.bodies[i].velocity; }
-        }
+    fn ak_index_vec(a: AkVec3, b: AkVec3) -> Bool {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+    fn ak_index_rot(a: AkQuat, b: AkQuat) -> Bool {
+        return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+    }
+
+    // Finish detecting changes before updating shared body velocities for compound colliders.
+    fn ak_flight_scan(w: &AkPhysicsWorld, a: &mut AkArsenal, seconds: F32) -> Bool {
+        resize(&mut a.changes,0);
+        if a.index_dt != seconds || len(&a.stamps) != len(&w.colliders) || len(&a.motion) != len(&w.bodies) { return false; }
         for i in 0..len(&w.colliders) {
-            let c: AkPhysicsCollider = w.colliders[i];
-            let b: AkPhysicsBody = w.bodies[c.body];
-            if (c.flags & U32(3)) != 1 || !ak_physics_enabled(b) || c.layer == 0 { continue; }
-            a.shapes[i] = ak_physics_shape(b,c,zero<AkVec3>());
-            let box_: AkAabb = ak_pc_bounds(a.shapes[i]);
-            let v: AkVec3 = ak_geo_scale(a.motion[c.body],seconds);
-            let lo: AkVec3 = ak_geo_add(box_.minimum,ak_geo_min(v,zero<AkVec3>()));
-            let hi: AkVec3 = ak_geo_add(box_.maximum,ak_geo_max(v,zero<AkVec3>()));
-            push(&mut a.proxies,AkPhysicsProxy(ak_world_add_offset(b.position,lo,1024.0),ak_world_add_offset(b.position,hi,1024.0),i));
+            let c: &AkPhysicsCollider = &w.colliders[i];
+            let b: &AkPhysicsBody = &w.bodies[c.body];
+            let old: &AkFlightStamp = &a.stamps[i];
+            let enabled: Bool = (c.flags & U32(3)) == 1 && (b.flags & U32(1)) != 0 && c.layer != 0;
+            if old.enabled != enabled { return false; }
+            if !enabled { continue; }
+            let mut velocity: AkVec3 = zero<AkVec3>();
+            if b.kind != 0 && !b.sleeping { velocity = b.velocity; }
+            if old.body != c.body || old.shape != c.kind || !ak_world_cells_equal(b.position.cell,old.origin.cell) ||
+                b.position.x != old.origin.x || b.position.y != old.origin.y || b.position.z != old.origin.z ||
+                !ak_index_vec(a.motion[c.body],velocity) || !ak_index_rot(old.rotation,b.rotation) ||
+                !ak_index_rot(old.local,c.rotation) || !ak_index_vec(old.center,c.center) ||
+                !ak_index_vec(old.half,c.extent) || old.radius != c.radius || old.height != c.half_height {
+                push(&mut a.changes,i);
+                if len(&a.changes) > 1+len(&a.proxies)/3 { return false; }
+            }
         }
-        ak_physics_proxy_sort(&mut a.proxies);
-        // The prefix maximum is monotone even when a wide shape overlaps smaller ones.
-        resize(&mut a.farthest,len(&a.proxies));
+        return true;
+    }
+
+    fn ak_flight_begin(a: &AkArsenal, lo: AkWorldPosition) -> USize {
+        let mut begin: USize = 0;
+        let mut end: USize = len(&a.proxies);
+        while begin < end {
+            let mid: USize = begin+(end-begin)/2;
+            let limit: AkWorldPosition = a.proxies[a.farthest[mid]].high;
+            if ak_physics_axis_before(limit.cell.x,limit.x,lo.cell.x,lo.x) { begin = mid+1; }
+            else { end = mid; }
+        }
+        return begin;
+    }
+
+
+    // A changed pose only invalidates that proxy. Repair the prefix from the first moved slot.
+    fn ak_flight_proxy(w: &AkPhysicsWorld, a: &mut AkArsenal, i: USize) -> AkPhysicsProxy {
+        let c: AkPhysicsCollider = w.colliders[i];
+        let b: AkPhysicsBody = w.bodies[c.body];
+        let slot: USize = a.stamps[i].slot;
+        a.stamps[i] = AkFlightStamp(true,c.kind,c.body,b.position,b.rotation,c.rotation,c.center,c.extent,c.radius,c.half_height,slot);
+        a.shapes[i] = ak_physics_shape(b,c,zero<AkVec3>());
+        let box_: AkAabb = ak_pc_bounds(a.shapes[i]);
+        let mut motion: AkVec3 = zero<AkVec3>();
+        if b.kind != 0 && !b.sleeping { motion = b.velocity; }
+        a.motion[c.body] = motion;
+        let v: AkVec3 = ak_geo_scale(motion,a.index_dt);
+        let lo: AkVec3 = ak_geo_add(box_.minimum,ak_geo_min(v,zero<AkVec3>()));
+        let hi: AkVec3 = ak_geo_add(box_.maximum,ak_geo_max(v,zero<AkVec3>()));
+        return AkPhysicsProxy(ak_world_add_offset(b.position,lo,1024.0),ak_world_add_offset(b.position,hi,1024.0),i);
+    }
+
+    fn ak_flight_order(a: &mut AkArsenal, start: USize) -> USize {
+        let mut first: USize = start;
+        let total: USize = len(&a.proxies);
+        let mut budget: USize = total;
+        for i in start..total {
+            if i == 0 || !ak_physics_proxy_before(a.proxies[i],a.proxies[i-1]) { continue; }
+            let item: AkPhysicsProxy = a.proxies[i];
+            let mut j: USize = i;
+            while j > 0 && ak_physics_proxy_before(item,a.proxies[j-1]) {
+                a.proxies[j] = a.proxies[j-1]; j = j-1;
+                budget = budget-1;
+                if budget == 0 {
+                    // Teleports can change the entire order. Bound work by falling back to heap sort.
+                    a.proxies[j] = item;
+                    ak_physics_proxy_sort(&mut a.proxies);
+                    return 0;
+                }
+            }
+            a.proxies[j] = item;
+            if j < first { first = j; }
+        }
+        return first;
+    }
+
+    fn ak_flight_index(w: &AkPhysicsWorld, a: &mut AkArsenal, seconds: F32) -> Unit {
+        let mut start: USize = 0;
+        if ak_flight_scan(w,a,seconds) {
+            if len(&a.changes) == 0 {
+                a.impacts.reused = wrapping_add(a.impacts.reused,U64(1)); return;
+            }
+            a.impacts.refits = wrapping_add(a.impacts.refits,U64(1));
+            start = len(&a.proxies);
+            let count: USize = len(&a.changes);
+            for j in 0..count {
+                let i: USize = a.changes[j];
+                let slot: USize = a.stamps[i].slot;
+                let proxy: AkPhysicsProxy = ak_flight_proxy(w,a,i);
+                a.proxies[slot] = proxy;
+                if slot < start { start = slot; }
+            }
+            start = ak_flight_order(a,start);
+        } else {
+            a.impacts.rebuilds = wrapping_add(a.impacts.rebuilds,U64(1));
+            a.index_dt = seconds; resize(&mut a.stamps,len(&w.colliders));
+            resize(&mut a.proxies,0); resize(&mut a.shapes,len(&w.colliders)); resize(&mut a.motion,len(&w.bodies));
+            for i in 0..len(&w.colliders) {
+                let c: &AkPhysicsCollider = &w.colliders[i];
+                if (c.flags & U32(3)) != 1 || !ak_physics_enabled(w.bodies[c.body]) || c.layer == 0 {
+                    a.stamps[i].enabled = false; continue;
+                }
+                let proxy: AkPhysicsProxy = ak_flight_proxy(w,a,i);
+                push(&mut a.proxies,proxy);
+            }
+            ak_physics_proxy_sort(&mut a.proxies);
+            resize(&mut a.farthest,len(&a.proxies));
+        }
         let mut far: USize = 0;
-        for i in 0..len(&a.proxies) {
+        if start > 0 { far = a.farthest[start-1]; }
+        for i in start..len(&a.proxies) {
             let first: AkWorldPosition = a.proxies[far].high;
             let last: AkWorldPosition = a.proxies[i].high;
             if ak_physics_axis_before(first.cell.x,first.x,last.cell.x,last.x) { far = i; }
             a.farthest[i] = far;
+            a.stamps[a.proxies[i].collider].slot = i;
         }
     }
 
@@ -296,14 +395,7 @@ native {
         a.casts = wrapping_add(a.casts,U64(1));
         let lo: AkWorldPosition = ak_world_add_offset(f.position,ak_geo_min(move_,zero<AkVec3>()),1024.0);
         let hi: AkWorldPosition = ak_world_add_offset(f.position,ak_geo_max(move_,zero<AkVec3>()),1024.0);
-        let mut begin: USize = 0;
-        let mut end: USize = len(&a.proxies);
-        while begin < end {
-            let mid: USize = begin+(end-begin)/2;
-            let limit: AkWorldPosition = a.proxies[a.farthest[mid]].high;
-            if ak_physics_axis_before(limit.cell.x,limit.x,lo.cell.x,lo.x) { begin = mid+1; }
-            else { end = mid; }
-        }
+        let begin: USize = ak_flight_begin(&*a,lo);
         for j in begin..len(&a.proxies) {
             let p: AkPhysicsProxy = a.proxies[j];
             if ak_physics_axis_before(hi.cell.x,hi.x,p.low.cell.x,p.low.x) { break; }
@@ -377,6 +469,208 @@ native {
         return r;
     }
 
+    // Return the nearest point of solid material in the body's frame, including holes.
+    fn ak_blast_near(shape: AkPhysicsShape, source: AkVec3) -> AkVec3 {
+        if ak_pc_round(shape) {
+            let axis: AkVec3 = ak_pc_segment_point(source,shape.a,shape.b);
+            let d: AkVec3 = ak_geo_subtract(source,axis);
+            let n: F32 = ak_geo_length(d);
+            if n <= shape.radius { return source; }
+            return ak_geo_add(axis,ak_geo_scale(d,shape.radius/n));
+        }
+        let box_: AkPhysicsBox = shape.box_;
+        let q: AkVec3 = ak_pc_to_local(box_,ak_geo_subtract(source,box_.center));
+        return ak_geo_add(box_.center,ak_pc_from_local(box_,ak_pc_closest_box(q,box_.extent)));
+    }
+
+    fn ak_blast_overlap(p: AkPhysicsProxy, lo: AkWorldPosition, hi: AkWorldPosition) -> Bool {
+        return !ak_physics_axis_before(p.high.cell.x,p.high.x,lo.cell.x,lo.x) &&
+            !ak_physics_axis_before(hi.cell.y,hi.y,p.low.cell.y,p.low.y) && !ak_physics_axis_before(p.high.cell.y,p.high.y,lo.cell.y,lo.y) &&
+            !ak_physics_axis_before(hi.cell.z,hi.z,p.low.cell.z,p.low.z) && !ak_physics_axis_before(p.high.cell.z,p.high.z,lo.cell.z,lo.z);
+    }
+
+    // One shield test per receiver. Several overlapping boxes of one wall do not multiply its protection.
+    fn ak_blast_cover(w: &AkPhysicsWorld, a: &AkArsenal, origin: AkWorldPosition, ray: AkVec3, skip: USize, layers: U32) -> F32 {
+        if ak_geo_length_squared(ray) < 0.000001 { return 1.0; }
+        let lo: AkWorldPosition = ak_world_add_offset(origin,ak_geo_min(ray,zero<AkVec3>()),1024.0);
+        let hi: AkWorldPosition = ak_world_add_offset(origin,ak_geo_max(ray,zero<AkVec3>()),1024.0);
+        let mut pass: F32 = 1.0;
+        for i in ak_flight_begin(a,lo)..len(&a.proxies) {
+            let proxy: AkPhysicsProxy = a.proxies[i];
+            if ak_physics_axis_before(hi.cell.x,hi.x,proxy.low.cell.x,proxy.low.x) { break; }
+            if !ak_blast_overlap(proxy,lo,hi) { continue; }
+            let c: AkPhysicsCollider = w.colliders[proxy.collider];
+            if c.body == skip || (c.flags & U32(7)) != 1 || (c.layer & layers) == 0 { continue; }
+            let b: AkPhysicsBody = w.bodies[c.body];
+            let local: AkVec3 = ak_world_relative(origin,b.position,1024.0);
+            let mut selected: AkPhysicsShape = zero<AkPhysicsShape>();
+            let h: AkPhysicsShapeHit = ak_cut_cast(w,b,c,zero<AkVec3>(),local,ray,0.0,0.9998,&mut selected);
+            if !h.hit || h.time >= 0.9998 { continue; }
+            let mut style: U32 = c.fracture.style;
+            if style == 0 && c.barrier.preset != 0 { style = ak_break_default(c.barrier.preset).style; }
+            if style == 9 { continue; }
+            let mut transmission: F32 = 0.0;
+            if style == 4 { transmission = 0.54; }
+            else if style == 2 || style == 7 { transmission = 0.22; }
+            else if style == 5 || style == 8 { transmission = 0.32; }
+            else if c.fracture.cells > 0 { transmission = 0.06; }
+            pass = ak_pc_min(pass,transmission+(1.0-transmission)*c.barrier.wear*0.65);
+            if pass == 0.0 { break; }
+        }
+        return pass;
+    }
+
+    fn ak_blast_collect(w: &AkPhysicsWorld, a: &mut AkArsenal, owner: AkEntityId, origin: AkWorldPosition,
+        radius: F32, normal: AkVec3, layers: U32) -> Unit {
+        resize(&mut a.receivers,0);
+        resize(&mut a.nearest,len(&w.bodies));
+        for j in 0..len(&a.nearest) { a.nearest[j] = 0; }
+        if !(radius > 0.0) || !is_finite(radius) || layers == 0 { return; }
+        let extent: AkVec3 = AkVec3(radius,radius,radius);
+        let hi: AkWorldPosition = ak_world_add_offset(origin,extent,1024.0);
+        let lo: AkWorldPosition = ak_world_add_offset(origin,ak_geo_scale(extent,-1.0),1024.0);
+        let begin: USize = ak_flight_begin(&*a,lo);
+        for j in begin..len(&a.proxies) {
+            let proxy: AkPhysicsProxy = a.proxies[j];
+            if ak_physics_axis_before(hi.cell.x,hi.x,proxy.low.cell.x,proxy.low.x) { break; }
+            if !ak_blast_overlap(proxy,lo,hi) { continue; }
+            let c: AkPhysicsCollider = w.colliders[proxy.collider];
+            if (c.flags & U32(7)) != 1 || (c.layer & layers) == 0 { continue; }
+            let b: AkPhysicsBody = w.bodies[c.body];
+            let q: AkVec3 = ak_world_relative(origin,b.position,1024.0);
+            let old: USize = a.nearest[c.body];
+            let mut gap: F32 = radius;
+            if old != 0 { gap = a.receivers[old-1].distance; }
+            let mut touch: AkVec3 = zero<AkVec3>();
+            let mut found: Bool = false;
+            for k in 0..ak_cut_count(w,c) {
+                let part: AkPhysicsShape = ak_cut_shape(w,b,c,k,zero<AkVec3>());
+                let p: AkVec3 = ak_blast_near(part,q);
+                let d: F32 = ak_geo_length(ak_geo_subtract(p,q));
+                if d < gap { gap = d; touch = p; found = true; }
+            }
+            if !found { continue; }
+            let point: AkWorldPosition = ak_world_add_offset(b.position,touch,1024.0);
+            let away: AkVec3 = ak_geo_normalize(ak_geo_scale(q,-1.0),normal);
+            let dir: AkVec3 = ak_geo_normalize(ak_geo_subtract(touch,q),away);
+            let n: AkVec3 = ak_geo_normalize(ak_geo_subtract(q,touch),ak_geo_scale(dir,-1.0));
+            let hit: AkBlastContact = AkBlastContact(owner,b.entity,proxy.collider,point,n,dir,zero<AkVec3>(),0.0,gap);
+            if old == 0 {
+                push(&mut a.receivers,hit); a.nearest[c.body] = len(&a.receivers);
+            } else { a.receivers[old-1] = hit; }
+        }
+    }
+
+    // Only the closest collision fragments need secondary impulses. Keep the 96-body limit
+    // and cap cover queries independently of how many visual splinters the effect produced.
+    fn ak_blast_chips(s: &mut AkScene, g: &mut AkGameState, origin: AkWorldPosition, p: AkWeaponProfile) -> Unit {
+        if len(&s.world.pieces) == 0 || p.layers == 0 { return; }
+        resize(&mut g.arsenal.chip_layers,len(&s.physics.bodies));
+        for i in 0..len(&s.physics.bodies) { g.arsenal.chip_layers[i] = 0; }
+        for i in 0..len(&s.physics.colliders) {
+            let c: &AkPhysicsCollider = &s.physics.colliders[i];
+            g.arsenal.chip_layers[c.body] = g.arsenal.chip_layers[c.body] | c.layer;
+        }
+        let mut slots: Array<USize,32> = zero<Array<USize,32>>();
+        let mut keys: Array<F32,32> = zero<Array<F32,32>>();
+        let mut count: USize = 0;
+        for i in 0..len(&s.world.pieces) {
+            let item: &AkPiece = &s.world.pieces[i];
+            if item.flags == 0 || (item.flags == 2 && g.arsenal.fracture.physical >= 96) { continue; }
+            let d2: F32 = ak_geo_length_squared(ak_world_relative(item.origin,origin,1024.0));
+            if d2 >= p.blast*p.blast || (count == 32 && d2 >= keys[31]) { continue; }
+            let body: USize = ak_physics_body_slot(&s.physics,item.source);
+            if body < len(&s.physics.bodies) {
+                if (g.arsenal.chip_layers[body] & p.layers) == 0 { continue; }
+            } else if (p.layers & U32(1)) == 0 { continue; }
+            let mut j: USize = count;
+            if j == 32 { j = 31; } else { count = count+1; }
+            while j > 0 && keys[j-1] > d2 { keys[j] = keys[j-1]; slots[j] = slots[j-1]; j = j-1; }
+            keys[j] = d2; slots[j] = i;
+        }
+        for j in 0..count {
+            let item: &mut AkPiece = &mut s.world.pieces[slots[j]];
+            if item.flags == 2 && g.arsenal.fracture.physical >= 96 { continue; }
+            let ray: AkVec3 = ak_world_relative(item.origin,origin,1024.0);
+            let pass: F32 = ak_blast_cover(&s.physics,&g.arsenal,origin,ray,len(&s.physics.bodies),p.layers);
+            let fade: F32 = 1.0-sqrt(keys[j])/p.blast;
+            let kick: F32 = 9.0*fade*fade*pass;
+            if kick < 0.25 { continue; }
+            if item.flags == 2 {
+                item.flags = 1;
+                g.arsenal.fracture.physical = g.arsenal.fracture.physical+1;
+                if g.arsenal.fracture.sleeping > 0 { g.arsenal.fracture.sleeping = g.arsenal.fracture.sleeping-1; }
+                g.arsenal.impacts.reawakened = wrapping_add(g.arsenal.impacts.reawakened,U64(1));
+            }
+            let dir: AkVec3 = ak_geo_normalize(ray,AkVec3(0.0,1.0,0.0));
+            item.velocity = ak_character_limit(ak_geo_add(item.velocity,ak_geo_scale(dir,kick)),30.0);
+            item.spin = ak_character_limit(ak_geo_add(item.spin,ak_geo_scale(ak_geo_cross(dir,AkVec3(0.0,1.0,0.0)),kick)),22.0);
+            g.arsenal.impacts.kicked = wrapping_add(g.arsenal.impacts.kicked,U64(1));
+        }
+    }
+
+    // Weapon blasts use a surface distance and material cover. Scripted GAME4 radial damage keeps its contract.
+    fn ak_weapon_blast(s: &mut AkScene, g: &mut AkGameState, owner: AkEntityId, p: AkWeaponProfile,
+        point: AkWorldPosition, normal: AkVec3, direct: USize) -> Unit {
+        if p.blast <= 0.0 { return; }
+        let origin: AkWorldPosition = ak_world_add_offset(point,ak_geo_scale(normal,ak_pc_min(0.012,p.blast*0.01)),1024.0);
+        ak_blast_collect(&s.physics,&mut g.arsenal,owner,origin,p.blast,normal,p.layers);
+        g.arsenal.impacts.blasts = wrapping_add(g.arsenal.impacts.blasts,U64(1));
+        for i in 0..len(&g.arsenal.receivers) {
+            let mut h: AkBlastContact = g.arsenal.receivers[i];
+            let c: AkPhysicsCollider = s.physics.colliders[h.collider];
+            let b: AkPhysicsBody = s.physics.bodies[c.body];
+            let ray: AkVec3 = ak_world_relative(h.point,origin,1024.0);
+            let cover: F32 = ak_blast_cover(&s.physics,&g.arsenal,origin,ray,c.body,p.layers);
+            if cover < 1.0 { g.arsenal.impacts.covered = wrapping_add(g.arsenal.impacts.covered,U64(1)); }
+            if cover == 0.0 { continue; }
+            let fade: F32 = 1.0-h.distance/p.blast;
+            h.weight = fade*fade*cover;
+            let shape: AkPhysicsShape = g.arsenal.shapes[h.collider];
+            let v: AkVec3 = ak_pc_to_local(shape.box_,h.direction);
+            let e: AkVec3 = c.extent;
+            let mut area: F32 = 4.0*(abs(v.x)*e.y*e.z+abs(v.y)*e.x*e.z+abs(v.z)*e.x*e.y);
+            if ak_pc_round(shape) {
+                area = 3.14159265*c.radius*c.radius;
+                if c.kind == 3 {
+                    let line: AkVec3 = ak_geo_subtract(shape.b,shape.a);
+                    area = area+2.0*c.radius*ak_geo_length(ak_geo_cross(line,h.direction));
+                }
+            }
+            let dv: F32 = ak_pc_min(12.0,h.weight*area*820.0/ak_pc_max(1.0,b.mass));
+            h.velocity = ak_geo_scale(h.direction,dv);
+            if b.kind == 2 && !b.driven { ak_body_vector(&mut s.physics,c.body,3,h.velocity); }
+            if c.fracture.cells != 0 && b.kind == 0 && h.collider != direct && h.weight > 0.001 {
+                let energy: F32 = (600.0*p.blast)*h.weight;
+                if energy >= c.fracture.threshold || c.fracture.heat > 0.0 {
+                    ak_cut_queue(&mut g.arsenal,AkStrike(h.collider,h.point,ak_geo_scale(h.normal,-1.0),h.normal,energy,1));
+                }
+            }
+            let at: USize = cast<USize>(h.target.index)-1;
+            if p.power > 0.0 && s.world.entities[at].health.maximum > 0.0 &&
+                !ak_damage_queue(&mut g.damage,ak_damage_direct(owner,h.target,3,p.power*fade*cover)) {
+                g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
+            }
+            if g.arsenal.capture_shots && len(&g.arsenal.pulses) < 4096 { push(&mut g.arsenal.pulses,h); }
+            g.arsenal.impacts.affected = wrapping_add(g.arsenal.impacts.affected,U64(1));
+        }
+        ak_blast_chips(s,g,origin,p);
+        if p.power <= 0.0 || (p.layers & U32(1)) == 0 { return; }
+        for i in 0..len(&g.damage.members) {
+            let slot: USize = g.damage.members[i];
+            let id: AkEntityId = ak_pool_id(&s.world,slot);
+            if !ak_life_active(&s.world.entities[slot]) || ak_physics_body_slot(&s.physics,id) < len(&s.physics.bodies) { continue; }
+            let ray: AkVec3 = ak_world_relative(ak_ecs_position(&s.world.entities[slot]),origin,1024.0);
+            let d: F32 = ak_geo_length(ray);
+            if d >= p.blast { continue; }
+            let gain: F32 = ak_blast_cover(&s.physics,&g.arsenal,origin,ray,len(&s.physics.bodies),p.layers);
+            if gain > 0.0 && !ak_damage_queue(&mut g.damage,ak_damage_direct(owner,id,3,p.power*(1.0-d/p.blast)*gain)) {
+                g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
+            }
+        }
+    }
+
+
     fn ak_flight_impact(s: &mut AkScene, g: &mut AkGameState, f: &mut AkFlight, p: AkWeaponProfile,
         hit: AkFlightHit) -> U32 {
         let mut c: AkPhysicsCollider = s.physics.colliders[hit.collider];
@@ -422,11 +716,7 @@ native {
             !ak_damage_queue(&mut g.damage,ak_damage_direct(f.owner,hit.id,p.kind,amount)) {
             g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
         }
-        if r.code == 1 && p.blast > 0.0 && p.power > 0.0 {
-            let mut d: AkDamageCommand = ak_damage_direct(f.owner,zero<AkEntityId>(),3,p.power);
-            d.center = f.position; d.radius = p.blast; d.layers = p.layers; d.linear = true; d.include_self = true;
-            if !ak_damage_queue(&mut g.damage,d) { g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1)); }
-        }
+        if r.code == 1 && p.blast > 0.0 { ak_weapon_blast(s,g,f.owner,p,f.position,hit.normal,hit.collider); }
         return r.code;
     }
 
@@ -436,6 +726,32 @@ native {
         let relative: AkVec3 = ak_geo_subtract(ak_geo_add(v,half),p.wind);
         let decay: F32 = 0.39269908*p.air*p.drag*p.diameter*p.diameter*ak_geo_length(relative)*dt/p.mass;
         return ak_geo_add(ak_geo_add(ak_geo_scale(relative,1.0/(1.0+decay)),p.wind),half);
+    }
+
+    // Matrix range is distance along a horizontal +Z launch, using the same midpoint step as live flight.
+    fn ak_flight_sample(p: AkWeaponProfile, distance: F32, gravity: AkVec3) -> AkFlight {
+        let mut f: AkFlight = zero<AkFlight>();
+        if !is_finite(distance) || distance < 0.0 || distance > p.range || p.mass <= 0.0 { return move f; }
+        f.axis = AkVec3(0.0,0.0,1.0); f.kelvin = 298.0;
+        f.velocity = ak_geo_scale(f.axis,p.speed);
+        if distance == 0.0 || p.instant != 0 { f.distance = distance; return move f; }
+        if p.rotor.length > 0.0 { f.momentum = ak_geo_scale(f.axis,0.78539816*p.mass*p.diameter*p.diameter*p.rotor.rate); }
+        let dt: F32 = 1.0/60.0;
+        for i in 0..3600 {
+            let before: AkVec3 = f.velocity;
+            let mid: AkVec3 = ak_flight_velocity(p,before,gravity,dt*0.5);
+            let length: F32 = ak_geo_length(mid)*dt;
+            let left: F32 = distance-f.distance;
+            if !is_finite(length) { break; }
+            let mut step: F32 = dt;
+            if length >= left && length > 0.0 { step = dt*(left/length); }
+            f.velocity = ak_flight_velocity(p,before,gravity,step);
+            if p.rotor.length > 0.0 { ak_rotor_advance(&mut f,p,before,gravity,step); }
+            f.age = f.age+step;
+            if length >= left { f.distance = distance; return move f; }
+            f.distance = f.distance+length;
+        }
+        return zero<AkFlight>();
     }
 
     fn ak_flight_step(s: &mut AkScene, g: &mut AkGameState, f: &mut AkFlight, dt: F32) -> Bool {

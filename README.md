@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · GAME6**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
+**Windows x64 · GAME5 + GAME6**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -35,13 +35,15 @@ WASD — движение, Shift — бег, пробел — прыжок. Мы
 
 Для куба, сферы, цилиндра или капсулы задайте **Physics → Static** и один коллайдер по размеру объекта. Выберите профиль в **Weapon → Solid**, затем **Break → Enable fracture**. Кнопка с названием типа меняет характер скола. **Axis** задаёт ось волокон, **Bodies / hit** ограничивает число крупных обломков за удар. При нуле остаётся визуальная крошка. На оружии с полётом снаряда откройте **Flight → Spin and heat → Enable rotor**.
 
+В **Play → Break** поле **Solid %** показывает долю материала, оставшуюся в выбранной детали. После сквозного разреза крупнейший связный участок остаётся на месте, остальные отделяются. Взрыв может подбросить осевшие обломки, а после потери опоры они снова падают.
+
 Команда `python scripts/calibrate_fracture.py measurements.csv` подбирает параметры одного профиля по испытаниям. Для записи в новую сцену добавьте `--editor ak_editor.exe --scene input.akscene --entity 2 --output fitted.akscene`. Формат столбцов указан в скрипте. Готовые профили рассчитаны на игровую симуляцию.
 
 ### GAME5 · Оружие и материалы
 
 В **Scene → Weapon** добавьте оружие на объект. Выберите управление через скрипт, **Primary** или **Secondary**. Оружие стреляет вдоль локальной оси **+Z**. Действие **Action 1** перезаряжает магазин. Во вкладке **Flight** настраиваются полёт и трассер.
 
-На цели с физическим телом откройте **Weapon → Solid** и нажмите **Solid stop** для выбора профиля. При **Depth mm = 0** толщина берётся из геометрии коллайдера. Добавьте **Health**, чтобы цель получала урон. В **Matrix** можно сравнить 40 игровых материалов при заданной толщине и угле от нормали. В режиме **Play** выберите оружие и откройте **Test**, чтобы увидеть расход энергии и результат попадания.
+На цели с физическим телом откройте **Weapon → Solid** и нажмите **Solid stop** для выбора профиля. При **Depth mm = 0** толщина берётся из геометрии коллайдера. Добавьте **Health**, чтобы цель получала урон. В **Matrix** сравните 40 материалов. Задайте толщину, угол, путь снаряда **Range m** и износ **Wear %**. Панель показывает скорость при попадании и долю энергии после удара. Эти настройки действуют только в окне сравнения. В режиме **Play** выберите оружие и откройте **Test**, чтобы увидеть расход энергии и результат попадания.
 
 ### GAME4 · Здоровье и разрушение
 
@@ -132,13 +134,15 @@ Run `projects/FractureLab/Play.cmd` from the extracted Player package. Left-clic
 
 Set **Physics → Static** on a cube, sphere, cylinder or capsule with one fitted collider. Pick a **Weapon → Solid** profile and enable **Break → Enable fracture**. Click the fracture type to cycle patterns. **Axis** sets the grain direction. **Bodies / hit** limits colliding chips per impact. Zero keeps visual chips. On a projectile weapon, use **Flight → Spin and heat → Enable rotor**.
 
+In **Play → Break**, **Solid %** reports how much of the selected part remains. A complete cut leaves the largest connected region in place and releases the others. Resting debris can move again after a blast or loss of support.
+
 Run `python scripts/calibrate_fracture.py measurements.csv` to fit a single profile from coupon tests. Add `--editor ak_editor.exe --scene input.akscene --entity 2 --output fitted.akscene` to write a new scene. The script lists the CSV columns. The included profiles are gameplay estimates.
 
 ### GAME5 · Weapons and materials
 
 Select an object and add a weapon in **Scene → Weapon**. Choose script control, **Primary** or **Secondary**. Weapons fire along local **+Z**. **Action 1** reloads a bound weapon. Open **Flight** to tune travel and tracers.
 
-On a target with a physics body, open **Weapon → Solid** and click **Solid stop** to choose a profile. **Depth mm = 0** measures the path through the collider. Add **Health** to receive damage. **Matrix** compares 40 game materials at a chosen thickness and angle from the normal. In **Play**, select the weapon and open **Test** to see energy transfer and the last impact.
+On a target with a physics body, open **Weapon → Solid** and click **Solid stop** to choose a profile. **Depth mm = 0** measures the path through the collider. Add **Health** to receive damage. **Matrix** compares 40 materials by thickness, angle, distance travelled (**Range m**) and surface wear (**Wear %**). It shows impact speed and the percentage of incoming energy retained. These controls affect only the comparison. In **Play**, select the weapon and open **Test** to see energy transfer and the last impact.
 
 ### GAME4 · Health and destruction
 

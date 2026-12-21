@@ -24,7 +24,7 @@ native {
         query: Buffer<U8>; results: Buffer<USize>; selected: USize; first: USize;
     }
 
-    record AkArmsPanel repr(C) { open: Bool; page: USize; library: Bool; list: USize; depth: F32; angle: F32; }
+    record AkArmsPanel repr(C) { open: Bool; page: USize; library: Bool; list: USize; depth: F32; angle: F32; distance: F32; wear: F32; }
     record AkHealthPanel repr(C) {
         open: Bool; kind: U32; amount: F32; radius: F32; radial: Bool;
     }
@@ -388,6 +388,8 @@ native {
     fn ak_arms_number(app: &mut AkEditor, i: USize, raw: F64) -> Bool {
         let id: AkEntityId = app.doc.live.selected;
         if !is_finite(raw) { return false; }
+        if i == 60 && raw >= 0.0 && raw <= 100000.0 { app.arms.distance = cast<F32>(raw); return true; }
+        if i == 61 && raw >= 0.0 && raw <= 100.0 { app.arms.wear = cast<F32>(raw); return true; }
         if i == 37 && raw >= 0.001 && raw <= 1000000.0 { app.arms.depth = cast<F32>(raw); return true; }
         if i == 38 && raw >= 0.0 && raw <= 90.0 { app.arms.angle = cast<F32>(raw); return true; }
         if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 || abs(raw) > 4294967295.0 || (i >= 37 && i <= 38) || i > 59 { return false; }
@@ -886,7 +888,7 @@ native {
                 app.field_ = 0;
                 return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
             }
-            if f >= 850 && f <= 909 {
+            if f >= 850 && f <= 911 {
                 app.field_ = 0;
                 if ak_arms_number(app,f-850,raw) { return true; }
                 return ak_edit_fail(&mut app.doc,"Value outside the allowed range. Previous value kept",utf8_bytes(""),0);

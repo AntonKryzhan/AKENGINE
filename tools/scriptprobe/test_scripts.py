@@ -571,6 +571,20 @@ native {
     stats = run(args.player, player, "--headless", "--ticks", "12", "--hold", str(0x30003), "--stream-stats")
     require("shots=1 shotHits=8 penetrated=0" in stats and "inFlight=0" in stats, "Pellet accounting mismatch " + stats)
 
+    # The same blast is blocked behind the cube and reaches an exposed side face.
+    edit(base, "select Eye", "set position.y 0", "weapon.add ray", "weapon.input 1", "weapon.blast 5",
+         "weapon.power 10", "select Box", "set body.type static", "health.add", "select Floor",
+         "set position.y 0", "set position.z 3", "set body.type static", "health.add", save=scene)
+    host = [args.player, scene, "--headless", "--hold", str(0x30001), "--ticks", "1", "--stream-stats"]
+    stats = run(*host)
+    require("blasts=1 blastTargets=1 blastCover=1" in stats and "damageHits=2" in stats,
+            "Solid cover or primary impact changed " + stats)
+    edit(scene, "select Floor", "set position.x 2", "set position.z 0", save=player)
+    host[1] = player
+    stats = run(*host)
+    require("blasts=1 blastTargets=2 blastCover=0" in stats and "damageHits=3" in stats,
+            "Exposed receiver did not get splash " + stats)
+
     # Same path across the first plate, through the hole and into a second solid body.
     edit(base, "select Eye", "set position.y 0", "weapon.add auto", "weapon.input 1", "weapon.gravity 0",
          "weapon.spin 1", "weapon.rate_hz -240", "select Box", "set body.type static", "barrier.set Steel",

@@ -3,6 +3,7 @@ import ak.editor.health
 
 native {
     fn ak_arms_field(r: AkRect, i: USize) -> AkRect {
+        if i == 60 || i == 61 { return AkRect(r.x+108+cast<I32>(i-60)*175,r.y+96,73,27); }
         if i >= 39 {
             let mut n: USize = i-39;
             if i >= 53 { n = i-53; }
@@ -60,9 +61,14 @@ native {
     }
 
     fn ak_arms_compare(p: AkWeaponProfile, preset: U32, depth: F32, angle: F32) -> AkImpactResult {
+        return ak_arms_material_test(p,preset,depth,angle,0.0);
+    }
+
+    fn ak_arms_material_test(p: AkWeaponProfile, preset: U32, depth: F32, angle: F32, wear: F32) -> AkImpactResult {
         let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
         c.barrier.thickness = depth/1000.0;
         ak_editor_solid_apply(&mut c,preset);
+        c.barrier.wear = ak_math_saturate(wear*0.01);
         let mut f: AkFlight = zero<AkFlight>();
         f.velocity = AkVec3(0.0,0.0,p.speed);
         let mut hit: AkFlightHit = zero<AkFlightHit>();
@@ -74,42 +80,56 @@ native {
     fn ak_arms_matrix(c: &mut AkCanvas, app: &AkEditor, r: AkRect, weapon: AkWeaponProfile) -> Unit {
         let x: I32 = r.x+12;
         let mut p: AkWeaponProfile = weapon;
-        let mut title: Utf8 = "Selected weapon    /    At muzzle";
-        if p.magazine == 0 { p = ak_weapon_default(0); title = "Default automatic    /    At muzzle"; }
-        ak_label(c,AkRect(x,r.y+41,344,23),title,0xff8aead6);
+        let mut title: Utf8 = "Selected weapon";
+        if p.magazine == 0 { p = ak_weapon_default(0); title = "Default automatic"; }
+        let sample: AkFlight = ak_flight_sample(p,app.arms.distance,app.doc.live.scene.physics.config.gravity);
+        p.speed = ak_geo_length(sample.velocity);
+        ak_label(c,AkRect(x,r.y+41,169,23),title,0xff8aead6);
+        if p.speed > 0.0 { ak_contacts_stat(c,AkRect(x+175,r.y+41,169,23),"m/s   ",p.speed); }
+        else { ak_label(c,AkRect(x+175,r.y+41,169,23),"Out of range",0xffffb77e); }
         let depth: F32 = app.arms.depth;
         let angle: F32 = app.arms.angle;
-        for i in 0..2 {
-            let box_: AkRect = ak_arms_field(r,37+i);
+        for i in 0..4 {
+            let mut field: USize = 37+i;
+            if i >= 2 { field = 58+i; }
+            let box_: AkRect = ak_arms_field(r,field);
             let mut value: F32 = depth;
             let mut name: Utf8 = "Depth mm";
             if i == 1 { name = "Angle (deg)"; value = angle; }
+            if i == 2 { name = "Range m"; value = app.arms.distance; }
+            if i == 3 { name = "Wear %"; value = app.arms.wear; }
             ak_label(c,AkRect(box_.x-96,box_.y,94,27),name,0xffc5d6e5);
             ak_rect(&mut c.frame,box_,0xff20384a);
             let digits: Buffer<U8> = ak_property_decimal(cast<F64>(value),true);
             ak_component_query_text(c,AkRect(box_.x+6,box_.y,66,27),&digits,0xff8aead6);
         }
-        ak_label(c,AkRect(x,r.y+97,144,24),"MATERIAL",0xff8eb2cf);
-        ak_label(c,AkRect(x+155,r.y+97,95,24),"RESULT",0xff8eb2cf);
-        ak_label(c,AkRect(x+257,r.y+97,87,24),"ENERGY %",0xff8eb2cf);
+        if p.speed <= 0.0 {
+            ak_contacts_stat(c,AkRect(x,r.y+152,344,27),"Weapon range (m)    ",p.range);
+            ak_label(c,AkRect(x,r.y+180,344,27),"Reduce range to compare materials.",0xffc5d6e5);
+            ak_arms_pager(c,r,app.arms.list);
+            return;
+        }
+        ak_label(c,AkRect(x,r.y+124,144,22),"MATERIAL",0xff8eb2cf);
+        ak_label(c,AkRect(x+155,r.y+124,95,22),"RESULT",0xff8eb2cf);
+        ak_label(c,AkRect(x+257,r.y+124,87,22),"ENERGY %",0xff8eb2cf);
         let names: Array<Utf8,4> = array<Array<Utf8,4>>("","Stop","Pierce","Bounce");
         let colors: Array<U32,4> = array<Array<U32,4>>(0,0xffffb77e,0xff8aead6,0xff8bc1ff);
         for i in 0..8 {
             let id: U32 = cast<U32>(app.arms.list*8+i+1);
-            let y: I32 = r.y+122+cast<I32>(i)*28;
-            let res: AkImpactResult = ak_arms_compare(p,id,depth,angle);
+            let y: I32 = r.y+146+cast<I32>(i)*25;
+            let res: AkImpactResult = ak_arms_material_test(p,id,depth,angle,app.arms.wear);
             let k: USize = cast<USize>(res.code);
             let ratio: F32 = ak_math_saturate(res.retained/(0.5*p.mass*p.speed*p.speed));
-            if i%2 == 0 { ak_rect(&mut c.frame,AkRect(x,y,344,27),0xff192938); }
-            ak_label(c,AkRect(x+3,y,148,27),ak_solid_name(id),0xffcaddeb);
-            ak_label(c,AkRect(x+155,y,98,27),names[k],colors[k]);
-            ak_rect(&mut c.frame,AkRect(x+258,y+11,41,6),0xff364a5b);
-            if ratio > 0.0 { ak_rect(&mut c.frame,AkRect(x+258,y+11,cast<I32>(floor(ratio*41.0+0.5)),6),colors[k]); }
+            if i%2 == 0 { ak_rect(&mut c.frame,AkRect(x,y,344,24),0xff192938); }
+            ak_label(c,AkRect(x+3,y,148,24),ak_solid_name(id),0xffcaddeb);
+            ak_label(c,AkRect(x+155,y,98,24),names[k],colors[k]);
+            ak_rect(&mut c.frame,AkRect(x+258,y+9,41,6),0xff364a5b);
+            if ratio > 0.0 { ak_rect(&mut c.frame,AkRect(x+258,y+9,cast<I32>(floor(ratio*41.0+0.5)),6),colors[k]); }
             let mut num: Buffer<U8> = buffer<U8>(0);
             ak_text_unsigned(&mut num,cast<U64>(floor(ratio*100.0+0.5))); push(&mut num,U8(37));
-            ak_component_query_text(c,AkRect(x+305,y,39,27),&num,colors[k]);
+            ak_component_query_text(c,AkRect(x+305,y,39,24),&num,colors[k]);
         }
-        ak_label(c,AkRect(x,r.y+345,344,25),"Fresh material. 0 degrees is head-on.",0xffa4bfd7);
+        ak_label(c,AkRect(x,r.y+345,344,25),"0 deg is head-on. Energy left after impact.",0xffa4bfd7);
         ak_arms_pager(c,r,app.arms.list);
     }
 
@@ -223,8 +243,14 @@ native {
             ak_ui_button(c,ak_arms_rect(r,37),"Reset",false,!live);
             ak_ui_button(c,ak_arms_rect(r,38),"Disable",false,!live);
             ak_label(c,AkRect(x,r.y+79,177,24),ak_solid_name(shape.barrier.preset),0xff8aead6);
-            ak_label(c,AkRect(x+175,r.y+79,169,24),"0 X     1 Y     2 Z",0xffa4bfd7);
+            if !live { ak_label(c,AkRect(x+175,r.y+79,169,24),"0 X     1 Y     2 Z",0xffa4bfd7); }
             if live {
+                let mut percent: F32 = 100.0;
+                if shape.cut > 0 && shape.cut <= len(&app.doc.live.scene.physics.cuts) {
+                    let v: &AkCutVolume = &app.doc.live.scene.physics.cuts[shape.cut-1];
+                    if v.initial != 0 { percent = 100.0*cast<F32>(v.remaining)/cast<F32>(v.initial); }
+                }
+                ak_contacts_stat(c,AkRect(x+175,r.y+79,169,24),"Solid %   ",percent);
                 let stats: AkCutStats = app.play.game.arsenal.fracture;
                 ak_contacts_stat(c,AkRect(x,r.y+347,169,25),"World hits   ",cast<F32>(stats.hits));
                 ak_contacts_stat(c,AkRect(x+175,r.y+347,169,25),"Peak K   ",stats.peak);
@@ -386,10 +412,14 @@ native {
         if page == 5 || page == 6 { ak_arms_response_click(app,r,x,y,p,page == 6); return; }
         if page == 1 && p.magazine != 0 && p.instant == 0 && ak_rect_hit(ak_arms_rect(r,33),x,y) { app.arms.page = 6; return; }
         if page == 4 {
-            for i in 37..39 {
+            for j in 0..4 {
+                let mut i: USize = 37+j;
+                if j >= 2 { i = 58+j; }
                 if ak_rect_hit(ak_arms_field(r,i),x,y) {
                     let mut value: F32 = app.arms.depth;
                     if i == 38 { value = app.arms.angle; }
+                    if i == 60 { value = app.arms.distance; }
+                    if i == 61 { value = app.arms.wear; }
                     app.text = ak_property_decimal(cast<F64>(value),true);
                     app.caret = AkCaret(len(&app.text),0); app.field_ = 850+i; return;
                 }

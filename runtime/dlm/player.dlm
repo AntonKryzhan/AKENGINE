@@ -570,6 +570,12 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" shotRejected="),game.arsenal.rejected);
             ak_player_metric(&mut line,utf8_bytes(" sweeps="),game.arsenal.casts);
             ak_player_metric(&mut line,utf8_bytes(" shapeTests="),game.arsenal.narrow);
+            ak_player_metric(&mut line,utf8_bytes(" flightBuilds="),game.arsenal.impacts.rebuilds);
+            ak_player_metric(&mut line,utf8_bytes(" flightRefits="),game.arsenal.impacts.refits);
+            ak_player_metric(&mut line,utf8_bytes(" flightReuse="),game.arsenal.impacts.reused);
+            ak_player_metric(&mut line,utf8_bytes(" blasts="),game.arsenal.impacts.blasts);
+            ak_player_metric(&mut line,utf8_bytes(" blastTargets="),game.arsenal.impacts.affected);
+            ak_player_metric(&mut line,utf8_bytes(" blastCover="),game.arsenal.impacts.covered);
             if game.arsenal.cutting || game.arsenal.thermo {
                 let fs: AkCutStats = game.arsenal.fracture;
                 ak_player_metric(&mut line,utf8_bytes(" cuts="),cast<U64>(fs.hits));
@@ -580,6 +586,11 @@ native {
                 ak_player_metric(&mut line,utf8_bytes(" cutOverflow="),cast<U64>(fs.overflow));
                 ak_player_metric(&mut line,utf8_bytes(" pendingCuts="),cast<U64>(len(&game.arsenal.strikes)));
                 ak_player_metric(&mut line,utf8_bytes(" cutJobs="),cast<U64>(fs.jobs));
+                ak_player_metric(&mut line,utf8_bytes(" cutMeshes="),game.arsenal.impacts.refreshed);
+                ak_player_metric(&mut line,utf8_bytes(" splitParts="),game.arsenal.impacts.separated);
+                ak_player_metric(&mut line,utf8_bytes(" detachedCells="),game.arsenal.impacts.detached);
+                ak_player_metric(&mut line,utf8_bytes(" chipKicks="),game.arsenal.impacts.kicked);
+                ak_player_metric(&mut line,utf8_bytes(" chipWake="),game.arsenal.impacts.reawakened);
                 ak_player_metric(&mut line,utf8_bytes(" activeChips="),cast<U64>(fs.physical));
                 ak_player_metric(&mut line,utf8_bytes(" sleepingChips="),cast<U64>(fs.sleeping));
                 ak_player_metric(&mut line,utf8_bytes(" peakK="),cast<U64>(floor(fs.peak)));

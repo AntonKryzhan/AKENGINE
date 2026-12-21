@@ -1,5 +1,11 @@
 # AK Engine State
 
+## GAME5 + GAME6 · Impact and separation
+
+Projectile blasts use one closest surface per eligible body, including cut geometry. A single visibility ray applies the strongest intervening cover. `AkArsenal.capture_shots` also exposes this tick's `pulses`. Scripted radial damage keeps its existing behavior. Matrix samples a horizontal +Z launch at 60 Hz. Range and wear are temporary editor values.
+
+`--stream-stats` reports `flightBuilds`, `flightRefits`, `flightReuse`, `blastTargets`, `blastCover`, `cutMeshes`, `splitParts`, `detachedCells`, `chipWake` and `chipKicks`. Face-connected voxel runs retain the largest component per cut primitive. Up to 32 smaller components generate approximate debris per split, subject to the shared budget. Secondary impulses test up to 32 nearby fragments per blast. These are gameplay approximations. Scene, save and script formats are unchanged. Run the workspace probe with `--weapons` to check cache equivalence, cover, split volumes, impulses and editor inputs.
+
 ## Faultline · Villa 07
 
 `projects/Faultline/Play.cmd` runs the native DLM game at a fixed 60 Hz. The scene uses AKSCENE 35. Keep the identifiers in section names when editing. `S` precedes a three-digit ID, four three-digit support IDs (000 for empty) and the minimum surviving support count. Each support must precede its dependent by ID. `D` plus a three-digit ID attaches fittings to a section. The project approximates support failure and uses the physics solver for released bodies. This is a gameplay model.

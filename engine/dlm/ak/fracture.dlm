@@ -287,6 +287,7 @@ native {
         // Conservative pair exchange. New sites join on the next conduction step.
         for i in 0..count {
             let k: USize = v.active[i];
+            if (v.bits_[k%area] & ak_cut_bit(k/area)) == 0 { continue; }
             for j in 0..3 {
                 let axis: USize = (k/stride[j])%lengths[j];
                 for side in 0..2 {
@@ -413,6 +414,15 @@ native {
         if z+2 > v.high { v.high = z+2; if v.high > v.nz { v.high = v.nz; } }
     }
 
+    fn ak_cut_color(surface: AkSurfaceEdit, style: U32) -> AkVec3 {
+        let mut color: AkVec3 = AkVec3(0.58,0.55,0.52);
+        if style == 2 { color = AkVec3(0.62,0.36,0.16); }
+        if style == 3 { color = AkVec3(0.68,0.72,0.78); }
+        if style == 4 || style == 9 { color = AkVec3(0.49,0.83,0.93); }
+        if surface.enabled { color = ak_geo_scale(ak_geo_add(surface.color,color),0.5); }
+        return color;
+    }
+
     // Voronoi ownership is evaluated in the material frame. A common core keeps through holes open.
     fn ak_cut_strike(s: &mut AkScene, g: &mut AkGameState, hit: AkStrike) -> Unit {
         let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
@@ -522,12 +532,7 @@ native {
         stats.removed = wrapping_add(stats.removed,cast<U64>(removed));
         if dent && removed != 0 { stats.dents = wrapping_add(stats.dents,U64(1)); }
         if dent { return; }
-        let surface: AkSurfaceEdit = s.world.entities[cast<USize>(b.entity.index)-1].surface;
-        let mut color: AkVec3 = AkVec3(0.58,0.55,0.52);
-        if p.style == 2 { color = AkVec3(0.62,0.36,0.16); }
-        if p.style == 3 { color = AkVec3(0.68,0.72,0.78); }
-        if p.style == 4 || p.style == 9 { color = AkVec3(0.49,0.83,0.93); }
-        if surface.enabled { color = ak_geo_scale(ak_geo_add(surface.color,color),0.5); }
+        let color: AkVec3 = ak_cut_color(s.world.entities[cast<USize>(b.entity.index)-1].surface,p.style);
         // Spend collision budget on the largest detached regions first.
         let mut used: U32 = 0;
         for i in 0..16 {
@@ -545,6 +550,111 @@ native {
                 ak_pc_max(0.0,budget)*0.1*fraction,used < p.budget);
             used = used+1;
         }
+    }
+
+    fn ak_cut_popcount(mask: U32) -> USize {
+        let mut v: U32 = mask-((mask >> 1) & U32(1431655765));
+        v = (v & U32(858993459))+((v >> 2) & U32(858993459));
+        v = (v+(v >> 4)) & U32(252645135);
+        return cast<USize>(wrapping_mul(v,U32(16843009)) >> 24);
+    }
+
+    // Visit entire contiguous Z runs. A gap in a column must not join its two sides.
+    fn ak_cut_enter(w: &mut AkCutSearch, column: USize, contact: U32, full: U32) -> USize {
+        let mut open: U32 = w.free_[column];
+        let mut count: USize = 0;
+        while (open & contact) != 0 {
+            let mut run: U32 = open;
+            if open != full {
+                let overlap: U32 = open & contact;
+                let bit: U32 = overlap & ~(overlap-U32(1));
+                let lower: U32 = bit-U32(1);
+                let mut holes: U32 = lower & ~open;
+                holes = holes | (holes >> 1); holes = holes | (holes >> 2);
+                holes = holes | (holes >> 4); holes = holes | (holes >> 8); holes = holes | (holes >> 16);
+                run = (lower & ~holes) | ((wrapping_add(open,bit) ^ open) & open);
+            }
+            push(&mut w.runs,AkCutRun(column,run));
+            open = open ^ run;
+            count = count+ak_cut_popcount(run);
+        }
+        w.free_[column] = open;
+        return count;
+    }
+
+    // Face connectivity only. Reuse the scratch buffers across all changed colliders this tick.
+    fn ak_cut_regions(v: &AkCutVolume, w: &mut AkCutSearch) -> Unit {
+        let n: USize = len(&v.bits_);
+        resize(&mut w.runs,0); resize(&mut w.regions,0);
+        if v.remaining == 0 || n == 0 { return; }
+        resize(&mut w.free_,n);
+        for k in 0..n { w.free_[k] = v.bits_[k]; }
+        let full: U32 = U32(4294967295) >> cast<U32>(32-v.nz);
+        for k in 0..n {
+            while w.free_[k] != 0 {
+                let start: USize = len(&w.runs);
+                let seed: U32 = w.free_[k];
+                let mut size: USize = ak_cut_enter(w,k,seed & ~(seed-U32(1)),full);
+                let mut read: USize = start;
+                while read < len(&w.runs) {
+                    let r: AkCutRun = w.runs[read];
+                    let j: USize = r.column;
+                    let x: USize = j%v.nx;
+                    if x > 0 && (w.free_[j-1] & r.mask) != 0 { size = size+ak_cut_enter(w,j-1,r.mask,full); }
+                    if x+1 < v.nx && (w.free_[j+1] & r.mask) != 0 { size = size+ak_cut_enter(w,j+1,r.mask,full); }
+                    if j >= v.nx && (w.free_[j-v.nx] & r.mask) != 0 { size = size+ak_cut_enter(w,j-v.nx,r.mask,full); }
+                    if j+v.nx < n && (w.free_[j+v.nx] & r.mask) != 0 { size = size+ak_cut_enter(w,j+v.nx,r.mask,full); }
+                    read = read+1;
+                }
+                push(&mut w.regions,AkCutRegion(start,read,size));
+                if size == v.remaining { return; }
+            }
+        }
+    }
+
+    fn ak_cut_split(s: &mut AkScene, g: &mut AkGameState, index: USize) -> Unit {
+        let v: &mut AkCutVolume = &mut s.physics.cuts[index];
+        if v.remaining < 2 { return; }
+        let w: &mut AkCutSearch = &mut g.arsenal.search;
+        ak_cut_regions(&*v,w);
+        let n: USize = len(&w.regions);
+        if n <= 1 { return; }
+        let c: AkPhysicsCollider = s.physics.colliders[v.collider];
+        let b: AkPhysicsBody = s.physics.bodies[c.body];
+        let color: AkVec3 = ak_cut_color(s.world.entities[cast<USize>(b.entity.index)-1].surface,c.fracture.style);
+        let axis: AkVec3 = ak_geo_normalize(s.physics.config.gravity,AkVec3(0.0,-1.0,0.0));
+        let before: USize = v.remaining;
+        // The largest component keeps the original entity. Limit expensive hulls even for a checkerboard.
+        for i in 0..n {
+            if i <= 32 {
+                let mut best: USize = i;
+                for j in i+1..n { if w.regions[j].size > w.regions[best].size { best = j; } }
+                let tmp: AkCutRegion = w.regions[i]; w.regions[i] = w.regions[best]; w.regions[best] = tmp;
+            }
+            if i == 0 { continue; }
+            let region: AkCutRegion = w.regions[i];
+            let mut chip: AkChip = zero<AkChip>();
+            for j in region.first..region.last {
+                let r: AkCutRun = w.runs[j];
+                let k: USize = r.column;
+                for z in 0..v.nz {
+                    if (r.mask & ak_cut_bit(z)) == 0 { continue; }
+                    ak_cut_mark(v,k,z);
+                    if i <= 32 { ak_chip_add(&mut chip,ak_cut_point(&*v,k%v.nx,k/v.nx,z)); }
+                }
+            }
+            if i <= 32 {
+                let seed: U32 = c.fracture.seed ^ v.strikes ^ cast<U32>(region.first);
+                let mass: F32 = cast<F32>(chip.count)*v.step.x*v.step.y*v.step.z*c.material.density;
+                ak_cut_chip(&mut s.world.pieces,&mut g.arsenal.fracture,b,c,chip,v.step,seed,color,axis,
+                    0.02*mass,i <= cast<USize>(c.fracture.budget));
+            }
+        }
+        let removed: U64 = cast<U64>(before-v.remaining);
+        g.arsenal.fracture.removed = wrapping_add(g.arsenal.fracture.removed,removed);
+        g.arsenal.impacts.detached = wrapping_add(g.arsenal.impacts.detached,removed);
+        g.arsenal.impacts.separated = wrapping_add(g.arsenal.impacts.separated,cast<U64>(n-1));
+        if n > 33 { g.arsenal.fracture.fallback = wrapping_add(g.arsenal.fracture.fallback,cast<U64>(n-33)); }
     }
 
     fn ak_cut_queue(g: &mut AkArsenal, strike: AkStrike) -> Unit {
@@ -566,7 +676,12 @@ native {
         for i in take..count { g.arsenal.strikes[i-take] = g.arsenal.strikes[i]; }
         resize(&mut g.arsenal.strikes,count-take);
         for i in 0..len(&s.physics.cuts) {
-            if s.physics.cuts[i].dirty { ak_cut_refresh(s,g,i,workers); g.changed = true; }
+            if s.physics.cuts[i].dirty {
+                ak_cut_split(s,g,i);
+                ak_cut_refresh(s,g,i,workers);
+                g.arsenal.impacts.refreshed = wrapping_add(g.arsenal.impacts.refreshed,U64(1));
+                g.changed = true;
+            }
         }
     }
 
@@ -587,7 +702,7 @@ native {
                 ak_physics_axis_before(box_.high.cell.z,box_.high.z,lo.cell.z,lo.z) { continue; }
             let c: AkPhysicsCollider = w.colliders[box_.collider];
             let b: AkPhysicsBody = w.bodies[c.body];
-            if (c.flags & U32(2)) != 0 || (p.age < 0.05 && p.source.index == b.entity.index) { continue; }
+            if !ak_physics_enabled(b) || (c.flags & U32(7)) != 1 || (p.age < 0.05 && p.source.index == b.entity.index) { continue; }
             let mut shape: AkPhysicsShape = zero<AkPhysicsShape>();
             let h: AkPhysicsShapeHit = ak_physics_cast_body(w,b,c,p.origin,zero<AkVec3>(),travel,radius,best.time,&mut shape);
             if h.hit && ak_geo_dot(travel,h.normal) < 0.0 { best = h; }
@@ -619,9 +734,34 @@ native {
         return p;
     }
 
+    // Gravity may point in any direction. Use the same swept radius as integration and
+    // restart only an affordable subset of sleeping contacts each fixed tick.
+    fn ak_cut_support(s: &mut AkScene, g: &mut AkGameState) -> Unit {
+        if g.arsenal.fracture.sleeping == 0 || ak_geo_length_squared(s.physics.config.gravity) < 0.000001 { return; }
+        let down: AkVec3 = ak_geo_normalize(s.physics.config.gravity,zero<AkVec3>());
+        let probe: AkVec3 = ak_geo_scale(down,0.038);
+        let mut i: USize = cast<USize>(g.ticks%20);
+        while i < len(&s.world.pieces) && g.arsenal.fracture.physical < 96 {
+            let p: AkPiece = s.world.pieces[i];
+            if p.flags == 2 {
+                let r: F32 = ak_pc_min(p.half.x,ak_pc_min(p.half.y,p.half.z))*0.72;
+                let hit: AkPhysicsShapeHit = ak_piece_sweep(&s.physics,p,probe,r);
+                if !hit.hit {
+                    s.world.pieces[i].flags = 1;
+                    s.world.pieces[i].velocity = ak_geo_scale(down,0.12);
+                    g.arsenal.fracture.physical = g.arsenal.fracture.physical+1;
+                    if g.arsenal.fracture.sleeping > 0 { g.arsenal.fracture.sleeping = g.arsenal.fracture.sleeping-1; }
+                    g.arsenal.impacts.reawakened = wrapping_add(g.arsenal.impacts.reawakened,U64(1));
+                }
+            }
+            i = i+20;
+        }
+    }
+
     fn ak_cut_tick(s: &mut AkScene, g: &mut AkGameState, dt: F32, workers: &AkFrameWorkers) -> Unit {
         let count: USize = len(&s.world.pieces);
         if count != 0 {
+            ak_cut_support(s,g);
             let mut next: Buffer<AkPiece> = zero<Buffer<AkPiece>>();
             if ak_jobs_parallel(workers,count,16) {
                 next = parallel_map(&workers.pool[0],0,count,16,ak_piece_job,&s.world.pieces,&s.physics,dt);
