@@ -126,10 +126,19 @@ native {
         if ak_ecs_row(&scene.world,id) == 0 { return 0; }
         let at: USize = cast<USize>(id.index)-1;
         if !ak_life_known(&scene.world.entities[at]) { return 0; }
-        if q.op == 14 {
+        if q.op == 14 || q.op == 15 {
             if q.cursor >= len(&scene.physics.colliders) { return 0; }
             let c: AkPhysicsCollider = scene.physics.colliders[q.cursor];
             if c.body != ak_physics_body_slot(&scene.physics,id) { return 0; }
+            if q.op == 15 {
+                q.required = c.fracture.style; q.result.layer = c.fracture.cells; q.radius = 298.0;
+                if c.cut != 0 {
+                    let v: &AkCutVolume = &scene.physics.cuts[c.cut-1];
+                    q.info.components = v.strikes; q.info.next = v.remaining; q.result.next = len(&v.blocks);
+                    q.radius = v.peak;
+                }
+                return 1;
+            }
             let b: AkBarrier = c.barrier;
             q.required = b.preset; q.origin = AkVec3(c.material.density,b.sound,b.strength);
             q.travel = AkVec3(b.modulus,b.loss,b.deformation);
@@ -224,7 +233,7 @@ native {
         if ak_ecs_row(&scene.world,owner) == 0 { return 0; }
         let base: AkWorldPosition = ak_ecs_position(&scene.world.entities[cast<USize>(owner.index)-1]);
         if (q.op >= 1 && q.op <= 3) || q.op == 6 || q.op == 7 || q.op == 8 { return ak_script_lookup(scene,base,q); }
-        if q.op == 13 || q.op == 14 { return ak_script_weapon_read(scene,q); }
+        if q.op >= 13 && q.op <= 15 { return ak_script_weapon_read(scene,q); }
         if q.op == 12 { return ak_script_health_read(scene,q); }
         if q.op >= 9 && q.op <= 11 { return ak_script_body_read(scene,base,q); }
         let overlap: Bool = q.op == 5;

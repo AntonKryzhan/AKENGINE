@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · GAME5**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME5_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME5_Player_Win64.zip)
+**Windows x64 · GAME6**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -21,11 +21,19 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
 
+### GAME6 · Разрушение примитивов
+
+В архиве Player запустите `projects/FractureLab/Play.cmd`. ЛКМ пробивает бетон, дерево и сталь, ПКМ оставляет вмятину в стали. Для настройки панелей откройте `Edit.cmd` после установки редактора.
+
+Для куба, сферы, цилиндра или капсулы задайте **Physics → Static** и один коллайдер по размеру объекта. Выберите профиль в **Weapon → Solid**, затем **Break → Enable fracture**. Кнопка с названием типа меняет характер скола. **Axis** задаёт ось волокон, **Bodies / hit** ограничивает число крупных обломков за удар. При нуле остаётся визуальная крошка. На оружии с полётом снаряда откройте **Flight → Spin and heat → Enable rotor**.
+
+Команда `python scripts/calibrate_fracture.py measurements.csv` подбирает параметры одного профиля по испытаниям. Для записи в новую сцену добавьте `--editor ak_editor.exe --scene input.akscene --entity 2 --output fitted.akscene`. Формат столбцов указан в скрипте. Готовые профили рассчитаны на игровую симуляцию.
+
 ### GAME5 · Оружие и материалы
 
 В **Scene → Weapon** добавьте оружие на объект. Выберите управление через скрипт, **Primary** или **Secondary**. Оружие стреляет вдоль локальной оси **+Z**. Действие **Action 1** перезаряжает магазин. Во вкладке **Flight** настраиваются полёт и трассер.
 
-На цели с физическим телом откройте **Weapon → Material** и нажмите **Solid stop** для выбора профиля. При **Depth mm = 0** толщина берётся из геометрии коллайдера. Добавьте **Health**, чтобы цель получала урон. В **Matrix** можно сравнить 40 игровых материалов при заданной толщине и угле от нормали. В режиме **Play** выберите оружие и откройте **Test**, чтобы увидеть расход энергии и результат попадания.
+На цели с физическим телом откройте **Weapon → Solid** и нажмите **Solid stop** для выбора профиля. При **Depth mm = 0** толщина берётся из геометрии коллайдера. Добавьте **Health**, чтобы цель получала урон. В **Matrix** можно сравнить 40 игровых материалов при заданной толщине и угле от нормали. В режиме **Play** выберите оружие и откройте **Test**, чтобы увидеть расход энергии и результат попадания.
 
 ### GAME4 · Здоровье и разрушение
 
@@ -71,7 +79,7 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### Быстрый старт
 
-Закройте редактор и плеер. Распакуйте оба архива GAME5 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
+Закройте редактор и плеер. Распакуйте оба архива GAME6 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
 
 Откройте остров через `Aster\Editor.cmd`. В редакторе нажмите **Ctrl+O** и выберите `Aster.akscene` или `Dawn.akscene`. Редактор найдёт папку ресурсов по файлу `project.akproject` и покажет остров с позиции первой камеры. Для сохранения нажмите **Ctrl+S**.
 
@@ -102,11 +110,19 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
 
+### GAME6 · Primitive fracture
+
+Run `projects/FractureLab/Play.cmd` from the extracted Player package. Left-click to punch through concrete, wood and steel. Right-click to dent the steel plate. Install the editor and run `Edit.cmd` to tune the panels.
+
+Set **Physics → Static** on a cube, sphere, cylinder or capsule with one fitted collider. Pick a **Weapon → Solid** profile and enable **Break → Enable fracture**. Click the fracture type to cycle patterns. **Axis** sets the grain direction. **Bodies / hit** limits colliding chips per impact. Zero keeps visual chips. On a projectile weapon, use **Flight → Spin and heat → Enable rotor**.
+
+Run `python scripts/calibrate_fracture.py measurements.csv` to fit a single profile from coupon tests. Add `--editor ak_editor.exe --scene input.akscene --entity 2 --output fitted.akscene` to write a new scene. The script lists the CSV columns. The included profiles are gameplay estimates.
+
 ### GAME5 · Weapons and materials
 
 Select an object and add a weapon in **Scene → Weapon**. Choose script control, **Primary** or **Secondary**. Weapons fire along local **+Z**. **Action 1** reloads a bound weapon. Open **Flight** to tune travel and tracers.
 
-On a target with a physics body, open **Weapon → Material** and click **Solid stop** to choose a profile. **Depth mm = 0** measures the path through the collider. Add **Health** to receive damage. **Matrix** compares 40 game materials at a chosen thickness and angle from the normal. In **Play**, select the weapon and open **Test** to see energy transfer and the last impact.
+On a target with a physics body, open **Weapon → Solid** and click **Solid stop** to choose a profile. **Depth mm = 0** measures the path through the collider. Add **Health** to receive damage. **Matrix** compares 40 game materials at a chosen thickness and angle from the normal. In **Play**, select the weapon and open **Test** to see energy transfer and the last impact.
 
 ### GAME4 · Health and destruction
 
@@ -152,7 +168,7 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 
 ### Build and run
 
-Close the editor and player. Extract both GAME5 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
+Close the editor and player. Extract both GAME6 archives into the engine directory containing `ak_editor.exe` and the `Aster` folder. Replace the editor and both copies of the player. Keep the FPS8 launchers. ASTER requires an existing copy of the demo and its assets. Scene files and settings are preserved.
 
 Run `Aster\Editor.cmd` to edit the island, or press **Ctrl+O** in the editor to open `Aster.akscene` or `Dawn.akscene`. The editor locates the asset directory through `project.akproject` and frames the island using the opening shot. Press **Ctrl+S** to save.
 

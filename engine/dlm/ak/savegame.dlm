@@ -431,6 +431,11 @@ native {
             // A projectile may outlive a pooled shooter. Keep its old generation for attribution.
             let at: USize = cast<USize>(f.owner.index)-1;
             let p: AkWeaponProfile = s.world.entities[at].weapon;
+            if p.rotor.length != 0.0 {
+                ak_sync_vec(a,&mut f.axis); ak_sync_vec(a,&mut f.momentum); ak_sync_f(a,&mut f.kelvin);
+                if a.bad || abs(ak_geo_length_squared(f.axis)-1.0) > 0.001 || !is_finite(ak_geo_length_squared(f.momentum)) ||
+                    f.kelvin < 298.0 || f.kelvin > 10000.0 { return false; }
+            }
             if p.magazine == 0 || p.instant != 0 || f.passes > p.passes || f.bounces > p.bounces ||
                 f.distance < 0.0 || f.distance >= p.range || f.owner.generation > s.world.slots[at].generation { return false; }
             for j in 0..f.count {
@@ -441,6 +446,101 @@ native {
         return !a.bad;
     }
 
+
+    fn ak_sync_breakage(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState) -> Bool {
+        if !g.arsenal.cutting && !g.arsenal.thermo { return true; }
+        let mut tag: U32 = 0x31545543;
+        ak_sync_u(a,&mut tag);
+        if tag != 0x31545543 { return false; }
+        let mut pending: USize = len(&g.arsenal.strikes);
+        ak_sync_size(a,&mut pending);
+        if a.bad || pending > 4096 { return false; }
+        if a.reading { resize(&mut g.arsenal.strikes,pending); }
+        for i in 0..pending {
+            let h: &mut AkStrike = &mut g.arsenal.strikes[i];
+            ak_sync_size(a,&mut h.collider); ak_sync_pos(a,&mut h.point); ak_sync_vec(a,&mut h.direction);
+            ak_sync_vec(a,&mut h.normal); ak_sync_f(a,&mut h.joules); ak_sync_u(a,&mut h.code);
+            if a.bad || h.collider >= len(&s.physics.colliders) || s.physics.colliders[h.collider].fracture.cells == 0 ||
+                !ak_world_is_finite(h.point) || h.code < 1 || h.code > 3 || h.joules < 0.0 ||
+                ak_geo_length_squared(h.normal) > 1.01 || ak_geo_length_squared(h.direction) > 1.01 { return false; }
+        }
+        let mut stat: AkCutStats = g.arsenal.fracture;
+        ak_sync_n(a,&mut stat.hits); ak_sync_n(a,&mut stat.removed); ak_sync_n(a,&mut stat.dents);
+        ak_sync_n(a,&mut stat.shed); ak_sync_n(a,&mut stat.fallback); ak_sync_n(a,&mut stat.overflow);
+        ak_sync_f(a,&mut stat.peak); ak_sync_d(a,&mut stat.heat);
+        ak_sync_f(a,&mut stat.temperature); ak_sync_f(a,&mut stat.rotation);
+        if stat.peak < 0.0 || stat.peak > 10000.0 || stat.heat < 0.0 || stat.temperature < 0.0 || stat.temperature > 10000.0 { return false; }
+        if a.reading { g.arsenal.fracture = stat; }
+        let mut count: USize = len(&s.physics.cuts);
+        ak_sync_size(a,&mut count);
+        if a.bad || count > 128 { return false; }
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        for i in 0..count {
+            let mut slot: USize = 0;
+            if !a.reading { slot = s.physics.cuts[i].collider; }
+            ak_sync_size(a,&mut slot);
+            if a.bad || slot >= len(&s.physics.colliders) || s.physics.colliders[slot].fracture.cells == 0 { return false; }
+            if a.reading && ak_cut_attach(s,slot) != i+1 { return false; }
+            let v: &mut AkCutVolume = &mut s.physics.cuts[i];
+            if !ak_sync_count(a,v.nx) || !ak_sync_count(a,v.ny) || !ak_sync_count(a,v.nz) { return false; }
+            ak_sync_u(a,&mut v.strikes); ak_sync_f(a,&mut v.peak); ak_sync_f(a,&mut v.clock);
+            if v.clock < 0.0 || v.clock > 0.05 || v.peak < 0.0 || v.peak > 10000.0 { return false; }
+            if a.reading { v.remaining = 0; }
+            for j in 0..len(&v.bits_) {
+                let original: U32 = v.bits_[j];
+                ak_sync_u(a,&mut v.bits_[j]);
+                if a.reading {
+                    let mut word: U32 = v.bits_[j];
+                    if (word & original) != word { return false; }
+                    if word != original { ak_cut_edge(v,j); }
+                    while word != 0 { word = word & (word-U32(1)); v.remaining = v.remaining+1; }
+                }
+            }
+            if a.reading { v.dirty = v.remaining != v.initial; }
+            let mut active: USize = len(&v.active);
+            ak_sync_size(a,&mut active);
+            if a.bad || active > v.nx*v.ny*v.nz { return false; }
+            for j in 0..active {
+                let mut idx: USize = 0;
+                let mut q: F32 = 0.0;
+                if !a.reading { idx = v.active[j]; q = v.heat[idx]; }
+                ak_sync_size(a,&mut idx); ak_sync_f(a,&mut q);
+                if a.bad || idx >= v.nx*v.ny*v.nz || q <= 0.0 || q > 1.0e9 { return false; }
+                if a.reading {
+                    if len(&v.heat) != 0 && v.heat[idx] != 0.0 { return false; }
+                    ak_cut_heat(v,idx,q);
+                }
+            }
+        }
+        if a.reading { for i in 0..count { ak_cut_refresh(s,g,i,&serial); } }
+        count = len(&s.world.pieces); ak_sync_size(a,&mut count);
+        if a.bad || count > 1536 { return false; }
+        if a.reading { resize(&mut s.world.pieces,count); }
+        let mut live: USize = 0;
+        let mut asleep: USize = 0;
+        for i in 0..count {
+            let p: &mut AkPiece = &mut s.world.pieces[i];
+            ak_sync_id(a,&mut p.source); ak_sync_pos(a,&mut p.origin); ak_sync_vec(a,&mut p.velocity);
+            ak_sync_rot(a,&mut p.rotation); ak_sync_vec(a,&mut p.spin); ak_sync_vec(a,&mut p.half); ak_sync_vec(a,&mut p.color);
+            ak_sync_f(a,&mut p.age); ak_sync_f(a,&mut p.life); ak_sync_f(a,&mut p.bounce); ak_sync_f(a,&mut p.friction);
+            ak_sync_u(a,&mut p.style); ak_sync_u(a,&mut p.flags);
+            if a.bad || !ak_world_is_finite(p.origin) || p.flags > 2 || p.style == 0 || p.style > 9 ||
+                p.source.index == 0 || cast<USize>(p.source.index) > len(&s.world.entities) ||
+                p.age < 0.0 || p.life <= p.age || p.life > 60.0 || p.half.x <= 0.0 || p.half.y <= 0.0 || p.half.z <= 0.0 ||
+                ak_geo_length_squared(p.spin) > 10000.0 || ak_geo_length_squared(p.velocity) > 1.0e18 ||
+                p.bounce < 0.0 || p.bounce > 1.0 || p.friction < 0.0 { return false; }
+            if p.flags != 0 {
+                for j in 0..8 {
+                    ak_sync_vec(a,&mut p.tips[j]);
+                    if ak_geo_length_squared(p.tips[j]) > 2.0e9 { return false; }
+                }
+            }
+            if p.flags == 1 { live = live+1; }
+            if p.flags == 2 { asleep = asleep+1; }
+        }
+        if a.reading { g.arsenal.fracture.physical = live; g.arsenal.fracture.sleeping = asleep; }
+        return live <= 96 && !a.bad;
+    }
 
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
@@ -458,7 +558,7 @@ native {
         return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
             ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
-            ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal);
+            ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal) && ak_sync_breakage(a,s,g);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

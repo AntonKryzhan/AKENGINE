@@ -303,6 +303,7 @@ native {
 
     fn ak_editor_barrier_write(app: &mut AkEditor, at: USize, c: AkPhysicsCollider) -> Bool {
         let m: AkPhysicsMaterial = c.material;
+        if c.fracture.cells != 0 && (!ak_break_valid(c.fracture) || !ak_break_supported(&app.doc.live.scene,at)) { return false; }
         if app.play.active || (c.barrier.preset != 0 && (!ak_barrier_valid(c.barrier) || m.density <= 0.0 ||
             m.density > 100000.0 || m.static_friction < m.friction || m.static_friction > 8.0 || m.friction < 0.0 ||
             m.rolling < 0.0 || m.rolling > 8.0 || m.restitution < 0.0 || m.restitution > 1.0)) { return false; }
@@ -314,9 +315,10 @@ native {
     }
 
     fn ak_editor_solid_apply(c: &mut AkPhysicsCollider, preset: U32) -> Unit {
-        if preset == 0 { c.barrier = zero<AkBarrier>(); }
+        if preset == 0 { c.barrier = zero<AkBarrier>(); c.fracture = zero<AkBreakProfile>(); }
         else {
             let p: AkSolidProfile = ak_solid_profile(preset);
+            if c.fracture.cells != 0 { c.fracture = ak_break_default(preset); }
             c.barrier = AkBarrier(preset,p.sound,p.strength,p.modulus,p.loss,p.deformation,0.1,c.barrier.thickness,0.0);
             c.material.density = p.density; c.material.friction = p.friction;
             c.material.static_friction = p.friction*1.2; c.material.restitution = p.restitution;
@@ -332,7 +334,41 @@ native {
         return ak_editor_barrier_write(app,info.index,c);
     }
 
+    fn ak_editor_break(app: &mut AkEditor, enabled: Bool, style: U32) -> Bool {
+        let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
+        if !info.valid || style > 9 { return false; }
+        let mut c: AkPhysicsCollider = app.doc.live.scene.physics.colliders[info.index];
+        if !enabled { c.fracture = zero<AkBreakProfile>(); }
+        else {
+            if c.barrier.preset == 0 { ak_editor_solid_apply(&mut c,4); }
+            if style == 0 || c.fracture.cells == 0 { c.fracture = ak_break_default(c.barrier.preset); }
+            if style != 0 { c.fracture.style = style; }
+        }
+        return ak_editor_barrier_write(app,info.index,c);
+    }
+
     fn ak_arms_value(p: AkWeaponProfile, c: AkPhysicsCollider, i: USize) -> F64 {
+        if i == 39 { return cast<F64>(c.fracture.cells); }
+        if i == 40 { return cast<F64>(c.fracture.budget); }
+        if i == 41 { return cast<F64>(c.fracture.seed); }
+        if i == 42 { return cast<F64>(c.fracture.grain); }
+        if i == 43 { return cast<F64>(c.fracture.radius); }
+        if i == 44 { return cast<F64>(c.fracture.threshold); }
+        if i == 45 { return cast<F64>(c.fracture.toughness); }
+        if i == 46 { return cast<F64>(c.fracture.stretch); }
+        if i == 47 { return cast<F64>(c.fracture.specific); }
+        if i == 48 { return cast<F64>(c.fracture.conductivity); }
+        if i == 49 { return cast<F64>(c.fracture.soften); }
+        if i == 50 { return cast<F64>(c.fracture.heat); }
+        if i == 51 { return cast<F64>(c.fracture.latent); }
+        if i == 52 { return cast<F64>(c.fracture.life); }
+        if i == 53 { return cast<F64>(p.rotor.length*1000.0); }
+        if i == 54 { return cast<F64>(p.rotor.rate); }
+        if i == 55 { return cast<F64>(p.rotor.lift); }
+        if i == 56 { return cast<F64>(p.rotor.align); }
+        if i == 57 { return cast<F64>(p.rotor.specific); }
+        if i == 58 { return cast<F64>(p.rotor.cooling); }
+        if i == 59 { return cast<F64>(p.rotor.damping); }
         if i == 22 { return cast<F64>(p.layers); }
         let b: AkBarrier = c.barrier; let m: AkPhysicsMaterial = c.material;
         let values: Array<F32,36> = array<Array<F32,36>>(cast<F32>(p.magazine),cast<F32>(p.reserve),p.rpm,p.reload,
@@ -346,7 +382,7 @@ native {
     }
 
     fn ak_arms_integer(i: USize) -> Bool {
-        return i == 0 || i == 1 || i == 4 || i == 5 || (i >= 21 && i <= 23);
+        return i == 0 || i == 1 || i == 4 || i == 5 || (i >= 21 && i <= 23) || (i >= 39 && i <= 42);
     }
 
     fn ak_arms_number(app: &mut AkEditor, i: USize, raw: F64) -> Bool {
@@ -354,14 +390,29 @@ native {
         if !is_finite(raw) { return false; }
         if i == 37 && raw >= 0.001 && raw <= 1000000.0 { app.arms.depth = cast<F32>(raw); return true; }
         if i == 38 && raw >= 0.0 && raw <= 90.0 { app.arms.angle = cast<F32>(raw); return true; }
-        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 || abs(raw) > 4294967295.0 || i > 36 { return false; }
+        if app.play.active || ak_ecs_row(&app.doc.live.scene.world,id) == 0 || abs(raw) > 4294967295.0 || (i >= 37 && i <= 38) || i > 59 { return false; }
         if ak_arms_integer(i) && (raw < 0.0 || floor(raw) != raw) { return false; }
         let v: F32 = cast<F32>(raw);
-        if i >= 24 && i < 36 {
+        if (i >= 24 && i < 36) || (i >= 39 && i <= 52) {
             let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
             if !info.valid { return false; }
             let mut c: AkPhysicsCollider = app.doc.live.scene.physics.colliders[info.index];
             if c.barrier.preset == 0 { return false; }
+            if i >= 39 && c.fracture.cells == 0 { return false; }
+            if i == 39 { c.fracture.cells = cast<U32>(raw); }
+            if i == 40 { c.fracture.budget = cast<U32>(raw); }
+            if i == 41 { c.fracture.seed = cast<U32>(raw); }
+            if i == 42 { c.fracture.grain = cast<U32>(raw); }
+            if i == 43 { c.fracture.radius = v; }
+            if i == 44 { c.fracture.threshold = v; }
+            if i == 45 { c.fracture.toughness = v; }
+            if i == 46 { c.fracture.stretch = v; }
+            if i == 47 { c.fracture.specific = v; }
+            if i == 48 { c.fracture.conductivity = v; }
+            if i == 49 { c.fracture.soften = v; }
+            if i == 50 { c.fracture.heat = v; }
+            if i == 51 { c.fracture.latent = v; }
+            if i == 52 { c.fracture.life = v; }
             if i == 24 { c.barrier.thickness = v/1000.0; }
             if i == 25 { c.material.density = v; }
             if i == 26 { c.barrier.strength = v; c.material.hardness = ak_pc_min(1000.0,v); }
@@ -378,6 +429,16 @@ native {
         }
         let mut p: AkWeaponProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].weapon;
         if p.magazine == 0 { return false; }
+        if i >= 53 {
+            if p.rotor.length == 0.0 || (i == 53 && v <= 0.0) { return false; }
+            if i == 53 { p.rotor.length = v/1000.0; }
+            if i == 54 { p.rotor.rate = v; }
+            if i == 55 { p.rotor.lift = v; }
+            if i == 56 { p.rotor.align = v; }
+            if i == 57 { p.rotor.specific = v; }
+            if i == 58 { p.rotor.cooling = v; }
+            if i == 59 { p.rotor.damping = v; }
+        }
         if i == 0 { p.magazine = cast<U32>(raw); }
         if i == 1 { p.reserve = cast<U32>(raw); }
         if i == 2 { p.rpm = v; }
@@ -422,7 +483,17 @@ native {
         let id: AkEntityId = app.doc.live.selected;
         if ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
         let mut p: AkWeaponProfile = app.doc.live.scene.world.entities[cast<USize>(id.index)-1].weapon;
+        let extra: Array<Utf8,21> = array<Array<Utf8,21>>("cells","budget","seed","grain","radius","threshold","toughness","stretch","specific","conductivity","soften","heat","latent","life","length_mm","rate_hz","lift","align","specific","cooling","damping");
+        for i in 0..21 {
+            if (i < 14) == surface && ak_text_equal(key,utf8_bytes(extra[i])) { return ak_arms_number(app,i+39,parse_decimal_f64(arg)); }
+        }
         if surface {
+            if ak_text_equal(key,utf8_bytes("break")) || ak_text_equal(key,utf8_bytes("style")) {
+                let n: AkTextNumber = ak_text_number(arg,10);
+                if !n.valid { return false; }
+                if ak_text_equal(key,utf8_bytes("break")) { return n.value <= 1 && ak_editor_break(app,n.value != 0,0); }
+                return n.value > 0 && n.value <= 9 && ak_editor_break(app,true,cast<U32>(n.value));
+            }
             if ak_text_equal(key,utf8_bytes("set")) {
                 for i in 0..41 {
                     let label: Slice<U8> = utf8_bytes(ak_solid_name(cast<U32>(i)));
@@ -445,6 +516,13 @@ native {
                 return false;
             }
             if p.magazine == 0 { return false; }
+            if ak_text_equal(key,utf8_bytes("spin")) {
+                let n: AkTextNumber = ak_text_number(arg,10);
+                if !n.valid || n.value > 1 { return false; }
+                p.rotor = zero<AkRotor>();
+                if n.value == 1 { p.rotor = ak_rotor_default(); }
+                return ak_editor_weapon_write(app,p);
+            }
             if ak_text_equal(key,utf8_bytes("remove")) && len(arg) == 0 { return ak_editor_weapon_write(app,zero<AkWeaponProfile>()); }
             let actions: Array<Utf8,5> = array<Array<Utf8,5>>("fire","hold","release","reload_now","supply");
             for i in 0..5 {
@@ -457,7 +535,7 @@ native {
                 if !n.valid || n.value > 4 { return false; }
                 if i == 0 { p.mode = cast<U32>(n.value); }
                 if i == 1 { p.kind = cast<U32>(n.value); }
-                if i == 2 { p.instant = cast<U32>(n.value); }
+                if i == 2 { p.instant = cast<U32>(n.value); if p.instant == 1 { p.rotor = zero<AkRotor>(); } }
                 if i == 3 { p.input = cast<U32>(n.value); }
                 return ak_editor_weapon_write(app,p);
             }
@@ -808,7 +886,7 @@ native {
                 app.field_ = 0;
                 return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
             }
-            if f >= 850 && f <= 888 {
+            if f >= 850 && f <= 909 {
                 app.field_ = 0;
                 if ak_arms_number(app,f-850,raw) { return true; }
                 return ak_edit_fail(&mut app.doc,"Value outside the allowed range. Previous value kept",utf8_bytes(""),0);
@@ -1325,7 +1403,7 @@ native {
         let frozen: Bool = app.perf.frozen;
         ak_prof_open(&mut app.perf,budget);
         frame.perf.serial = ak_prof_serial(&app.perf);
-        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
         let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
         app.doc.library.policy = ak_graphics_policy(&g,app.gpu);
         let post: AkPost = app.doc.live.scene.world.post;
@@ -1637,7 +1715,7 @@ native {
     }
 
     fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
-        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
+        ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
         if !ak_play_profile(&mut app.play,&mut app.doc,zero<AkCharacterInput>(),&mut app.perf) { return false; }
         let level: U64 = ak_prof_start(&app.perf);
         let ok: Bool = ak_editor_play_pump(app,true);
@@ -1731,7 +1809,7 @@ native {
             }
             app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
-            ak_jobs_prepare(&mut app.doc.library.workers,app.workers,len(&app.doc.live.scene.world.order));
+            ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
             if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
             if app.play.paused || app.play.flow.mode != 0 {
                 app.ui.hud.dirty = true;
@@ -1806,6 +1884,14 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("view.matrix")) {
             if len(arg) != 0 { return false; }
             ak_editor_arms_panel(app,4); app.arms.list = 0; return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.fracture")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,5); return true;
+        }
+        if ak_scene_equals(input,command,utf8_bytes("view.spin")) {
+            if len(arg) != 0 { return false; }
+            ak_editor_arms_panel(app,6); return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("view.flight")) {
             if len(arg) != 0 { return false; }

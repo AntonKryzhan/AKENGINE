@@ -171,12 +171,14 @@ native {
         scene.world.free_head = free;
         for i in 0..len(&scene.physics.colliders) {
             if scene.physics.colliders[i].barrier.preset != 0 { push(&mut game.arsenal.surfaces,i); }
+            if scene.physics.colliders[i].fracture.cells != 0 { game.arsenal.cutting = true; }
         }
         for row in 0..len(&scene.world.order) {
             let at: USize = cast<USize>(scene.world.order[row])-1;
             let wp: AkWeaponProfile = scene.world.entities[at].weapon;
             if wp.magazine != 0 {
                 if !ak_weapon_valid(wp) { return false; }
+                if wp.rotor.length != 0.0 { game.arsenal.thermo = true; }
                 if len(&scene.world.magazines) == 0 { resize(&mut scene.world.magazines,len(&scene.world.entities)); }
                 scene.world.magazines[at] = ak_magazine_new(wp);
                 if scene.world.entities[at].life.state != 1 { push(&mut game.arsenal.members,at); }
@@ -196,6 +198,9 @@ native {
     // Called before Apply Play Changes. Never copy transient objects into the undo history.
     fn ak_pool_strip(scene: &mut AkScene) -> Unit {
         resize(&mut scene.world.vitals,0);
+        resize(&mut scene.world.cut_map,0); resize(&mut scene.world.broken,0); resize(&mut scene.world.pieces,0);
+        resize(&mut scene.physics.cuts,0);
+        for i in 0..len(&scene.physics.colliders) { scene.physics.colliders[i].cut = 0; }
         resize(&mut scene.world.magazines,0); resize(&mut scene.world.tracers,0);
         for i in 0..len(&scene.physics.colliders) { scene.physics.colliders[i].barrier.wear = 0.0; }
         let mut n: USize = len(&scene.world.entities);

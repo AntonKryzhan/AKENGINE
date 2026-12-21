@@ -551,7 +551,7 @@ native {
         push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),true);
     }
 
-    fn ak_player_game_info(game: &AkGameState) -> Unit {
+    fn ak_player_game_info(game: &AkGameState, chips: USize) -> Unit {
         if !ak_game_active(game) { return; }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Game"));
         ak_player_metric(&mut line,utf8_bytes(" scripts="),cast<U64>(len(&game.nodes)));
@@ -560,7 +560,7 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" bodyRejected="),game.actions.rejected);
             ak_player_metric(&mut line,utf8_bytes(" radialHits="),game.actions.radial_hits);
         }
-        if len(&game.arsenal.members) != 0 || game.arsenal.rejected != 0 {
+        if len(&game.arsenal.members) != 0 || game.arsenal.rejected != 0 || game.arsenal.cutting {
             ak_player_metric(&mut line,utf8_bytes(" shots="),game.arsenal.fired);
             ak_player_metric(&mut line,utf8_bytes(" shotHits="),game.arsenal.hits);
             ak_player_metric(&mut line,utf8_bytes(" penetrated="),game.arsenal.pierced);
@@ -570,6 +570,24 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" shotRejected="),game.arsenal.rejected);
             ak_player_metric(&mut line,utf8_bytes(" sweeps="),game.arsenal.casts);
             ak_player_metric(&mut line,utf8_bytes(" shapeTests="),game.arsenal.narrow);
+            if game.arsenal.cutting || game.arsenal.thermo {
+                let fs: AkCutStats = game.arsenal.fracture;
+                ak_player_metric(&mut line,utf8_bytes(" cuts="),cast<U64>(fs.hits));
+                ak_player_metric(&mut line,utf8_bytes(" removed="),cast<U64>(fs.removed));
+                ak_player_metric(&mut line,utf8_bytes(" dents="),cast<U64>(fs.dents));
+                ak_player_metric(&mut line,utf8_bytes(" shed="),cast<U64>(fs.shed));
+                ak_player_metric(&mut line,utf8_bytes(" visualFallback="),fs.fallback);
+                ak_player_metric(&mut line,utf8_bytes(" cutOverflow="),cast<U64>(fs.overflow));
+                ak_player_metric(&mut line,utf8_bytes(" pendingCuts="),cast<U64>(len(&game.arsenal.strikes)));
+                ak_player_metric(&mut line,utf8_bytes(" cutJobs="),cast<U64>(fs.jobs));
+                ak_player_metric(&mut line,utf8_bytes(" activeChips="),cast<U64>(fs.physical));
+                ak_player_metric(&mut line,utf8_bytes(" sleepingChips="),cast<U64>(fs.sleeping));
+                ak_player_metric(&mut line,utf8_bytes(" peakK="),cast<U64>(floor(fs.peak)));
+                ak_player_metric(&mut line,utf8_bytes(" projectileK="),cast<U64>(floor(fs.temperature)));
+                ak_player_metric(&mut line,utf8_bytes(" spinHz="),cast<U64>(floor(ak_pc_min(1.0e12,abs(fs.rotation)))));
+                ak_player_metric(&mut line,utf8_bytes(" heatJ="),cast<U64>(floor(ak_pc_min(1.0e15,cast<F32>(fs.heat)))));
+                ak_player_metric(&mut line,utf8_bytes(" chips="),cast<U64>(chips));
+            }
             ak_player_metric(&mut line,utf8_bytes(" inFlight="),cast<U64>(len(&game.arsenal.flights)));
         }
         if len(&game.damage.members) != 0 || game.damage.rejected != 0 {
@@ -767,7 +785,7 @@ native {
             }
             ak_prof_end(profile,0,level_start);
             let stream_start: U64 = ak_prof_start(&*profile);
-            ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+            ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
             state.library.policy = args.gpu;
             if ak_residency_update(state,source,&scene.world,camera.position,false) {
                 redraw = true;
@@ -1010,7 +1028,7 @@ native {
                     }
                     game.host.pressed = actions.pressed; game.host.held = actions.active;
                     if !ak_player_physics_step(scene,game,command,clock.fixed_delta,&state.library.workers) { return 1; }
-                    if report && len(&game.events) != 0 { ak_player_game_info(&*game); }
+                    if report && len(&game.events) != 0 { ak_player_game_info(&*game,len(&scene.world.pieces)); }
                     if game.camera.index != 0 {
                         let eye: AkRasterCamera = ak_raster_camera(&scene.world,1,1,settings.reversed_z);
                         camera.position = eye.position;
@@ -1356,7 +1374,7 @@ native {
                     command = ak_simulation_controls(camera,c);
                     ak_control_finish(&mut controls,&mut input,c.buttons.active);
                 }
-                ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+                ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
                 if !ak_player_physics_step(&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 ak_prof_end(profile,2,sim_start);
                 let media_start: U64 = ak_prof_start(&*profile);
@@ -1424,7 +1442,7 @@ native {
         }
         if media.mixer.record_ && (samples != cast<U64>(expected) || os_commit_writer(&mut writers[0]) != 0) { return 1; }
         if args.stream_stats {
-            ak_player_game_info(&game);
+            ak_player_game_info(&game,len(&scene.world.pieces));
             if media.frames != 0 { ak_player_media_info(&media); }
         }
         if len(&args.save_settings) != 0 {
@@ -1451,7 +1469,7 @@ native {
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
         if save_only && !args.stream_stats && !profile.active { return 0; }
         if ((!args.stream_stats && !profile.active) || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
-        ak_jobs_prepare(&mut state.library.workers,args.workers,len(&scene.world.order));
+        ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
         state.library.policy = args.gpu;
         state.library.canvas_time = user.view.time;
         if summary || save_only || len(&args.image) != 0 {

@@ -3,6 +3,11 @@ import ak.editor.health
 
 native {
     fn ak_arms_field(r: AkRect, i: USize) -> AkRect {
+        if i >= 39 {
+            let mut n: USize = i-39;
+            if i >= 53 { n = i-53; }
+            return AkRect(r.x+108+cast<I32>(n%2)*175,r.y+107+cast<I32>(n/2)*34,73,27);
+        }
         if i >= 37 { return AkRect(r.x+108+cast<I32>(i-37)*175,r.y+66,73,27); }
         let x: I32 = r.x+108+cast<I32>(i%2)*175;
         if i < 10 { return AkRect(x,r.y+87+cast<I32>(i/2)*32,73,27); }
@@ -13,8 +18,12 @@ native {
 
     fn ak_arms_rect(r: AkRect, i: USize) -> AkRect {
         let x: I32 = r.x+12;
-        if i < 4 { return AkRect(x+cast<I32>(i)*69,r.y+9,66,28); }
-        if i == 34 { return AkRect(x+276,r.y+9,68,28); }
+        if i < 4 { return AkRect(x+cast<I32>(i)*58,r.y+9,55,28); }
+        if i == 34 { return AkRect(x+232,r.y+9,54,28); }
+        if i == 35 { return AkRect(x+289,r.y+9,55,28); }
+        if i == 36 { return AkRect(x,r.y+46,168,29); }
+        if i == 37 { return AkRect(x+175,r.y+46,79,29); }
+        if i == 38 { return AkRect(x+260,r.y+46,84,29); }
         if i < 7 { return AkRect(x+cast<I32>(i-4)*116,r.y+48,112,29); }
         if i < 11 { return AkRect(x+cast<I32>((i-7)%2)*175,r.y+258+cast<I32>((i-7)/2)*36,169,30); }
         if i == 11 { return AkRect(x,r.y+46,32,28); }
@@ -187,6 +196,117 @@ native {
         ak_contacts_stat(c,AkRect(x+175,r.y+318,169,27),"Scene hits   ",cast<F32>(app.play.game.arsenal.hits));
     }
 
+    fn ak_arms_response(c: &mut AkCanvas, app: &AkEditor, r: AkRect, p: AkWeaponProfile, spin: Bool) -> Unit {
+        let x: I32 = r.x+12;
+        let live: Bool = app.play.active;
+        let mut shape: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        let mut first: USize = 39;
+        let mut end: USize = 53;
+        if !spin {
+            let info: AkColliderInfo = ak_editor_collider(app,ak_editor_shape_number(app));
+            if !info.valid || !ak_break_supported(&app.doc.live.scene,info.index) {
+                ak_label(c,AkRect(x,r.y+55,344,28),"Select a static primitive.",0xffffbc78);
+                ak_label(c,AkRect(x,r.y+90,344,26),"Cube, sphere, cylinder or capsule",0xffc5d6e5);
+                ak_label(c,AkRect(x,r.y+118,344,26),"Use one centered collider fitted to the mesh.",0xffc5d6e5);
+                ak_label(c,AkRect(x,r.y+146,344,26),"Triggers and pooled objects are excluded.",0xffc5d6e5);
+                return;
+            }
+            shape = app.doc.live.scene.physics.colliders[info.index];
+            if shape.fracture.cells == 0 {
+                ak_ui_button(c,ak_arms_rect(r,36),"Enable fracture",true,!live);
+                if shape.barrier.preset == 0 { ak_label(c,AkRect(x,r.y+92,344,25),"Default material    /    Concrete",0xffa4bfd7); }
+                else { ak_label(c,AkRect(x,r.y+92,344,25),ak_solid_name(shape.barrier.preset),0xff8aead6); }
+                ak_label(c,AkRect(x,r.y+122,344,25),"Change the profile on the Solid tab.",0xffa4bfd7);
+                return;
+            }
+            ak_ui_button(c,ak_arms_rect(r,36),ak_break_name(shape.fracture.style),true,!live);
+            ak_ui_button(c,ak_arms_rect(r,37),"Reset",false,!live);
+            ak_ui_button(c,ak_arms_rect(r,38),"Disable",false,!live);
+            ak_label(c,AkRect(x,r.y+79,177,24),ak_solid_name(shape.barrier.preset),0xff8aead6);
+            ak_label(c,AkRect(x+175,r.y+79,169,24),"0 X     1 Y     2 Z",0xffa4bfd7);
+            if live {
+                let stats: AkCutStats = app.play.game.arsenal.fracture;
+                ak_contacts_stat(c,AkRect(x,r.y+347,169,25),"World hits   ",cast<F32>(stats.hits));
+                ak_contacts_stat(c,AkRect(x+175,r.y+347,169,25),"Peak K   ",stats.peak);
+                ak_contacts_stat(c,AkRect(x,r.y+376,169,25),"Active   ",cast<F32>(stats.physical));
+                ak_contacts_stat(c,AkRect(x+175,r.y+376,169,25),"Sleeping   ",cast<F32>(stats.sleeping));
+            } else {
+                ak_label(c,AkRect(x,r.y+346,344,26),"Click the type to change the fracture pattern.",0xffa4bfd7);
+                ak_label(c,AkRect(x,r.y+375,344,26),"Bodies 0 keeps only visual chips.",0xff8aead6);
+            }
+        } else {
+            if p.magazine == 0 || p.instant != 0 {
+                ak_label(c,AkRect(x,r.y+55,344,26),"Select a projectile weapon for spin and heat.",0xffffbc78); return;
+            }
+            if p.rotor.length == 0.0 {
+                ak_ui_button(c,ak_arms_rect(r,36),"Enable rotor",true,!live);
+                ak_label(c,AkRect(x,r.y+93,344,26),"Spin, precession, Magnus lift and heat transfer",0xffa4bfd7); return;
+            }
+            first = 53; end = 60;
+            ak_ui_button(c,ak_arms_rect(r,36),"Spin and heat",true,false);
+            ak_ui_button(c,ak_arms_rect(r,37),"Reset",false,!live);
+            ak_ui_button(c,ak_arms_rect(r,38),"Disable",false,!live);
+            ak_label(c,AkRect(x,r.y+79,344,24),"RIGID BODY    /    Axial spin and transverse inertia",0xff8aead6);
+            ak_label(c,AkRect(x,r.y+252,344,25),"Use negative Hz to reverse the spin direction.",0xffa4bfd7);
+            ak_label(c,AkRect(x,r.y+281,344,25),"Cp sets heat capacity at 298 K.",0xffa4bfd7);
+            ak_label(c,AkRect(x,r.y+310,344,25),"h controls cooling to ambient air.",0xffa4bfd7);
+            if live {
+                ak_contacts_stat(c,AkRect(x,r.y+350,169,28),"Last Hz   ",app.play.game.arsenal.fracture.rotation);
+                ak_contacts_stat(c,AkRect(x+175,r.y+350,169,28),"Last K   ",app.play.game.arsenal.fracture.temperature);
+            }
+        }
+        let names: Array<Utf8,21> = array<Array<Utf8,21>>("Cells 8-32","Bodies / hit","Pattern","Axis 0-2","Radius m","Start J","G kJ/m2","Stretch","Cp J/kg.K","k W/m.K","Soften K","Heat share","Latent J/kg","Life s","Length mm","Spin Hz","Magnus","Align","Cp J/kg.K","h W/m2.K","Damp / s");
+        for i in first..end {
+            let box_: AkRect = ak_arms_field(r,i);
+            let digits: Buffer<U8> = ak_property_decimal(ak_arms_value(p,shape,i),true);
+            ak_label(c,AkRect(box_.x-96,box_.y,94,27),names[i-39],0xffc5d6e5);
+            let mut tint: U32 = 0xff20384a;
+            if live { tint = 0xff202b37; }
+            ak_rect(&mut c.frame,box_,tint);
+            ak_component_query_text(c,AkRect(box_.x+5,box_.y,68,27),&digits,0xff8aead6);
+        }
+    }
+
+    fn ak_arms_response_click(app: &mut AkEditor, r: AkRect, x: I32, y: I32, weapon: AkWeaponProfile, spin: Bool) -> Unit {
+        if app.play.active { return; }
+        let mut shape: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        let mut p: AkWeaponProfile = weapon;
+        let mut first: USize = 39;
+        let mut end: USize = 53;
+        let cycle: Bool = ak_rect_hit(ak_arms_rect(r,36),x,y);
+        let reset: Bool = ak_rect_hit(ak_arms_rect(r,37),x,y);
+        let off: Bool = ak_rect_hit(ak_arms_rect(r,38),x,y);
+        if !spin {
+            let info: AkColliderInfo = ak_editor_collider(&*app,ak_editor_shape_number(&*app));
+            if !info.valid || !ak_break_supported(&app.doc.live.scene,info.index) { return; }
+            shape = app.doc.live.scene.physics.colliders[info.index];
+            if shape.fracture.cells == 0 {
+                if cycle { ak_editor_break(app,true,0); }
+                return;
+            }
+            if cycle { ak_editor_break(app,true,shape.fracture.style%9+1); return; }
+            if off || reset { ak_editor_break(app,reset,0); return; }
+        } else {
+            if p.magazine == 0 || p.instant != 0 { return; }
+            first = 53; end = 60;
+            if p.rotor.length == 0.0 {
+                if cycle { p.rotor = ak_rotor_default(); ak_editor_weapon_write(app,p); }
+                return;
+            }
+            if off || reset {
+                p.rotor = zero<AkRotor>();
+                if reset { p.rotor = ak_rotor_default(); }
+                ak_editor_weapon_write(app,p); return;
+            }
+        }
+        for i in first..end {
+            if ak_rect_hit(ak_arms_field(r,i),x,y) {
+                app.text = ak_property_decimal(ak_arms_value(p,shape,i),true);
+                app.caret = AkCaret(len(&app.text),0); app.field_ = 850+i; return;
+            }
+        }
+    }
+
     fn ak_arms_page(app: &AkEditor) -> USize {
         if app.play.active && app.arms.page < 2 { return 3; }
         return app.arms.page;
@@ -196,8 +316,9 @@ native {
         let x: I32 = r.x+12;
         let page: USize = ak_arms_page(app);
         ak_ui_button(c,ak_arms_rect(r,34),"Matrix",page == 4,true);
-        let names: Array<Utf8,4> = array<Array<Utf8,4>>("Weapon","Flight","Material","Test");
-        for i in 0..4 { ak_ui_button(c,ak_arms_rect(r,i),names[i],page == i,i > 1 || !app.play.active); }
+        ak_ui_button(c,ak_arms_rect(r,35),"Break",page == 5,true);
+        let names: Array<Utf8,4> = array<Array<Utf8,4>>("Arms","Flight","Solid","Test");
+        for i in 0..4 { ak_ui_button(c,ak_arms_rect(r,i),names[i],page == i || (i == 1 && page == 6),i > 0 || !app.play.active); }
         let id: AkEntityId = app.doc.live.selected;
         if ak_ecs_row(&app.doc.live.scene.world,id) == 0 {
             ak_label(c,AkRect(x,r.y+53,344,26),"Select an object in the hierarchy.",0xffaac4da); return;
@@ -205,6 +326,7 @@ native {
         if page == 2 { ak_arms_material(c,app,r); return; }
         let at: USize = cast<USize>(id.index)-1;
         let p: AkWeaponProfile = app.doc.live.scene.world.entities[at].weapon;
+        if page == 5 || page == 6 { ak_arms_response(c,app,r,p,page == 6); return; }
         if page == 4 { ak_arms_matrix(c,app,r,p); return; }
         if p.magazine == 0 {
             if app.play.active { ak_label(c,AkRect(x,r.y+53,344,26),"Stop Play to add a weapon.",0xffaac4da); return; }
@@ -216,7 +338,7 @@ native {
                 ak_ui_button(c,box_,styles[i],i == 0,true);
                 ak_label(c,AkRect(x,box_.y+34,344,29),hints[i],0xff9ebbd4);
             }
-            ak_label(c,AkRect(x,r.y+372,344,26),"Use Material on the objects you shoot at.",0xff8aead6); return;
+            ak_label(c,AkRect(x,r.y+372,344,26),"Use Solid on the objects you shoot at.",0xff8aead6); return;
         }
         if page == 3 { ak_arms_test(c,app,r,p,at); return; }
         ak_arms_fields(c,r,p,zero<AkPhysicsCollider>(),page,false);
@@ -225,7 +347,7 @@ native {
             else { ak_label(c,AkRect(x,r.y+42,344,27),"PROJECTILE    /    Wind in m/s",0xff8aead6); }
             ak_contacts_stat(c,AkRect(x+175,r.y+313,169,27),"J / pellet   ",0.5*p.mass*p.speed*p.speed);
             ak_label(c,AkRect(x,r.y+351,344,26),"Trace width 0 turns off the tracer.",0xffa4bfd7);
-            ak_label(c,AkRect(x,r.y+379,344,26),"Pierces and bounces limit each projectile.",0xffa4bfd7); return;
+            ak_ui_button(c,ak_arms_rect(r,33),"Spin and heat    /    Rotor settings",p.rotor.length != 0.0,p.instant == 0); return;
         }
         let modes: Array<Utf8,3> = array<Array<Utf8,3>>("Semi","Auto","Burst");
         for i in 0..3 { ak_ui_button(c,ak_arms_rect(r,4+i),modes[i],p.mode == cast<U32>(i),true); }
@@ -242,11 +364,15 @@ native {
     }
 
     fn ak_arms_click(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
+        if ak_rect_hit(ak_arms_rect(r,35),x,y) {
+            app.arms.page = 5; app.arms.library = false; return;
+        }
         if ak_rect_hit(ak_arms_rect(r,34),x,y) {
             app.arms.page = 4; app.arms.list = 0; app.arms.library = false; return;
         }
         for i in 0..4 {
             if ak_rect_hit(ak_arms_rect(r,i),x,y) {
+                if i == 1 && app.play.active { app.arms.page = 6; return; }
                 if i > 1 || !app.play.active { app.arms.page = i; app.arms.library = false; }
                 return;
             }
@@ -257,6 +383,8 @@ native {
         let mut p: AkWeaponProfile = app.doc.live.scene.world.entities[at].weapon;
         let mut shape: AkPhysicsCollider = zero<AkPhysicsCollider>();
         let page: USize = ak_arms_page(&*app);
+        if page == 5 || page == 6 { ak_arms_response_click(app,r,x,y,p,page == 6); return; }
+        if page == 1 && p.magazine != 0 && p.instant == 0 && ak_rect_hit(ak_arms_rect(r,33),x,y) { app.arms.page = 6; return; }
         if page == 4 {
             for i in 37..39 {
                 if ak_rect_hit(ak_arms_field(r,i),x,y) {
@@ -329,7 +457,7 @@ native {
                 if i < 7 { p.mode = cast<U32>(i-4); }
                 if i == 7 { p.input = (p.input+1)%3; }
                 if i == 8 { p.kind = (p.kind+1)%5; }
-                if i == 9 { p.instant = 1-p.instant; }
+                if i == 9 { p.instant = 1-p.instant; if p.instant == 1 { p.rotor = zero<AkRotor>(); } }
                 if i == 10 { p = zero<AkWeaponProfile>(); }
                 ak_editor_weapon_write(app,p); return;
             }

@@ -1,5 +1,5 @@
 module ak.ballistics
-import ak.damage
+import ak.fracture
 
 native {
     record AkFlightHit repr(C) {
@@ -91,6 +91,10 @@ native {
             }
             let mut f: AkFlight = zero<AkFlight>();
             f.owner = id; f.position = point; f.delay = cast<F32>(m.timer); f.velocity = ak_geo_scale(d,p.speed);
+            if p.rotor.length > 0.0 {
+                f.axis = d; f.kelvin = 298.0;
+                f.momentum = ak_geo_scale(d,0.78539816*p.mass*p.diameter*p.diameter*p.rotor.rate);
+            }
             momentum = ak_geo_add(momentum,ak_geo_scale(f.velocity,p.mass));
             push(&mut g.arsenal.flights,f);
         }
@@ -217,6 +221,74 @@ native {
         return span*(1.0-back.time);
     }
 
+    // A symmetric rigid body's free precession is a rotation about world angular momentum.
+    // Split the aerodynamic torque around that exact drift so fast spin is not Euler-integrated.
+    fn ak_rotor_advance(f: &mut AkFlight, p: AkWeaponProfile, before: AkVec3, gravity: AkVec3, dt: F32) -> Unit {
+        if dt <= 0.0 { return; }
+        let r: F32 = p.diameter*0.5;
+        let cfg: AkRotor = p.rotor;
+        let iz: F32 = 0.5*p.mass*r*r;
+        let ix: F32 = p.mass*(3.0*r*r+cfg.length*cfg.length)/12.0;
+        let area: F32 = 3.14159265*r*r;
+        let air: AkVec3 = ak_geo_subtract(f.velocity,p.wind);
+        let speed: F32 = ak_geo_length(air);
+        let direction: AkVec3 = ak_geo_normalize(air,f.axis);
+        let pressure: F32 = 0.5*p.air*speed*speed*area;
+        let kick: F32 = cfg.align*pressure*cfg.length*dt*0.5;
+        let half: AkVec3 = ak_geo_add(f.momentum,ak_geo_scale(ak_geo_cross(f.axis,direction),kick));
+        let magnitude: F32 = ak_geo_length(half);
+        if magnitude > 1.0e-18 {
+            let axis: AkVec3 = ak_geo_scale(half,1.0/magnitude);
+            f.axis = ak_geo_normalize(ak_geo_rotate(ak_geo_axis_angle(axis,magnitude*dt/ix),f.axis),f.axis);
+        }
+        let damp: F32 = 1.0/(1.0+cfg.damping*dt);
+        f.momentum = ak_geo_scale(ak_geo_add(half,ak_geo_scale(ak_geo_cross(f.axis,direction),kick)),damp);
+        let spin: F32 = ak_geo_dot(f.momentum,f.axis)/iz;
+        if speed > 0.00001 {
+            let turn: F32 = pressure*cfg.lift*ak_math_clamp(spin*r/speed,-1.0,1.0)*dt/(p.mass*speed);
+            f.velocity = ak_geo_add(p.wind,ak_geo_rotate(ak_geo_axis_angle(f.axis,turn),air));
+        }
+        let gravity_half: AkVec3 = ak_geo_scale(gravity,dt*0.5*p.gravity);
+        let u: AkVec3 = ak_geo_add(ak_geo_subtract(before,p.wind),gravity_half);
+        let v: AkVec3 = ak_geo_subtract(air,gravity_half);
+        let work: F32 = 0.5*p.mass*ak_pc_max(0.0,ak_geo_length_squared(u)-ak_geo_length_squared(v));
+        let capacity: F32 = p.mass*cfg.specific*ak_heat_curve(0,f.kelvin)/ak_heat_curve(0,298.0);
+        let convection: F32 = cfg.cooling*2.0*(area+3.14159265*r*cfg.length)*dt;
+        f.kelvin = ak_pc_min(10000.0,298.0+((f.kelvin-298.0)*capacity+0.05*work)/(capacity+convection));
+    }
+
+    fn ak_cut_chord(v: &AkCutVolume, origin: AkVec3, dir: AkVec3) -> F32 {
+        let mut cell: Array<I32,3> = zero<Array<I32,3>>();
+        let mut inc: Array<I32,3> = zero<Array<I32,3>>();
+        let mut next: Array<F32,3> = zero<Array<F32,3>>();
+        let mut stride: Array<F32,3> = zero<Array<F32,3>>();
+        let count: Array<USize,3> = array<Array<USize,3>>(v.nx,v.ny,v.nz);
+        for j in 0..3 {
+            let h: F32 = ak_pc_component(v.extent,j);
+            let step: F32 = ak_pc_component(v.step,j);
+            let x: F32 = ak_pc_component(origin,j);
+            let d: F32 = ak_pc_component(dir,j);
+            cell[j] = cast<I32>(ak_cut_index(x+step*d*0.0001,h,step,count[j]));
+            next[j] = 1.0e30;
+            if abs(d) < 0.0000001 { continue; }
+            inc[j] = -1;
+            let mut edge: I32 = cell[j];
+            if d > 0.0 { inc[j] = 1; edge = edge+1; }
+            next[j] = ak_pc_max(0.0,(cast<F32>(edge)*step-h-x)/d);
+            stride[j] = step/abs(d);
+        }
+        let mut distance: F32 = 0.0;
+        for i in 0..v.nx+v.ny+v.nz {
+            if !ak_cut_cell(v,cell[0],cell[1],cell[2]) { break; }
+            distance = ak_pc_min(next[0],ak_pc_min(next[1],next[2]));
+            for j in 0..3 {
+                if next[j] <= distance+0.0000001 { cell[j] = cell[j]+inc[j]; next[j] = next[j]+stride[j]; }
+            }
+        }
+        return distance;
+    }
+
+
     fn ak_flight_cast(w: &AkPhysicsWorld, a: &mut AkArsenal, f: &AkFlight, move_: AkVec3,
         offset: F32, dt: F32, layers: U32) -> AkFlightHit {
         let mut result: AkFlightHit = zero<AkFlightHit>();
@@ -246,9 +318,11 @@ native {
             let v: AkVec3 = a.motion[c.body];
             let start: AkVec3 = ak_geo_subtract(ak_world_relative(f.position,b.position,1024.0),ak_geo_scale(v,offset));
             let relative: AkVec3 = ak_geo_subtract(move_,ak_geo_scale(v,dt));
-            let shape: AkPhysicsShape = a.shapes[i];
+            let mut shape: AkPhysicsShape = a.shapes[i];
             a.narrow = wrapping_add(a.narrow,U64(1));
-            let hit: AkPhysicsShapeHit = ak_pc_cast(shape,start,relative,0.0,result.time);
+            let mut hit: AkPhysicsShapeHit = zero<AkPhysicsShapeHit>();
+            if c.cut != 0 { hit = ak_cut_cast(w,b,c,zero<AkVec3>(),start,relative,0.0,result.time,&mut shape); }
+            else { hit = ak_pc_cast(shape,start,relative,0.0,result.time); }
             if !hit.hit || (result.hit && hit.time == result.time && i >= result.collider) { continue; }
             if hit.time <= 0.000001 {
                 let mut known: Bool = false;
@@ -259,7 +333,10 @@ native {
             }
             let entry: AkVec3 = ak_geo_add(start,ak_geo_scale(relative,hit.time));
             let axis: AkVec3 = ak_geo_normalize(relative,AkVec3(0.0,0.0,1.0));
-            let path: F32 = ak_flight_chord(shape,entry,axis);
+            let mut path: F32 = ak_flight_chord(shape,entry,axis);
+            if c.cut != 0 && w.cuts[c.cut-1].remaining != w.cuts[c.cut-1].initial {
+                path = ak_cut_chord(&w.cuts[c.cut-1],ak_cut_inverse(b.rotation,entry),ak_cut_inverse(b.rotation,axis));
+            }
             result = AkFlightHit(true,i,b.entity,hit.time,hit.normal,path);
         }
         return result;
@@ -302,11 +379,23 @@ native {
 
     fn ak_flight_impact(s: &mut AkScene, g: &mut AkGameState, f: &mut AkFlight, p: AkWeaponProfile,
         hit: AkFlightHit) -> U32 {
-        let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        let mut c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        if c.cut != 0 { c.barrier.strength = c.barrier.strength*(1.0-0.85*ak_cut_softness(&s.physics,c,f.position)); }
         let r: AkImpactResult = ak_flight_response(c,p,&*f,hit);
         let next: AkVec3 = ak_geo_scale(r.direction,sqrt(2.0*r.retained/p.mass));
         let impulse: AkVec3 = ak_geo_scale(ak_geo_subtract(f.velocity,next),p.mass);
         ak_body_vector(&mut s.physics,c.body,2,impulse);
+        let mut transfer: F32 = r.spent;
+        if p.rotor.length != 0.0 {
+            let heat: F32 = 0.08*transfer;
+            f.kelvin = ak_pc_min(10000.0,f.kelvin+heat*ak_heat_curve(0,298.0)/(p.mass*p.rotor.specific*ak_heat_curve(0,f.kelvin)));
+            transfer = transfer-heat;
+            f.momentum = ak_geo_subtract(f.momentum,ak_geo_scale(ak_geo_cross(f.axis,impulse),0.5*p.rotor.length));
+        }
+        if c.fracture.cells != 0 {
+            let incoming: AkVec3 = ak_geo_normalize(f.velocity,AkVec3(0.0,0.0,1.0));
+            ak_cut_queue(&mut g.arsenal,AkStrike(hit.collider,f.position,incoming,hit.normal,transfer,r.code));
+        }
         f.velocity = next;
         if r.code == 2 {
             g.arsenal.pierced = wrapping_add(g.arsenal.pierced,U64(1));
@@ -378,11 +467,17 @@ native {
             if !ak_world_is_finite(f.position) { return false; }
             f.distance = f.distance+ak_geo_length(travel);
             if p.instant == 0 {
+                let initial: AkVec3 = f.velocity;
                 f.velocity = ak_flight_velocity(p,f.velocity,gravity,step);
+                if p.rotor.length > 0.0 { ak_rotor_advance(f,p,initial,gravity,step); }
                 f.age = f.age+step; left = left-step; offset = offset+step;
             }
             let mut code: U32 = 0;
             if hit.hit { code = ak_flight_impact(s,g,f,p,hit); }
+            if p.rotor.length > 0.0 {
+                g.arsenal.fracture.temperature = f.kelvin;
+                g.arsenal.fracture.rotation = ak_geo_dot(f.axis,f.momentum)/(0.78539816*p.mass*p.diameter*p.diameter);
+            }
             if p.tracer > 0.0 && len(&s.world.tracers) < 4096 {
                 push(&mut s.world.tracers,AkShotPath(before,f.position,p.tracer,0.06,code));
             }

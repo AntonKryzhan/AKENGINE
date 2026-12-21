@@ -167,6 +167,8 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("key")) { return 38; }
         }
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
+        if version >= 35 && ak_scene_equals(input,command,utf8_bytes("rotor")) { return 53; }
+        if version >= 35 && ak_scene_equals(input,command,utf8_bytes("fracture")) { return 54; }
         if version >= 34 && ak_scene_equals(input,command,utf8_bytes("weapon")) { return 51; }
         if version >= 34 && ak_scene_equals(input,command,utf8_bytes("barrier")) { return 52; }
         if version >= 33 && ak_scene_equals(input,command,utf8_bytes("health")) { return 50; }
@@ -234,7 +236,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 34 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 35 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -245,7 +247,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 34 { return result; }
+        if start > count || version < 1 || version > 35 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -984,11 +986,16 @@ native {
                 }
                 if header.version >= 32 && !ak_pool_validate(&scene) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 ak_physics_sync_transforms(&mut scene.physics,&scene.world);
+                if header.version >= 35 && !ak_break_validate(&scene) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 return AkSceneLoad(move scene,0,offset);
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 52 {
+                if kind == 54 {
+                    if !ak_break_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 53 {
+                    if !ak_rotor_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                } else if kind == 52 {
                     if !ak_barrier_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                 } else if kind == 51 {
                     if !ak_weapon_load(&mut scene,input,&mut cursor,&map) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
@@ -1493,7 +1500,8 @@ native {
         ak_scene_emit_signed(output,cast<I64>(m.friction_combine));
         ak_scene_emit_signed(output,cast<I64>(m.restitution_combine));
         push(output,U8(10));
-        if c.barrier.preset != 0 { return c.material.density > 0.0 && ak_barrier_save(output,entity,c.barrier); }
+        if c.barrier.preset != 0 && (c.material.density <= 0.0 || !ak_barrier_save(output,entity,c.barrier)) { return false; }
+        if c.fracture.cells != 0 { return c.barrier.preset != 0 && ak_break_save(output,entity,c.fracture); }
         return true;
     }
 
@@ -1563,6 +1571,90 @@ native {
         if !ak_health_valid(p) || (p.response != 0 && !ak_pool_allowed(scene,id)) { return false; }
         if p.pieces == 0 { return true; }
         return p.fragments.index != id.index && ak_health_fragment_pool(scene,p.fragments);
+    }
+
+    fn ak_rotor_save(out: &mut Buffer<U8>, id: AkEntityId, p: AkRotor) -> Bool {
+        if !ak_rotor_valid(p) { return false; }
+        ak_text_append(out,utf8_bytes("rotor")); ak_scene_emit_id(out,id);
+        let v: Array<F32,7> = array<Array<F32,7>>(p.length,p.rate,p.lift,p.align,p.specific,p.cooling,p.damping);
+        for i in 0..7 { if !ak_scene_emit_real(out,cast<F64>(v[i])) { return false; } }
+        push(out,U8(10)); return true;
+    }
+
+    fn ak_rotor_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,c,map);
+        if id.index == 0 { return false; }
+        let p: &mut AkWeaponProfile = &mut scene.world.entities[cast<USize>(id.index)-1].weapon;
+        if p.magazine == 0 || p.rotor.length != 0.0 { return false; }
+        let mut v: Array<F32,7> = zero<Array<F32,7>>();
+        for i in 0..7 { v[i] = ak_scene_f32(input,c); }
+        p.rotor = AkRotor(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+        return c.valid && p.instant == 0 && ak_rotor_valid(p.rotor);
+    }
+
+    fn ak_break_supported(s: &AkScene, index: USize) -> Bool {
+        if index >= len(&s.physics.colliders) { return false; }
+        let c: AkPhysicsCollider = s.physics.colliders[index];
+        if c.body >= len(&s.physics.bodies) || (c.flags & U32(2)) != 0 { return false; }
+        let b: AkPhysicsBody = s.physics.bodies[c.body];
+        if b.kind != 0 || ak_ecs_row(&s.world,b.entity) == 0 || ak_geo_length_squared(c.center) > 0.000001 ||
+            abs(c.rotation.w) < 0.99999 { return false; }
+        let e: &AkEntity = &s.world.entities[cast<USize>(b.entity.index)-1];
+        let k: U32 = ak_mesh_kind(slice(&e.mesh.mesh,0,len(&e.mesh.mesh)));
+        if k < 3 || k > 6 || e.life.profile.capacity != 0 || e.life.source.index != 0 { return false; }
+        let mut h: AkVec3 = ak_geo_scale(e.transform.value.scale,0.5);
+        if k == 6 { h.y = h.y*2.0; }
+        if ak_pc_min(h.x,ak_pc_min(h.y,h.z)) < 0.001 || ak_pc_max(h.x,ak_pc_max(h.y,h.z)) > 10000.0 { return false; }
+        let mut extent: AkVec3 = c.extent;
+        if c.kind == 0 || c.kind == 3 {
+            if (c.kind == 0 && k != 4) || (c.kind == 3 && k != 6) { return false; }
+            extent = AkVec3(c.radius,c.radius,c.radius);
+            if c.kind == 3 { extent.y = extent.y+c.half_height; }
+        }
+        if c.kind == 2 && abs(b.rotation.w) < 0.99999 { return false; }
+        if ak_geo_length_squared(ak_geo_subtract(h,extent)) > 0.000001 { return false; }
+        for j in 0..len(&s.physics.colliders) {
+            if j != index && s.physics.colliders[j].body == c.body && (s.physics.colliders[j].flags & U32(2)) == 0 { return false; }
+        }
+        return true;
+    }
+
+    fn ak_break_validate(s: &AkScene) -> Bool {
+        for i in 0..len(&s.physics.colliders) {
+            let c: AkPhysicsCollider = s.physics.colliders[i];
+            if c.fracture.cells != 0 && (!ak_break_supported(s,i) || c.barrier.preset == 0 || !ak_break_valid(c.fracture)) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_break_save(out: &mut Buffer<U8>, id: AkEntityId, p: AkBreakProfile) -> Bool {
+        if !ak_break_valid(p) { return false; }
+        ak_text_append(out,utf8_bytes("fracture")); ak_scene_emit_id(out,id);
+        let keys: Array<U32,5> = array<Array<U32,5>>(p.cells,p.style,p.seed,p.budget,p.grain);
+        for i in 0..5 { ak_scene_emit_signed(out,cast<I64>(keys[i])); }
+        let v: Array<F32,10> = array<Array<F32,10>>(p.radius,p.threshold,p.toughness,p.life,p.stretch,
+            p.specific,p.conductivity,p.soften,p.heat,p.latent);
+        for i in 0..10 { if !ak_scene_emit_real(out,cast<F64>(v[i])) { return false; } }
+        push(out,U8(10)); return true;
+    }
+
+    fn ak_break_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
+        let id: AkEntityId = ak_scene_read_id(input,c,map);
+        let n: USize = len(&scene.physics.colliders);
+        if id.index == 0 || n == 0 { return false; }
+        let col: &mut AkPhysicsCollider = &mut scene.physics.colliders[n-1];
+        let body: AkEntityId = scene.physics.bodies[col.body].entity;
+        if col.barrier.preset == 0 || col.fracture.cells != 0 || body.index != id.index || body.generation != id.generation { return false; }
+        let mut p: AkBreakProfile = zero<AkBreakProfile>();
+        p.cells = ak_scene_u32(input,c); p.style = ak_scene_u32(input,c); p.seed = ak_scene_u32(input,c);
+        p.budget = ak_scene_u32(input,c); p.grain = ak_scene_u32(input,c);
+        p.radius = ak_scene_f32(input,c); p.threshold = ak_scene_f32(input,c); p.toughness = ak_scene_f32(input,c);
+        p.life = ak_scene_f32(input,c); p.stretch = ak_scene_f32(input,c); p.specific = ak_scene_f32(input,c);
+        p.conductivity = ak_scene_f32(input,c); p.soften = ak_scene_f32(input,c); p.heat = ak_scene_f32(input,c);
+        p.latent = ak_scene_f32(input,c);
+        if !c.valid || !ak_break_valid(p) { return false; }
+        col.fracture = p;
+        return true;
     }
 
     fn ak_weapon_load(scene: &mut AkScene, input: Slice<U8>, c: &mut AkSceneCursor, map: &AkSceneMap) -> Bool {
@@ -1780,14 +1872,17 @@ native {
         }
         for i in 0..len(&scene.world.order) {
             let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
-            if item.weapon.magazine != 0 { version = 34; break; }
-            if item.health.maximum != 0.0 { version = 33; }
+            if item.weapon.rotor.length != 0.0 { version = 35; break; }
+            if item.weapon.magazine != 0 { version = 34; }
+            if item.health.maximum != 0.0 && version < 33 { version = 33; }
             if item.life.profile.capacity != 0 && version < 32 { version = 32; }
         }
         for i in 0..len(&scene.physics.colliders) {
-            if scene.physics.colliders[i].barrier.preset != 0 { version = 34; break; }
+            if scene.physics.colliders[i].fracture.cells != 0 { version = 35; break; }
+            if scene.physics.colliders[i].barrier.preset != 0 && version < 34 { version = 34; }
         }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
+        if version >= 35 && !ak_break_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
         ak_text_unsigned(output,cast<U64>(version));
         push(output,U8(10));
@@ -1883,6 +1978,7 @@ native {
             let id: AkEntityId = ak_ecs_id_at(world, row);
             let weapon: AkWeaponProfile = world.entities[cast<USize>(id.index)-1].weapon;
             if weapon.magazine != 0 && !ak_weapon_save(output,id,weapon) { return -5; }
+            if weapon.rotor.length != 0.0 && !ak_rotor_save(output,id,weapon.rotor) { return -5; }
             let health: AkHealthProfile = world.entities[cast<USize>(id.index)-1].health;
             if health.maximum != 0.0 && !ak_health_save(output,id,health) { return -5; }
             let pool: AkPoolProfile = world.entities[cast<USize>(id.index)-1].life.profile;

@@ -571,7 +571,106 @@ native {
     stats = run(args.player, player, "--headless", "--ticks", "12", "--hold", str(0x30003), "--stream-stats")
     require("shots=1 shotHits=8 penetrated=0" in stats and "inFlight=0" in stats, "Pellet accounting mismatch " + stats)
 
-    print("S47-S50 scripts, GAME1 queries, GAME2 pools, GAME3 physics, GAME4 health and GAME5 ballistics passed")
+    # Same path across the first plate, through the hole and into a second solid body.
+    edit(base, "select Eye", "set position.y 0", "weapon.add auto", "weapon.input 1", "weapon.gravity 0",
+         "weapon.spin 1", "weapon.rate_hz -240", "select Box", "set body.type static", "barrier.set Steel",
+         "barrier.thickness_mm 2", "barrier.break 1", "barrier.cells 32", "barrier.budget 0", "select Floor",
+         "set position.y 0", "set position.z 3", "set body.type static", "health.add", save=scene, export=package)
+    text = scene.read_text()
+    require(text.startswith("AKSCENE 35") and "rotor 1 1 " in text and "fracture 2 1 32 3 " in text, "Fracture scene")
+    for path in (scene, package):
+        host = [args.player, path, "--headless", "--hold", str(0x30001)]
+        stats = run(*host, "--ticks", "18", "--workers", "0", "--stream-stats", "--save-game", full)
+        require("shots=3 shotHits=4 penetrated=1" in stats and "cuts=1 " in stats and "removed=0 " not in stats
+                and "activeChips=0 " in stats and "shed=0 " not in stats, "Uncut or duplicated surface " + stats)
+        stats = run(*host, "--ticks", "1", "--workers", "4", "--stream-stats", "--save-game", checkpoint)
+        require("cutJobs=32 " in stats and "inFlight=1" in stats, "Missing parallel remesh or flight " + stats)
+        run(*host, "--ticks", "17", "--workers", "4", "--load-game", checkpoint, "--save-game", split)
+        require(full.read_bytes() == split.read_bytes(), "Parallel fracture/checkpoint mismatch")
+    for bad in (text + next(line for line in text.splitlines() if line.startswith("rotor ")) + "\n",
+                text.replace("fracture 2 1 32 ", "fracture 2 1 33 "), text.replace("fracture 2 1 32 3 ", "fracture 2 1 32 10 "),
+                text.replace("rotor 1 1 ", "rotor 2 1 "), text.replace("builtin:cube", "builtin:plane", 1)):
+        invalid.write_text(bad, encoding="utf-8")
+        run(args.player, invalid, "--headless", "--ticks", "1", error="invalid AKSCENE")
+    # Blocked shots can dent the surface but must leave the back face closed.
+    edit(scene, "select Box", "barrier.thickness_mm 1000", "barrier.cells 8", "barrier.budget 8", save=player)
+    stats = run(args.player, player, "--headless", "--ticks", "180", "--hold", str(0x30001), "--stream-stats")
+    require("shots=30 shotHits=30 penetrated=0" in stats and "dents=0 " not in stats and "shed=0 " in stats,
+            "Stopped rounds bored a tunnel " + stats)
+    edit(base, "select Floor", "set body.type static", "barrier.set Concrete", "barrier.break 1",
+         "select Box", "set position.y 1", "set body.type dynamic", "set body.ccd 1", "set velocity.y -120", save=scene)
+    stats = run(args.player, scene, "--headless", "--ticks", "2", "--workers", "4", "--stream-stats")
+    require("cuts=0 " not in stats and "removed=0 " not in stats and "shed=" in stats, "Missing contact fracture " + stats)
+
+    # Queue overflow across a save. A worker count change must not perturb the FIFO or the pieces.
+    edit(base, "select Eye", "set position.y 0", "weapon.add auto", "weapon.input 1", "weapon.gravity 0",
+         "weapon.diameter_mm 40", "select Box", "set body.type static", "barrier.set Concrete",
+         "barrier.thickness_mm 1", "barrier.break 1", "barrier.cells 12", "barrier.radius 0.34",
+         "barrier.toughness 0.04", "barrier.threshold 0.1", "barrier.budget 8", save=scene)
+    lines = scene.read_text().splitlines()
+    bank = ["AKSCENE 35", 'name "FIFO"']
+    for group in (("entity",), ("weapon", "mesh"), ("body", "collider", "barrier", "fracture")):
+        for j in range(80):
+            for row in lines:
+                parts = row.split()
+                if not parts or parts[0] not in group or parts[1] not in ("1", "2"):
+                    continue
+                parts[1] = str(2*j+int(parts[1]))
+                if parts[0] == "entity":
+                    parts[4] = str((j%10)*3)
+                    parts[5] = str((j//10)*3)
+                bank.append(" ".join(parts))
+    player.write_text("\n".join(bank)+"\n")
+    host = [args.player, player, "--headless", "--hold", str(0x30001)]
+    stats = run(*host, "--ticks", "1", "--workers", "4", "--stream-stats", "--save-game", checkpoint)
+    require("cuts=32 " in stats and "pendingCuts=48 " in stats and "activeChips=96 " in stats, "Fracture budget " + stats)
+    stats = run(*host, "--ticks", "3", "--workers", "0", "--load-game", checkpoint, "--stream-stats", "--save-game", split)
+    require("cuts=80 " in stats and "pendingCuts=0 " in stats, "Lost deferred work " + stats)
+    run(*host, "--ticks", "4", "--workers", "4", "--save-game", full)
+    require(full.read_bytes() == split.read_bytes(), "Queued impacts or chip states lost on restore")
+
+    # Synthetic controls exercise recovery of a known fit and reject invalid or degenerate inputs.
+    csv = work / "measurements.csv"
+    calibrator = HERE.parents[1] / "scripts/calibrate_fracture.py"
+    rows = ["profile,area_m2,absorbed_j,heat_j,mass_kg,delta_k,power_w,length_m,section_m2,drop_k,split"]
+    for k in range(1, 8):
+        energy = (11.0+3.15*k/0.9)/0.75
+        rows.append(f"4,{k*0.001},{energy},{energy*0.25},0.01,{energy*0.25/8.8},{k},0.01,0.01,{k/1.7}," +
+                    ("test" if k > 5 else "fit"))
+    csv.write_text("\n".join(rows))
+    calibrated = work / "calibrated.akscene"
+    run(sys.executable, calibrator, csv, "--editor", args.editor, "--entity", "2", "--scene", scene, "--output", calibrated)
+    fitted = next(r.split() for r in calibrated.read_text().splitlines() if r.startswith("fracture "))
+    require(all(abs(float(fitted[i])-v) < 1.e-5 for i, v in ((9, 11), (10, 3.15), (13, 880), (14, 1.7), (16, 0.25))),
+            "Material regression or editor import failed")
+    for invalid_rows in ([rows[0], rows[1], rows[1], rows[1]], [rows[0], rows[1].replace("0.001", "nan")]):
+        csv.write_text("\n".join(invalid_rows))
+        require(subprocess.run([sys.executable, calibrator, csv], stderr=subprocess.PIPE, timeout=10).returncode == 2,
+                "Accepted a degenerate calibration series")
+
+
+    build("fracture", source + """
+native {
+    fn Chisel_fixed(c: &mut AkScriptContext, world: &AkScriptWorld) -> Unit {
+        let h: AkQueryHit = ak_raycast(world,zero<AkVec3>(),AkVec3(0.0,0.0,12.0),ak_query_filter(world));
+        if !h.hit { ak_fail(c,170); return; }
+        let info: AkFractureInfo = ak_world_fracture(world,h.entity,h.collider);
+        if !info.enabled || info.style != 2 { ak_fail(c,171); }
+        if c.tick == 0 { ak_fracture_hit(c,h,500.0); }
+        if c.tick == 1 {
+            if info.strikes != 1 || info.blocks < 2 || info.peak_kelvin < 298.0 || h.distance <= 3.5 { ak_fail(c,172); }
+            ak_move(c,AkVec3(7.0,0.0,0.0));
+        }
+    }
+}
+""")
+    edit(base, "select Eye", "set position.y 0", "script.add Chisel", "select Box", "set body.type static",
+         "barrier.set Wood", "barrier.break 1", "barrier.grain 0", "barrier.stretch 4", save=scene)
+    stats = run(args.player, scene, "--headless", "--scripts", module, "--ticks", "2", "--stream-stats", "--save", player)
+    require("cuts=1 " in stats and '"Eye" 7 ' in player.read_text(), "DLM impact access " + stats)
+
+
+    print("S47-S50 scripts, GAME1 queries, GAME2 pools, GAME3 physics, GAME4 health, GAME5 ballistics and GAME6 fracture passed")
 
 
 if __name__ == "__main__":

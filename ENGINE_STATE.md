@@ -1,5 +1,11 @@
 # AK Engine State
 
+## GAME6 · Local fracture, thermal response and spin
+
+`view.fracture`, `barrier.break 1`, `view.spin`, `weapon.spin 1`. Opt-in AKSCENE 35 stores per-collider profiles and projectile rotor controls. Save games preserve occupancy, sparse heat, angular momentum, debris and pending strikes. DLM scripts use `ak_world_fracture` and `ak_fracture_hit` with a world query hit. An authored static primitive needs a single centered solid collider. The visible mesh is smoothed and the solver uses merged cells. Chips use one-way sweeps, sleep and billboards. The shared limits are 128 impacted primitives, 32 strikes per tick, 4096 pending strikes, 96 active collision chips and 1536 chips overall. Check `pendingCuts`, `cutOverflow` and `visualFallback` in `--stream-stats`.
+
+Temperature uses local specific enthalpy and nearest-neighbor conduction. Element heat capacity ratios use NIST Chemistry WebBook Shomate fits for [Al](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7429905&Mask=2), [Cu](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440508&Mask=2), [W](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440337&Mask=2) and [Fe](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7439896&Mask=2) within the clamped ranges in `armory.dlm`. Iron approximates ferrous profiles and copper approximates the projectile. No measured fracture series is bundled.
+
 ## GAME5 · Weapons and impact materials
 
 `view.weapon`, `view.flight`, `view.barrier` and `view.matrix` open the editor tabs. Use `weapon.add auto|ray|scatter` on an emitter and `barrier.set Steel` on a target collider. Only scenes with weapons or impact profiles use AKSCENE 34. Each barrier follows its collider. Material presets replace the contact coefficients and store an editable snapshot. Clearing a barrier restores solid stops and keeps the contact settings. Depth 0 uses the box, sphere or capsule chord. The model spends a gameplay energy budget per crossing, tracks wear per collider and supports up to eight penetrations and eight ricochets per projectile. Matrix uses fresh profiles at muzzle speed. The profiles are estimates for game balancing.

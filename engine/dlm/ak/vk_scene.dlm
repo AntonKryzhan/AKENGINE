@@ -882,6 +882,15 @@ native {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
             if deferred && library.ground.active && slot+1 == library.ground.owner { continue; }
+            let cut: USize = ak_cut_visible(world,slot);
+            if cut != 0 {
+                let item: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
+                if !item.visible { continue; }
+                let first: USize = len(&scene.draws);
+                if !ak_vk_append_geometry(&mut scene,&world.broken[cut-1].mesh,item,camera,library,&lights,deferred) { return move scene; }
+                if deferred { for j in first..len(&scene.draws) { push(&mut scene.direct_ids,id); } }
+                continue;
+            }
             if row < len(&ready) {
                 if ak_gpu_commit(&mut collector,&world.entities[slot],slot,library,camera,ready[row]) { continue; }
             } else if remember {
@@ -906,6 +915,26 @@ native {
             } else if !ak_vk_append_geometry(&mut scene,mesh,instance,camera,library,&lights,deferred) { return move scene; }
             if deferred {
                 for j in first_draw..len(&scene.draws) { push(&mut scene.direct_ids,id); }
+            }
+        }
+        if len(&world.pieces) != 0 {
+            let pieces: Buffer<AkChipDraw> = ak_chip_draws(world,camera);
+            for i in 0..len(&pieces) {
+                if !pieces[i].instance.visible { continue; }
+                let first: USize = len(&scene.draws);
+                if !ak_vk_append_geometry(&mut scene,&pieces[i].mesh,pieces[i].instance,camera,library,&lights,deferred) { return move scene; }
+                if deferred {
+                    for j in first..len(&scene.draws) {
+                        scene.draws[j].material.diffuse = pieces[i].instance.object.color;
+                        scene.draws[j].material.surface.roughness = 0.76;
+                        if i == 3 {
+                            scene.draws[j].material.surface.metallic = 0.92;
+                            scene.draws[j].material.surface.roughness = 0.27;
+                        }
+                        if i == 4 || i == 9 { scene.draws[j].material.surface.roughness = 0.15; }
+                        push(&mut scene.direct_ids,U32(0));
+                    }
+                }
             }
         }
         if deferred && library.ground.active {

@@ -2346,12 +2346,27 @@ native {
             !probe_arms_number(&mut a,vp,24,"2.5") || probe_arms_number(&mut a,vp,30,"1.1") ||
             probe_arms_number(&mut a,vp,25,"0") { return 6; }
         ak_component_draw(&mut canvas,&a,vp);
+        if !probe_arms_click(&mut a,vp,1) || !probe_arms_click(&mut a,vp,33) || !probe_arms_click(&mut a,vp,36) ||
+            !probe_arms_number(&mut a,vp,54,"-250") || a.doc.live.scene.world.entities[at].weapon.rotor.rate != -250.0 ||
+            probe_arms_number(&mut a,vp,53,"0") || !probe_arms_click(&mut a,vp,38) { return 30; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !ak_body_edit(&mut a.doc,37,utf8_bytes("static")) { return 34; }
+        if !probe_arms_click(&mut a,vp,35) || !probe_arms_click(&mut a,vp,36) ||
+            !probe_arms_number(&mut a,vp,39,"32") || !probe_arms_number(&mut a,vp,40,"0") ||
+            probe_arms_number(&mut a,vp,39,"33") || probe_arms_number(&mut a,vp,50,"1.1") ||
+            a.doc.live.scene.physics.colliders[0].fracture.cells != 32 { return 31; }
+        ak_component_draw(&mut canvas,&a,vp);
+        if !probe_arms_click(&mut a,vp,36) || a.doc.live.scene.physics.colliders[0].fracture.style != 4 ||
+            !probe_arms_click(&mut a,vp,37) || a.doc.live.scene.physics.colliders[0].fracture.style != 3 ||
+            !probe_arms_click(&mut a,vp,38) || !probe_arms_click(&mut a,vp,2) { return 32; }
+        if !ak_body_edit(&mut a.doc,37,utf8_bytes("dynamic")) { return 35; }
         let mut layer: AkPhysicsCollider = a.doc.live.scene.physics.colliders[0];
         if layer.barrier.preset != 1 || abs(layer.barrier.thickness-0.0025) > 0.000001 { return 7; }
         if !ak_physics_add_collider(&mut a.doc.live.scene.physics,layer) ||
             !probe_arms_click(&mut a,vp,12) || !probe_arms_click(&mut a,vp,13) || !probe_arms_click(&mut a,vp,20) ||
             a.doc.live.scene.physics.colliders[0].barrier.preset != 1 || a.doc.live.scene.physics.colliders[1].barrier.preset != 3 { return 8; }
         for i in 1..41 {
+            if !ak_break_valid(ak_break_default(cast<U32>(i))) { return 33; }
             let s: AkSolidProfile = ak_solid_profile(cast<U32>(i));
             if s.density <= 0.0 || s.friction < 0.0 || s.restitution > 1.0 ||
                 !ak_barrier_valid(AkBarrier(cast<U32>(i),s.sound,s.strength,s.modulus,s.loss,s.deformation,0.1,0.0,0.0)) { return 9; }
@@ -2369,6 +2384,23 @@ native {
         let mut f: AkFlight = zero<AkFlight>();
         f.velocity = ak_geo_scale(axis,p.speed);
         let mut hit: AkFlightHit = AkFlightHit(true,0,id,0.0,AkVec3(0.0,0.0,-1.0),1.0);
+        let mut top: AkWeaponProfile = p;
+        top.rotor = ak_rotor_default(); top.air = 0.0; top.rotor.damping = 0.0;
+        let mut flight: AkFlight = f;
+        flight.kelvin = 298.0; flight.axis = axis; flight.momentum = AkVec3(0.00001,0.0,0.0002);
+        let projection: F32 = ak_geo_dot(flight.axis,flight.momentum);
+        for step in 0..600 {
+            let previous: AkVec3 = flight.velocity;
+            ak_rotor_advance(&mut flight,top,previous,zero<AkVec3>(),1.0/60.0);
+        }
+        if abs(ak_geo_dot(flight.axis,flight.momentum)-projection) > 0.0000001 ||
+            abs(ak_geo_length_squared(flight.axis)-1.0) > 0.0001 || flight.kelvin != 298.0 ||
+            flight.momentum.z != 0.0002 || flight.velocity.z != p.speed { return 36; }
+        let mut thermal: AkPhysicsCollider = layer;
+        thermal.barrier.preset = 4; thermal.fracture = ak_break_default(4);
+        let h: F32 = thermal.fracture.specific*(thermal.fracture.soften-298.0);
+        if ak_cut_temp(thermal,0.0) != 298.0 || ak_cut_temp(thermal,h+100.0) != thermal.fracture.soften ||
+            ak_cut_temp(thermal,h+thermal.fracture.latent+1000.0) <= thermal.fracture.soften { return 37; }
         let through: AkImpactResult = ak_flight_response(layer,p,&f,hit);
         if through.code != 2 || abs(through.spent+through.retained-0.5*p.mass*p.speed*p.speed) > 0.01 { return 13; }
         hit.normal = AkVec3(0.6,0.0,-0.8);

@@ -1,6 +1,7 @@
 module ak.ecs
 import ak.transform
 import ak.armory
+import ak.mesh
 import ak.jobs
 import ak.media
 import ak.ai_types
@@ -154,7 +155,11 @@ native {
     }
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkShotPath repr(C) { a: AkWorldPosition; b: AkWorldPosition; width: F32; life: F32; code: U32; }
+    record AkBreakView repr(C) {
+        owner: USize; mesh: AkMesh; parts: Buffer<AkMesh>;
+    }
     record AkWorld repr(C) {
+        cut_map: Buffer<USize>; broken: Buffer<AkBreakView>; pieces: Buffer<AkPiece>;
         hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;

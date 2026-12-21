@@ -162,6 +162,30 @@ native {
             q.info.position.x,q.info.position.y,q.info.position.z);
     }
 
+    record AkFractureInfo repr(C) {
+        enabled: Bool; style: U32; resolution: U32; strikes: U32; solids: USize; blocks: USize; peak_kelvin: F32;
+    }
+
+    fn ak_world_fracture(world: &AkScriptWorld, id: AkScriptRef, collider: USize) -> AkFractureInfo {
+        let mut q: AkWorldRequest = zero<AkWorldRequest>();
+        q.op = 15; q.target = id; q.cursor = collider;
+        if !ak_world_request(world,&mut q) { return zero<AkFractureInfo>(); }
+        return AkFractureInfo(q.required != 0,q.required,q.result.layer,q.info.components,q.info.next,q.result.next,q.radius);
+    }
+
+    // The point returned by a world query is relative to this script's origin.
+    fn ak_fracture_hit(c: &mut AkScriptContext, hit: AkQueryHit, joules: F32) -> Unit {
+        if !hit.hit || hit.trigger { return; }
+        if c.output.count > 4 || hit.collider > 4294967295 || !ak_geo_vec_finite(hit.point) || !ak_geo_vec_finite(hit.normal) ||
+            !is_finite(joules) || joules <= 0.0 || joules > 1.0e9 { c.output.fault = -11; return; }
+        let i: USize = cast<USize>(c.output.count);
+        c.output.signals[i] = AkScriptSignal(cast<U32>(hit.collider),420,cast<F64>(joules),hit.entity);
+        c.output.signals[i+1] = AkScriptSignal(bits(hit.normal.x),421,cast<F64>(hit.point.x),hit.entity);
+        c.output.signals[i+2] = AkScriptSignal(bits(hit.normal.y),422,cast<F64>(hit.point.y),hit.entity);
+        c.output.signals[i+3] = AkScriptSignal(bits(hit.normal.z),423,cast<F64>(hit.point.z),hit.entity);
+        c.output.count = c.output.count+4;
+    }
+
     // A zero aim follows local +Z. Other directions use world axes.
     fn ak_weapon_signal(c: &mut AkScriptContext, id: AkScriptRef, op: U32, aim: AkVec3, count: U32) -> Unit {
         if c.output.count >= 8 || op > 4 || count > 10000000 || !ak_geo_vec_finite(aim) ||

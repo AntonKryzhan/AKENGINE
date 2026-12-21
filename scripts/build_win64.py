@@ -64,7 +64,7 @@ def build(args, folder, name):
     if name in ("ak_editor", "ak_workflows", "ak_worldprobe", "ak_player"):
         resources.append(ROOT / "engine/dlm/native/editor_log.c")
     subprocess.run([args.cc, "-std=gnu11", "-O2", *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
-                    "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
+                    "-Wa,-mbig-obj", "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
                     "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *asset_codecs.sources(folder), *resources,
                     "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]], check=True)
     verify(base.with_suffix(".exe"), args.objdump)

@@ -39,7 +39,7 @@ native {
         half_height: F32;
         contact_offset: F32;
         rest_offset: F32;
-        material: AkPhysicsMaterial; barrier: AkBarrier;
+        material: AkPhysicsMaterial; barrier: AkBarrier; fracture: AkBreakProfile; cut: USize;
     }
     record AkPhysicsDistance repr(C) {
         a: USize; b: USize; anchor_a: AkVec3; anchor_b: AkVec3;
@@ -91,6 +91,7 @@ native {
         sleeping: USize; sweeps: USize; impacts: USize;
     }
     record AkPhysicsWorld repr(C) {
+        cuts: Buffer<AkCutVolume>;
         config: AkPhysicsConfig;
         bodies: Buffer<AkPhysicsBody>;
         entity_to_body: Buffer<USize>;
@@ -349,8 +350,39 @@ native {
         world.stats.pairs = len(&world.pairs);
     }
 
-    fn ak_physics_cast_body(body: AkPhysicsBody, collider: AkPhysicsCollider, origin: AkWorldPosition,
-        start: AkVec3, travel: AkVec3, radius: F32, limit: F32) -> AkPhysicsShapeHit {
+    fn ak_cut_count(w: &AkPhysicsWorld, c: AkPhysicsCollider) -> USize {
+        if c.cut == 0 || w.cuts[c.cut-1].remaining == w.cuts[c.cut-1].initial { return 1; }
+        return len(&w.cuts[c.cut-1].blocks);
+    }
+
+    fn ak_cut_shape(w: &AkPhysicsWorld, b: AkPhysicsBody, c: AkPhysicsCollider, i: USize, offset: AkVec3) -> AkPhysicsShape {
+        if c.cut == 0 || w.cuts[c.cut-1].remaining == w.cuts[c.cut-1].initial { return ak_physics_shape(b,c,offset); }
+        let part: AkCutBlock = w.cuts[c.cut-1].blocks[i];
+        let mut hull: AkPhysicsCollider = c;
+        hull.kind = 1; hull.rotation = ak_geo_quat_identity();
+        hull.center = part.center; hull.extent = part.half;
+        return ak_physics_shape(b,hull,offset);
+    }
+
+    // Keep the authored collider and its event key. Sub-boxes only enter narrow phase.
+    fn ak_cut_cast(w: &AkPhysicsWorld, b: AkPhysicsBody, c: AkPhysicsCollider, offset: AkVec3,
+        start: AkVec3, travel: AkVec3, radius: F32, limit: F32, selected: &mut AkPhysicsShape) -> AkPhysicsShapeHit {
+        let mut best: AkPhysicsShapeHit = zero<AkPhysicsShapeHit>();
+        best.time = limit;
+        for i in 0..ak_cut_count(w,c) {
+            let part: AkPhysicsShape = ak_cut_shape(w,b,c,i,offset);
+            let v: AkPhysicsShapeHit = ak_pc_cast(part,start,travel,radius,best.time);
+            if v.hit && (!best.hit || v.time < best.time) {
+                best = v; *selected = part;
+                if v.time == 0.0 { break; }
+            }
+        }
+        return best;
+    }
+
+
+    fn ak_physics_cast_body(w: &AkPhysicsWorld, body: AkPhysicsBody, collider: AkPhysicsCollider, origin: AkWorldPosition,
+        start: AkVec3, travel: AkVec3, radius: F32, limit: F32, selected: &mut AkPhysicsShape) -> AkPhysicsShapeHit {
         let delta: AkWorldDelta = ak_world_delta(body.position,origin,1024.0);
         let local: AkPhysicsShape = ak_physics_shape(body,collider,zero<AkVec3>());
         let bounds: AkAabb = ak_pc_bounds(local);
@@ -365,8 +397,7 @@ native {
             if offset + cast<F64>(ak_pc_component(bounds.minimum,i)) > hi ||
                 offset + cast<F64>(ak_pc_component(bounds.maximum,i)) < lo { return zero<AkPhysicsShapeHit>(); }
         }
-        let relative: AkPhysicsShape = ak_physics_shape(body,collider,ak_world_delta_float(delta));
-        return ak_pc_cast(relative,start,travel,radius,limit);
+        return ak_cut_cast(w,body,collider,ak_world_delta_float(delta),start,travel,radius,limit,selected);
     }
 
     fn ak_physics_sweep_capsule(world: &AkPhysicsWorld, source: AkPhysicsCollider, origin: AkWorldPosition,
@@ -399,12 +430,14 @@ native {
                 delta.z + cast<F64>(aabb.minimum.z) > cast<F64>(high.z) + 0.00001 ||
                 delta.z + cast<F64>(aabb.maximum.z) < cast<F64>(low.z) - 0.00001 { continue; }
             let offset: AkVec3 = ak_world_delta_float(delta);
-            let hit: AkPhysicsCapsuleHit = ak_pc_cast_capsule(own,ak_physics_shape(b,c,offset),travel,best.value.time);
-            if !hit.hit || ak_geo_dot(hit.normal,support_axis) < minimum_dot { continue; }
-            if best.value.hit && ((!probing && hit.time >= best.value.time) ||
-                (probing && hit.separation >= best.separation)) { continue; }
-            best.value = AkPhysicsHit(b.entity,i,hit.time,ak_world_add_offset(origin,hit.point,1024.0),hit.normal,true);
-            best.separation = hit.separation;
+            for piece in 0..ak_cut_count(world,c) {
+                let hit: AkPhysicsCapsuleHit = ak_pc_cast_capsule(own,ak_cut_shape(world,b,c,piece,offset),travel,best.value.time);
+                if !hit.hit || ak_geo_dot(hit.normal,support_axis) < minimum_dot { continue; }
+                if best.value.hit && ((!probing && hit.time >= best.value.time) ||
+                    (probing && hit.separation >= best.separation)) { continue; }
+                best.value = AkPhysicsHit(b.entity,i,hit.time,ak_world_add_offset(origin,hit.point,1024.0),hit.normal,true);
+                best.separation = hit.separation;
+            }
         }
         return best;
     }
@@ -447,11 +480,11 @@ native {
             if !ak_physics_enabled(body) || (collider.flags & U32(1)) == 0 || (flags & (U32(2) << body.kind)) == 0 ||
                 ((collider.flags & U32(2)) != 0 && (flags & U32(1)) == 0) ||
                 (body.entity.index == excluded.index && body.entity.generation == excluded.generation) { continue; }
-            let value: AkPhysicsShapeHit = ak_physics_cast_body(body,collider,origin,zero<AkVec3>(),travel,radius,hit.time);
+            let mut shape: AkPhysicsShape = zero<AkPhysicsShape>();
+            let value: AkPhysicsShapeHit = ak_physics_cast_body(world,body,collider,origin,zero<AkVec3>(),travel,radius,hit.time,&mut shape);
             if value.hit && (!hit.hit || value.time < hit.time) {
                 let mut point: AkVec3 = ak_geo_subtract(ak_geo_scale(travel,value.time),ak_geo_scale(value.normal,radius));
                 if !unfiltered && value.time == 0.0 {
-                    let shape: AkPhysicsShape = ak_physics_shape(body,collider,ak_world_relative(body.position,origin,1024.0));
                     point = ak_physics_surface(shape,value.normal);
                 }
                 hit = AkPhysicsHit(body.entity,i,value.time,ak_world_add_offset(origin,point,1024.0),value.normal,true);
@@ -545,7 +578,8 @@ native {
                     !ak_physics_filter(source,target) { continue; }
                 let other: AkPhysicsBody = world.bodies[target.body];
                 if !ak_physics_enabled(other) || other.kind == 2 { continue; }
-                let hit: AkPhysicsShapeHit = ak_physics_cast_body(other,target,body.position,point,travel,radius,best.time);
+                let mut chosen: AkPhysicsShape = zero<AkPhysicsShape>();
+                let hit: AkPhysicsShapeHit = ak_physics_cast_body(&*world,other,target,body.position,point,travel,radius,best.time,&mut chosen);
                 if !hit.hit || (best.hit && hit.time >= best.time) || ak_geo_dot(travel,hit.normal) >= -0.0000001 { continue; }
                 let local_hit: AkVec3 = ak_geo_subtract(ak_geo_add(point,ak_geo_scale(travel,hit.time)),
                     ak_geo_scale(hit.normal,radius));
@@ -601,11 +635,23 @@ native {
         world.bodies[slot] = body;
     }
 
-    fn ak_physics_manifold(a: AkPhysicsBody, ca: AkPhysicsCollider, b: AkPhysicsBody, cb: AkPhysicsCollider,
+    fn ak_physics_manifold(world: &AkPhysicsWorld, a: AkPhysicsBody, ca: AkPhysicsCollider, b: AkPhysicsBody, cb: AkPhysicsCollider,
         skin: F32) -> AkPhysicsManifold {
         let delta: AkVec3 = ak_world_relative(b.position,a.position,1024.0);
         let fallback: AkVec3 = ak_geo_normalize(delta,AkVec3(0.0,1.0,0.0));
-        return ak_pc_collide(ak_physics_shape(a,ca,zero<AkVec3>()),ak_physics_shape(b,cb,delta),skin,fallback);
+        if ca.cut == 0 && cb.cut == 0 {
+            return ak_pc_collide(ak_physics_shape(a,ca,zero<AkVec3>()),ak_physics_shape(b,cb,delta),skin,fallback);
+        }
+        let mut best: AkPhysicsManifold = zero<AkPhysicsManifold>();
+        for i in 0..ak_cut_count(world,ca) {
+            let first: AkPhysicsShape = ak_cut_shape(world,a,ca,i,zero<AkVec3>());
+            for j in 0..ak_cut_count(world,cb) {
+                let second: AkPhysicsShape = ak_cut_shape(world,b,cb,j,delta);
+                let m: AkPhysicsManifold = ak_pc_collide(first,second,skin,fallback);
+                if m.count != 0 && (best.count == 0 || m.separation < best.separation) { best = m; }
+            }
+        }
+        return best;
     }
 
     fn ak_physics_build_contacts(world: &mut AkPhysicsWorld, dt: F32) -> Unit {
@@ -622,7 +668,7 @@ native {
             let trigger: Bool = ((ca.flags | cb.flags) & U32(2)) != 0;
             let mut skin: F32 = 0.0;
             if !trigger { skin = ca.contact_offset + cb.contact_offset + ak_geo_length(relative)*dt; }
-            let geom: AkPhysicsManifold = ak_physics_manifold(a,ca,b,cb,skin);
+            let geom: AkPhysicsManifold = ak_physics_manifold(&*world,a,ca,b,cb,skin);
             if geom.count == 0 { continue; }
             let gap: F32 = geom.separation - rest;
             let speed: F32 = ak_geo_dot(relative,geom.normal);
@@ -713,7 +759,8 @@ native {
         let ib: F32 = ak_physics_inverse(b);
         if ia + ib <= 0.000001 { return; }
         let rest: F32 = ca.rest_offset + cb.rest_offset;
-        let geom: AkPhysicsManifold = ak_physics_manifold(a,ca,b,cb,rest);
+        let geom: AkPhysicsManifold = ak_physics_manifold(&*world,a,ca,b,cb,rest);
+        if geom.count == 0 { return; }
         let overlap: F32 = rest - geom.separation - world.config.slop;
         if geom.count == 0 || overlap <= 0.0 { return; }
         let scale: F32 = ak_pc_min(maximum,overlap)/(ia + ib);

@@ -516,7 +516,7 @@ native {
             ((!app.desk.no_grid && layout.viewport.w*layout.viewport.h >= 131072) ||
             app.doc.live.scene.world.weather.enabled || app.doc.live.scene.world.post.enabled) { work = 128; }
         if opening { os_console(utf8_bytes("AK startup: preparing frame jobs\n"),false); }
-        if !app.tex.open || app.play.active { ak_jobs_prepare(&mut app.doc.library.workers,app.workers,work); }
+        if !app.tex.open || app.play.active { ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.active && app.play.game.arsenal.cutting,work)); }
         let started: U64 = ak_prof_start(&app.perf);
         if started != 0 || target.frame.perf.serial != 0 {
             target.frame.perf = zero<AkPerfDraw>();

@@ -36,6 +36,7 @@ native {
 
     record AkWeaponCommand repr(C) { id: AkEntityId; op: U32; aim: AkVec3; count: U32; }
     record AkFlight repr(C) {
+        axis: AkVec3; momentum: AkVec3; kelvin: F32;
         owner: AkEntityId; position: AkWorldPosition; velocity: AkVec3; distance: F32; age: F32; delay: F32;
         passes: U32; bounces: U32; inside: Array<USize,8>; generation: Array<U32,8>; count: USize;
     }
@@ -44,6 +45,7 @@ native {
         point: AkWorldPosition; normal: AkVec3;
     }
     record AkArsenal repr(C) {
+        cutting: Bool; thermo: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
         members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;
         flights: Buffer<AkFlight>; events: Buffer<AkShotEvent>;
         proxies: Buffer<AkPhysicsProxy>; shapes: Buffer<AkPhysicsShape>; motion: Buffer<AkVec3>;

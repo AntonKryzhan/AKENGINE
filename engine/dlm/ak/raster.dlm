@@ -1971,6 +1971,71 @@ native {
         ak_prof_draw_end(&mut frame.perf,10,stamp);
     }
 
+    fn ak_cut_visible(w: &AkWorld, slot: USize) -> USize {
+        if slot >= len(&w.cut_map) { return 0; }
+        let handle: USize = w.cut_map[slot];
+        if handle != 0 && len(&w.broken[handle-1].parts) == 0 { return 0; }
+        return handle;
+    }
+
+    fn ak_chip_triangle(m: &mut AkMesh, a: AkVec3, b: AkVec3, c: AkVec3) -> Unit {
+        let n: AkVec3 = ak_geo_normalize(ak_geo_cross(ak_geo_subtract(b,a),ak_geo_subtract(c,a)),AkVec3(0.0,1.0,0.0));
+        let i: U32 = cast<U32>(len(&m.vertices));
+        ak_mesh_vertex(m,a,n,0.0,0.0); ak_mesh_vertex(m,b,n,1.0,0.0); ak_mesh_vertex(m,c,n,0.5,1.0);
+        ak_mesh_triangle(m,i,i+1,i+2);
+    }
+
+    record AkChipDraw repr(C) { mesh: AkMesh; instance: AkRasterInstance; }
+
+    // One draw per visible fracture family. Minor or distant shards use a camera-facing diamond.
+    fn ak_chip_draws(w: &AkWorld, camera: AkRasterCamera) -> Buffer<AkChipDraw> {
+        let mut out: Buffer<AkChipDraw> = buffer<AkChipDraw>(0);
+        if len(&w.pieces) == 0 { return move out; }
+        resize(&mut out,10);
+        let eye: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
+        for i in 0..len(&w.pieces) {
+            let p: AkPiece = w.pieces[i];
+            let center: AkVec3 = ak_world_relative(p.origin,camera.position,1024.0);
+            let v: AkVec3 = ak_geo_rotate(camera.view,center);
+            let extent: F32 = ak_geo_length(p.half);
+            if v.z+extent <= camera.near || v.z-extent > camera.far || abs(v.x) > v.z*camera.tangent_x+extent ||
+                abs(v.y) > v.z*camera.tangent_y+extent || extent < v.z*0.00022 { continue; }
+            let d: &mut AkChipDraw = &mut out[cast<USize>(p.style)];
+            if !d.instance.visible {
+                d.instance = AkRasterInstance(AkMeshBinding(0,0),AkRasterObject(zero<AkVec3>(),ak_geo_quat_identity(),AkVec3(1.0,1.0,1.0),p.color),true);
+            }
+            let h: AkVec3 = ak_geo_scale(p.half,ak_math_saturate((p.life-p.age)*6.0));
+            let m: &mut AkMesh = &mut d.mesh;
+            if p.flags == 0 || extent < v.z*0.006 {
+                let angle: F32 = p.age*p.spin.z;
+                let x: F32 = ak_pc_max(h.x,h.z*0.52);
+                let y: F32 = ak_pc_max(h.y,h.z*0.72);
+                let dx: AkVec3 = ak_geo_rotate(eye,AkVec3(x*cos(angle),x*sin(angle),0.0));
+                let dy: AkVec3 = ak_geo_rotate(eye,AkVec3(-y*sin(angle),y*cos(angle),0.0));
+                let left: AkVec3 = ak_geo_subtract(center,dx);
+                let right: AkVec3 = ak_geo_add(center,dx);
+                ak_chip_triangle(m,left,ak_geo_add(center,dy),right);
+                ak_chip_triangle(m,right,ak_geo_subtract(center,dy),left);
+            } else {
+                let corners: Array<USize,24> = array<Array<USize,24>>(0,4,6,2,1,3,7,5,0,1,5,4,2,6,7,3,0,2,3,1,4,5,7,6);
+                let mut points: Array<AkVec3,8> = zero<Array<AkVec3,8>>();
+                let fade: F32 = ak_math_saturate((p.life-p.age)*6.0);
+                for j in 0..8 {
+                    points[j] = ak_geo_add(center,ak_geo_rotate(p.rotation,ak_geo_scale(p.tips[j],fade)));
+                }
+                for j in 0..6 {
+                    let base: USize = 4*j;
+                    let a: AkVec3 = points[corners[base]];
+                    let b: AkVec3 = points[corners[base+2]];
+                    ak_chip_triangle(m,a,points[corners[base+1]],b);
+                    ak_chip_triangle(m,a,b,points[corners[base+3]]);
+                }
+            }
+        }
+        return move out;
+    }
+
+
     fn ak_raster_geometry(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
@@ -1993,6 +2058,12 @@ native {
             else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
             if !instance.visible { continue; }
             pass_.entity = id;
+            let cut: USize = ak_cut_visible(world,slot);
+            if cut != 0 {
+                pass_.deforming = false;
+                ak_raster_mesh_pass(frame,camera,&world.broken[cut-1].mesh,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+                continue;
+            }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
             pass_.deforming = len(&mesh.rig.weights) != 0;
             let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);
@@ -2003,6 +2074,13 @@ native {
                 }
             } else {
                 ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+            }
+        }
+        if len(&world.pieces) != 0 {
+            let pieces: Buffer<AkChipDraw> = ak_chip_draws(world,camera);
+            pass_.entity = 0; pass_.deforming = false;
+            for i in 0..len(&pieces) {
+                if pieces[i].instance.visible { ak_raster_mesh_pass(frame,camera,&pieces[i].mesh,pieces[i].instance.object,library,0,&lights,&mut vertices,pass_); }
             }
         }
         if !library.ground.active { return; }

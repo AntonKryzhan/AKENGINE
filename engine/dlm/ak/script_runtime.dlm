@@ -4,7 +4,7 @@ import ak.ballistics
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
         return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails ||
-            len(&game.pools.templates) != 0 || len(&game.damage.members) != 0 || len(&game.arsenal.members) != 0;
+            len(&game.pools.templates) != 0 || len(&game.damage.members) != 0 || len(&game.arsenal.members) != 0 || game.arsenal.cutting;
     }
 
     fn ak_scripts_open(game: &mut AkGameState, scene: &AkScene, path: Slice<U8>) -> Bool {
@@ -70,6 +70,7 @@ native {
             let s: AkScriptSignal = o.signals[i];
             i = i+1;
             if s.channel <= 255 { continue; }
+            if s.channel >= 420 && s.channel <= 423 { continue; }
             if s.channel >= 410 && s.channel <= 415 { continue; }
             if s.channel >= 370 && s.channel <= 401 { continue; }
             if s.channel >= 360 && s.channel <= 367 { continue; }
@@ -113,6 +114,23 @@ native {
             }
             world.ui_revision = wrapping_add(world.ui_revision,U64(1));
         }
+        return true;
+    }
+
+    fn ak_fracture_decode(o: &AkScriptOutput, i: USize, base: AkWorldPosition, out: &mut AkStrike) -> Bool {
+        if i+4 > cast<USize>(o.count) { return false; }
+        let h: AkScriptSignal = o.signals[i];
+        if h.channel != 420 || h.target.index == 0 || h.target.generation == 0 ||
+            !is_finite(h.value) || h.value <= 0.0 || h.value > 1.0e9 { return false; }
+        for k in 1..4 {
+            let s: AkScriptSignal = o.signals[i+k];
+            if s.channel != 420+cast<U32>(k) || s.target.index != h.target.index || s.target.generation != h.target.generation ||
+                !is_finite(s.value) || abs(s.value) > 1.0e9 { return false; }
+        }
+        let n: AkVec3 = AkVec3(from_bits<F32>(o.signals[i+1].code),from_bits<F32>(o.signals[i+2].code),from_bits<F32>(o.signals[i+3].code));
+        if !ak_geo_vec_finite(n) || abs(ak_geo_length_squared(n)-1.0) > 0.01 { return false; }
+        let p: AkVec3 = AkVec3(cast<F32>(o.signals[i+1].value),cast<F32>(o.signals[i+2].value),cast<F32>(o.signals[i+3].value));
+        *out = AkStrike(cast<USize>(h.code),ak_world_add_offset(base,p,1024.0),ak_geo_scale(n,-1.0),n,cast<F32>(h.value),1);
         return true;
     }
 
@@ -202,6 +220,11 @@ native {
         for i in 0..cast<USize>(o.count) {
             if i < next { continue; }
             let signal: AkScriptSignal = o.signals[i];
+            if signal.channel >= 420 && signal.channel <= 423 {
+                let mut hit: AkStrike = zero<AkStrike>();
+                if !ak_fracture_decode(o,i,zero<AkWorldPosition>(),&mut hit) { return false; }
+                next = i+4; continue;
+            }
             if signal.channel >= 410 && signal.channel <= 415 {
                 let mut cmd: AkWeaponCommand = zero<AkWeaponCommand>();
                 next = ak_weapon_decode(o,i,&mut cmd);
@@ -370,6 +393,18 @@ native {
         }
         for j in 0..cast<USize>(c.output.count) {
             let s: AkScriptSignal = c.output.signals[j];
+            if s.channel >= 420 && s.channel <= 423 {
+                if s.channel != 420 || phase == 6 { continue; }
+                let mut hit: AkStrike = zero<AkStrike>();
+                if !ak_fracture_decode(&c.output,j,origin,&mut hit) { return ak_script_fault(h,i,phase,-27); }
+                let target: AkEntityId = ak_script_entity(s.target);
+                if ak_ecs_row(&scene.world,target) == 0 || hit.collider >= len(&scene.physics.colliders) { continue; }
+                let collider: AkPhysicsCollider = scene.physics.colliders[hit.collider];
+                if collider.fracture.cells != 0 && collider.body == ak_physics_body_slot(&scene.physics,target) {
+                    ak_cut_queue(&mut game.arsenal,hit);
+                }
+                continue;
+            }
             if s.channel >= 410 && s.channel <= 415 {
                 if s.channel == 415 { continue; }
                 let mut cmd: AkWeaponCommand = zero<AkWeaponCommand>();

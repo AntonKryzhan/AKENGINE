@@ -124,6 +124,7 @@ native {
                 if change.drop_shape { continue; }
                 collider = change.collider;
             }
+            collider.cut = 0;
             collider.body = map_[body]-1;
             if !ak_physics_add_collider(&mut dst.physics,collider) { return false; }
             if body == copied {
@@ -257,6 +258,7 @@ native {
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
         let mut next: AkEditState = move candidate;
+        if !ak_break_validate(&next.scene) { return ak_edit_fail(doc,"Disable Break before changing the static primitive or its fitted collider",utf8_bytes(""),0); }
         if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool limit, health response and fragment pool links",utf8_bytes(""),0); }
         if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
         doc.next = doc.next + 1;

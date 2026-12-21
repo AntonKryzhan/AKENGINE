@@ -113,6 +113,7 @@ native {
         if dt <= 0.0 { return false; }
         if game.trails && game.ticks == 0 { ak_simulation_trails(&mut scene.world,game.elapsed); }
         ak_game_begin(game,&*scene);
+        game.arsenal.processed = 0;
         let custom: Bool = len(&game.host.instances) != 0;
         if custom && !ak_script_before(game,scene,command,dt) { return false; }
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
@@ -120,18 +121,21 @@ native {
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
         if len(&game.arsenal.members) != 0 { ak_ballistics(scene,game,seconds); }
+        if game.arsenal.cutting { ak_cut_flush(scene,game,workers); }
         if len(&scene.physics.bodies) != 0 {
             let input: AkCharacterInput = ak_ai_input(&*scene,&game.ai,command);
             if !ak_simulation_tick(scene,input,seconds) { return false; }
             if ak_physics_write_jobs(&scene.physics,&mut scene.world,workers,&mut game.jobs) { game.changed = true; }
         }
         if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family_jobs(scene,game,workers) { return false; }
+        if game.arsenal.cutting { ak_cut_tick(scene,game,dt,workers); }
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if len(&game.damage.members) != 0 {
             ak_damage_step(scene,game,dt);
             if !ak_damage_notify(scene,game) { return false; }
         }
         if custom && !ak_script_after(game,scene,command,dt) { return false; }
+        if custom && len(&game.arsenal.strikes) != 0 { ak_cut_flush(scene,game,workers); }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
         if !ak_pool_flush(scene,game,seconds) { return false; }
