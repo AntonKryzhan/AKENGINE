@@ -426,7 +426,8 @@ native {
                         target.resize_at = 0; redraw = true;
                     }
                     if visible && ((!app.tex.open && !app.ui.open) || app.play.active) && (ak_view_needs_id(&*target,&*app,layout,&event) ||
-                        (kind == 2 && event[3] == 1 && redraw && !ak_rect_hit(ak_tex_tab(layout),cast<I32>(event[1]),cast<I32>(event[2])))) {
+                        (kind == 2 && event[3] == 1 && redraw && app.desk.menu == 0 && !app.grade.open && !app.graphics.open && !app.project_panel &&
+                         event[1] <= 2147483647 && event[2] <= 2147483647 && ak_rect_hit(layout.viewport,cast<I32>(event[1]),cast<I32>(event[2])))) {
                         click = event; waiting = true; refresh = redraw;
                     } else {
                         if visible && ak_editor_pointer(app,layout,&*target,&event) { redraw = true; }

@@ -491,6 +491,27 @@ native {
 
     fn ak_view_axes(frame: &mut AkFrameBuffer, view: AkView, e: &AkEntity, point: AkViewPoint, drag: AkDrag) -> Unit {
         let colors: Array<U32,3> = array<Array<U32,3>>(0xffff706a,0xff87e888,0xff68aeff);
+        if view.tool == 18 {
+            for i in 0..3 {
+                let a: AkHandle = ak_view_handle(view,e,(i+1)%3,point,cast<F32>(frame.height));
+                let b: AkHandle = ak_view_handle(view,e,(i+2)%3,point,cast<F32>(frame.height));
+                if ak_plane_coords(a,b,0.0,0.0).z == 0.0 { continue; }
+                let mut color: U32 = colors[i];
+                if drag.button == 1 && drag.plane == i+1 { color = 0xffffe578; }
+                for j in 0..19 {
+                    let k: F32 = cast<F32>(j)+14.0;
+                    let x: F32 = point.x+a.x*k; let y: F32 = point.y+a.y*k;
+                    let mut paint: U32 = color;
+                    if j != 0 && j != 18 { paint = U32(0xff000000) | ((color & U32(0x00fefefe)) >> 1); }
+                    ak_line(frame,x+14.0*b.x,y+14.0*b.y,x+32.0*b.x,y+32.0*b.y,paint);
+                }
+                for j in 0..2 {
+                    let k: F32 = 14.0+18.0*cast<F32>(j);
+                    let x: F32 = point.x+b.x*k; let y: F32 = point.y+b.y*k;
+                    ak_line(frame,x+14.0*a.x,y+14.0*a.y,x+32.0*a.x,y+32.0*a.y,color);
+                }
+            }
+        }
         for axis in 0..3 {
             let h: AkHandle = ak_view_handle(view,e,axis,point,cast<F32>(frame.height));
             if h.units == 0.0 { continue; }

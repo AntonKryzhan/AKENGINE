@@ -23,14 +23,20 @@ native {
         return AkRect(r.x+r.w+4,r.y,60,r.h);
     }
 
-    fn ak_health_button(vp: AkRect) -> AkRect {
+    fn ak_module_button(vp: AkRect) -> AkRect {
         let r: AkRect = ak_physics_button(vp);
-        return AkRect(r.x+r.w+4,r.y,55,r.h);
+        return AkRect(r.x+r.w+4,r.y,80,r.h);
     }
 
-    fn ak_arms_button(vp: AkRect) -> AkRect {
-        let r: AkRect = ak_health_button(vp);
-        return AkRect(r.x+r.w+4,r.y,62,r.h);
+    fn ak_choose_scripts(app: &mut AkEditor) -> Unit {
+        if app.play.active { return; }
+        let choice: AkFileChoice = ak_file_pick(app.native_window,utf8_bytes(""),false,6);
+        if choice.error != 0 { ak_edit_fail(&mut app.doc,"Cannot open module picker",utf8_bytes(""),cast<I32>(choice.error)); }
+        if len(&choice.path) != 0 && ak_file_trust_scripts(app.native_window,slice(&choice.path,0,len(&choice.path))) {
+            app.play.scripts = move choice.path;
+            app.notice = ak_edit_copy(&app.play.scripts);
+        }
+        ak_control_reset(&mut app.play.controls,&mut app.input);
     }
 
     fn ak_component_box(vp: AkRect) -> AkRect {
@@ -214,8 +220,7 @@ native {
         }
         ak_ui_button(canvas,ak_component_button(vp),"Scripts",app.play.panel && !app.query.open && !app.pools.open && !app.play.physics_panel.open && !app.health.open && !app.arms.open,true);
         ak_ui_button(canvas,ak_query_button(vp),"Queries",app.play.panel && app.query.open,true);
-        ak_ui_button(canvas,ak_arms_button(vp),"Weapon",app.play.panel && app.arms.open,true);
-        ak_ui_button(canvas,ak_health_button(vp),"Health",app.play.panel && app.health.open,true);
+        ak_ui_button(canvas,ak_module_button(vp),"Module...",len(&app.play.scripts) != 0,!app.play.active);
         ak_ui_button(canvas,ak_physics_button(vp),"Physics",app.play.panel && app.play.physics_panel.open,true);
         ak_ui_button(canvas,ak_pool_button(vp),"Pools",app.play.panel && app.pools.open,true);
         if !app.play.panel { return; }
@@ -245,12 +250,7 @@ native {
 
     fn ak_component_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
         if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return false; }
-        if button == 1 && ak_rect_hit(ak_arms_button(vp),x,y) {
-            let mut page: USize = 0;
-            if app.arms.open { page = app.arms.page; }
-            ak_editor_arms_panel(app,page); return true;
-        }
-        if button == 1 && ak_rect_hit(ak_health_button(vp),x,y) { ak_editor_health_panel(app); return true; }
+        if button == 1 && ak_rect_hit(ak_module_button(vp),x,y) { ak_choose_scripts(app); return true; }
         if button == 1 && ak_rect_hit(ak_physics_button(vp),x,y) { ak_editor_physics_panel(app); return true; }
         if button == 1 && ak_rect_hit(ak_pool_button(vp),x,y) { ak_editor_pool_panel(app); return true; }
         let query: Bool = ak_rect_hit(ak_query_button(vp),x,y);

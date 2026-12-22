@@ -248,6 +248,9 @@ native {
         if key == 10 { c.active = !c.active; }
         else if key < 10 {
             c.values[key] = value;
+            if key == 3 || key == 4 {
+                while c.values[5] > 28.0 && !ak_geo_clock_valid(c) { c.values[5] = c.values[5]-1.0; }
+            }
             if key != 9 { c.active = true; }
         } else { return false; }
         if !ak_geo_clock_valid(c) { return ak_edit_fail(doc,"Check coordinates, UTC minutes, date (1901-2099) and time",utf8_bytes(""),0); }

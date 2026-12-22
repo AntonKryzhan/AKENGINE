@@ -168,6 +168,42 @@ native {
         return true;
     }
 
+    // Bind only the new entity slots when the source library is still resident.
+    // Asset changes, cross-document paste and unique terrain meshes take the full load path.
+    fn ak_clone_resident(doc: &AkDocument, next: &AkEditState, group: &Buffer<AkEntityId>, paste: Bool) -> Bool {
+        let lib: &AkMeshLibrary = &doc.library;
+        let w: &AkWorld = &next.scene.world;
+        if lib.generation == 0 || len(&w.order) != len(&doc.live.scene.world.order)+len(group) { return false; }
+        if paste && (doc.copied_generation != lib.generation || len(&doc.copied_slots) != len(group)) { return false; }
+        for i in 0..len(group) {
+            let mut slot: USize = cast<USize>((*group)[i].index)-1;
+            if paste { slot = doc.copied_slots[i]; }
+            if slot >= len(&lib.bindings) || slot >= len(&doc.live.scene.world.entities) { return false; }
+            let at: USize = cast<USize>(w.order[len(&doc.live.scene.world.order)+i])-1;
+            let e: &AkEntity = &w.entities[at];
+            if e.terrain.cells != 0 || e.widget.kind != 0 || e.life.source.index != 0 { return false; }
+            if (e.components & U32(17)) == 17 && lib.bindings[slot].mesh == 0 { return false; }
+            if at < len(&doc.live.scene.world.slots) && ak_ecs_row(&doc.live.scene.world,AkEntityId(cast<U32>(at+1),doc.live.scene.world.slots[at].generation)) != 0 { return false; }
+        }
+        return true;
+    }
+
+    fn ak_clone_publish(doc: &mut AkDocument, group: &Buffer<AkEntityId>, paste: Bool) -> Unit {
+        let w: &AkWorld = &doc.live.scene.world;
+        resize(&mut doc.library.bindings,len(&w.entities));
+        resize(&mut doc.library.rotations,len(&w.entities));
+        if len(&doc.library.ui_images) != 0 { resize(&mut doc.library.ui_images,len(&w.entities)); }
+        for i in 0..len(group) {
+            let mut slot: USize = cast<USize>((*group)[i].index)-1;
+            if paste { slot = doc.copied_slots[i]; }
+            let at: USize = cast<USize>(w.order[len(&w.order)-len(group)+i])-1;
+            let binding: AkMeshBinding = doc.library.bindings[slot];
+            doc.library.bindings[at] = binding;
+            ak_render_rotation(&mut doc.library,at,w.entities[at].transform.value.rotation);
+        }
+        doc.live.assets = doc.next;
+    }
+
     fn ak_selection_action(doc: &mut AkDocument, s: &mut AkSelection, clip: &mut AkEditState, id: U32) -> Bool {
         if id == 91 { return ak_select_all(s,&mut doc.live); }
         let mut group: Buffer<AkEntityId> = buffer<AkEntityId>(0);
@@ -181,6 +217,9 @@ native {
             copy.scene.physics = ak_physics_default();
             if !ak_selection_clone(&mut copy,&doc.live,&group,&mut marked,0) { return false; }
             *clip = move copy;
+            doc.copied_generation = doc.library.generation;
+            resize(&mut doc.copied_slots,len(&group));
+            for i in 0..len(&group) { doc.copied_slots[i] = cast<USize>(group[i].index)-1; }
             if id == 92 { return true; }
         }
         if id == 94 || id == 5 {
@@ -193,7 +232,9 @@ native {
         if id == 93 {
             if !ak_selection_clone(&mut next,&*clip,&group,&mut marked,1) { return false; }
         } else if !ak_selection_clone(&mut next,&doc.live,&group,&mut marked,2) { return false; }
-        if !ak_edit_commit(doc,move next,true) { return false; }
+        let resident: Bool = ak_clone_resident(&*doc,&next,&group,id == 93);
+        if !ak_edit_commit(doc,move next,!resident) { return false; }
+        if resident { ak_clone_publish(doc,&group,id == 93); }
         marked.revision = doc.live.revision;
         *s = move marked;
         return true;

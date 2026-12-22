@@ -2,6 +2,198 @@ module ak.editor.sky_canvas
 import ak.editor.land_canvas
 
 native {
+    fn ak_cc_pack(c: AkVec3) -> U32 {
+        return U32(0xff000000) | (ak_texture_byte(c.x)<<16) |
+            (ak_texture_byte(c.y)<<8) | ak_texture_byte(c.z);
+    }
+
+    fn ak_cc_dial(g: &mut AkGradePanel) -> Unit {
+        if len(&g.disk) != 0 { return; }
+        resize(&mut g.disk,128*128);
+        for i in 0..128*128 {
+            let x: F32 = (cast<F32>(i%128)-63.5)/62.0;
+            let y: F32 = (63.5-cast<F32>(i/128))/62.0;
+            let d: F32 = sqrt(x*x+y*y);
+            let mut ink: U32 = 0xff161f2c;
+            if d <= 1.0 {
+                let v: AkVec3 = ak_cc_wheel(x,y);
+                let peak: F32 = ak_geo_max_scalar(v.x,ak_geo_max_scalar(v.y,v.z));
+                let base: F32 = 0.94-peak*0.52;
+                let rgb: AkVec3 = ak_geo_add(AkVec3(base,base,base),ak_geo_scale(v,0.52));
+                ink = ak_cc_pack(rgb);
+                if abs(x) < 0.01 || abs(y) < 0.01 || abs(d-0.5) < 0.008 { ink = ak_cc_pack(ak_geo_scale(rgb,0.76)); }
+            }
+            g.disk[i] = ink;
+        }
+    }
+
+    fn ak_cc_bin(v: F32, last: F32) -> USize {
+        return cast<USize>(floor(ak_math_saturate(v)*last+0.5));
+    }
+
+    fn ak_cc_vector(c: AkVec3, v: F32) -> USize {
+        return ak_cc_bin(0.5+0.36*(c.z-v),179.0)+180*ak_cc_bin(0.5-0.62*(c.x-v),123.0);
+    }
+
+    fn ak_cc_scopes(g: &mut AkGradePanel, base: &AkColorLut, strength: F32) -> Unit {
+        ak_cc_dial(g);
+        let linear: Array<F32,256> = ak_texture_linear();
+        let tile: USize = 180*124;
+        let mut bins: Buffer<U32> = buffer<U32>(0);
+        resize(&mut bins,4*tile);
+        resize(&mut g.plots,4*tile); resize(&mut g.result,256*144);
+        g.black = 0; g.white = 0; g.samples = 0;
+        let mut top: U32 = 1;
+        if len(&g.input) < 256*144 { return; }
+        for i in 0..256*144 {
+            let src: AkVec3 = ak_raster_decode_pixel(g.input[i],&linear);
+            let q: AkVec3 = ak_lut_color(base,src,strength);
+            let px: U32 = U32(0xff000000) | (ak_texture_srgb(q.x)<<16) | (ak_texture_srgb(q.y)<<8) | ak_texture_srgb(q.z);
+            g.result[i] = px;
+            let c: AkVec3 = ak_geo_scale(AkVec3(cast<F32>((px>>16)&255),cast<F32>((px>>8)&255),cast<F32>(px&255)),0.00392156863);
+            let v: F32 = ak_cc_luma(c,1);
+            let x: USize = i%256;
+            let h: USize = ak_cc_bin(v,179.0);
+            bins[h] = bins[h]+1;
+            if bins[h] > top { top = bins[h]; }
+            let w: USize = tile+(x*180)/256+ak_cc_bin(1.0-v,123.0)*180;
+            bins[w] = bins[w]+1;
+            let a: USize = tile*2+ak_cc_vector(c,v);
+            bins[a] = bins[a]+1;
+            let p: USize = tile*3+(x*60)/256;
+            let r: USize = p+180*ak_cc_bin(1.0-c.x,123.0);
+            let b: USize = p+120+180*ak_cc_bin(1.0-c.z,123.0);
+            let green: USize = p+60+180*ak_cc_bin(1.0-c.y,123.0);
+            bins[r] = bins[r]+1; bins[b] = bins[b]+1; bins[green] = bins[green]+1;
+            if v < 0.004 { g.black = g.black+1; }
+            if v > 0.996 { g.white = g.white+1; }
+            g.samples = g.samples+1;
+        }
+        let peak: F32 = log(1.0+cast<F32>(top));
+        for x in 0..180 {
+            let level: F32 = log(1.0+cast<F32>(bins[x]))/peak;
+            let bar: USize = ak_cc_bin(level,123.0);
+            for y in 0..124 {
+                let j: USize = y*180+x;
+                let mut grid: U32 = 0xff080e16;
+                if y%31 == 0 || y == 123 || x%45 == 0 { grid = 0xff213342; }
+                g.plots[j] = grid;
+                if bins[x] != 0 && 123-y <= bar { g.plots[j] = 0xffb3cde0; }
+                let u: F32 = cast<F32>(x)-89.5; let v: F32 = cast<F32>(y)-61.5;
+                let d: F32 = sqrt(u*u+v*v);
+                for k in 1..4 {
+                    let pos: USize = tile*k+j;
+                    let count: U32 = bins[pos];
+                    let mut ink: U32 = grid;
+                    let mut tint: AkVec3 = AkVec3(0.84,0.95,1.0);
+                    if k == 2 {
+                        ink = 0xff080e16;
+                        if abs(d-56.0)<0.6 || abs(d-28.0)<0.55 || abs(u)<0.6 || abs(v)<0.6 { ink = 0xff3d5059; }
+                        tint = AkVec3(0.45,1.0,0.84);
+                    }
+                    if k == 3 {
+                        if x < 60 { tint = AkVec3(1.0,0.31,0.31); }
+                        else if x < 120 { tint = AkVec3(0.19,1.0,0.51); }
+                        else { tint = AkVec3(0.24,0.6,1.0); }
+                    }
+                    if count != 0 { ink = ak_cc_pack(ak_geo_scale(tint,ak_math_saturate(0.21+0.24*log(1.0+cast<F32>(count))))); }
+                    g.plots[pos] = ink;
+                }
+            }
+        }
+        for i in 1..7 {
+            let c: AkVec3 = AkVec3(cast<F32>(i%2),cast<F32>((i/2)%2),cast<F32>(i/4));
+            let center: USize = tile*2+ak_cc_vector(ak_geo_scale(c,0.75),ak_cc_luma(c,1)*0.75);
+            for j in 0..5 {
+                g.plots[center-362+j] = ak_cc_pack(c); g.plots[center+358+j] = ak_cc_pack(c);
+                g.plots[center-362+j*180] = ak_cc_pack(c); g.plots[center-358+j*180] = ak_cc_pack(c);
+            }
+        }
+    }
+
+    fn ak_cc_update(g: &mut AkGradePanel, world: &AkWorld) -> Unit {
+        if !g.dirty { return; }
+        g.dirty = false;
+        if g.before { ak_cc_scopes(g,&world.lut,world.post.film[5]); }
+        else if ak_cc_changed(g) {
+            let preview: AkColorLut = ak_cc_cube(g,&g.base,17);
+            let weight: F32 = g.values[10];
+            ak_cc_scopes(g,&preview,weight);
+        } else {
+            let weight: F32 = g.values[10];
+            if g.resume {
+                let lut: AkColorLut = ak_cc_copy(&g.base);
+                ak_cc_scopes(g,&lut,weight);
+            } else { ak_cc_scopes(g,&world.lut,weight); }
+        }
+    }
+
+    fn ak_cc_box(layout: AkWorkspace) -> AkRect {
+        return AkRect((layout.width-768)/2,(layout.height-504)/2,768,504);
+    }
+
+    fn ak_cc_control(r: AkRect, i: USize) -> AkRect {
+        if i < 3 { return AkRect(r.x+26+cast<I32>(i)*160,r.y+112,128,128); }
+        if i < 8 { return AkRect(r.x+12+cast<I32>((i-3)%3)*251,r.y+260+cast<I32>((i-3)/3)*30,240,26); }
+        if i < 16 { return AkRect(r.x+12+cast<I32>(i-8)*94,r.y+49,87,27); }
+        return AkRect(r.x+340+cast<I32>(i-16)*84,r.y+9,80,27);
+    }
+
+    fn ak_cc_range(i: USize) -> AkVec3 {
+        if i == 3 { return AkVec3(0.0,2.0,1.0); }
+        if i == 4 { return AkVec3(0.25,3.0,1.0); }
+        if i == 5 { return AkVec3(0.0,3.0,1.0); }
+        if i == 6 { return AkVec3(-0.5,0.5,0.0); }
+        return AkVec3(0.0,1.0,1.0);
+    }
+
+    fn ak_cc_mouse(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32, kind: U64, button: U64) -> Bool {
+        let r: AkRect = ak_cc_box(layout);
+        if kind == 2 || kind == 8 {
+            for i in 0..21 {
+                let p: AkRect = ak_cc_control(r,i);
+                if !ak_rect_hit(p,x,y) { continue; }
+                if i < 8 {
+                    if kind == 8 && i >= 3 {
+                        let range: AkVec3 = ak_cc_range(i);
+                        let mut step: F32 = (range.y-range.x)*0.01;
+                        if button != 1 { step = -step; }
+                        app.grade.values[i+3] = ak_math_clamp(app.grade.values[i+3]+step,range.x,range.y);
+                    } else if kind == 2 && button == 1 { app.grade.drag = i+1; }
+                    else if kind == 2 {
+                        if i < 3 { app.grade.values[i*2] = 0.0; app.grade.values[i*2+1] = 0.0; }
+                        else { app.grade.values[i+3] = ak_cc_range(i).z; }
+                    }
+                    app.grade.before = false; app.grade.dirty = true;
+                } else if kind == 2 && button == 1 {
+                    if i < 16 { app.grade.space = i-8; app.grade.before = false; app.grade.dirty = true; }
+                    else if i == 16 { app.grade.before = !app.grade.before; app.grade.dirty = true; }
+                    else if i == 17 { ak_cc_capture(app); }
+                    else if i == 18 { ak_cc_reset(&mut app.grade,1.0); app.grade.before = false; }
+                    else if i == 19 { app.grade.open = false; }
+                    else { ak_cc_apply(app); }
+                }
+                break;
+            }
+        }
+        if app.grade.drag != 0 && (kind == 2 || kind == 4 || kind == 3) {
+            let i: USize = app.grade.drag-1;
+            let p: AkRect = ak_cc_control(r,i);
+            if i < 3 {
+                let a: F32 = cast<F32>(x-p.x-64)/62.0; let b: F32 = cast<F32>(p.y+64-y)/62.0;
+                let d: F32 = ak_geo_max_scalar(1.0,sqrt(a*a+b*b));
+                app.grade.values[2*i] = a/d; app.grade.values[2*i+1] = b/d;
+            } else {
+                let range: AkVec3 = ak_cc_range(i);
+                let t: F32 = ak_math_saturate(cast<F32>(x-p.x-72)/110.0);
+                app.grade.values[i+3] = ak_math_lerp(range.x,range.y,t);
+            }
+            app.grade.dirty = true;
+        }
+        if kind == 3 { app.grade.drag = 0; }
+        return true;
+    }
+
     fn ak_sky_button(vp: AkRect) -> AkRect { return AkRect(vp.x+126,vp.y+7,62,26); }
     fn ak_sky_control(vp: AkRect, i: USize) -> AkRect {
         return AkRect(vp.x+157,vp.y+81+cast<I32>(i)*29,81,25);
@@ -107,6 +299,7 @@ native {
             if on { title = "On"; }
             if saved && !on { title = "Held"; }
             if !saved && on { title = "Force"; }
+            if k == 43 { title = "Edit"; }
             ak_ui_text(c,AkRect(r.x,r.y,74,26),utf8_bytes(names[i]),14,0xffd0e4f6);
             ak_ui_button(c,AkRect(r.x+75,r.y,46,26),title,on,true);
             if i < 17 {
@@ -135,9 +328,7 @@ native {
                 return true;
             }
             if k == 54 && !ak_shot_available(&app.doc) { ak_edit_fail(&mut app.doc,"Select a perspective camera",utf8_bytes(""),0); return true; }
-            if k == 43 && app.doc.live.scene.world.lut.edge < 2 && value == 0.0 {
-                app.sky_page = 5; ak_edit_fail(&mut app.doc,"Load a .cube LUT in Lens",utf8_bytes(""),0); return true;
-            }
+            if k == 43 { ak_cc_open(app); return true; }
             app.fx_solo = 0;
             let mut n: F32 = app.fx_saved[k];
             if n <= 0.0 { n = ak_fx_seed(i); }
@@ -356,6 +547,7 @@ native {
         if app.play.active || vp.w < 395 || vp.h < 418 { return; }
         ak_ui_button(canvas,ak_sky_button(vp),"Sky",app.sky_panel && app.sky_page == 0,true);
         ak_ui_button(canvas,ak_post_button(vp),"Post FX",app.sky_panel && app.sky_page != 0,true);
+        if !app.play.panel && vp.w >= 630 { ak_ui_button(canvas,AkRect(vp.x+348,vp.y+7,74,26),"Grade",app.grade.open,true); }
         if !app.sky_panel { return; }
         if app.sky_page != 0 { ak_post_panel(canvas,app,vp,focus); return; }
         let mut w: AkWeather = app.doc.live.scene.world.weather;
@@ -403,6 +595,9 @@ native {
 
     fn ak_sky_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
         if app.play.active || vp.w < 395 || vp.h < 418 || button != 1 { return false; }
+        if !app.play.panel && vp.w >= 630 && ak_rect_hit(AkRect(vp.x+348,vp.y+7,74,26),x,y) {
+            ak_cc_open(app); return true;
+        }
         if ak_rect_hit(ak_sky_button(vp),x,y) || ak_rect_hit(ak_post_button(vp),x,y) {
             let mut page: USize = 0;
             if ak_rect_hit(ak_post_button(vp),x,y) { page = 1; }

@@ -1,5 +1,13 @@
 # AK Engine State
 
+## Editor · Scene tools, prefab editing and color correction
+
+Move has XY, XZ and YZ handles. Edit the metre field beside Snap or drag it horizontally. Geo / time uses the same gesture. Health and Weapon are Inspector components. Use Systems → Module to explicitly select a trusted script file.
+
+Drag a hierarchy root to Project, or drag an existing prefab to empty space to copy it. Dropping on another prefab requests confirmation. Double-click a prefab to edit its hierarchy. Scene saves and returns to the original document. Discard drops pending prefab edits. Revert reloads a linked instance.
+
+Grade opens three wheels, four scopes and LUT mix. Refresh samples a 256×144 CPU preview. Right-click a control to reset it. Apply bakes a 33³ LUT for the existing player. Working spaces change grading math. Scopes measure the SDR preview. The editor keeps the last wheel settings in memory while its baked LUT matches. No scene format change. Run the workspace probe with `--studio-next`.
+
 ## Editor · Scene gizmos and wheel navigation
 
 Open Gizmos next to 2D or use View → Gizmos. Select a particle icon to see its spawn volume and initial velocity spread, even between bursts. Mesh centers and sprite icons start hidden. Layout → Save layout stores these choices in the existing editor layout. Scene and player formats are unchanged.

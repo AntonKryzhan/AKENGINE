@@ -95,6 +95,10 @@ native {
     }
 
     fn ak_file_confirm(owner: USize, path: Slice<U8>) -> I32 {
+        return ak_file_question(owner,path,false);
+    }
+
+    fn ak_file_question(owner: USize, path: Slice<U8>, replace: Bool) -> I32 {
         if owner == 0 || !os_path_separator(U8(92)) { return 2; }
         unsafe {
             let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
@@ -102,6 +106,7 @@ native {
             if !os_library_is_open(&gui) || !os_library_is_open(&kernel) { return 2; }
             let api: RawFnPtr = os_library_procedure(&gui,utf8_bytes("MessageBoxW"));
             let mut question: Buffer<U8> = ak_text_copy(utf8_bytes("Save changes to this scene?\n\n"));
+            if replace { question = ak_text_copy(utf8_bytes("Replace this prefab and its children?\n\n")); }
             ak_text_append(&mut question,path);
             let mut title: Buffer<U16> = ak_install_wide(&kernel,utf8_bytes("AK Engine   /   Unsaved changes"));
             let mut body: Buffer<U16> = ak_install_wide(&kernel,slice(&question,0,len(&question)));

@@ -14,6 +14,7 @@ native {
     }
     record AkPackedLevel repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; }
     record AkDocument repr(C) {
+        copied_generation: U64; copied_slots: Buffer<USize>;
         settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;

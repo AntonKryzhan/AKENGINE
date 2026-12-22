@@ -189,6 +189,36 @@ native {
         }
     }
 
+    fn ak_editor_bitmap(frame: &mut AkFrameBuffer, x: I32, y: I32, w: USize, h: USize, pixels: &Buffer<U32>, start: USize) -> Unit {
+        if x < 0 || y < 0 || cast<USize>(x)+w > frame.width || cast<USize>(y)+h > frame.height || start+w*h > len(pixels) { return; }
+        if frame.paint.active { ak_paint_image(&mut frame.paint,cast<USize>(x),cast<USize>(y),w,h,pixels,start,w); }
+        else {
+            for j in 0..h {
+                let base: USize = (cast<USize>(y)+j)*frame.width+cast<USize>(x);
+                for i in 0..w { frame.pixels[base+i] = (*pixels)[start+j*w+i]; }
+            }
+        }
+    }
+
+    fn ak_material_thumbnail(c: &mut AkCanvas, x: I32, y: I32, size: USize, lib: &AkMeshLibrary, mat: AkMeshMaterial, slot: USize) -> Bool {
+        let id: USize = ak_material_image(mat,slot);
+        if id == 0 || id >= len(&lib.textures) || len(&lib.textures[id].levels) == 0 { return false; }
+        let mut pixels: Buffer<U32> = buffer<U32>(size*size);
+        let side: F32 = cast<F32>(size);
+        for j in 0..size {
+            for i in 0..size {
+                let tex: AkTextureSample = ak_mat_texel(lib,mat,slot,(cast<F32>(i)+0.5)/side,1.0-(cast<F32>(j)+0.5)/side,side);
+                let mut bg: U32 = 0xff29323f;
+                if (i/5+j/5)%2 == 0 { bg = 0xff55606d; }
+                let mut rgb: AkVec3 = zero<AkVec3>();
+                if tex.alpha > 0.00001 { rgb = ak_geo_divide(tex.color,tex.alpha); }
+                pixels[j*size+i] = ak_raster_mix(bg,rgb,tex.alpha,&lib.linear);
+            }
+        }
+        ak_editor_bitmap(&mut c.frame,x,y,size,size,&pixels,0);
+        return true;
+    }
+
     fn ak_mat_tiles(canvas: &mut AkCanvas, panel: AkRect, lib: &AkMeshLibrary, mat: AkMeshMaterial, current: USize) -> Unit {
         let names: Array<Utf8,5> = array<Array<Utf8,5>>("Base","Nrm","M/R","AO","Emit");
         for i in 0..5 {
@@ -196,17 +226,7 @@ native {
             let mut bg: U32 = 0xff253446;
             if i == current { bg = 0xff116b5e; }
             ak_rect(&mut canvas.frame,r,bg);
-            if ak_material_image(mat,i) == 0 {
-                ak_label(canvas,AkRect(r.x+20,r.y+4,30,26),"+",0xff9adacd);
-            } else {
-                for y in 0..30 {
-                    for x in 0..30 {
-                        let tex: AkTextureSample = ak_mat_texel(lib,mat,i,(cast<F32>(x)+0.5)/30.0,1.0-(cast<F32>(y)+0.5)/30.0,30.0);
-                        let at: USize = (cast<USize>(r.y+3)+y)*canvas.frame.width+cast<USize>(r.x+12)+x;
-                        canvas.frame.pixels[at] = ak_raster_mix(bg,ak_geo_divide(tex.color,tex.alpha),tex.alpha,&lib.linear);
-                    }
-                }
-            }
+            if !ak_material_thumbnail(canvas,r.x+12,r.y+3,30,lib,mat,i) { ak_label(canvas,AkRect(r.x+20,r.y+4,30,26),"+",0xff9adacd); }
             ak_ui_text(canvas,AkRect(r.x+11,r.y+33,42,21),utf8_bytes(names[i]),14,0xffd5eeee);
         }
     }

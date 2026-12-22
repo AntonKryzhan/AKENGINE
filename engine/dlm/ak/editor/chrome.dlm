@@ -125,6 +125,11 @@ native {
         return r;
     }
 
+    fn ak_snap_box(r: AkWorkspace) -> AkRect {
+        if r.play[0].x < 401 { return zero<AkRect>(); }
+        return AkRect(320,33,78,26);
+    }
+
     fn ak_workspace(width: I32, height: I32) -> AkWorkspace {
         return ak_workspace_for(width,height,zero<AkDock>());
     }

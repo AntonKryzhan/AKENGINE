@@ -323,7 +323,14 @@ native {
             ak_symbol(c,item.x+9,item.y+7,cast<U32>(i)+54,color);
             ak_ink(c,AkRect(item.x+31,item.y+1,60,28),labels[i],color);
         }
-        if dock.tab != 0 { ak_shelf_history(c,app,r); return; }
+        if dock.tab != 0 {
+            ak_shelf_history(c,app,r);
+            let bar: AkRect = ak_scroll_track(r);
+            let n: USize = cast<USize>(bar.h/24);
+            if dock.tab == 2 { ak_scroll_draw(&mut c.frame,bar,app.desk.history_line,app.doc.count+1,n); }
+            else { ak_scroll_draw(&mut c.frame,bar,app.desk.console_line,len(&app.desk.log),n); }
+            return;
+        }
         ak_search_box(c,app,r.query,700,&app.desk.filter,"Search assets   Ctrl+Shift+F");
         ak_shelf_folders(c,app,r.folders);
         let mut end: I32 = r.shelf.w;
@@ -369,11 +376,59 @@ native {
             ak_shelf_tile(c,app,ak_shelf_cell(r.contents,&rows,i),k,at);
         }
         if len(&rows.entries) == 0 { ak_ink(c,AkRect(path.x,path.y+30,260,25),"No assets match your filters",0xff99a6ba); }
-        if limit != 0 {
-            let h: I32 = ak_desk_clamp(r.contents.h*cast<I32>(rows.visible)/cast<I32>(rows.count),8,r.contents.h);
-            let y: I32 = cast<I32>(app.desk.line*cast<USize>(r.contents.h-h)/limit);
-            ak_rect(&mut c.frame,AkRect(r.shelf.w-5,r.contents.y+y,3,h),0xff61728d);
+        ak_scroll_draw(&mut c.frame,r.contents,app.desk.line,rows.count,rows.visible);
+        if r.folders.w != 0 { ak_scroll_draw(&mut c.frame,r.folders,app.desk.folder_line,len(&app.browser.folders)+2,cast<USize>(r.folders.h/24)); }
+    }
+
+    fn ak_scroll_move(app: &mut AkEditor, y: I32) -> Unit {
+        let s: AkScrollDrag = app.scroll;
+        if s.travel <= 0 { return; }
+        let pos: I32 = ak_desk_clamp(y-s.top-s.offset,0,s.travel);
+        let at: USize = (cast<USize>(pos)*s.limit+cast<USize>(s.travel/2))/cast<USize>(s.travel);
+        if s.target == 1 { app.hierarchy = at; app.reveal = false; }
+        if s.target == 2 { app.inspector = at; }
+        if s.target == 3 { app.desk.line = at; }
+        if s.target == 4 { app.desk.folder_line = at; }
+        if s.target == 5 { app.desk.console_line = at; }
+        if s.target == 6 { app.desk.history_line = at; }
+    }
+
+    fn ak_scroll_track(r: AkWorkspace) -> AkRect {
+        return AkRect(0,r.shelf.y+33,r.shelf.w,r.shelf.h-34);
+    }
+
+    fn ak_scroll_press(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32) -> Bool {
+        let areas: Array<AkRect,5> = array<Array<AkRect,5>>(r.list,r.properties,r.contents,r.folders,ak_scroll_track(r));
+        for i in 0..5 {
+            let b: AkRect = areas[i];
+            if b.w < 18 || x < b.x+b.w-14 || !ak_rect_hit(b,x,y) { continue; }
+            let mut count: USize = 0; let mut at: USize = 0;
+            let mut visible: USize = ak_panel_capacity(b);
+            let mut target: USize = i+1;
+            if i < 2 {
+                let rows: AkPanelRows = ak_panel_rows(&*app);
+                if i == 0 { count = len(&rows.entries); at = app.hierarchy; }
+                else { count = len(&rows.fields); at = app.inspector; }
+            } else if i == 4 {
+                if app.desk.dock.tab == 0 { continue; }
+                visible = cast<USize>(b.h/24);
+                count = len(&app.desk.log); at = app.desk.console_line;
+                if app.desk.dock.tab == 2 { target = 6; count = app.doc.count+1; at = app.desk.history_line; }
+            } else if app.desk.dock.tab != 0 { continue; }
+            else if i == 2 {
+                let rows: AkShelfRows = ak_shelf_rows(&*app,b);
+                visible = rows.visible; count = rows.count; at = app.desk.line;
+            } else { visible = cast<USize>(b.h/24); count = len(&app.browser.folders)+2; at = app.desk.folder_line; }
+            let h: AkRect = ak_scroll_thumb(b,at,count,visible);
+            if h.w == 0 { continue; }
+            let mut offset: I32 = y-h.y;
+            let outside: Bool = offset < 0 || offset >= h.h;
+            if outside { offset = h.h/2; }
+            app.scroll = AkScrollDrag(target,b.y,b.h-h.h,offset,count-visible);
+            if outside { ak_scroll_move(app,y); }
+            return true;
         }
+        return false;
     }
 
     fn ak_shelf_scroll(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32, up: Bool) -> Unit {

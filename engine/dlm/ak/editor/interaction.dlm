@@ -122,7 +122,7 @@ native {
     }
 
     fn ak_view_needs_id(target: &AkViewport, app: &AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if (app.tex.open && !app.play.active) || !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
+        if app.grade.open || (app.tex.open && !app.play.active) || !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
             app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.desk.game ||
             event[1] > 2147483647 || event[2] > 2147483647 || event[3] != 1 { return false; }
         if event[0] == 2 {
@@ -175,6 +175,7 @@ native {
             }
         }
         app.terrain.focused = false;
+        if button == 1 && !app.project_panel && ak_scroll_press(app,layout,x,y) { return; }
         if ak_studio_press(app,layout,x,y,button) { return; }
         if app.desk.game && !app.play.active && ak_rect_hit(layout.viewport,x,y) { return; }
         if app.media.panel != 0 && ak_rect_hit(layout.viewport,x,y) {
@@ -299,8 +300,14 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.grade.open { return ak_cc_mouse(app,layout,x,y,event[0],event[3]); }
         if app.tex.open && app.tex.editing != 0 && (event[0] == 2 || event[0] == 8) {
             if !ak_tex_accept_value(&mut app.tex) { return true; }
+        }
+        if app.scroll.target != 0 {
+            if event[0] == 4 || event[0] == 3 { ak_scroll_move(app,y); }
+            if event[0] == 3 { app.scroll = zero<AkScrollDrag>(); }
+            return true;
         }
         if ak_nodes_pointer(app,vp,x,y,event[0],event[3]) { return true; }
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
@@ -373,7 +380,7 @@ native {
         }
         if app.play.active && app.desk.game && event[0] == 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
         if app.play.active && app.desk.game && app.media.panel == 0 && len(&app.doc.live.scene.world.widgets) != 0 {
-            let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) || (app.play.panel && (ak_rect_hit(ak_query_button(vp),x,y) || ak_rect_hit(ak_pool_button(vp),x,y) || ak_rect_hit(ak_physics_button(vp),x,y) || ak_rect_hit(ak_health_button(vp),x,y) || ak_rect_hit(ak_arms_button(vp),x,y) ||
+            let debug: Bool = vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) || (app.play.panel && (ak_rect_hit(ak_query_button(vp),x,y) || ak_rect_hit(ak_pool_button(vp),x,y) || ak_rect_hit(ak_module_button(vp),x,y) || ak_rect_hit(ak_physics_button(vp),x,y) ||
                 ak_rect_hit(ak_component_box(vp),x,y))));
             if !ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(vp.w),cast<USize>(vp.h),app.doc.live.revision,true) { return false; }
             let mut px: I32 = x-vp.x;
@@ -382,7 +389,7 @@ native {
             if event[0] == 4 && app.ui.hud.dirty { return true; }
         }
         if app.play.active && app.desk.game && !app.play.paused && app.drag.button == 0 && app.media.panel == 0 && ak_rect_hit(vp,x,y) &&
-            !(vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) || (app.play.panel && (ak_rect_hit(ak_query_button(vp),x,y) || ak_rect_hit(ak_pool_button(vp),x,y) || ak_rect_hit(ak_physics_button(vp),x,y) || ak_rect_hit(ak_health_button(vp),x,y) || ak_rect_hit(ak_arms_button(vp),x,y) ||
+            !(vp.w >= 388 && vp.h >= 490 && (ak_rect_hit(ak_component_button(vp),x,y) || (app.play.panel && (ak_rect_hit(ak_query_button(vp),x,y) || ak_rect_hit(ak_pool_button(vp),x,y) || ak_rect_hit(ak_module_button(vp),x,y) || ak_rect_hit(ak_physics_button(vp),x,y) ||
             ak_rect_hit(ak_component_box(vp),x,y))))) {
             if event[0] != 3 { ak_control_pointer(&mut app.play.controls,&mut app.input,event); }
             return true;

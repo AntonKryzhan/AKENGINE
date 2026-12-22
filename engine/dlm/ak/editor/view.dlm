@@ -8,19 +8,19 @@ native {
     }
     record AkView repr(C) {
         focus: AkWorldPosition; yaw: F32; pitch: F32; distance: F32; aspect: F32;
-        ortho: Bool; local: Bool; snap: Bool; tool: U32; match_: AkViewMatch;
+        ortho: Bool; local: Bool; snap: Bool; grid_step: F32; tool: U32; match_: AkViewMatch;
     }
     record AkViewPoint repr(C) { x: F32; y: F32; depth: F32; visible: Bool; }
     record AkHandle repr(C) { x: F32; y: F32; direction: AkVec3; units: F32; }
     record AkDrag repr(C) {
         button: U32; axis: USize; x: F32; y: F32;
-        handle_: AkHandle; view: AkView; id: AkEntityId;
+        handle_: AkHandle; second: AkHandle; plane: USize; view: AkView; id: AkEntityId;
         transform: AkEntityTransform; position: AkEntityPosition; bounds: AkEntityBounds; components: U32;
         origin: AkWorldPosition; changed: Bool;
     }
 
     fn ak_view_default() -> AkView {
-        return AkView(zero<AkWorldPosition>(),-24.0,24.0,12.0,1.5,false,false,false,18,zero<AkViewMatch>());
+        return AkView(zero<AkWorldPosition>(),-24.0,24.0,12.0,1.5,false,false,false,0.5,18,zero<AkViewMatch>());
     }
 
     // Preserve the exact shot (including roll and projection) at the matched
@@ -350,6 +350,24 @@ native {
         return sqrt(d);
     }
 
+    fn ak_grid_step(v: AkView) -> F32 {
+        if v.grid_step >= 0.001 && v.grid_step <= 1024.0 { return v.grid_step; }
+        return 0.5;
+    }
+
+    fn ak_grid_delta(v: AkView, n: F32) -> F32 {
+        if !v.snap { return n; }
+        let step: F32 = ak_grid_step(v);
+        return floor(n/step+0.5)*step;
+    }
+
+    // The projected basis is shared by the plane patch, its hit test and the drag.
+    fn ak_plane_coords(a: AkHandle, b: AkHandle, x: F32, y: F32) -> AkVec3 {
+        let det: F32 = a.x*b.y-b.x*a.y;
+        if abs(det) < 0.24 || a.units <= 0.0 || b.units <= 0.0 { return zero<AkVec3>(); }
+        return AkVec3((x*b.y-y*b.x)/det,(y*a.x-x*a.y)/det,det);
+    }
+
     fn ak_drag_handle(drag: &mut AkDrag, doc: &AkDocument, width: F32, height: F32) -> Bool {
         let selected: AkEntityId = doc.live.selected;
         if ak_ecs_row(&doc.live.scene.world,selected) == 0 { return false; }
@@ -379,6 +397,17 @@ native {
             drag.handle_ = h;
             drag.id = selected;
             best = distance;
+        }
+        if drag.view.tool == 18 {
+            for i in 0..3 {
+                let a: AkHandle = ak_view_handle(drag.view,e,(i+1)%3,p,height);
+                let b: AkHandle = ak_view_handle(drag.view,e,(i+2)%3,p,height);
+                let uv: AkVec3 = ak_plane_coords(a,b,dx,dy);
+                if uv.x >= 14.0 && uv.x <= 32.0 && uv.y >= 14.0 && uv.y <= 32.0 {
+                    drag.id = selected; drag.axis = 3; drag.plane = i+1; drag.handle_ = a; drag.second = b;
+                    break;
+                }
+            }
         }
         if drag.view.tool == 20 && abs(dx) <= 8.0 && abs(dy) <= 8.0 {
             drag.id = selected; drag.axis = 3;
@@ -421,13 +450,23 @@ native {
         let h: AkHandle = drag.handle_;
         let pixels: F32 = dx*h.x+dy*h.y;
         let mut t: AkEulerTransform = drag.transform.value;
-        if view.tool == 18 && drag.axis == 3 {
+        if view.tool == 18 && drag.plane != 0 {
+            let b: AkHandle = drag.second;
+            let uv: AkVec3 = ak_plane_coords(h,b,dx,dy);
+            let a_step: F32 = ak_grid_delta(drag.view,uv.x*h.units);
+            let b_step: F32 = ak_grid_delta(drag.view,uv.y*b.units);
+            if a_step == 0.0 && b_step == 0.0 { return; }
+            let d: AkVec3 = ak_geo_add(ak_geo_scale(h.direction,a_step),ak_geo_scale(b.direction,b_step));
+            let point: AkWorldPosition = ak_world_add_offset(drag.origin,d,1024.0);
+            if !ak_edit_position_valid(point) { return; }
+            ak_edit_position(entity,point);
+        } else if view.tool == 18 && drag.axis == 3 {
             let units: F32 = ak_view_units(drag.view,height);
             let mut move_x: F32 = dx*units;
             let mut move_z: F32 = -dy*units;
             if view.snap {
-                move_x = floor(move_x*2.0+0.5)*0.5;
-                move_z = floor(move_z*2.0+0.5)*0.5;
+                move_x = ak_grid_delta(drag.view,move_x);
+                move_z = ak_grid_delta(drag.view,move_z);
             }
             if move_x == 0.0 && move_z == 0.0 { return; }
             let point: AkWorldPosition = ak_world_add_offset(drag.origin,AkVec3(move_x,0.0,move_z),1024.0);
@@ -435,7 +474,7 @@ native {
             ak_edit_position(entity,point);
         } else if view.tool == 18 {
             let mut step: F32 = pixels*h.units;
-            if view.snap { step = floor(step*2.0+0.5)*0.5; }
+            if view.snap { step = ak_grid_delta(drag.view,step); }
             if abs(step) < 0.000001 { return; }
             let point: AkWorldPosition = ak_world_add_offset(drag.origin,ak_geo_scale(h.direction,step),1024.0);
             if !ak_edit_position_valid(point) { return; }

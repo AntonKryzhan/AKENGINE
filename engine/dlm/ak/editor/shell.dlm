@@ -130,8 +130,11 @@ native {
         let target: AkEntityId = app.doc.live.selected;
         app.inspector = 0; app.desk.groups = 0; resize(&mut app.desk.properties,0);
         if id == 196 { ak_editor_dialog(app,2820); return; }
-        if id == 188 && ak_editor_health_preset(app,0) { ak_module_open(app,14); }
-        if id == 189 && ak_editor_weapon_write(app,ak_weapon_default(0)) { ak_module_open(app,15); }
+        if (id == 188 && ak_editor_health_preset(app,0)) || (id == 189 && ak_editor_weapon_write(app,ak_weapon_default(0))) {
+            app.play.panel = false;
+            let fields: AkPanelRows = ak_panel_rows(&*app);
+            for j in 0..len(&fields.fields) { if fields.fields[j] == 914+cast<USize>(id)-188 { app.inspector = j; break; } }
+        }
         if id == 190 && ak_editor_pool_set(app,target,ak_pool_preset(2)) { ak_module_open(app,16); }
         if id == 191 { ak_module_open(app,17); }
         if id == 197 { app.play.panel = false; ak_editor_script_panel(app,true); }
@@ -316,6 +319,7 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
+        if app.grade.open { return ak_editor_key(app,event); }
         if app.tex.open && app.tex.tab == 2 && !app.play.active && !app.graphics.open && !app.project_panel &&
             app.field_ == 0 && app.desk.menu == 0 && ak_tex_browser_key(app,r.viewport,event) { return true; }
         if app.tex.open && ak_tex_number_key(&mut app.tex,event) { return true; }
@@ -338,6 +342,9 @@ native {
         }
         if app.graphics.open || app.terrain.drag != 0 || app.number.field_ != 0 { return ak_editor_key(app,event); }
         let menu: USize = app.desk.menu;
+        if app.scroll.target != 0 && (event[0] == 13 || (event[0] == 12 && event[1] == 0) || (event[0] == 10 && event[1] == 0x1ff1b)) {
+            app.scroll = zero<AkScrollDrag>();
+        }
         if event[0] == 13 || (event[0] == 12 && event[1] == 0) {
             if app.desk.split != 0 { app.desk.dock = app.desk.before; }
             app.desk.split = 0; app.desk.menu = 0; app.desk.hover = 0;
@@ -396,6 +403,12 @@ native {
     }
 
     fn ak_shell_press(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32, button: U32) -> Bool {
+        if button == 1 && ak_rect_hit(ak_snap_box(r),x,y) {
+            app.field_ = 930;
+            app.text = ak_property_decimal(cast<F64>(ak_grid_step(app.view)),true);
+            app.caret = AkCaret(len(&app.text),0);
+            return true;
+        }
         let hit: U32 = ak_shell_hit(r,x,y);
         if button == 1 && hit != 0 {
             if hit >= 220 {
@@ -445,10 +458,11 @@ native {
     }
 
     fn ak_inspect_press(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32, row: USize, f: USize) -> Bool {
+        if f >= 896 && f <= 899 { app.preview_revision = 0; return true; }
         if f >= 900 {
             let section: USize = f-900;
             if ak_module_header(section) {
-                let edge: I32 = r.properties.x+r.properties.w-x;
+                let edge: I32 = r.properties.x+r.properties.w-13-x;
                 if edge <= 25 {
                     if !app.play.active {
                         if ak_module_change(app,section,true) { app.play.panel = false; app.inspector = 0; }
@@ -458,11 +472,11 @@ native {
                 let mut n: I32 = 25;
                 if ak_module_panel(section) {
                     n = 67;
-                    if edge <= n || (section >= 14 && edge >= n+39) { ak_module_open(app,section); return true; }
+                    if edge <= n || (section >= 16 && edge >= n+39) { ak_module_open(app,section); return true; }
                 }
                 if edge <= n+39 && ak_module_switch(section) { ak_module_change(app,section,false); return true; }
             }
-            if section == 1 && x >= r.properties.x+r.properties.w-40 { ak_menu_open(app,8,x,y); }
+            if section == 1 && x >= r.properties.x+r.properties.w-53 { ak_menu_open(app,8,x,y); }
             else {
                 if ak_inspect_filtering(&*app) { resize(&mut app.desk.properties,0); app.inspector = 0; }
                 app.desk.groups = app.desk.groups ^ (U32(1) << cast<U32>(section));
@@ -470,7 +484,7 @@ native {
             return true;
         }
         if f >= 2 && f <= 10 {
-            ak_transform_press(app,AkRect(r.properties.x,r.properties.y+cast<I32>(row)*29,r.properties.w,29),x,f);
+            ak_transform_press(app,AkRect(r.properties.x,r.properties.y+cast<I32>(row)*29,r.properties.w-13,29),x,f);
             return true;
         }
         if f == 37 || f == 69 || f == 18 || f == 132 || f == 38 {

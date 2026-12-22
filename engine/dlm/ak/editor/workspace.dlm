@@ -180,8 +180,22 @@ native {
             if section == 10 && ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected) >= len(&app.doc.live.scene.physics.bodies) { continue; }
             if (section == 11 || section == 12) && (entity.modules & (U32(1) << cast<U32>(section))) == 0 { continue; }
             if section >= 14 {
-                if ((section == 14 && entity.health.maximum > 0.0) || (section == 15 && entity.weapon.magazine != 0) ||
-                    (section == 16 && entity.life.profile.capacity != 0) || (section == 17 && len(&entity.behaviours) != 0)) &&
+                if section == 14 || section == 15 {
+                    if (section == 14 && entity.health.maximum == 0.0) || (section == 15 && entity.weapon.magazine == 0) { continue; }
+                    let mut first: USize = 282; let mut count: USize = 12;
+                    if section == 15 { first = 850; count = 25; }
+                    let all: Bool = !filter || ak_inspect_match(app,ak_section(section));
+                    let mut shown: Bool = false;
+                    for k in 0..count {
+                        let mut f: USize = first+k;
+                        if k == 24 { f = 886; }
+                        if !all && !ak_inspect_match(app,ak_stat_label(f)) { continue; }
+                        if !shown { push(&mut result,900+section); shown = true; }
+                        if filter || (app.desk.groups & (U32(1) << cast<U32>(section))) == 0 { push(&mut result,f); }
+                    }
+                    continue;
+                }
+                if ((section == 16 && entity.life.profile.capacity != 0) || (section == 17 && len(&entity.behaviours) != 0)) &&
                     (!filter || ak_inspect_match(app,ak_section(section))) { push(&mut result,900+section); }
                 continue;
             }
@@ -198,6 +212,9 @@ native {
                 if !shown && section != 0 { push(&mut result,900+section); }
                 shown = true;
                 if !closed { push(&mut result,f); }
+            }
+            if section == 3 && shown && !closed && !filter {
+                for j in 0..4 { push(&mut result,896+j); }
             }
         }
         rows.fields = move result;
@@ -428,13 +445,25 @@ native {
         }
     }
 
+    fn ak_scroll_thumb(r: AkRect, at: USize, count: USize, visible: USize) -> AkRect {
+        if count <= visible || visible == 0 || r.w < 18 || r.h < 29 { return zero<AkRect>(); }
+        let h: I32 = ak_desk_clamp(cast<I32>(visible*cast<USize>(r.h)/count),24,r.h-3);
+        let y: I32 = ak_desk_clamp(cast<I32>(at*cast<USize>(r.h-h)/(count-visible)),0,r.h-h);
+        return AkRect(r.x+r.w-14,r.y+y,14,h);
+    }
+
+    fn ak_scroll_draw(frame: &mut AkFrameBuffer, r: AkRect, at: USize, count: USize, visible: USize) -> Unit {
+        let thumb: AkRect = ak_scroll_thumb(r,at,count,visible);
+        if thumb.w == 0 { return; }
+        ak_rect(frame,AkRect(thumb.x,r.y,14,r.h),0xff171c24);
+        ak_rect(frame,AkRect(thumb.x+2,thumb.y,10,thumb.h),0xff65788d);
+        for j in 0..3 {
+            ak_rect(frame,AkRect(thumb.x+4,thumb.y+thumb.h/2-3+cast<I32>(j)*3,6,1),0xffc7d6e5);
+        }
+    }
+
     fn ak_panel_bar(frame: &mut AkFrameBuffer, r: AkRect, at: USize, count: USize) -> Unit {
-        let capacity: USize = ak_panel_capacity(r);
-        if capacity >= count || capacity == 0 { return; }
-        let mut height: I32 = cast<I32>(capacity*cast<USize>(r.h)/count);
-        if height < 12 { height = 12; }
-        let y: I32 = r.y+cast<I32>(at*cast<USize>(r.h-height)/(count-capacity));
-        ak_rect(frame,AkRect(r.x+r.w-3,y,3,height),0xff60758c);
+        ak_scroll_draw(frame,r,at,count,ak_panel_capacity(r));
     }
 
     fn ak_panel_hierarchy(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace, rows: &AkPanelRows) -> Unit {
@@ -513,8 +542,42 @@ native {
         ak_panel_bar(&mut canvas.frame,r,app.hierarchy,len(&rows.entries));
     }
 
-    fn ak_panel_inspector(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace, rows: &AkPanelRows) -> Unit {
-        let r: AkRect = layout.properties;
+    fn ak_camera_mini(c: &mut AkCanvas, app: &mut AkEditor, r: AkRect, row: USize) -> Unit {
+        let id: AkEntityId = app.doc.live.selected;
+        let now: U64 = os_monotonic_ns();
+        let delta: U64 = saturating_sub(now,app.preview_time);
+        let world: &AkWorld = &app.doc.live.scene.world;
+        let stale: Bool = app.preview_id.index != id.index || app.preview_id.generation != id.generation ||
+            app.preview_asset != app.doc.library.generation || app.preview_revision != app.doc.live.revision;
+        if stale || (app.play.active && !app.play.paused && delta >= 300000000) {
+            if !ak_frame_resize(&mut app.preview,192,108) { return; }
+            let e: &AkEntity = &world.entities[cast<USize>(id.index)-1];
+            let angle: F32 = ak_math_clamp(e.camera.fov,1.0,179.0)*0.00872664626;
+            let t: F32 = sin(angle)/cos(angle);
+            let q: AkQuat = ak_transform_quat_from_euler(e.transform.value.rotation);
+            let mut camera: AkRasterCamera = AkRasterCamera(ak_ecs_position(e),ak_akari_inverse(q),t*1.7777778,t,e.camera.near,e.camera.far,true,false,0);
+            let mut pass_: AkRasterPass = zero<AkRasterPass>();
+            if e.ortho_height > 0.0 {
+                camera.view = AkQuat(-0.70710678,0.0,0.0,0.70710678);
+                camera.tangent_y = e.ortho_height*0.5; camera.tangent_x = camera.tangent_y*1.7777778;
+                camera.canvas = true; pass_.orthographic = true;
+            }
+            ak_raster_scene_layers(&mut app.preview,world,camera,&app.doc.library,&mut pass_,false);
+            app.preview_id = id; app.preview_time = now;
+            app.preview_asset = app.doc.library.generation; app.preview_revision = app.doc.live.revision;
+        }
+        ak_rect(&mut c.frame,r,0xff12161e);
+        let start: USize = saturating_sub(row*29,USize(4));
+        let end: USize = (row+1)*29-4;
+        let mut h: USize = end-start;
+        if end > 108 { h = 108-start; }
+        let mut top: I32 = r.y; if row == 0 { top = top+4; }
+        ak_editor_bitmap(&mut c.frame,r.x+(r.w-192)/2,top,192,h,&app.preview.pixels,start*192);
+    }
+
+    fn ak_panel_inspector(canvas: &mut AkCanvas, app: &mut AkEditor, layout: AkWorkspace, rows: &AkPanelRows) -> Unit {
+        let mut r: AkRect = layout.properties;
+        r.w = r.w-13;
         ak_ink(canvas,AkRect(r.x+5,64,r.w-70,29),"Inspector",0xffecf1f8);
         ak_rect(&mut canvas.frame,AkRect(r.x-7,64,92,2),0xff609fff);
         if app.media.panel == 0 && !app.ui.open {
@@ -556,7 +619,7 @@ native {
                     ak_ui_text(canvas,AkRect(box_.x+6,y,box_.w-10,26),slice(&value,0,len(&value)),16,0xffedf5f9);
                 }
             }
-            ak_panel_bar(&mut canvas.frame,r,app.inspector,len(&rows.fields));
+            ak_panel_bar(&mut canvas.frame,layout.properties,app.inspector,len(&rows.fields));
             return;
         }
         let entity: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
@@ -587,6 +650,22 @@ native {
                     ak_ink(canvas,AkRect(r.x+23,y,right-r.x-25,27),ak_section(section),0xffe4ebf6);
                 } else { ak_ink(canvas,AkRect(r.x+23,y,r.w-59,27),ak_section(section),0xffe4ebf6); }
                 if section == 1 { ak_ink(canvas,AkRect(r.x+r.w-29,y-2,27,26),"...",0xffced7e5); }
+                continue;
+            }
+            if field_ >= 896 && field_ <= 899 {
+                ak_camera_mini(canvas,app,AkRect(r.x,y,r.w,29),field_-896);
+                continue;
+            }
+            if ak_inspect_stat(field_) {
+                let title: I32 = ak_desk_clamp(r.w/2,98,133);
+                ak_ink(canvas,AkRect(r.x+4,y,title-5,26),ak_stat_label(field_),0xffb5c6db);
+                let cell: AkRect = AkRect(r.x+title,y,r.w-title-5,26);
+                if app.field_ == field_ { ak_ui_field(canvas,cell,app); }
+                else {
+                    let stat: Buffer<U8> = ak_stat_text(entity,field_);
+                    ak_chrome_box(canvas,cell,0xff19202a);
+                    ak_ui_text(canvas,AkRect(cell.x+6,y,cell.w-8,26),slice(&stat,0,len(&stat)),15,0xff9bddd7);
+                }
                 continue;
             }
             if field_ >= 2 && field_ <= 10 { ak_transform_row(canvas,app,entity,AkRect(r.x,y,r.w,29),field_); continue; }
@@ -625,10 +704,17 @@ native {
                     span = span-18;
                 }
                 if field_ >= 334 && field_ <= 339 { span = span-23; }
-                ak_ui_text(canvas,AkRect(box_.x+6,y,span,26),slice(&value,0,len(&value)),16,0xffecf2fa);
+                let mut left: I32 = 6;
+                if field_ >= 149 && field_ <= 153 {
+                    let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+                    if ak_edit_mesh(&app.doc,slot) != 0 && ak_material_thumbnail(canvas,box_.x+2,y+1,24,&app.doc.library,ak_edit_material(&app.doc.library,slot),field_-149) {
+                        left = 32; span = span-26;
+                    }
+                }
+                ak_ui_text(canvas,AkRect(box_.x+left,y,span,26),slice(&value,0,len(&value)),16,0xffecf2fa);
             }
         }
-        ak_panel_bar(&mut canvas.frame,r,app.inspector,len(&rows.fields));
+        ak_panel_bar(&mut canvas.frame,layout.properties,app.inspector,len(&rows.fields));
     }
 
     fn ak_workspace_status(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace) -> Unit {

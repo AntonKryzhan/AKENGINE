@@ -5,7 +5,7 @@ native {
     record AkNumberDrag repr(C) { field_: USize; x: I32; start: F64; moved: Bool; }
 
     fn ak_number_field(f: USize) -> Bool {
-        return (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
+        return f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
             (f >= 39 && f <= 46) || (f >= 50 && f <= 61) || f == 65 || f == 66 ||
             (f >= 70 && f <= 76) || (f >= 78 && f <= 80) || (f >= 82 && f <= 101) ||
             (f >= 103 && f <= 111) || (f >= 114 && f <= 131) || (f >= 133 && f <= 148) ||
@@ -67,7 +67,7 @@ native {
     }
 
     fn ak_number_integer(f: USize) -> Bool {
-        return (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
+        return (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
             f == 185 || f == 192 || f == 198 || f == 217 || f == 222 || f == 225 || f == 328 ||
             f == 232 || f == 233 || f == 266 || f == 267 || f == 332 || f == 333 || f == 402 || f == 547 || f == 548 ||
@@ -79,6 +79,9 @@ native {
     }
 
     fn ak_number_step(f: USize) -> F64 {
+        if f == 930 { return 0.01; }
+        if f == 920 || f == 921 || f == 929 { return 0.1; }
+        if f == 922 { return 1.0; }
         if f >= 850 && f <= 911 {
             if f == 910 || f == 911 { return 1.0; }
             if ak_number_integer(f) || f == 852 || f == 860 || f == 865 || f == 875 || f == 878 { return 1.0; }
@@ -110,6 +113,19 @@ native {
     }
 
     fn ak_number_bound(doc: &AkDocument, f: USize, n: F32) -> F32 {
+        if f == 930 { return ak_math_clamp(n,0.001,1024.0); }
+        if f >= 920 && f <= 929 {
+            let low: Array<F32,10> = array<Array<F32,10>>(-90.0,-180.0,-720.0,1901.0,1.0,1.0,0.0,0.0,0.0,-360.0);
+            let high: Array<F32,10> = array<Array<F32,10>>(90.0,180.0,840.0,2099.0,12.0,31.0,23.0,59.0,59.0,360.0);
+            let mut limit: F32 = high[f-920];
+            if f == 925 {
+                let c: AkGeoClock = ak_weather_clock(doc.live.scene.world.weather);
+                let days: Array<F32,12> = array<Array<F32,12>>(31.0,28.0,31.0,30.0,31.0,30.0,31.0,31.0,30.0,31.0,30.0,31.0);
+                limit = days[cast<USize>(ak_math_clamp(c.values[4],1.0,12.0))-1];
+                if c.values[4] == 2.0 && cast<U32>(c.values[3])%4 == 0 { limit = 29.0; }
+            }
+            return ak_math_clamp(n,low[f-920],limit);
+        }
         if f >= 157 && f <= 167 { return ak_weather_bound(f-157,n); }
         if f >= 830 && f < 850 { return ak_post_bound(doc,f-768,n); }
         if f >= 168 && f < 230 { return ak_post_bound(doc,f-168,n); }
