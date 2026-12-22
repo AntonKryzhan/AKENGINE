@@ -512,6 +512,22 @@ native {
         return 0;
     }
 
+    // A changed camera can request up to four additional Vulkan passes for
+    // shadow pages, virtual textures or GI history. Only requested passes may
+    // render again. The next identical frame must hit the cache.
+    fn probe_settled_view(target: &mut AkViewport, app: &AkEditor) -> Bool {
+        let builds: U64 = target.gpu.builds;
+        for i in 0..5 {
+            let count: U64 = target.renders;
+            let pending: Bool = target.gpu.refine;
+            let passes: U32 = target.passes;
+            if !ak_view_render(target,app,288,144) || target.gpu.builds != builds { return false; }
+            if !pending { return target.renders == count && !target.gpu.refine; }
+            if !target.active || target.renders != count+1 || target.passes != passes+1 { return false; }
+        }
+        return false;
+    }
+
     fn probe_viewport(mode: U32) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default();
@@ -541,19 +557,22 @@ native {
         app.view.aspect = 2.0;
         if !probe_view(&mut target,&app,288) || target.renders != 8 { return 102; }
         app.desk.game = true;
-        if !ak_view_render(&mut target,&app,288,144) || !ak_view_render(&mut target,&app,288,144) || target.renders != 9 { return 103; }
+        if !ak_view_render(&mut target,&app,288,144) || target.renders != 9 || !probe_settled_view(&mut target,&app) { return 103; }
+        let game_frames: U64 = target.renders;
         app.desk.game = false;
-        if !probe_view(&mut target,&app,288) || target.renders != 10 { return 104; }
+        if !probe_view(&mut target,&app,288) || target.renders != game_frames+1 || !probe_settled_view(&mut target,&app) { return 104; }
         if mode == 2 {
             let builds: U64 = target.gpu.builds;
             let yaw: F32 = app.view.yaw;
             ak_view_press(&mut app,&target,144,72,3);
-            if !probe_view(&mut target,&app,288) || target.renders != 10 { return 112; }
+            let scene_frames: U64 = target.renders;
+            if !probe_view(&mut target,&app,288) || target.renders != scene_frames { return 112; }
             ak_drag_move(&mut app.drag,&mut app.view,&mut app.doc,157.0,75.0,144.0);
-            if app.view.yaw == yaw || !probe_view(&mut target,&app,288) || target.renders != 11 { return 113; }
-            if !probe_view(&mut target,&app,288) || target.renders != 11 { return 114; }
+            if app.view.yaw == yaw || !probe_view(&mut target,&app,288) || target.renders != scene_frames+1 { return 113; }
+            if !probe_settled_view(&mut target,&app) { return 114; }
+            let moved_frames: U64 = target.renders;
             ak_drag_finish(&mut app.doc,&mut app.drag,true);
-            if !probe_view(&mut target,&app,288) || target.renders != 11 || target.gpu.builds != builds { return 115; }
+            if !probe_view(&mut target,&app,288) || target.renders != moved_frames || target.gpu.builds != builds { return 115; }
             app.drag = ak_drag_begin(app.view,1,144.0,72.0);
             app.drag.id = app.doc.live.selected;
             if ak_view_stamp(&app,mode).valid { return 116; }
@@ -2994,7 +3013,7 @@ native {
         return probe_rounds();
     }
 
-    fn probe_next_studio() -> I32 {
+    fn probe_next_studio(mode: U32) -> I32 {
         let mut a: AkEditor = zero<AkEditor>();
         let r: AkWorkspace = ak_workspace(1500,920);
         a.view = ak_view_default(); a.scanned = true; a.bindings = ak_input_defaults();
@@ -3092,11 +3111,12 @@ native {
         if a.field_ != 0 || a.doc.live.scene.world.weather.geo.values[8] <= 2.0 { return 32; }
         a.sky_panel = false;
         let mut c: AkCanvas = ak_canvas_new();
-        let mut target: AkViewport = zero<AkViewport>(); target.mode = 3;
+        let mut target: AkViewport = zero<AkViewport>(); target.mode = mode;
         if !ak_frame_resize(&mut c.frame,1500,920) { return 33; }
         a.doc.live.selected = ak_ecs_id_at(&a.doc.live.scene.world,0);
         a.inspector = 0; a.scanned = true;
-        if !ak_studio_draw(&mut c,&mut target,&mut a,r) || len(&a.preview.pixels) != 192*108 { return 34; }
+        if !ak_studio_draw(&mut c,&mut target,&mut a,r) || len(&a.preview.pixels) != 192*108 ||
+            (mode == 2 && !target.active) { return 34; }
         let mut lib: AkMeshLibrary = zero<AkMeshLibrary>();
         let mut image: AkImage = AkImage(2,2,buffer<U32>(0),true);
         for i in 0..4 { push(&mut image.pixels,U32(0xff0000ff)); }
@@ -3163,7 +3183,8 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
-            if ak_edit_equal(&mode,utf8_bytes("--studio-next")) { return probe_next_studio(); }
+            if ak_edit_equal(&mode,utf8_bytes("--studio-next")) { return probe_next_studio(3); }
+            if ak_edit_equal(&mode,utf8_bytes("--studio-next-vulkan")) { return probe_next_studio(2); }
             if ak_edit_equal(&mode,utf8_bytes("--gizmos")) { return probe_gizmos(3); }
             if ak_edit_equal(&mode,utf8_bytes("--gizmos-vulkan")) { return probe_gizmos(2); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-modules")) { return probe_studio_modules(); }
