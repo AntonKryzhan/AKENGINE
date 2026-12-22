@@ -174,6 +174,11 @@ native {
         if ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) == 0 { return; }
         let entity: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
         for section in 0..18 {
+            if section == 7 && (entity.modules & U32(262144)) != 0 { continue; }
+            if section == 13 && entity.widget.kind != 0 {
+                if !filter || ak_inspect_match(app,"Rect Transform") { push(&mut result,USize(913)); }
+                continue;
+            }
             if section == 9 && entity.script.kind == 0 { continue; }
             if section == 8 && entity.emitter.mode == 0 { continue; }
             if section == 6 && !entity.surface.enabled { continue; }
@@ -370,6 +375,11 @@ native {
             let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
             if app.ui.open && !app.play.active && world.entities[slot].widget.kind != 0 {
                 ak_widget_fields(&mut rows.fields,world.entities[slot].widget.kind);
+                let n: USize = len(&rows.fields);
+                resize(&mut rows.fields,n+1);
+                for i in 1..n { rows.fields[n+1-i] = rows.fields[n-i]; }
+                rows.fields[1] = 913;
+                if (app.desk.groups & U32(8192)) != 0 { resize(&mut rows.fields,2); }
                 return move rows;
             }
             for f in 1..34 {

@@ -96,6 +96,11 @@ native {
             app.doc.live.scene.world.entities[cast<USize>(drag.id.index)-1].widget = drag.current;
             app.ui.hud.invalid = true;
         }
+        if len(&app.doc.live.scene.world.widgets) == 0 {
+            app.ui.hud.capture = 0; app.ui.hud.held = 0;
+            ak_ink_center(canvas,screen,utf8_bytes("Create a Canvas or choose a UI element above"),16,0xff8ba2b4);
+            return true;
+        }
         let ok: Bool = ak_ui_layout(&mut app.ui.hud,&app.doc.live.scene.world,cast<USize>(screen.w),cast<USize>(screen.h),app.doc.live.revision,false);
         if ok && len(&app.doc.live.scene.world.widgets) != 0 {
             ak_ui_paint(&mut app.ui.hud,&app.doc.live.scene.world,&app.doc.library);

@@ -392,7 +392,8 @@ native {
                 }
                 // Orbit and pan use absolute positions relative to the initial press.
                 // Keep button, wheel and key boundaries in the original event order.
-                if kind == 4 && visible && !app.desk.game && app.media.panel == 0 && ak_view_navigating(&*app) {
+                if kind == 4 && visible && (app.scroll.target != 0 || app.grade.drag != 0 ||
+                    (!app.desk.game && app.media.panel == 0 && ak_view_navigating(&*app))) {
                     motion = event; continue;
                 }
                 if motion[0] != 0 {
@@ -426,7 +427,8 @@ native {
                         target.resize_at = 0; redraw = true;
                     }
                     if visible && ((!app.tex.open && !app.ui.open) || app.play.active) && (ak_view_needs_id(&*target,&*app,layout,&event) ||
-                        (kind == 2 && event[3] == 1 && redraw && app.desk.menu == 0 && !app.grade.open && !app.graphics.open && !app.project_panel &&
+                        (kind == 2 && event[3] == 1 && redraw && app.desk.menu == 0 && !app.grade.open && !app.importer.open && !app.graphics.open && !app.project_panel &&
+                         !app.desk.game && app.media.panel == 0 && app.scroll.target == 0 &&
                          event[1] <= 2147483647 && event[2] <= 2147483647 && ak_rect_hit(layout.viewport,cast<I32>(event[1]),cast<I32>(event[2])))) {
                         click = event; waiting = true; refresh = redraw;
                     } else {

@@ -61,6 +61,8 @@ AkSurfaceSample akReadSurface(vec3 p, vec3 normal, vec2 texcoord) {
         vec3 b = (dy * du.x - dx * dv.x) * sign(det);
         t -= n * dot(t, n);
         vec3 local = akMapSample(normalMap, uv, 1u).rgb * 2.0 - 1.0;
+        // BC5 stores only tangent X and Y. The absent blue channel samples as zero.
+        if (local.z <= -0.99999) local.z = sqrt(max(0.0, 1.0 - dot(local.xy, local.xy)));
         local.xy *= surface.maps.x;
         if (dot(t,t) > 1e-24 && dot(local,local) > 1e-12 && abs(det) > 1e-18) {
             t = normalize(t);

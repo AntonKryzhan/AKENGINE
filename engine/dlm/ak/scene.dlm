@@ -238,7 +238,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 36 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 37 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -249,7 +249,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 36 { return result; }
+        if start > count || version < 1 || version > 37 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -1004,7 +1004,7 @@ native {
                 } else if kind == 55 {
                     let id: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let mask: U32 = ak_scene_u32(input,&mut cursor);
-                    if id.index == 0 || mask == 0 || (mask & ~U32(253788)) != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                    if id.index == 0 || mask == 0 || (mask & ~U32(524284)) != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     let e: &mut AkEntity = &mut scene.world.entities[cast<USize>(id.index)-1];
                     if e.modules != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     e.modules = mask;
@@ -1087,6 +1087,12 @@ native {
                         let span: AkSceneSpan = ak_scene_text(input,&mut cursor,true);
                         if !cursor.valid || len(&e.prefab) != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                         e.prefab = ak_scene_decode_text(input,span);
+                        if header.version >= 37 {
+                            let lo: U32 = ak_scene_u32(input,&mut cursor);
+                            let hi: U32 = ak_scene_u32(input,&mut cursor);
+                            if !cursor.valid { return AkSceneLoad(zero<AkScene>(),-3,offset); }
+                            e.prefab_rev = cast<U64>(lo) | (cast<U64>(hi)<<32);
+                        }
                         if !ak_tree_path(slice(&e.prefab,0,len(&e.prefab))) { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     }
                 } else if kind == 31 {
@@ -1903,6 +1909,10 @@ native {
             if scene.world.entities[cast<USize>(id.index)-1].modules != 0 { version = 36; break; }
         }
         if scene.world.weather.enabled && scene.world.weather.geo.values[3] != 0.0 { version = 36; }
+        for i in 0..len(&scene.world.order) {
+            let item: &AkEntity = &scene.world.entities[cast<USize>(scene.world.order[i])-1];
+            if (item.prefab_rev != 0 && len(&item.prefab) != 0) || (item.modules & ~U32(253788)) != 0 { version = 37; break; }
+        }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
         if version >= 35 && !ak_break_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
@@ -2038,7 +2048,12 @@ native {
                 if len(&e.prefab) != 0 {
                     if !ak_tree_path(slice(&e.prefab,0,len(&e.prefab))) { return -5; }
                     ak_text_append(output,utf8_bytes("prefab"));
-                    ak_scene_emit_id(output,id); push(output,U8(32)); ak_text_quoted(output,slice(&e.prefab,0,len(&e.prefab))); push(output,U8(10));
+                    ak_scene_emit_id(output,id); push(output,U8(32)); ak_text_quoted(output,slice(&e.prefab,0,len(&e.prefab)));
+                    if version >= 37 {
+                        ak_scene_emit_signed(output,cast<I64>(e.prefab_rev & U64(4294967295)));
+                        ak_scene_emit_signed(output,cast<I64>(e.prefab_rev >> 32));
+                    }
+                    push(output,U8(10));
                 }
                 if e.widget.kind != 0 {
                     if !ak_widget_valid(e.widget) || !ak_widget_utf8(slice(&e.caption,0,len(&e.caption))) ||

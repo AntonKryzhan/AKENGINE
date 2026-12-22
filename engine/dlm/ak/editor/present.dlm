@@ -29,6 +29,7 @@ native {
         host: Buffer<Resource<AkVkWindow,ak_vk_window_finish>>;
         frames: Buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>;
         screens: Buffer<AkEditorScreen>;
+        scopes: Buffer<Resource<AkVkRenderTarget,ak_vk_target_destroy>>;
         generation: U64; device: OpaqueHandle; idle: FnPtr<OpaqueHandle,I32>;
     }
 

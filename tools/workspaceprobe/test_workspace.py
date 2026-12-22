@@ -1,6 +1,7 @@
 """Round-trip S51–54 through the production editor, player and package reader."""
 from pathlib import Path
 import math
+import os
 import shlex
 import struct
 import subprocess
@@ -73,7 +74,9 @@ def hierarchy(work):
     edit(source, "select Child", "parent.id 2", "select Root", "set position.x 1.5", "set rotation.z 90",
          "set scale.y 2", "set body.type static", "set body.shape box", "script.add Motor", "script.target 3",
          f"prefab.save {prefab}", save=tree, render=work / "tree.bmp")
-    assert rows(tree, "AKSCENE") == [["AKSCENE", "22"]]
+    assert rows(tree, "AKSCENE") == [["AKSCENE", "37"]]
+    linked, = rows(tree, "prefab")
+    assert linked[1:4] == ["2", "1", prefab] and int(linked[4]) | int(linked[5])
     child = rows(tree, "entity")[2]
     assert math.isclose(float(child[4]), 3.0, abs_tol=0.0001)
     assert math.isclose(float(child[9]), 90.0, abs_tol=0.001)
@@ -210,6 +213,44 @@ def projects(work):
     edit(project, "project.add " + main)
     manifest.write_bytes(original + b'scene "../Outside.akscene"\n')
     run(PLAYER, "--project", root, reject=True)
+
+
+def texture_import(work):
+    folder = work / "Streamed"
+    folder.mkdir()
+    level, package = folder / "test.akscene", folder / "test.akpak"
+    level.write_text(SCENE.replace('"builtin:default"', '"Stone.mtl"', 1), encoding="utf-8")
+    (folder / "Stone.mtl").write_text("newmtl Stone\nKd 1 1 1\nmap_Kd sample.bmp\n", encoding="utf-8")
+    data = bytes((x * (k + 3) + y * (11 - k) + (x ^ y) * 7) & 255
+                 for y in range(95) for x in range(128) for k in range(3))
+    (folder / "sample.bmp").write_bytes(struct.pack("<2sIHHI IiiHHIIiiII", b"BM", 54 + len(data), 0, 0,
+                                                    54, 40, 128, 95, 1, 24, 0, len(data), 0, 0, 0, 0) + data)
+    side = folder / "sample.bmp.akimport"
+    output = work / "streamed.bmp"
+
+    def frame(*args, backend="software"):
+        output.unlink(missing_ok=True)
+        run(PLAYER, *args, "--render", output, "--renderer", backend, "--no-shadows")
+        image = output.read_bytes()
+        assert image[:2] == b"BM" and len(image) > 1024
+        return image
+
+    loose = [level, "--assets", folder]
+    original = frame(*loose)
+    side.write_bytes(b"AKTX" + bytes([1, 1, 1, 2]))
+    custom = frame(*loose)
+    assert custom != original
+    run(EDITOR, *loose, "--export", package)
+    assert b"sample.bmp.akimport" in package.read_bytes()
+    side.unlink()
+    assert frame(package) == custom and frame(*loose) == original
+    if os.getenv("AK_TEST_TEXTURE_BC") == "1":
+        frames = set()
+        for codec in range(1, 8):
+            side.write_bytes(b"AKTX" + bytes([1, codec, 0, 0]))
+            frames.add(frame(*loose, backend="vulkan-deferred"))
+        # BC1 and opaque BC3 can have identical RGB blocks.
+        assert len(frames) >= 6
 
 
 def terrain_import(work):
@@ -387,13 +428,14 @@ def graphics(work):
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
         subprocess.run([Path(sys.argv[3]).resolve(), "--gizmos", "--layout", "gizmos/scene.akscene"], cwd=directory, check=True)
-        for mode in ("--studio-next", "--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
+        for mode in ("--editor-seven", "--scene-volume", "--studio-next", "--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))
     depth_and_order(Path(directory))
     projects(Path(directory))
     landscape(Path(directory))
+    texture_import(Path(directory))
     terrain_import(Path(directory))
     graphics(Path(directory))
-print("Hierarchy, prefabs, rollback, import, graphics profiles, painted terrain, AKPROJECT and multi-scene package passed")
+print("Hierarchy, prefabs, rollback, import, streamed textures, graphics profiles, painted terrain, AKPROJECT and multi-scene package passed")

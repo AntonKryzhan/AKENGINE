@@ -50,7 +50,7 @@ native {
             wait_idle = api.deviceWaitIdle;
         }
         let session: AkViewSession = AkViewSession(move hosts,buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0),
-            buffer<AkEditorScreen>(0),0,logical,fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(wait_idle));
+            buffer<AkEditorScreen>(0),buffer<Resource<AkVkRenderTarget,ak_vk_target_destroy>>(0),0,logical,fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(wait_idle));
         push(&mut gpu.live,resource(move session));
         return ak_vk_ok();
     }

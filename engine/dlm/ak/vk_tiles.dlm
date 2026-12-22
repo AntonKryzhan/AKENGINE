@@ -133,7 +133,7 @@ native {
             let levels: USize = len(&texture.levels);
             if levels == 0 || levels > 32 { return false; }
             let base: AkTextureLevel = texture.levels[0];
-            if base.width <= limit && base.height <= limit { continue; }
+            if texture.options.codec != 0 || texture.options.point || texture.options.single || (base.width <= limit && base.height <= limit) { continue; }
             let mut family: USize = 0;
             if texture.raw { family = 1; }
             let at: USize = len(&v.words);
@@ -283,7 +283,7 @@ native {
                 size = VkExtent3D(cast<U32>(m.width),cast<U32>(m.height),1);
                 levels = cast<U32>(len(&lib.textures[i].levels));
                 if lib.textures[i].raw { format = 37; }
-                if ak_bc3_eligible(&lib.textures[i],lib.policy.bc3,device.adapter.bc3) { format = 138; }
+                let bc: U32 = ak_bc_format(&lib.textures[i],lib.policy.bc3,device.adapter.bc3); if bc != 0 { format = bc; }
             }
             v.maps[i].physical = len(&*images);
             let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);

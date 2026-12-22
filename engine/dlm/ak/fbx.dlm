@@ -45,7 +45,8 @@ native {
             let file: Buffer<U8> = ak_fbx_string(r);
             let mut blob: Buffer<U8> = ak_fbx_string(r);
             let name: Slice<U8> = slice(&file,0,len(&file));
-            if len(name) != 0 && len(&blob) == 0 {
+            let embedded: Bool = len(&blob) != 0;
+            if len(name) != 0 && !embedded {
                 let logical: Buffer<U8> = ak_model_reference(owner,name);
                 if len(&logical) == 0 { return false; }
                 let read_: OsRead = ak_asset_source_read(source,slice(&logical,0,len(&logical)),67108864);
@@ -61,7 +62,13 @@ native {
                 else if ak_asset_has_extension(name,utf8_bytes(".psd")) { image = ak_image_composite(data_); }
                 else { image = ak_gl_bitmap(data_); }
                 if !image.valid { return false; }
-                let map: AkTexture = ak_texture_build_mode(move image,&linear,false);
+                let mut options: AkTextureImport = zero<AkTextureImport>();
+                if embedded { options = ak_texture_options(source,owner); }
+                else {
+                    let dep: &Buffer<U8> = &out.dependencies[len(&out.dependencies)-1].bytes;
+                    options = ak_texture_options(source,slice(dep,0,len(dep)));
+                }
+                let map: AkTexture = ak_texture_import(move image,&linear,false,false,options);
                 out.materials.bytes = out.materials.bytes+len(&map.pixels)*4+len(&map.levels)*size_of<AkTextureLevel>();
                 if out.materials.bytes > 268435456 { return false; }
                 push(&mut out.materials.images,move map);

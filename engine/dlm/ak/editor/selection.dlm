@@ -169,7 +169,7 @@ native {
     }
 
     // Bind only the new entity slots when the source library is still resident.
-    // Asset changes, cross-document paste and unique terrain meshes take the full load path.
+    // Shared terrain is detached on its first edit. Streaming terrain owns its tile state.
     fn ak_clone_resident(doc: &AkDocument, next: &AkEditState, group: &Buffer<AkEntityId>, paste: Bool) -> Bool {
         let lib: &AkMeshLibrary = &doc.library;
         let w: &AkWorld = &next.scene.world;
@@ -181,7 +181,7 @@ native {
             if slot >= len(&lib.bindings) || slot >= len(&doc.live.scene.world.entities) { return false; }
             let at: USize = cast<USize>(w.order[len(&doc.live.scene.world.order)+i])-1;
             let e: &AkEntity = &w.entities[at];
-            if e.terrain.cells != 0 || e.widget.kind != 0 || e.life.source.index != 0 { return false; }
+            if e.terrain.streaming || e.terrain.scatter != 0 || (e.widget.kind == 9 && slot >= len(&lib.ui_images)) || e.life.source.index != 0 { return false; }
             if (e.components & U32(17)) == 17 && lib.bindings[slot].mesh == 0 { return false; }
             if at < len(&doc.live.scene.world.slots) && ak_ecs_row(&doc.live.scene.world,AkEntityId(cast<U32>(at+1),doc.live.scene.world.slots[at].generation)) != 0 { return false; }
         }
@@ -199,8 +199,16 @@ native {
             let at: USize = cast<USize>(w.order[len(&w.order)-len(group)+i])-1;
             let binding: AkMeshBinding = doc.library.bindings[slot];
             doc.library.bindings[at] = binding;
+            if at < len(&doc.library.ui_images) && slot < len(&doc.library.ui_images) {
+                doc.library.ui_images[at] = doc.library.ui_images[slot];
+            }
             ak_render_rotation(&mut doc.library,at,w.entities[at].transform.value.rotation);
         }
+        if doc.resident_generation != doc.library.generation || doc.live.assets < doc.resident_start || doc.live.assets > doc.resident_end {
+            doc.resident_generation = doc.library.generation;
+            doc.resident_start = doc.live.assets;
+        }
+        doc.resident_end = doc.next;
         doc.live.assets = doc.next;
     }
 

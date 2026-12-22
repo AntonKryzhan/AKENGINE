@@ -122,7 +122,7 @@ native {
     }
 
     fn ak_view_needs_id(target: &AkViewport, app: &AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if app.grade.open || (app.tex.open && !app.play.active) || !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
+        if app.importer.open || app.grade.open || (app.tex.open && !app.play.active) || !ak_view_direct(target) || app.graphics.open || app.project_panel || app.desk.menu != 0 ||
             app.desk.split != 0 || app.ui.open || app.media.panel != 0 || app.desk.game ||
             event[1] > 2147483647 || event[2] > 2147483647 || event[3] != 1 { return false; }
         if event[0] == 2 {
@@ -300,6 +300,7 @@ native {
         }
         let x: I32 = cast<I32>(event[1]);
         let y: I32 = cast<I32>(event[2]);
+        if app.importer.open { return ak_import_mouse(app,layout,x,y,event); }
         if app.grade.open { return ak_cc_mouse(app,layout,x,y,event[0],event[3]); }
         if app.tex.open && app.tex.editing != 0 && (event[0] == 2 || event[0] == 8) {
             if !ak_tex_accept_value(&mut app.tex) { return true; }

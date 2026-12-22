@@ -194,6 +194,9 @@ native {
             if (mask & U32(4)) != 0 { e.components = e.components & ~U32(80); }
             if (mask & U32(8)) != 0 { e.components = e.components & ~U32(4); }
             if (mask & U32(16)) != 0 { e.components = e.components & ~U32(8); }
+            if (mask & U32(32)) != 0 { e.components = e.components & ~U32(80); }
+            if (mask & U32(262272)) != 0 { e.playback = zero<AkPlayback>(); }
+            if (mask & U32(8192)) != 0 { e.widget.flags = e.widget.flags & ~U32(3); }
             if (mask & U32(64)) != 0 { e.surface.enabled = false; }
             if (mask & U32(256)) != 0 { e.emitter.mode = 0; }
             if (mask & U32(512)) != 0 { e.script = zero<AkScript>(); }

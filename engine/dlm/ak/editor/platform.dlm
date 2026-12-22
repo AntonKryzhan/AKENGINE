@@ -64,6 +64,12 @@ native {
     }
 
     fn ak_folder_pick(owner: USize, create: Bool) -> AkFileChoice {
+        let mut title: Utf8 = "Select a folder inside Assets";
+        if create { title = "Choose an empty project folder"; }
+        return ak_folder_caption(owner,title);
+    }
+
+    fn ak_folder_caption(owner: USize, title: Utf8) -> AkFileChoice {
         let mut result: AkFileChoice = AkFileChoice(buffer<U8>(0),1);
         unsafe {
             let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
@@ -74,8 +80,6 @@ native {
             let path: RawFnPtr = os_library_procedure(&shell,utf8_bytes("SHGetPathFromIDListEx"));
             let free_: RawFnPtr = os_library_procedure(&ole,utf8_bytes("CoTaskMemFree"));
             if pick == zero<RawFnPtr>() || path == zero<RawFnPtr>() || free_ == zero<RawFnPtr>() { return move result; }
-            let mut title: Utf8 = "Select a folder inside Assets";
-            if create { title = "Choose an empty project folder"; }
             let mut msg: Buffer<U16> = ak_install_wide(&kernel,utf8_bytes(title));
             let mut display: Buffer<U16> = buffer<U16>(32768);
             let mut req: AkFolderRequest = zero<AkFolderRequest>();
@@ -183,6 +187,10 @@ native {
                 caption = "Select material"; pattern = "Material|*.akmat;*.mtl;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|"; suffix = "akmat";
             } else if kind == 13 {
                 caption = "Select mesh"; pattern = "Model|*.obj;*.fbx;*.gltf;*.glb|"; suffix = "obj";
+            } else if kind == 16 {
+                caption = "Register project scene";
+                if save { caption = "Create project scene"; }
+                pattern = "AK Scene (*.akscene)|*.akscene|"; suffix = "akscene";
             } else if kind == 14 {
                 caption = "Open project"; pattern = "AK project|project.akproject|"; suffix = "akproject";
             } else if kind == 5 {

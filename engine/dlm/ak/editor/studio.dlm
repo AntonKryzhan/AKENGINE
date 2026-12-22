@@ -1,5 +1,6 @@
 module ak.editor.studio
 import ak.editor.graphics_panel
+import ak.editor.scope_shader
 
 native {
     fn ak_studio_cell(row: AkRect, i: USize) -> AkRect {
@@ -200,6 +201,7 @@ native {
                 let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
                 let path: Slice<U8> = slice(&name,0,len(&name));
                 if ak_tree_path(path) { return ak_stage_open(app,path); }
+                if ak_browser_texture(path) { return ak_import_open(app,path); }
                 let focus: AkWorldPosition = app.view.focus;
                 return ak_studio_use(app,drag.key,focus,0);
             }
@@ -267,6 +269,28 @@ native {
         } else { app.project_row = saturating_sub(app.project_row,count); }
     }
 
+    fn ak_project_output(app: &mut AkEditor, publish: Bool) -> Bool {
+        let mut action: Utf8 = "build";
+        if publish { action = "publish"; }
+        if app.native_window == 0 { return ak_editor_project_action(app,utf8_bytes(action),utf8_bytes("")); }
+        let mut choice: AkFileChoice = zero<AkFileChoice>();
+        if publish {
+            choice = ak_folder_caption(app.native_window,"Choose a destination. The game will be published in a Windows subfolder.");
+        } else {
+            let path: Buffer<U8> = ak_project_file(&app.project,utf8_bytes("Build/game.akpak"));
+            choice = ak_file_pick(app.native_window,slice(&path,0,len(&path)),true,8);
+        }
+        ak_control_reset(&mut app.play.controls,&mut app.input);
+        app.play.previous = os_monotonic_ns();
+        if choice.error != 0 { return ak_edit_fail(&mut app.doc,"Build destination picker failed",utf8_bytes(""),cast<I32>(choice.error)); }
+        if len(&choice.path) == 0 { return false; }
+        if publish {
+            let dst: Buffer<U8> = ak_asset_join(slice(&choice.path,0,len(&choice.path)),utf8_bytes("Windows"));
+            return ak_editor_project_action(app,utf8_bytes(action),slice(&dst,0,len(&dst)));
+        }
+        return ak_editor_project_action(app,utf8_bytes(action),slice(&choice.path,0,len(&choice.path)));
+    }
+
     fn ak_studio_project_click(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32) -> Unit {
         let box_: AkRect = ak_studio_box(layout);
         if !ak_rect_hit(box_,x,y) { app.project_panel = false; return; }
@@ -276,6 +300,14 @@ native {
         let levels: AkRect = ak_studio_levels(box_);
         let count: USize = ak_panel_capacity(levels);
         let first: USize = (app.project_row/count)*count;
+        if ak_rect_hit(levels,x,y) && x >= levels.x+levels.w-15 && len(&app.project.levels) > count {
+            let thumb: AkRect = ak_scroll_thumb(levels,first,len(&app.project.levels),count);
+            let mut grab: I32 = thumb.h/2;
+            if y >= thumb.y && y < thumb.y+thumb.h { grab = y-thumb.y; }
+            app.scroll = AkScrollDrag(8,levels.y,levels.h-thumb.h,grab,len(&app.project.levels)-1);
+            ak_scroll_move(app,y);
+            return;
+        }
         if ak_rect_hit(levels,x,y) {
             let at: USize = first+cast<USize>((y-levels.y)/29);
             if at < first+count && at < len(&app.project.levels) { app.project_row = at; }
@@ -297,13 +329,24 @@ native {
                 let path: Buffer<U8> = ak_edit_copy(&app.project.levels[app.project_row].path);
                 if ak_editor_project_action(app,utf8_bytes(names[i-12]),slice(&path,0,len(&path))) && i == 12 { app.project_panel = false; }
             } else if i == 15 { ak_editor_project_action(app,utf8_bytes("save"),utf8_bytes("")); }
-            else if i == 16 { ak_editor_project_action(app,utf8_bytes("build"),utf8_bytes("")); }
-            else if i == 17 && ak_editor_project_action(app,utf8_bytes("publish"),utf8_bytes("")) { app.project_panel = false; }
+            else if i == 16 { ak_project_output(app,false); }
+            else if i == 17 && ak_project_output(app,true) { app.project_panel = false; }
             return;
         }
     }
 
     fn ak_studio_press(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32, button: U32) -> Bool {
+        if button == 3 && !app.project_panel && app.desk.dock.tab == 0 && ak_rect_hit(layout.contents,x,y) {
+            let rows: AkShelfRows = ak_shelf_rows(&*app,layout.contents);
+            for i in 0..rows.visible*rows.cols {
+                let at: USize = app.desk.line*rows.cols+i;
+                if at >= len(&rows.entries) { break; }
+                if ak_rect_hit(ak_shelf_cell(layout.contents,&rows,i),x,y) {
+                    let name: Buffer<U8> = ak_browser_path(&app.manifest,rows.entries[at]);
+                    if ak_import_open(app,slice(&name,0,len(&name))) { return true; }
+                }
+            }
+        }
         if app.project_panel && button == 1 && ak_rect_hit(layout.play[0],x,y) {
             app.project_panel = false;
             return ak_shell_press(app,layout,x,y,button);
@@ -504,8 +547,9 @@ native {
             if at == app.project_row { ak_rect(&mut canvas.frame,AkRect(x,top,w,28),0xff19594e); }
             if at == app.project.start { ak_label(canvas,AkRect(x+9,top,70,28),"Startup",0xff8ce7cd); }
             ak_studio_text(canvas,AkRect(x+83,top,w-152,28),&app.project.levels[at].path,0xffd5deef);
-            if at == current { ak_label(canvas,AkRect(x+w-56,top,51,28),"Open",0xffc8b6ff); }
+            if at == current { ak_label(canvas,AkRect(x+w-69,top,51,28),"Open",0xffc8b6ff); }
         }
+        ak_scroll_draw(&mut canvas.frame,levels,first,len(&app.project.levels),count);
     }
 
     fn ak_studio_hint(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace) -> Unit {
@@ -565,6 +609,213 @@ native {
         at: USize; transform: AkEntityTransform; position: AkEntityPosition; bounds: AkEntityBounds; components: U32; family: AkFamily;
     }
 
+    fn ak_import_rect(layout: AkWorkspace, index: USize) -> AkRect {
+        let x: I32 = (layout.width-496)/2; let y: I32 = (layout.height-342)/2;
+        if index < 8 { return AkRect(x+16+cast<I32>(index%4)*117,y+98+cast<I32>(index/4)*34,111,29); }
+        if index < 12 { return AkRect(x+16+cast<I32>(index%2)*234,y+178+cast<I32>((index-8)/2)*34,228,29); }
+        if index < 15 { return AkRect(x+16+cast<I32>(index-12)*156,y+295,150,32); }
+        return AkRect(x,y,496,342);
+    }
+
+    fn ak_import_draw(c: &mut AkCanvas, layout: AkWorkspace, panel: &AkImportPanel) -> Unit {
+        let r: AkRect = ak_import_rect(layout,15);
+        let opt: AkTextureImport = panel.settings;
+        let codecs: Array<Utf8,8> = array<Array<Utf8,8>>("Auto","RGBA 8","BC1  RGB","BC3  RGBA","BC4  R","BC5  RG","BC6H  UF16","BC7  RGBA");
+        let sizes: Array<Utf8,9> = array<Array<Utf8,9>>("Original","64","128","256","512","1024","2048","4096","8192");
+        ak_rect(&mut c.frame,AkRect(r.x-4,r.y-4,r.w+8,r.h+8),0xff080c13);
+        ak_rect(&mut c.frame,r,0xff19212d);
+        ak_rect(&mut c.frame,AkRect(r.x,r.y,r.w,40),0xff243548);
+        ak_ink(c,AkRect(r.x+16,r.y+6,460,28),"Texture import    /    Vulkan compression",0xffdeeeff);
+        ak_ui_text(c,AkRect(r.x+16,r.y+45,464,24),slice(&panel.path,0,len(&panel.path)),14,0xff8adbc9);
+        ak_ink(c,AkRect(r.x+16,r.y+68,464,25),"Format    /    alpha requires RGBA, BC3 or BC7",0xffb0bfd0);
+        for i in 0..8 { ak_ui_button(c,ak_import_rect(layout,i),codecs[i],cast<USize>(opt.codec) == i,true); }
+        let size: AkRect = ak_import_rect(layout,8);
+        ak_ui_button(c,size,"",false,true);
+        ak_ink(c,AkRect(size.x+10,size.y,114,29),"Max size",0xffecf4ff);
+        ak_ink(c,AkRect(size.x+122,size.y,93,29),sizes[cast<USize>(opt.limit)],0xff8adbc9);
+        let mut filter: Utf8 = "Filter    /    Trilinear";
+        if opt.point { filter = "Filter    /    Nearest"; }
+        ak_ui_button(c,ak_import_rect(layout,9),filter,opt.point,true);
+        ak_ui_button(c,ak_import_rect(layout,10),"Generate mipmaps",!opt.single,true);
+        ak_ui_button(c,ak_import_rect(layout,11),"Force normal map",opt.normal,true);
+        let mut info: Utf8 = "Click to cycle. Normal slots use normalized mip levels.";
+        if opt.codec == 6 { info = "Unsigned RGB. LDR input is converted to linear."; }
+        if panel.failed { info = "Reimport failed. Check path and dependencies."; }
+        ak_ink(c,AkRect(r.x+16,r.y+250,464,28),info,0xffb2ccde);
+        ak_ui_button(c,ak_import_rect(layout,12),"Defaults",false,true);
+        ak_ui_button(c,ak_import_rect(layout,13),"Cancel",false,true);
+        ak_ui_button(c,ak_import_rect(layout,14),"Reimport",true,true);
+    }
+
+    fn ak_import_mouse(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32, event: &Array<U64,4>) -> Bool {
+        if event[0] != 2 { return true; }
+        for i in 0..15 {
+            if !ak_rect_hit(ak_import_rect(layout,i),x,y) { continue; }
+            app.importer.failed = false;
+            if i < 8 { app.importer.settings.codec = cast<U8>(i); }
+            if i == 8 {
+                let mut step: U8 = 1;
+                if event[3] == 3 { step = 8; }
+                app.importer.settings.limit = (app.importer.settings.limit+step)%9;
+            }
+            if i == 9 { app.importer.settings.point = !app.importer.settings.point; }
+            if i == 10 { app.importer.settings.single = !app.importer.settings.single; }
+            if i == 11 { app.importer.settings.normal = !app.importer.settings.normal; }
+            if i == 12 { app.importer.settings = zero<AkTextureImport>(); }
+            if i == 13 { app.importer.open = false; }
+            if i == 14 { ak_import_apply(app); }
+            break;
+        }
+        return true;
+    }
+
+    unsafe fn ak_cc_transition(api: &AkVkApi, cmd: OpaqueHandle, image: OpaqueHandle, read: Bool) -> Unit {
+        let ignored: U32 = 4294967295;
+        let range: VkImageSubresourceRange = VkImageSubresourceRange(1,0,1,0,1);
+        let mut barrier: VkImageMemoryBarrier = VkImageMemoryBarrier(45,null<U8>(),0x800,0x20,6,5,ignored,ignored,image,range);
+        let mut from_: U32 = 0x1000; let mut to_: U32 = 0x800;
+        if !read {
+            barrier = VkImageMemoryBarrier(45,null<U8>(),0x20,0x800,5,6,ignored,ignored,image,range);
+            from_ = 0x800; to_ = 0x1000;
+        }
+        call_trusted(vkCmdPipelineBarrier,api.cmdPipelineBarrier,cmd,from_,to_,0,0,null<U8>(),0,null<VkBufferMemoryBarrier>(),1,as_raw(borrowed_ptr(&barrier)));
+    }
+
+    unsafe fn ak_cc_gpu(gpu: &mut AkViewGpu, g: &mut AkGradePanel) -> AkVkStatus {
+        if len(&gpu.live) == 0 { return AkVkStatus(-1,"Vulkan view unavailable"); }
+        let session: &mut AkViewSession = resource_get_mut(&mut gpu.live[0]);
+        if len(&session.frames) == 0 { return AkVkStatus(-1,"Vulkan frame unavailable"); }
+        let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+        if frame.canvas { return AkVkStatus(-1,"2D canvas"); }
+        let host: &AkVkWindow = resource_get(&session.host[0]);
+        let api: &AkVkApi = &host.loader.api;
+        let dev: &AkVkDevice = resource_get(&host.device);
+        let n: USize = 4*180*124;
+        let count: USize = 4+n+256*144;
+        let mut status: AkVkStatus = ak_vk_ok();
+        let mut owner: Resource<AkVkFrame,ak_vk_frame_destroy> = ak_vk_frame_owner(api,dev);
+        let f: &mut AkVkFrame = resource_get_mut(&mut owner);
+        status = ak_vk_create_commands(api,dev,f);
+        if status.result != 0 { return status; }
+        let map: Array<VkDescriptorSetLayoutBinding,3> = array<Array<VkDescriptorSetLayoutBinding,3>>(
+            VkDescriptorSetLayoutBinding(0,7,1,32,null<OpaqueHandle>()),
+            VkDescriptorSetLayoutBinding(1,1,1,32,null<OpaqueHandle>()),
+            VkDescriptorSetLayoutBinding(2,1,1,32,null<OpaqueHandle>()));
+        status = ak_vk_set_layout(api,dev.logical,slice(&map,0,3),&mut f.set_layout);
+        if status.result != 0 { return status; }
+        if len(&session.scopes) == 0 {
+            let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,dev.logical);
+            let code: Array<U32,1450> = ak_vk_editor_scopes_shader();
+            status = ak_vk_compute_program(api,resource_get_mut(&mut program),f.set_layout,slice(&code,0,len(&code)));
+            if status.result != 0 { return status; }
+            push(&mut session.scopes,move program);
+        }
+        let target: &AkVkRenderTarget = resource_get(&session.scopes[0]);
+        status = ak_vk_descriptor_pool(api,f,1,2,1);
+        if status.result != 0 { return status; }
+        let mut sets: Buffer<OpaqueHandle> = buffer<OpaqueHandle>(0);
+        status = ak_vk_descriptor_sets(api,f,&mut sets,1);
+        if status.result != 0 { return status; }
+        let mut storage: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,dev);
+        let bytes: U64 = cast<U64>(count)*4;
+        status = ak_vk_buffer(api,dev,resource_get_mut(&mut storage),bytes,32,true);
+        if status.result != 0 { return status; }
+        let mem: &AkVkMemory = resource_get(&storage);
+        let mut mapping: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,mem);
+        status = ak_vk_map(api,resource_get_mut(&mut mapping));
+        if status.result != 0 { return status; }
+        let mut words: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&mapping).address_),count);
+        for i in 0..count { words[i] = 0; }
+        ak_vk_write_image_descriptor(api,dev.logical,sets[0],1,f.clamp_sampler,resource_get(&frame.images.display).view,5);
+        ak_vk_write_image_descriptor(api,dev.logical,sets[0],2,f.clamp_sampler,resource_get(&frame.images.hdr).view,5);
+        status = ak_vk_mapped_sync(api,mem,false);
+        if status.result != 0 { return status; }
+        ak_vk_ssbo_descriptor(api,dev.logical,sets[0],0,mem.buffer_,bytes);
+        let cmd: OpaqueHandle = f.commands;
+        let start: VkCommandBufferBeginInfo = VkCommandBufferBeginInfo(42,null<U8>(),1,null<U8>());
+        let result: I32 = call_trusted(vkBeginCommandBuffer,api.beginCommandBuffer,cmd,as_raw(borrowed_ptr(&start)));
+        if result != 0 { return AkVkStatus(result,"vkBeginCommandBuffer"); }
+        let image: OpaqueHandle = resource_get(&frame.images.display).image;
+        if !frame.pick.preview { ak_cc_transition(api,cmd,image,true); }
+        ak_ray_barrier(api,cmd,0x10000,0x800,0x10000,0x20);
+        call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
+        call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,data(&sets),0,null<U32>());
+        let mut size: VkExtent2D = frame.post.output;
+        let mut hdr: U32 = 0;
+        if g.hdr { hdr = 1; size = frame.size; }
+        let constants: Array<U32,4> = array<Array<U32,4>>(hdr,size.width,size.height,0);
+        call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&constants)))));
+        let mut gx: U32 = (size.width+7)/8; let mut gy: U32 = (size.height+7)/8;
+        if gx < 32 { gx = 32; } if gy < 18 { gy = 18; }
+        call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,gx,gy,1);
+        if !frame.pick.preview { ak_cc_transition(api,cmd,image,false); }
+        ak_ray_barrier(api,cmd,0x800,0x4000,0x40,0x2000);
+        status = ak_vk_submit_frame(api,dev,f);
+        if status.result != 0 { return status; }
+        status = ak_vk_mapped_sync(api,mem,true);
+        if status.result != 0 { return status; }
+        let mut bins: Buffer<U32> = buffer<U32>(n);
+        for i in 0..n { bins[i] = words[i+4]; }
+        let mut top: U32 = 1;
+        let mut total: USize = 0;
+        for i in 0..180 {
+            if bins[i] > top { top = bins[i]; }
+            total = total+cast<USize>(bins[i]);
+        }
+        if total == 0 || total != cast<USize>(size.width)*cast<USize>(size.height) { return AkVkStatus(-1,"Incomplete scope readback"); }
+        g.samples = total; g.black = cast<USize>(words[0]); g.white = cast<USize>(words[1]);
+        resize(&mut g.result,256*144);
+        for i in 0..256*144 { g.result[i] = words[4+n+i]; }
+        ak_cc_dial(g);
+        ak_cc_plot(g,move bins,top);
+        return ak_vk_ok();
+    }
+
+    fn ak_cc_take(lut: &mut AkColorLut) -> AkColorLut { return move *lut; }
+
+    fn ak_cc_view(canvas: &mut AkCanvas, target: &mut AkViewport, app: &mut AkEditor, layout: AkWorkspace) -> Bool {
+        if !app.grade.open { return ak_workspace_draw(canvas,target,app,layout); }
+        let post: AkPost = app.doc.live.scene.world.post;
+        let preview: Bool = !app.grade.before;
+        if app.grade.dirty {
+            target.stamp.valid = false;
+            if preview {
+                if ak_cc_changed(&app.grade) { app.grade.preview = ak_cc_cube(&app.grade,&app.grade.base,33); }
+                else { app.grade.preview = ak_cc_copy(&app.grade.base); }
+            }
+        }
+        let mut saved: AkColorLut = zero<AkColorLut>();
+        if preview {
+            saved = ak_cc_take(&mut app.doc.live.scene.world.lut);
+            app.doc.live.scene.world.lut = ak_cc_take(&mut app.grade.preview);
+            if !ak_post_valid(post) { app.doc.live.scene.world.post = ak_post_defaults(); }
+            app.doc.live.scene.world.post.film[5] = app.grade.values[10];
+            if app.doc.live.scene.world.lut.edge >= 2 && app.grade.values[10] > 0.0 { app.doc.live.scene.world.post.enabled = true; }
+        }
+        let ok: Bool = ak_workspace_draw(canvas,target,app,layout);
+        if preview {
+            app.grade.preview = ak_cc_take(&mut app.doc.live.scene.world.lut);
+            app.doc.live.scene.world.lut = move saved;
+            app.doc.live.scene.world.post = post;
+        }
+        if ok && (app.grade.dirty || app.grade.frame != target.renders) {
+            app.grade.frame = target.renders;
+            app.grade.gpu = false;
+            if target.active {
+                unsafe {
+                    let result: AkVkStatus = ak_cc_gpu(&mut target.gpu,&mut app.grade);
+                    app.grade.gpu = result.result == 0;
+                }
+            }
+            if app.grade.gpu { app.grade.dirty = false; }
+            else {
+                if len(&app.grade.input) == 0 { ak_cc_capture(app); }
+                app.grade.dirty = true;
+            }
+        }
+        return ok;
+    }
+
     fn ak_cc_draw(c: &mut AkCanvas, layout: AkWorkspace, app: &mut AkEditor) -> Unit {
         ak_cc_update(&mut app.grade,&app.doc.live.scene.world);
         let g: &AkGradePanel = &app.grade;
@@ -580,7 +831,13 @@ native {
         ak_ink(c,AkRect(r.x+15,r.y+8,170,28),"Color correction",0xffe6f4ff);
         ak_ink(c,AkRect(r.x+172,r.y+8,161,28),"3D LUT   /   33 cubed",0xff87d8cf);
         for i in 0..5 { ak_ui_button(c,ak_cc_control(r,16+i),buttons[i],i == 4 || (i == 0 && g.before),true); }
-        for i in 0..8 { ak_ui_button(c,ak_cc_control(r,8+i),spaces[i],g.space==i,true); }
+        for i in 0..8 {
+            let mut label: Utf8 = spaces[i];
+            if i == 5 && g.space == 5 { label = "ACEScg >"; }
+            if i == 5 && g.space == 8 { label = "ACEScct >"; }
+            if i == 5 && g.space == 9 { label = "ACES AP0 >"; }
+            ak_ui_button(c,ak_cc_control(r,8+i),label,g.space==i || (i == 5 && g.space > 7),true);
+        }
         for i in 0..3 {
             let b: AkRect = ak_cc_control(r,i);
             ak_ink_center(c,AkRect(b.x,b.y-30,b.w,25),utf8_bytes(heads[i]),15,0xffc7d7e8);
@@ -593,7 +850,12 @@ native {
         }
         ak_editor_bitmap(&mut c.frame,r.x+498,r.y+89,256,144,&g.result,0);
         let mut caption: Utf8 = "Scene preview   /   SDR";
+        if g.gpu { caption = "Vulkan    /    Final frame"; }
         if g.before { caption = "Before   /   SDR"; }
+        let mut label_: Utf8 = "Scopes    /    Display sRGB";
+        if g.hdr && g.gpu { label_ = "HDR    /    -10 to +6 EV"; }
+        if !g.gpu { label_ = "Scopes    /    CPU preview"; }
+        ak_ui_button(c,AkRect(r.x+518,r.y+290,230,26),label_,g.hdr && g.gpu,g.gpu);
         ak_ink_center(c,AkRect(r.x+498,r.y+233,256,22),utf8_bytes(caption),13,0xffa0bdcc);
         for i in 0..5 {
             let p: AkRect = ak_cc_control(r,i+3);
@@ -615,6 +877,7 @@ native {
             ak_editor_bitmap(&mut c.frame,x,r.y+350,180,124,&g.plots,i*180*124);
         }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Rec.709 luma   /   sRGB preview      Shadows clipped  "));
+        if g.gpu && g.hdr { line = ak_text_copy(utf8_bytes("Scene HDR   /   log2 Y'    Below range  ")); }
         let count: USize = g.samples;
         if count != 0 {
             ak_text_unsigned(&mut line,cast<U64>(g.black*100/count)); ak_text_append(&mut line,utf8_bytes("%      Highlights clipped  "));
@@ -654,7 +917,7 @@ native {
         }
         target.region = zero<AkRect>();
         if opening { os_console(utf8_bytes("AK startup: drawing viewport\n"),false); }
-        let ok: Bool = ak_workspace_draw(canvas,target,app,layout);
+        let ok: Bool = ak_cc_view(canvas,target,app,layout);
         if opening { os_console(utf8_bytes("AK startup: drawing panels\n"),false); }
         for i in 0..len(&poses) {
             let p: AkStudioPose = poses[i];
@@ -749,6 +1012,7 @@ native {
         if app.desk.menu != 0 { ak_menu_draw(canvas,layout,&*app); }
         if app.graphics.open { ak_gfx_draw(canvas,layout,&*app,&*target); }
         if app.grade.open { ak_cc_draw(canvas,layout,app); }
+        if app.importer.open { ak_import_draw(canvas,layout,&app.importer); }
         return true;
     }
 }

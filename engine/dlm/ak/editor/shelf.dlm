@@ -391,6 +391,8 @@ native {
         if s.target == 4 { app.desk.folder_line = at; }
         if s.target == 5 { app.desk.console_line = at; }
         if s.target == 6 { app.desk.history_line = at; }
+        if s.target == 7 { app.graphics.first = at; }
+        if s.target == 8 && at < len(&app.project.levels) { app.project_row = at; }
     }
 
     fn ak_scroll_track(r: AkWorkspace) -> AkRect {

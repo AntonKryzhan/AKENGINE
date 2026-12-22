@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x=8, local_size_y=8) in;
+layout(std430,set=0,binding=0) buffer Counters { uint bins[]; };
+layout(set=0,binding=1) uniform sampler2D displayImage;
+layout(set=0,binding=2) uniform sampler2D hdrImage;
+layout(push_constant) uniform Settings { uint hdr; uint width; uint height; uint pad; } pc;
+const uint tile=180u*124u;
+const uint start=4u;
+uint bucket(float x,uint last) { return uint(clamp(x,0.,1.)*float(last)+0.5); }
+vec3 encode(vec3 x) {
+    x=clamp(x,0.,1.);
+    return mix(1.055*pow(x,vec3(1./2.4))-0.055,12.92*x,lessThanEqual(x,vec3(0.0031308)));
+}
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    if (p.x<256 && p.y<144) {
+        vec2 uv=(vec2(p)+0.5)/vec2(256,144);
+        vec3 rgb=encode(textureLod(displayImage,uv,0).rgb);
+        bins[start+4u*tile+p.y*256u+p.x]=packUnorm4x8(vec4(rgb.bgr,1));
+    }
+    if (p.x>=pc.width || p.y>=pc.height) return;
+    vec3 c;
+    if(pc.hdr!=0u) {
+        vec3 hdr=texelFetch(hdrImage,ivec2(p),0).rgb;
+        if(any(isnan(hdr)) || any(isinf(hdr))) hdr=vec3(0);
+        c=clamp((log2(max(hdr,vec3(0.18/1024.))/0.18)+10.)/16.,0.,1.);
+    } else c=encode(texelFetch(displayImage,ivec2(p),0).rgb);
+    float v=dot(c,vec3(.2126,.7152,.0722));
+    if (v<.004) atomicAdd(bins[0],1u);
+    if (v>.996) atomicAdd(bins[1],1u);
+    atomicAdd(bins[start+bucket(v,179u)],1u);
+    atomicAdd(bins[start+tile+p.x*180u/pc.width+180u*bucket(1.-v,123u)],1u);
+    atomicAdd(bins[start+tile*2u+bucket(.5+.36*(c.b-v),179u)+180u*bucket(.5-.62*(c.r-v),123u)],1u);
+    uint k=start+3u*tile+(p.x*60u)/pc.width;
+    for(uint i=0u;i<3u;++i) atomicAdd(bins[k+60u*i+180u*bucket(1.-c[i],123u)],1u);
+}

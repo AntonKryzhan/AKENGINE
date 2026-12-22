@@ -1,12 +1,22 @@
 # AK Engine State
 
+## EDITOR 1–7 · Studio
+
+Scene input coalesces motion and skips hidden picking. Copy, paste and undo can reuse resident assets. Add Component manages Sprite, Animation and Rect Transform for compatible objects. Removing World cell or Bounds hides the inspector view and preserves spatial data. Project builds, publishing and scene selection use native Windows dialogs.
+
+Use Create prefab variant on a linked root. Apply, return from prefab mode, reopen or rescan to merge changes. Sync linked prefabs also refreshes on demand. Alt-click an editable property to restore it. Keep the project's .akrefs baselines with its sources. AKSCENE 37 stores the prefab revision or extended module flags when needed. Old files load without conversion on disk.
+
+Open a texture in Project and reimport it to save .akimport settings. Normal mips, size, filtering and BC1/3/4/5/6H/7 also apply to streamed resources. AKPAK carries the settings. Unsupported BC or very small textures use uncompressed pixels. Geo / time uses solar and lunar series with observer parallax.
+
+Run the workspace test with the probe executable. Use AK_TEST_TEXTURE_BC=1 on Vulkan with BC support. The additional --studio-next-vulkan check covers display and HDR scopes. Verify Windows interaction and frame times on the target GPU before making performance claims.
+
 ## Editor · Scene tools, prefab editing and color correction
 
 Move has XY, XZ and YZ handles. Edit the metre field beside Snap or drag it horizontally. Geo / time uses the same gesture. Health and Weapon are Inspector components. Use Systems → Module to explicitly select a trusted script file.
 
 Drag a hierarchy root to Project, or drag an existing prefab to empty space to copy it. Dropping on another prefab requests confirmation. Double-click a prefab to edit its hierarchy. Scene saves and returns to the original document. Discard drops pending prefab edits. Revert reloads a linked instance.
 
-Grade opens three wheels, four scopes and LUT mix. Refresh samples a 256×144 CPU preview. Right-click a control to reset it. Apply bakes a 33³ LUT for the existing player. Working spaces change grading math. Scopes measure the SDR preview. The editor keeps the last wheel settings in memory while its baked LUT matches. No scene format change. Run the workspace probe with `--studio-next`.
+Grade opens three wheels, four scopes and LUT mix. Vulkan scopes use the display frame or scene HDR from −10 to +6 EV. Software mode samples a 256×144 preview. Click ACES to cycle ACEScg, ACEScct and AP0. Right-click a control to reset it. Apply bakes a 33³ LUT for Player. Saving the scene preserves editable settings in a matching .akgrade file.
 
 ## Editor · Scene gizmos and wheel navigation
 

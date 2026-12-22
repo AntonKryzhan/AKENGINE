@@ -454,7 +454,8 @@ native {
                 return false;
             }
             let mut kind: U32 = 2;
-            if j > 0 && j < 4 { kind = 0x80000002; }
+            if j == 1 { kind = 0xc0000002; }
+            else if j == 2 || j == 3 { kind = 0x80000002; }
             images[j] = ak_residency_texture_mode(state,source,demand,slice(&path,0,len(&path)),kind);
             if images[j] == 0 { material = 0; }
         }

@@ -1132,7 +1132,8 @@ native {
         }
         for i in 1..len(&plan.offsets) {
             if plan.offsets[i] == 0 { continue; }
-            if ak_bc3_eligible(&library.textures[i],library.policy.bc3,staging.bc3) {
+            let format: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,staging.bc3);
+            if format != 0 {
                 let t: &AkTexture = &library.textures[i];
                 let aligned: USize = (cast<USize>(plan.offsets[i])+15)/16*16;
                 let dst: OpaqueHandle = handle(ptr_offset(base,aligned));
@@ -1143,9 +1144,9 @@ native {
                     for y in 0..(m.height+3)/4 {
                         for x in 0..(m.width+3)/4 {
                             let block: Array<U32,16> = ak_bc3_texels(t,m,x*4,y*4,&library.linear);
-                            let words: Array<U32,4> = ak_bc3_block(&block);
-                            for k in 0..4 { compressed[pos+k] = words[k]; }
-                            pos = pos+4;
+                            let words: Array<U32,4> = ak_bc_encode(&block,format,t.raw,&library.linear);
+                            for k in 0..ak_bc_words(format) { compressed[pos+k] = words[k]; }
+                            pos = pos+ak_bc_words(format);
                         }
                     }
                 }
@@ -1220,7 +1221,7 @@ native {
             }
             let mut format: U32 = 43;
             if i != 0 && library.textures[i].raw { format = 37; }
-            if i != 0 && ak_bc3_eligible(&library.textures[i],library.policy.bc3,device.adapter.bc3) { format = 138; }
+            if i != 0 { let bc: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,device.adapter.bc3); if bc != 0 { format = bc; } }
             let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),size,format,levels,6,1);
             if status.result != 0 { return status; }
             push(images,move owner);
@@ -1245,14 +1246,14 @@ native {
                 regions[0] = VkBufferImageCopy(start,0,0,VkImageSubresourceLayers(1,0,0,1),zero_offset,VkExtent3D(1,1,1));
             } else {
                 let levels: &Buffer<AkTextureLevel> = &library.textures[i].levels;
-                let bc: Bool = ak_bc3_eligible(&library.textures[i],library.policy.bc3,resource_get(&images[physical]).bc3);
+                let bc: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,resource_get(&images[physical]).bc3);
                 let mut block_at: U64 = ((start+15)/16)*16;
                 resize(&mut regions,len(levels));
                 for j in 0..len(levels) {
                     let mip: AkTextureLevel = levels[j];
                     let extent: VkExtent3D = VkExtent3D(cast<U32>(mip.width),cast<U32>(mip.height),1);
                     let mut at: U64 = start+cast<U64>(mip.offset)*4;
-                    if bc { at = block_at; block_at = block_at+cast<U64>(ak_bc3_size(mip)); }
+                    if bc != 0 { at = block_at; block_at = block_at+cast<U64>(ak_bc3_size(mip)/4*ak_bc_words(bc)); }
                     regions[j] = VkBufferImageCopy(at,0,0,
                         VkImageSubresourceLayers(1,cast<U32>(j),0,1),zero_offset,extent);
                 }

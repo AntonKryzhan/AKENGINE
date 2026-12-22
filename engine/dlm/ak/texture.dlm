@@ -1,10 +1,82 @@
 module ak.texture
 import ak.image
+import ak.asset_source
 import ak.geometry
 
 native {
     record AkTextureLevel repr(C) { offset: USize; width: USize; height: USize; }
-    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; raw: Bool; }
+    record AkTextureImport repr(C) { codec: U8; limit: U8; single: Bool; point: Bool; normal: Bool; }
+    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; raw: Bool; options: AkTextureImport; }
+
+    fn ak_texture_meta(path: Slice<U8>) -> Buffer<U8> {
+        let mut file: Buffer<U8> = ak_text_copy(path);
+        ak_text_append(&mut file,utf8_bytes(".akimport"));
+        return move file;
+    }
+
+    fn ak_texture_settings(o: AkTextureImport) -> Buffer<U8> {
+        let mut bytes: Buffer<U8> = ak_text_copy(utf8_bytes("AKTX"));
+        push(&mut bytes,1);
+        push(&mut bytes,o.codec);
+        push(&mut bytes,o.limit);
+        let mut flags_: U8 = 0;
+        if o.single { flags_ = flags_ | 1; }
+        if o.point { flags_ = flags_ | 2; }
+        if o.normal { flags_ = flags_ | 4; }
+        push(&mut bytes,flags_);
+        return move bytes;
+    }
+
+    fn ak_texture_options(source: &mut AkAssetSource, path: Slice<U8>) -> AkTextureImport {
+        let file: Buffer<U8> = ak_texture_meta(path);
+        let d: OsRead = ak_asset_source_read(source,slice(&file,0,len(&file)),8);
+        return ak_texture_parse(&d);
+    }
+
+    fn ak_texture_parse(d: &OsRead) -> AkTextureImport {
+        if d.status != 0 || len(&d.bytes) != 8 || !ak_text_equal(slice(&d.bytes,0,4),utf8_bytes("AKTX")) ||
+            d.bytes[4] != 1 || d.bytes[5] > 7 || d.bytes[6] > 8 || d.bytes[7] > 7 { return zero<AkTextureImport>(); }
+        return AkTextureImport(d.bytes[5],d.bytes[6],(d.bytes[7] & 1) != 0,(d.bytes[7] & 2) != 0,(d.bytes[7] & 4) != 0);
+    }
+
+    // A worker reads only its own eight bytes. No live package handle crosses threads.
+    record AkTextureSide repr(C) { path: Buffer<U8>; offset: U64; hash: U64; }
+
+    fn ak_texture_side(source: &AkAssetSource, name: Slice<U8>) -> AkTextureSide {
+        let file: Buffer<U8> = ak_texture_meta(name);
+        let path: Slice<U8> = slice(&file,0,len(&file));
+        if len(&source.packages) != 0 {
+            let pak: &AkPak = &source.packages[0];
+            let at: USize = ak_pak_find(pak,path);
+            if at < len(&pak.entries) {
+                let item: &AkPakEntry = &pak.entries[at];
+                if item.bytes != 8 || (item.flags & U32(8)) != 0 { return zero<AkTextureSide>(); }
+                return AkTextureSide(ak_text_copy(slice(&source.package_path,0,len(&source.package_path))),pak.payload+item.offset,item.hash);
+            }
+            if len(&source.root) == 0 { return zero<AkTextureSide>(); }
+        }
+        return AkTextureSide(ak_asset_join(slice(&source.root,0,len(&source.root)),path),0,0);
+    }
+
+    fn ak_texture_read_side(side: &AkTextureSide) -> AkTextureImport {
+        if len(&side.path) == 0 { return zero<AkTextureImport>(); }
+        let path: Slice<U8> = slice(&side.path,0,len(&side.path));
+        if side.offset == 0 {
+            let d: OsRead = os_file_read(path,8);
+            return ak_texture_parse(&d);
+        }
+        let mut d: OsRead = OsRead(buffer<U8>(8),0);
+        let read_: OsReadStep = os_file_read_at(path,side.offset,&mut d.bytes,0,8);
+        if read_.status != 0 || read_.count != 8 || ak_asset_hash(slice(&d.bytes,0,8),14695981039346656037) != side.hash {
+            return zero<AkTextureImport>();
+        }
+        return ak_texture_parse(&d);
+    }
+
+    fn ak_texture_limit(level: U8) -> USize {
+        if level == 0 { return 0; }
+        return USize(32) << cast<USize>(level);
+    }
     record AkTextureMap repr(C) {
         index: USize; scale_u: F32; scale_v: F32; offset_u: F32; offset_v: F32; clamp_: Bool;
     }
@@ -95,7 +167,15 @@ native {
     }
 
     fn ak_texture_build_semantic(image: AkImage, linear: &Array<F32,256>, raw: Bool, normal: Bool) -> AkTexture {
+        return ak_texture_import(move image,linear,raw,normal,zero<AkTextureImport>());
+    }
+
+    fn ak_texture_import(image: AkImage, linear: &Array<F32,256>, data_: Bool, normals: Bool, options: AkTextureImport) -> AkTexture {
+        let normal: Bool = normals || options.normal;
+        let raw: Bool = data_ || normal || options.codec == 4 || options.codec == 5;
+        let limit: USize = ak_texture_limit(options.limit);
         let mut texture: AkTexture = zero<AkTexture>();
+        texture.options = options;
         if !image.valid || image.width == 0 || image.height == 0 || image.height > len(&image.pixels)/image.width ||
             len(&image.pixels) != image.width*image.height { return move texture; }
         let mut width: USize = image.width;
@@ -104,7 +184,7 @@ native {
         while true {
             push(&mut texture.levels,AkTextureLevel(total,width,height));
             total = total+width*height;
-            if width == 1 && height == 1 { break; }
+            if (width == 1 && height == 1) || (options.single && (limit == 0 || (width <= limit && height <= limit))) { break; }
             width = ak_texture_down_size(width);
             height = ak_texture_down_size(height);
         }
@@ -127,6 +207,22 @@ native {
                             ak_texture_byte(0.5+0.5*n.y),ak_texture_byte(0.5+0.5*n.z),255);
                     } else { texture.pixels[dst.offset+y*dst.width+x] = texel; }
                 }
+            }
+        }
+        if limit != 0 {
+            let mut first: USize = 0;
+            while first+1 < len(&texture.levels) && (texture.levels[first].width > limit || texture.levels[first].height > limit) { first = first+1; }
+            if first != 0 {
+                let skip: USize = texture.levels[first].offset;
+                let mut trimmed: Buffer<U32> = buffer<U32>(total-skip);
+                for i in 0..total-skip { trimmed[i] = texture.pixels[skip+i]; }
+                texture.pixels = move trimmed;
+                for i in first..len(&texture.levels) {
+                    let l: AkTextureLevel = texture.levels[i];
+                    texture.levels[i-first] = AkTextureLevel(l.offset-skip,l.width,l.height);
+                }
+                let count: USize = len(&texture.levels)-first;
+                resize(&mut texture.levels,count);
             }
         }
         return move texture;
@@ -206,6 +302,127 @@ native {
         return bytes <= len(&t.pixels)*4;
     }
 
+    fn ak_bc_words(format: U32) -> USize {
+        if format == 131 || format == 132 || format == 139 { return 2; }
+        return 4;
+    }
+
+    fn ak_bc_format(t: &AkTexture, requested: Bool, supported: Bool) -> U32 {
+        if !supported || len(&t.levels) == 0 { return 0; }
+        let codec: U8 = t.options.codec;
+        if codec == 0 {
+            if ak_bc3_eligible(t,requested,supported) { return 138; }
+            return 0;
+        }
+        if codec == 1 { return 0; }
+        let mut fmt: U32 = 0;
+        if codec == 2 { fmt = 131; }
+        if codec == 3 { fmt = 137; }
+        if codec == 4 { fmt = 139; }
+        if codec == 5 { fmt = 141; }
+        if codec == 6 { fmt = 143; }
+        if codec == 7 { fmt = 145; }
+        if !t.raw && (codec == 2 || codec == 3 || codec == 7) { fmt = fmt+1; }
+        let mut words: USize = 4;
+        for i in 0..len(&t.levels) { words = words+(ak_bc3_size(t.levels[i])/16)*ak_bc_words(fmt); }
+        if words > len(&t.pixels) { return 0; }
+        return fmt;
+    }
+
+    fn ak_bc_bits(dst: &mut Array<U32,4>, pos: USize, width: USize, value: U32) -> Unit {
+        let w: USize = pos/32;
+        let shift: U32 = cast<U32>(pos%32);
+        let mask: U32 = (U32(1) << cast<U32>(width))-1;
+        dst[w] = dst[w] | ((value & mask) << shift);
+        if pos%32+width > 32 { dst[w+1] = dst[w+1] | ((value & mask) >> (32-shift)); }
+    }
+
+    fn ak_bc_half(v: F32) -> U32 {
+        if v < 0.00006103515625 { return cast<U32>(floor(v*16777216.0+0.5)); }
+        let mut m: F32 = v;
+        let mut e: U32 = 15;
+        while m < 1.0 { m = m*2.0; e = e-1; }
+        return e*1024+cast<U32>(floor((m-1.0)*1024.0+0.5));
+    }
+
+    // One subset, independent endpoints. BC6H mode 11 interpolates in half-bit space.
+    // BC7 mode 6 uses two endpoint parity bits. Texel zero is the 3-bit anchor.
+    fn ak_bc_high(src: &Array<U32,16>, hdr: Bool, raw: Bool, linear: &Array<F32,256>) -> Array<U32,4> {
+        let mut dst: Array<U32,4> = zero<Array<U32,4>>();
+        let mut v: Array<F32,64> = zero<Array<F32,64>>();
+        let mut channels: USize = 4;
+        if hdr { channels = 3; }
+        for i in 0..16 {
+            for c in 0..channels {
+                let k: USize = cast<USize>((src[i] >> cast<U32>(c*8)) & 255);
+                let mut x: F32 = cast<F32>(k);
+                if hdr {
+                    if raw { x = x/255.0; } else { x = linear[k]; }
+                    x = cast<F32>(ak_bc_half(x))/31.0;
+                }
+                v[i*4+c] = x;
+            }
+        }
+        let mut first: USize = 0;
+        let mut last: USize = 0;
+        let mut span: F32 = 0.0;
+        for pass in 0..3 {
+            first = last;
+            span = 0.0;
+            for i in 0..16 {
+                let mut d: F32 = 0.0;
+                for c in 0..channels { let a: F32 = v[i*4+c]-v[first*4+c]; d = d+a*a; }
+                if d > span { span = d; last = i; }
+            }
+        }
+        let mut indices: Array<U32,16> = zero<Array<U32,16>>();
+        for i in 0..16 {
+            let mut d: F32 = 0.0;
+            for c in 0..channels { d = d+(v[i*4+c]-v[first*4+c])*(v[last*4+c]-v[first*4+c]); }
+            if span > 0.0 { indices[i] = cast<U32>(floor(ak_math_saturate(d/span)*15.0+0.5)); }
+        }
+        if indices[0] > 7 {
+            let a: USize = first;
+            first = last; last = a;
+            for i in 0..16 { indices[i] = 15-indices[i]; }
+        }
+        if hdr {
+            dst[0] = 3;
+            for c in 0..3 {
+                ak_bc_bits(&mut dst,5+c*10,10,cast<U32>(floor(v[first*4+c])));
+                ak_bc_bits(&mut dst,35+c*10,10,cast<U32>(floor(v[last*4+c])));
+            }
+        } else {
+            dst[0] = 64;
+            for c in 0..4 {
+                ak_bc_bits(&mut dst,7+c*14,7,cast<U32>(floor(v[first*4+c])) >> 1);
+                ak_bc_bits(&mut dst,14+c*14,7,cast<U32>(floor(v[last*4+c])) >> 1);
+            }
+            ak_bc_bits(&mut dst,63,1,src[first] >> 24);
+            ak_bc_bits(&mut dst,64,1,src[last] >> 24);
+        }
+        ak_bc_bits(&mut dst,65,3,indices[0]);
+        for i in 1..16 { ak_bc_bits(&mut dst,64+4*i,4,indices[i]); }
+        return dst;
+    }
+
+    fn ak_bc_encode(block: &Array<U32,16>, format: U32, raw: Bool, linear: &Array<F32,256>) -> Array<U32,4> {
+        if format >= 143 { return ak_bc_high(block,format == 143,raw,linear); }
+        let mut dst: Array<U32,4> = zero<Array<U32,4>>();
+        if format == 139 || format == 141 {
+            for c in 0..ak_bc_words(format)/2 {
+                let mut channel: Array<U32,16> = zero<Array<U32,16>>();
+                for j in 0..16 { channel[j] = ((block[j] >> cast<U32>(c*8)) & 255) << 24; }
+                let alpha: Array<U32,4> = ak_bc3_block(&channel);
+                dst[c*2] = alpha[0]; dst[c*2+1] = alpha[1];
+            }
+            return dst;
+        }
+        dst = ak_bc3_block(block);
+        if format == 131 || format == 132 { dst[0] = dst[2]; dst[1] = dst[3]; }
+        return dst;
+    }
+
     fn ak_bc3_texels(t: &AkTexture, m: AkTextureLevel, x: USize, y: USize, linear: &Array<F32,256>) -> Array<U32,16> {
         let mut block: Array<U32,16> = zero<Array<U32,16>>();
         for j in 0..4 {
@@ -263,6 +480,13 @@ native {
         let mip: AkTextureLevel = texture.levels[level];
         let x: AkTextureAxis = ak_texture_axis(u,mip.width,clamp_);
         let y: AkTextureAxis = ak_texture_axis(v,mip.height,clamp_);
+        if texture.options.point {
+            let mut ix: USize = x.first;
+            let mut iy: USize = y.first;
+            if x.weight >= 0.5 { ix = x.second; }
+            if y.weight >= 0.5 { iy = y.second; }
+            return ak_texture_read(texture.pixels[mip.offset+iy*mip.width+ix],linear,texture.raw);
+        }
         let top: USize = mip.offset+y.first*mip.width;
         let bottom: USize = mip.offset+y.second*mip.width;
         let a: AkTextureSample = ak_texture_read(texture.pixels[top+x.first],linear,texture.raw);
@@ -279,6 +503,7 @@ native {
         let last: USize = len(&texture.levels)-1;
         let mut lod: F64 = 0.0;
         if footprint_squared > 1.0 { lod = log(footprint_squared)*0.7213475204444817; }
+        if texture.options.point { lod = floor(lod+0.5); }
         if lod >= cast<F64>(last) { return ak_texture_bilinear(texture,last,s,t,map.clamp_,linear); }
         let level: USize = cast<USize>(floor(lod));
         let base: AkTextureSample = ak_texture_bilinear(texture,level,s,t,map.clamp_,linear);

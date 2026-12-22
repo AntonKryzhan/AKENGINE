@@ -42,6 +42,7 @@ native {
         else if mode == 2 { item.texture.index = slot.blend; }
         else if slot.cutoff == cutoff && slot.alpha == alpha { item.texture.index = slot.mask; }
         if item.texture.index != 0 { return true; }
+        let before: USize = len(&file.names);
         let mut image: AkImage = ak_gl_image(file,source,owner,table.images[image_id]);
         if !image.valid || len(&image.pixels)*6 > 268435456-out.bytes { return false; }
         if mode != 2 {
@@ -53,7 +54,10 @@ native {
             }
         }
         let linear: Array<F32,256> = ak_texture_linear();
-        let map: AkTexture = ak_texture_build_semantic(move image,&linear,mode >= 3,mode == 4);
+        let mut options: AkTextureImport = zero<AkTextureImport>();
+        if len(&file.names) > before { options = ak_texture_options(source,slice(&file.names[before].bytes,0,len(&file.names[before].bytes))); }
+        else { options = ak_texture_options(source,owner); }
+        let map: AkTexture = ak_texture_import(move image,&linear,mode >= 3,mode == 4,options);
         let size: USize = len(&map.pixels)*4+len(&map.levels)*size_of<AkTextureLevel>();
         if size > 268435456-out.bytes { return false; }
         out.bytes = out.bytes+size;

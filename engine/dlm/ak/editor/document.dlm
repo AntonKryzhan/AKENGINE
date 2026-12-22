@@ -15,6 +15,7 @@ native {
     record AkPackedLevel repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; }
     record AkDocument repr(C) {
         copied_generation: U64; copied_slots: Buffer<USize>;
+        resident_generation: U64; resident_start: U64; resident_end: U64;
         settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;
@@ -249,7 +250,12 @@ native {
             index = index-1;
         }
         let slot: USize = (doc.head+index)%len(&doc.history);
-        if doc.live.assets != doc.history[slot].assets &&
+        // Paste only appends bindings. The same resident table covers the entire undo interval.
+        let prior: U64 = doc.history[slot].assets;
+        let reuse: Bool = doc.resident_generation != 0 && doc.library.generation == doc.resident_generation &&
+            doc.live.assets >= doc.resident_start && doc.live.assets <= doc.resident_end &&
+            prior >= doc.resident_start && prior <= doc.resident_end;
+        if !reuse && doc.live.assets != prior &&
             !ak_edit_assets(&doc.history[slot].scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
         ak_edit_exchange(&mut doc.live,&mut doc.history[slot]);
         doc.cursor = index;
@@ -262,6 +268,9 @@ native {
         for i in 0..len(&next.scene.world.entities) {
             let item: &mut AkEntity = &mut next.scene.world.entities[i];
             if item.modules == 0 { continue; }
+            if (item.components & U32(64)) == 0 { item.modules = item.modules & ~U32(32); }
+            if (item.components & U32(16)) == 0 { item.modules = item.modules & ~U32(262272); }
+            if item.widget.kind == 0 { item.modules = item.modules & ~U32(8192); }
             if item.life.profile.capacity == 0 { item.modules = item.modules & ~U32(65536); }
             if item.health.maximum == 0.0 { item.modules = item.modules & ~U32(16384); }
             if item.weapon.magazine == 0 { item.modules = item.modules & ~U32(32768); }
@@ -397,7 +406,7 @@ native {
         return !changed || (ak_tree_build(w) && ak_tree_sync(w) >= 0);
     }
 
-    fn ak_edit_reload(doc: &mut AkDocument) -> Bool {
+    fn ak_document_read(doc: &mut AkDocument) -> Bool {
         let file: OsRead = os_file_read(slice(&doc.path,0,len(&doc.path)),536870912);
         if file.status != 0 { return ak_edit_fail(doc,"Scene read failed",utf8_bytes(""),file.status); }
         let mut parsed: AkSceneLoad = ak_scene_parse_mode(slice(&file.bytes,0,len(&file.bytes)),true);

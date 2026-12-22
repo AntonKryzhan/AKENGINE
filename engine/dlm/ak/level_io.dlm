@@ -44,7 +44,7 @@ native {
             let item: &AkPakEntry = &pak.entries[i];
             if (item.flags & U32(8)) != 0 { continue; }
             let name: Slice<U8> = slice(&item.source,0,len(&item.source));
-            if ak_composite_path(name) || ak_asset_has_extension(name,utf8_bytes(".wav")) || ak_asset_has_extension(name,utf8_bytes(".png")) ||
+            if ak_asset_has_extension(name,utf8_bytes(".akimport")) || ak_composite_path(name) || ak_asset_has_extension(name,utf8_bytes(".wav")) || ak_asset_has_extension(name,utf8_bytes(".png")) ||
                 ak_asset_has_extension(name,utf8_bytes(".bmp")) || ak_asset_has_extension(name,utf8_bytes(".tga")) {
                 push(&mut job.media,ak_level_range(pak,i));
             }
@@ -144,7 +144,20 @@ native {
         else { return -20; }
         if !image.valid { return -19; }
         let linear: Array<F32,256> = ak_texture_linear();
-        push(&mut result.textures,ak_texture_build(move image,&linear));
+        let meta: Buffer<U8> = ak_texture_meta(name);
+        let path: Slice<U8> = slice(&meta,0,len(&meta));
+        let mut side: AkTextureSide = zero<AkTextureSide>();
+        if len(&job.root) != 0 || len(&job.package_) == 0 {
+            side.path = ak_asset_join(slice(&job.root,0,len(&job.root)),path);
+        }
+        for i in 0..len(&job.media) {
+            let e: &AkLevelRange = &job.media[i];
+            if e.size == 8 && ak_text_equal(slice(&e.name,0,len(&e.name)),path) {
+                side = AkTextureSide(ak_text_copy(slice(&job.package_,0,len(&job.package_))),e.offset,e.digest);
+                break;
+            }
+        }
+        push(&mut result.textures,ak_texture_import(move image,&linear,false,false,ak_texture_read_side(&side)));
         return 0;
     }
 

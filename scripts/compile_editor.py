@@ -22,3 +22,9 @@ modules[dlm / "vk_id_shaders.dlm"] = ("module ak.vk_id_shaders\n\nnative {\n"
 for path, text in modules.items():
     if not path.exists() or path.read_text() != text:
         path.write_text(text, encoding="utf-8", newline="\n")
+
+scopes = []
+emit("ak_editor_scopes.comp", "editor_scopes", "editor/studio", collection=scopes)
+(dlm / "editor/scope_shader.dlm").write_text(
+    "module ak.editor.scope_shader\n\nnative {\n" + scopes[0] + "\n}\n", encoding="utf-8", newline="\n")
+(dlm / "editor/studio.dlm").write_text(modules[dlm / "editor/studio.dlm"], encoding="utf-8", newline="\n")

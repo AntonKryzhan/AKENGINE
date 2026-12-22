@@ -72,7 +72,8 @@ native {
             job.transfer.root = ak_text_copy(slice(&source.root,0,len(&source.root)));
             job.transfer.package_path = ak_text_copy(slice(&source.package_path,0,len(&source.package_path)));
         }
-        if job.kind == 2 || job.kind == 0x80000002 {
+        if job.kind == 2 || job.kind == 0x80000002 || job.kind == 0xc0000002 {
+            job.transfer.options = ak_texture_side(source,path);
             job.transfer.format = ak_stream_format(path);
             job.transfer.header = job.transfer.format <= 3;
             if job.transfer.format == 0 { return -20; }
@@ -137,6 +138,7 @@ native {
         if len(path) == 0 { return 0; }
         let mut key: AkAssetGuid = ak_asset_guid(path);
         if kind == 0x80000002 { key.high = key.high ^ U64(0x8000000000000000); }
+        if kind == 0xc0000002 { key.high = key.high ^ U64(0xc000000000000000); }
         let mut id: USize = ak_stream_find(&*stream,path,key);
         if id == 0 { id = ak_stream_insert(stream,source,path,key,kind,limit); }
         let job: &mut AkStreamJob = &mut stream.jobs[id-1];
@@ -263,7 +265,7 @@ native {
             job.required = result.resident;
             return false;
         }
-        if (job.kind >= 1 && job.kind <= 3) || job.kind == 0x80000002 {
+        if (job.kind >= 1 && job.kind <= 3) || job.kind == 0x80000002 || job.kind == 0xc0000002 {
             if !ak_resource_commit_decoded(manager,job.handle_,result.resident) {
                 ak_stream_fail(job,manager,stats,-22,0);
                 return true;

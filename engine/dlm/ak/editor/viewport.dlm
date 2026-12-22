@@ -112,6 +112,7 @@ native {
         if app.sky_panel && app.sky_page != 0 { solo = app.fx_solo; }
         let mut query: U64 = 0;
         if app.play.panel && app.query.open { query = app.query.revision; }
+        if app.grade.open { solo = solo+1024; }
         return AkViewStamp(solo,query,eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
             app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.gizmo_flags,app.desk.game);
     }

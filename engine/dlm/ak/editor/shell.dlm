@@ -3,6 +3,10 @@ import ak.editor.shelf
 
 native {
     fn ak_menu_entry(menu: USize, index: USize) -> U32 {
+        if menu == 9 && (index == 0 || index >= 16) {
+            if index == 0 { return 20; }
+            return 198+cast<U32>(index-16);
+        }
         let map_: Array<U32,304> = array<Array<U32,304>>(
             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
             11,37,36,38,6,29,7,30,31,35,62,0,0,0,0,0,
@@ -38,6 +42,11 @@ native {
         }
         if id == 187 { return "TEXGEN"; }
         if id == 197 { return "Physics Queries..."; }
+        if id == 201 { return "Create prefab variant"; }
+        if id == 202 { return "Sync linked prefabs"; }
+        if id == 198 { return "Sprite"; }
+        if id == 199 { return "Animation"; }
+        if id == 200 { return "Rect Transform"; }
         if id >= 188 && id <= 196 {
             let titles: Array<Utf8,9> = array<Array<Utf8,9>>("Health","Weapon","Object Pool","Scripts...","Particles","Material","World cell","Bounds","Instantiate prefab...");
             return titles[cast<USize>(id)-188];
@@ -114,7 +123,15 @@ native {
         if id == 196 { return true; }
         if !ak_command_enabled(&app.doc,17) { return false; }
         let item: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
+        if id == 201 { return !app.stage.active && len(&item.prefab) != 0; }
+        if id == 202 { return !app.stage.active; }
         if item.widget.kind != 0 { return false; }
+        if id == 198 {
+            return item.terrain.cells == 0 && item.emitter.mode == 0 && !item.surface.enabled &&
+                ((item.components & U32(16)) == 0 || ((item.components & U32(64)) == 0 && ak_edit_equal(&item.mesh.mesh,utf8_bytes("builtin:plane"))));
+        }
+        if id == 199 { return (item.modules & U32(262144)) != 0 && (item.components & U32(16)) != 0; }
+        if id == 200 { return (item.components & U32(92)) == 0 && item.family.children == 0 && item.family.parent.index == 0; }
         if id == 188 { return item.health.maximum == 0.0; }
         if id == 189 { return item.weapon.magazine == 0; }
         if id == 190 { return item.life.profile.capacity == 0 && ak_pool_allowed(&app.doc.live.scene,app.doc.live.selected); }
@@ -129,6 +146,33 @@ native {
     fn ak_module_add(app: &mut AkEditor, id: U32) -> Unit {
         let target: AkEntityId = app.doc.live.selected;
         app.inspector = 0; app.desk.groups = 0; resize(&mut app.desk.properties,0);
+        if id == 202 { ak_link_refresh(&mut app.doc); return; }
+        if id == 201 && ak_module_available(&*app,id) {
+            let mut name: Buffer<U8> = ak_edit_copy(&app.doc.live.scene.world.entities[cast<USize>(target.index)-1].name);
+            ak_text_append(&mut name,utf8_bytes("_Variant"));
+            let path: Buffer<U8> = ak_prefab_unique(&*app,slice(&name,0,len(&name)));
+            if ak_prefab_publish(&mut app.doc,slice(&path,0,len(&path)),false,true) {
+                app.scanned = false; app.desk.attempted = false;
+                app.notice = ak_text_copy(utf8_bytes("Variant created  /  ")); ak_text_append(&mut app.notice,slice(&path,0,len(&path)));
+            }
+            return;
+        }
+        if id >= 198 && id <= 200 {
+            if !ak_module_available(&*app,id) { return; }
+            let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+            {
+            let e: &mut AkEntity = &mut next.scene.world.entities[cast<USize>(target.index)-1];
+            if id == 198 {
+                if (e.components & U32(16)) == 0 {
+                    ak_ecs_set_mesh(e,AkEntityMesh(ak_text_copy(utf8_bytes("builtin:plane")),ak_text_copy(utf8_bytes("builtin:default"))));
+                }
+                if !ak_ecs_set_sprite(e,ak_sprite_default()) { return; }
+            } else if id == 199 { e.modules = e.modules & ~U32(262272); }
+            else { e.widget = ak_widget_default(1); next.scene.world.ui_revision = next.scene.world.ui_revision+1; }
+            }
+            if ak_edit_apply(&mut app.doc,move next,id != 199,false) && id == 200 { ak_desk_action(app,48); }
+            return;
+        }
         if id == 196 { ak_editor_dialog(app,2820); return; }
         if (id == 188 && ak_editor_health_preset(app,0)) || (id == 189 && ak_editor_weapon_write(app,ak_weapon_default(0))) {
             app.play.panel = false;
@@ -319,7 +363,7 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if app.grade.open { return ak_editor_key(app,event); }
+        if app.grade.open || app.importer.open { return ak_editor_key(app,event); }
         if app.tex.open && app.tex.tab == 2 && !app.play.active && !app.graphics.open && !app.project_panel &&
             app.field_ == 0 && app.desk.menu == 0 && ak_tex_browser_key(app,r.viewport,event) { return true; }
         if app.tex.open && ak_tex_number_key(&mut app.tex,event) { return true; }
@@ -458,6 +502,9 @@ native {
     }
 
     fn ak_inspect_press(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32, row: USize, f: USize) -> Bool {
+        if f < 896 && !app.play.active && (ak_input_key(&app.input,0x1ffe9).down || ak_input_key(&app.input,0x1ffea).down) {
+            if ak_link_revert_field(&mut app.doc,f) { app.notice = ak_text_copy(utf8_bytes("Field restored from prefab")); return true; }
+        }
         if f >= 896 && f <= 899 { app.preview_revision = 0; return true; }
         if f >= 900 {
             let section: USize = f-900;
@@ -476,6 +523,7 @@ native {
                 }
                 if edge <= n+39 && ak_module_switch(section) { ak_module_change(app,section,false); return true; }
             }
+            if section == 13 && !app.ui.open { ak_desk_action(app,48); return true; }
             if section == 1 && x >= r.properties.x+r.properties.w-53 { ak_menu_open(app,8,x,y); }
             else {
                 if ak_inspect_filtering(&*app) { resize(&mut app.desk.properties,0); app.inspector = 0; }

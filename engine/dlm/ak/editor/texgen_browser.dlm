@@ -52,10 +52,10 @@ native {
         let lines: I32 = (n+p.cols-1)/p.cols;
         p.end = ak_desk_clamp(lines-p.rows,0,lines);
         p.first = ak_desk_clamp(cast<I32>(t.browser.first)/p.cols,0,p.end);
-        p.track = AkRect(p.cards.x+p.cards.w+2,p.cards.y,11,p.cards.h);
+        p.track = AkRect(p.cards.x+p.cards.w+2,p.cards.y,16,p.cards.h);
         p.thumb = p.track;
         if p.end > 0 {
-            p.thumb.h = ak_desk_clamp(p.track.h*p.rows/lines,22,p.track.h-1);
+            p.thumb.h = ak_desk_clamp(p.track.h*p.rows/lines,32,p.track.h-1);
             p.thumb.y = p.track.y+(p.track.h-p.thumb.h)*p.first/p.end;
         }
         p.reset = AkRect(x+(p.cards.w-152)/2,p.cards.y+p.cards.h/2+12,152,28);

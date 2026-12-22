@@ -15,6 +15,7 @@ native {
         model: AkObjModel; materials: AkMtlData; texture: AkTexture; sections: Buffer<USize>;
     }
     record AkStreamTransfer repr(C) {
+        options: AkTextureSide;
         logical: Buffer<U8>; root: Buffer<U8>; package_path: Buffer<U8>;
         path: Buffer<U8>; offset: U64; size: U64; expected: U64; hash: U64;
         bytes: Buffer<U8>; start: USize; done: USize; count: USize;
@@ -71,6 +72,10 @@ native {
     }
 
     fn ak_stream_texture(input: Slice<U8>, format: U32, raw: Bool) -> AkTexture {
+        return ak_stream_import(input,format,raw,false,zero<AkTextureImport>());
+    }
+
+    fn ak_stream_import(input: Slice<U8>, format: U32, raw: Bool, normal: Bool, options: AkTextureImport) -> AkTexture {
         let mut image: AkImage = zero<AkImage>();
         if format == 1 { image = ak_image_png(input); }
         else if format == 2 { image = ak_image_bmp(input); }
@@ -78,7 +83,7 @@ native {
         else if format == 4 { image = ak_image_composite(input); }
         if !image.valid { return zero<AkTexture>(); }
         let linear: Array<F32,256> = ak_texture_linear();
-        return ak_texture_build_mode(move image,&linear,raw);
+        return ak_texture_import(move image,&linear,raw,normal,options);
     }
 
     fn ak_stream_choose_order(mesh: &mut AkMesh, order: &mut AkMeshOrder, original: Bool) -> Unit {
@@ -164,8 +169,10 @@ native {
             result.resident = ak_stream_mesh_size(&model)+cast<U64>(extra+
                 len(&result.decoded.order.indices)*size_of<U32>()+len(&result.decoded.order.meshlets)*size_of<AkMeshlet>());
             result.decoded.model = move model;
-        } else if result.transfer.kind == 2 || result.transfer.kind == 0x80000002 {
-            let texture: AkTexture = ak_stream_texture(input,result.transfer.format,result.transfer.kind == 0x80000002);
+        } else if result.transfer.kind == 2 || result.transfer.kind == 0x80000002 || result.transfer.kind == 0xc0000002 {
+            let options: AkTextureImport = ak_texture_read_side(&result.transfer.options);
+            let texture: AkTexture = ak_stream_import(input,result.transfer.format,result.transfer.kind != 2,
+                result.transfer.kind == 0xc0000002,options);
             if len(&texture.levels) == 0 { result.status = -19; return; }
             result.resident = cast<U64>(len(&texture.pixels)*size_of<U32>()+len(&texture.levels)*size_of<AkTextureLevel>());
             result.decoded.texture = move texture;

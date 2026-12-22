@@ -43,7 +43,7 @@ native {
         if len(path) == 0 { return ak_render_fail(store_,reference,0,-14); }
         for i in 0..len(&store_.textures) {
             let cached: &AkRenderFileIndex = &store_.textures[i];
-            if cached.normal == normal && store_.library.textures[cached.index].raw == raw &&
+            if cached.normal == normal && (store_.library.textures[cached.index].raw == raw || store_.library.textures[cached.index].options.normal || store_.library.textures[cached.index].options.codec == 4 || store_.library.textures[cached.index].options.codec == 5) &&
                 ak_text_equal(slice(&cached.path,0,len(&cached.path)),path) { return cached.index; }
         }
         let png: Bool = ak_asset_has_extension(path,utf8_bytes(".png"));
@@ -60,7 +60,7 @@ native {
         else { image = ak_image_composite(content); }
         if !image.valid { return ak_render_fail(store_,path,0,-19); }
         let index: USize = len(&store_.library.textures);
-        let loaded: AkTexture = ak_texture_build_semantic(move image,&store_.library.linear,raw,normal);
+        let loaded: AkTexture = ak_texture_import(move image,&store_.library.linear,raw,normal,ak_texture_options(source,path));
         push(&mut store_.library.textures,move loaded);
         push(&mut store_.textures,AkRenderFileIndex(ak_text_copy(path),index,normal));
         return index;

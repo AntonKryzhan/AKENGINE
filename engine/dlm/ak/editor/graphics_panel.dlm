@@ -83,7 +83,9 @@ native {
     }
 
     fn ak_gfx_row(l: AkGraphicsLayout, row: USize) -> AkRect {
-        return AkRect(l.rows.x,l.rows.y+cast<I32>(row)*l.step,l.rows.w,l.step);
+        let mut width: I32 = l.rows.w;
+        if l.count > l.visible { width = width-16; }
+        return AkRect(l.rows.x,l.rows.y+cast<I32>(row)*l.step,width,l.step);
     }
 
     fn ak_gfx_value(row: AkRect, i: USize, segment: USize) -> AkRect {
@@ -278,6 +280,7 @@ native {
             ak_rect(&mut c.frame,AkRect(row.x,row.y,row.w,1),0xff343b46);
             ak_gfx_control(c,row,app,ak_gfx_order(panel.tab,l.first+j),panel.hot == 101+j);
         }
+        ak_scroll_draw(&mut c.frame,l.rows,l.first,l.count,l.visible);
         let hint: AkRect = AkRect(b.x+12,b.y+b.h-71,b.w-24,28);
         ak_rect(&mut c.frame,AkRect(b.x,hint.y,b.w,28),0xff191f27);
         if len(&app.doc.error) != 0 { ak_ui_text(c,hint,slice(&app.doc.error,0,len(&app.doc.error)),13,0xffffb392); }
@@ -327,6 +330,16 @@ native {
 
     fn ak_gfx_pointer(app: &mut AkEditor, r: AkWorkspace, x: I32, y: I32, kind: U64, button: U64) -> Bool {
         let l: AkGraphicsLayout = ak_gfx_layout(r,&app.graphics);
+        if kind == 2 && button == 1 && l.count > l.visible && ak_rect_hit(l.rows,x,y) && x >= l.rows.x+l.rows.w-14 {
+            let thumb: AkRect = ak_scroll_thumb(l.rows,l.first,l.count,l.visible);
+            if thumb.h > 0 {
+                let mut offset: I32 = y-thumb.y;
+                if offset < 0 || offset >= thumb.h { offset = thumb.h/2; }
+                app.scroll = AkScrollDrag(7,l.rows.y,l.rows.h-thumb.h,offset,l.count-l.visible);
+                ak_scroll_move(app,y);
+            }
+            return true;
+        }
         let hit: USize = ak_gfx_hit(l,x,y);
         if kind == 4 {
             if hit == app.graphics.hot { return false; }

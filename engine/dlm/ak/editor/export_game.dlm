@@ -36,6 +36,13 @@ native {
             return false;
         }
         ak_export_entry(manifest,logical,size.bytes,digest.hash);
+        if !ak_asset_has_extension(logical,utf8_bytes(".akimport")) {
+            let meta: Buffer<U8> = ak_texture_meta(physical);
+            if os_file_size(slice(&meta,0,len(&meta))).status == 0 {
+                let item: Buffer<U8> = ak_texture_meta(logical);
+                return ak_export_dependency(manifest,root,&item,block);
+            }
+        }
         return true;
     }
 

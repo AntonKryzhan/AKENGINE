@@ -69,6 +69,12 @@ native {
             if v > 0.996 { g.white = g.white+1; }
             g.samples = g.samples+1;
         }
+        ak_cc_plot(g,move bins,top);
+    }
+
+    fn ak_cc_plot(g: &mut AkGradePanel, bins: Buffer<U32>, top: U32) -> Unit {
+        let tile: USize = 180*124;
+        resize(&mut g.plots,4*tile);
         let peak: F32 = log(1.0+cast<F32>(top));
         for x in 0..180 {
             let level: F32 = log(1.0+cast<F32>(bins[x]))/peak;
@@ -149,6 +155,9 @@ native {
 
     fn ak_cc_mouse(app: &mut AkEditor, layout: AkWorkspace, x: I32, y: I32, kind: U64, button: U64) -> Bool {
         let r: AkRect = ak_cc_box(layout);
+        if kind == 2 && ak_rect_hit(AkRect(r.x+518,r.y+290,230,26),x,y) {
+            app.grade.hdr = !app.grade.hdr; app.grade.dirty = true; return true;
+        }
         if kind == 2 || kind == 8 {
             for i in 0..21 {
                 let p: AkRect = ak_cc_control(r,i);
@@ -166,9 +175,14 @@ native {
                     }
                     app.grade.before = false; app.grade.dirty = true;
                 } else if kind == 2 && button == 1 {
-                    if i < 16 { app.grade.space = i-8; app.grade.before = false; app.grade.dirty = true; }
+                    if i < 16 {
+                        if i == 13 && app.grade.space == 5 { app.grade.space = 8; }
+                        else if i == 13 && app.grade.space == 8 { app.grade.space = 9; }
+                        else { app.grade.space = i-8; }
+                        app.grade.before = false; app.grade.dirty = true;
+                    }
                     else if i == 16 { app.grade.before = !app.grade.before; app.grade.dirty = true; }
-                    else if i == 17 { ak_cc_capture(app); }
+                    else if i == 17 { app.grade.dirty = true; resize(&mut app.grade.input,0); }
                     else if i == 18 { ak_cc_reset(&mut app.grade,1.0); app.grade.before = false; }
                     else if i == 19 { app.grade.open = false; }
                     else { ak_cc_apply(app); }

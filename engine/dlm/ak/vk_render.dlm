@@ -219,8 +219,8 @@ native {
         if status.result != 0 { return status; }
         for i in 0..len(&textures) {
             let view: OpaqueHandle = resource_get(&textures[i]).view;
-            ak_vk_update_texture(api,vk,sets[i*2],view,false);
-            ak_vk_update_texture(api,vk,sets[i*2+1],view,true);
+            ak_vk_update_texture(api,vk,sets[i*2],view,false,i < len(&library.textures) && library.textures[i].options.point);
+            ak_vk_update_texture(api,vk,sets[i*2+1],view,true,i < len(&library.textures) && library.textures[i].options.point);
         }
 
         if output.perf.serial != 0 {

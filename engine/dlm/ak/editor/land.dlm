@@ -520,6 +520,12 @@ native {
             let old: Bool = len(&a.layers) != 0 || len(&a.paint) != 0;
             let current: Bool = len(&b.layers) != 0 || len(&b.paint) != 0;
             if old != current || slot >= len(&doc.library.bindings) { full = true; }
+            if !full {
+                let shared: USize = doc.library.bindings[slot].mesh;
+                for k in 0..len(&doc.library.bindings) {
+                    if k != slot && doc.library.bindings[k].mesh == shared { full = true; break; }
+                }
+            }
             if a.streaming || b.streaming || a.scatter != b.scatter || a.scatter_generation != b.scatter_generation { full = true; }
             if ak_land_has_pbr(a) || ak_land_has_pbr(b) { full = true; }
             if current && ak_land_texture_changed(a,b) { push(&mut paint,slot); }

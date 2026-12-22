@@ -1,6 +1,7 @@
 module ak.editor.prefab
 import ak.editor.document
 import ak.settings
+import ak.editor.properties
 
 native {
     fn ak_family_find(world: &AkWorld, name: Slice<U8>, by_id: Bool) -> AkEntityId {
@@ -173,7 +174,7 @@ native {
             if mode != 0 { item.camera.primary = i == 0 && primary; }
             if i == 0 {
                 if mode != 0 { item.name = ak_edit_copy(&name); }
-                if mode != 2 { item.prefab = ak_text_copy(path); }
+                if mode != 2 { item.prefab = ak_text_copy(path); item.prefab_rev = 0; }
             }
             let goal: AkEntityId = ak_prefab_target(&ids,item.goal,mode == 2);
             if item.goal.index != 0 && goal.index == 0 { return none; }
@@ -221,7 +222,257 @@ native {
         return ak_edit_commit(doc,move next,true);
     }
 
+    // Immutable content snapshots let an instance distinguish inherited values from its own edits.
+    fn ak_link_file(root: &Buffer<U8>, stamp: U64) -> Buffer<U8> {
+        let mut path: Buffer<U8> = ak_text_copy(utf8_bytes(".akrefs/"));
+        ak_text_unsigned(&mut path,stamp);
+        ak_text_append(&mut path,utf8_bytes(".akbase"));
+        return ak_asset_join(slice(root,0,len(root)),slice(&path,0,len(&path)));
+    }
+
+    fn ak_link_cache(root: &Buffer<U8>, scene: &AkScene) -> U64 {
+        let mut data_: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(scene,&mut data_) != 0 { return 0; }
+        let stamp: U64 = ak_edit_digest(&data_);
+        let path: Buffer<U8> = ak_link_file(root,stamp);
+        let full: Slice<U8> = slice(&path,0,len(&path));
+        if os_file_size(full).status == 0 { return stamp; }
+        if os_make_directories(slice(&path,0,ak_settings_parent(full))) != 0 ||
+            os_file_write_atomic(full,slice(&data_,0,len(&data_))) != 0 { return 0; }
+        return stamp;
+    }
+
+    // Merge canonical scene records. The key is the record type, local handle and
+    // occurrence. Quoted UTF-8 fields, including escaped quotes, stay indivisible.
+    record AkLinkRow repr(C) { start: USize; count: USize; key: U64; used: Bool; }
+    fn ak_link_token(s: Slice<U8>, pos: &mut USize) -> AkSceneSpan {
+        while *pos < len(s) && s[*pos] <= 32 { *pos = *pos+1; }
+        let at: USize = *pos;
+        if at < len(s) && s[at] == 34 {
+            *pos = *pos+1;
+            while *pos < len(s) {
+                let b: U8 = s[*pos]; *pos = *pos+1;
+                if b == 34 { break; }
+                if b == 92 && *pos < len(s) { *pos = *pos+1; }
+            }
+        } else { while *pos < len(s) && s[*pos] > 32 { *pos = *pos+1; } }
+        return AkSceneSpan(at,*pos-at,0,false);
+    }
+
+    fn ak_link_rows(s: &Buffer<U8>) -> Buffer<AkLinkRow> {
+        let mut rows: Buffer<AkLinkRow> = buffer<AkLinkRow>(0);
+        let mut i: USize = 0;
+        while i < len(s) {
+            let at: USize = i;
+            while i < len(s) && (*s)[i] != 10 { i = i+1; }
+            let row: Slice<U8> = slice(s,at,i-at);
+            let mut k: USize = 0;
+            let nameSpan: AkSceneSpan = ak_link_token(row,&mut k); let name: Slice<U8> = slice(&row,nameSpan.start,nameSpan.count);
+            if len(name) != 0 && !ak_text_equal(name,utf8_bytes("name")) && !ak_text_equal(name,utf8_bytes("AKSCENE")) {
+                ak_link_token(row,&mut k); ak_link_token(row,&mut k);
+                push(&mut rows,AkLinkRow(at,i-at,ak_asset_hash(slice(s,at,k),14695981039346656037),false));
+            }
+            i = i+1;
+        }
+        return move rows;
+    }
+
+    fn ak_link_find(rows: &mut Buffer<AkLinkRow>, key: U64, near_: USize) -> AkLinkRow {
+        if near_ < len(rows) && (*rows)[near_].key == key && !(*rows)[near_].used {
+            (*rows)[near_].used = true; return (*rows)[near_];
+        }
+        for i in 0..len(rows) {
+            if !(*rows)[i].used && (*rows)[i].key == key { (*rows)[i].used = true; return (*rows)[i]; }
+        }
+        return zero<AkLinkRow>();
+    }
+
+    fn ak_link_merge(base: &Buffer<U8>, local: &Buffer<U8>, fresh: &Buffer<U8>) -> AkSceneLoad {
+        let mut old: Buffer<AkLinkRow> = ak_link_rows(base);
+        let mut now: Buffer<AkLinkRow> = ak_link_rows(local);
+        let src: Buffer<AkLinkRow> = ak_link_rows(fresh);
+        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 37\nname \"Linked\"\n"));
+        for i in 0..len(&src) {
+            let a: AkLinkRow = ak_link_find(&mut old,src[i].key,i);
+            let b: AkLinkRow = ak_link_find(&mut now,src[i].key,i);
+            if a.count != 0 && b.count == 0 { continue; }
+            let v: Slice<U8> = slice(fresh,src[i].start,src[i].count);
+            let u: Slice<U8> = slice(base,a.start,a.count);
+            let w: Slice<U8> = slice(local,b.start,b.count);
+            if b.count == 0 || ak_text_equal(u,w) { ak_text_append(&mut out,v); }
+            else if a.count == 0 || ak_text_equal(u,v) { ak_text_append(&mut out,w); }
+            else {
+                let mut x: USize = 0; let mut y: USize = 0; let mut z: USize = 0;
+                while z < len(v) {
+                    let sourceSpan: AkSceneSpan = ak_link_token(v,&mut z); let source: Slice<U8> = slice(&v,sourceSpan.start,sourceSpan.count);
+                    let beforeSpan: AkSceneSpan = ak_link_token(u,&mut x); let before: Slice<U8> = slice(&u,beforeSpan.start,beforeSpan.count);
+                    let valueSpan: AkSceneSpan = ak_link_token(w,&mut y); let value: Slice<U8> = slice(&w,valueSpan.start,valueSpan.count);
+                    if len(value) == 0 || len(before) == 0 { return AkSceneLoad(zero<AkScene>(),-1,0); }
+                    if ak_text_equal(before,value) { ak_text_append(&mut out,source); }
+                    else { ak_text_append(&mut out,value); }
+                    if z < len(v) { push(&mut out,U8(32)); }
+                }
+                if x < len(u) || y < len(w) { return AkSceneLoad(zero<AkScene>(),-1,0); }
+            }
+            push(&mut out,U8(10));
+        }
+        for i in 0..len(&now) {
+            let b: AkLinkRow = now[i];
+            if b.used { continue; }
+            let a: AkLinkRow = ak_link_find(&mut old,b.key,i);
+            if a.count != 0 {
+                if !ak_text_equal(slice(base,a.start,a.count),slice(local,b.start,b.count)) { return AkSceneLoad(zero<AkScene>(),-1,0); }
+                continue;
+            }
+            ak_text_append(&mut out,slice(local,b.start,b.count)); push(&mut out,U8(10));
+        }
+        return ak_scene_parse_mode(slice(&out,0,len(&out)),true);
+    }
+
+    fn ak_link_flat(src: &AkScene, id: AkEntityId, output: &mut Buffer<U8>) -> Bool {
+        let mut scene: AkScene = AkScene(ak_text_copy(utf8_bytes("Linked")),zero<AkWorld>(),ak_physics_default(),zero<AkCharacterSystem>());
+        let key: AkEntityId = ak_prefab_copy(&mut scene,src,id,0,zero<AkEntityId>(),zero<AkWorldPosition>(),utf8_bytes(""));
+        if key.index == 0 { return false; }
+        let at: USize = cast<USize>(key.index)-1;
+        scene.world.entities[at].name = ak_text_copy(utf8_bytes("Root"));
+        ak_ecs_set_transform(&mut scene.world.entities[at],AkEulerTransform(zero<AkVec3>(),zero<AkVec3>(),AkVec3(1.0,1.0,1.0)));
+        ak_edit_position(&mut scene.world.entities[at],zero<AkWorldPosition>());
+        if ak_tree_sync(&mut scene.world) < 0 { return false; }
+        ak_physics_sync_transforms(&mut scene.physics,&scene.world);
+        return ak_scene_encode(&scene,output) == 0;
+    }
+
+    fn ak_link_take(scene: &mut AkScene) -> AkScene { return move *scene; }
+
+    fn ak_link_update(scene: &mut AkScene, id: AkEntityId, path: Slice<U8>, root: &Buffer<U8>, source: &AkScene, stamp: U64) -> Bool {
+        let at: USize = cast<USize>(id.index)-1;
+        let old: U64 = scene.world.entities[at].prefab_rev;
+        if old == stamp { return true; }
+        if old == 0 { scene.world.entities[at].prefab_rev = stamp; return true; }
+        let file: Buffer<U8> = ak_link_file(root,old);
+        let bytes: OsRead = os_file_read(slice(&file,0,len(&file)),536870912);
+        if bytes.status != 0 || ak_edit_digest(&bytes.bytes) != old { return false; }
+        let original: AkSceneLoad = ak_scene_parse_mode(slice(&bytes.bytes,0,len(&bytes.bytes)),true);
+        if original.status != 0 { return false; }
+        let mut base: Buffer<U8> = buffer<U8>(0);
+        let mut local: Buffer<U8> = buffer<U8>(0);
+        let mut fresh: Buffer<U8> = buffer<U8>(0);
+        if !ak_link_flat(&original.scene,ak_ecs_id_at(&original.scene.world,0),&mut base) ||
+            !ak_link_flat(&*scene,id,&mut local) || !ak_link_flat(source,ak_ecs_id_at(&source.world,0),&mut fresh) { return false; }
+        let merged: AkSceneLoad = ak_link_merge(&base,&local,&fresh);
+        if merged.status != 0 { return false; }
+        let mut work: AkDocument = zero<AkDocument>();
+        work.live.scene = ak_link_take(scene);
+        work.live.selected = id;
+        let point: AkWorldPosition = ak_ecs_position(&work.live.scene.world.entities[at]);
+        let ok: Bool = ak_link_place(&mut work,&merged.scene,ak_ecs_id_at(&merged.scene.world,0),path,point,true,stamp,true);
+        *scene = move work.live.scene;
+        return ok;
+    }
+
+    fn ak_link_expand(scene: &mut AkScene, root: &Buffer<U8>, chain: &mut Buffer<U64>, depth: USize) -> Bool {
+        if depth > 24 { return false; }
+        let mut ids: Buffer<AkEntityId> = buffer<AkEntityId>(0);
+        for i in 0..len(&scene.world.order) {
+            let key: U32 = ak_tree_key(&scene.world,i);
+            if len(&scene.world.entities[cast<USize>(key)-1].prefab) != 0 {
+                push(&mut ids,AkEntityId(key,scene.world.slots[cast<USize>(key)-1].generation));
+            }
+        }
+        let mut done: Buffer<U64> = buffer<U64>(0);
+        for i in 0..len(&ids) {
+            let id: AkEntityId = ids[i];
+            if ak_ecs_row(&scene.world,id) == 0 { continue; }
+            let name: Buffer<U8> = ak_edit_copy(&scene.world.entities[cast<USize>(id.index)-1].prefab);
+            let path: Slice<U8> = slice(&name,0,len(&name));
+            if len(path) == 0 { continue; }
+            let code: U64 = ak_edit_digest(&name);
+            for j in 0..len(chain) { if (*chain)[j] == code { return false; } }
+            let mut seen: Bool = false;
+            for j in 0..len(&done) { if done[j] == code { seen = true; break; } }
+            if seen { continue; }
+            push(&mut done,code);
+            let file: Buffer<U8> = ak_asset_join(slice(root,0,len(root)),path);
+            let bytes: OsRead = os_file_read(slice(&file,0,len(&file)),536870912);
+            if bytes.status != 0 { return false; }
+            let mut asset: AkSceneLoad = ak_scene_parse_mode(slice(&bytes.bytes,0,len(&bytes.bytes)),true);
+            if asset.status != 0 || len(&asset.scene.world.order) == 0 { return false; }
+            push(chain,code);
+            if !ak_link_expand(&mut asset.scene,root,chain,depth+1) { return false; }
+            resize(chain,len(chain)-1);
+            let stamp: U64 = ak_link_cache(root,&asset.scene);
+            if stamp == 0 { return false; }
+            for j in i..len(&ids) {
+                let which: AkEntityId = ids[j];
+                if ak_ecs_row(&scene.world,which) == 0 { continue; }
+                if ak_edit_equal(&scene.world.entities[cast<USize>(which.index)-1].prefab,path) &&
+                    !ak_link_update(scene,which,path,root,&asset.scene,stamp) { return false; }
+            }
+        }
+        return true;
+    }
+
+    fn ak_link_revert_field(doc: &mut AkDocument, field_: USize) -> Bool {
+        let selected: AkEntityId = doc.live.selected;
+        let mut id: AkEntityId = selected;
+        let mut stamp: U64 = 0;
+        for depth in 0..len(&doc.live.scene.world.order) {
+            if ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+            let e: &AkEntity = &doc.live.scene.world.entities[cast<USize>(id.index)-1];
+            stamp = e.prefab_rev;
+            if stamp != 0 { break; }
+            id = e.family.parent;
+        }
+        if stamp == 0 { return false; }
+        let file: Buffer<U8> = ak_link_file(&doc.root,stamp);
+        let bytes: OsRead = os_file_read(slice(&file,0,len(&file)),536870912);
+        if bytes.status != 0 || ak_edit_digest(&bytes.bytes) != stamp { return false; }
+        let base: AkSceneLoad = ak_scene_parse_mode(slice(&bytes.bytes,0,len(&bytes.bytes)),true);
+        if base.status != 0 { return false; }
+        let ids: Buffer<AkEntityId> = ak_family_group(&doc.live.scene.world,id);
+        let source: Buffer<AkEntityId> = ak_family_group(&base.scene.world,ak_ecs_id_at(&base.scene.world,0));
+        for i in 0..len(&ids) {
+            if ids[i].index != selected.index || i >= len(&source) { continue; }
+            let e: &AkEntity = &base.scene.world.entities[cast<USize>(source[i].index)-1];
+            if !ak_property_present(e,field_) { return false; }
+            let text: Buffer<U8> = ak_property_text(e,field_,false);
+            return ak_edit_property(doc,field_,slice(&text,0,len(&text)));
+        }
+        return false;
+    }
+
+    fn ak_link_refresh(doc: &mut AkDocument) -> Bool {
+        let mut linked: Bool = false;
+        for i in 0..len(&doc.live.scene.world.order) {
+            if len(&doc.live.scene.world.entities[cast<USize>(doc.live.scene.world.order[i])-1].prefab) != 0 { linked = true; break; }
+        }
+        if !linked { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let none: AkEntityId = zero<AkEntityId>();
+        if !ak_edit_physics(&mut next.scene,&doc.live.scene,none,none) { return false; }
+        let mut chain: Buffer<U64> = buffer<U64>(0);
+        if !ak_link_expand(&mut next.scene,&doc.root,&mut chain,0) {
+            return ak_edit_fail(doc,"Prefab dependency missing, cyclic or conflicting. Original instances retained",utf8_bytes(""),0);
+        }
+        let mut before: Buffer<U8> = buffer<U8>(0);
+        let mut after: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&doc.live.scene,&mut before) != 0 || ak_scene_encode(&next.scene,&mut after) != 0 { return false; }
+        if ak_edit_equal(&before,slice(&after,0,len(&after))) { return true; }
+        if ak_ecs_row(&next.scene.world,next.selected) == 0 { next.selected = ak_ecs_id_at(&next.scene.world,0); }
+        return ak_edit_commit(doc,move next,true);
+    }
+
+    fn ak_edit_reload(doc: &mut AkDocument) -> Bool {
+        if !ak_document_read(doc) { return false; }
+        ak_link_refresh(doc);
+        return true;
+    }
+
     fn ak_prefab_save(doc: &mut AkDocument, path: Slice<U8>, apply: Bool) -> Bool {
+        return ak_prefab_publish(doc,path,apply,false);
+    }
+
+    fn ak_prefab_publish(doc: &mut AkDocument, path: Slice<U8>, apply: Bool, variant: Bool) -> Bool {
         let id: AkEntityId = doc.live.selected;
         if !ak_tree_path(path) || ak_ecs_row(&doc.live.scene.world,id) == 0 {
             return ak_edit_fail(doc,"Select an entity and a relative .akprefab path",path,0);
@@ -235,11 +486,33 @@ native {
         if root.index == 0 { return ak_edit_fail(doc,"Prefab contains an external reference or invalid component",path,0); }
         let folder: USize = ak_settings_parent(full);
         if folder != 0 && os_make_directories(slice(&full,0,folder)) != 0 { return ak_edit_fail(doc,"Cannot create prefab directory",path,0); }
+        let owner: &AkEntity = &doc.live.scene.world.entities[cast<USize>(id.index)-1];
+        if len(&owner.prefab) != 0 && !ak_edit_equal(&owner.prefab,path) && (apply || variant) {
+            output.world.entities[cast<USize>(root.index)-1].prefab = ak_edit_copy(&owner.prefab);
+            output.world.entities[cast<USize>(root.index)-1].prefab_rev = owner.prefab_rev;
+        } else if apply && present.status == 0 && ak_edit_equal(&owner.prefab,path) {
+            let previous: OsRead = os_file_read(full,536870912);
+            if previous.status != 0 { return false; }
+            let base: AkSceneLoad = ak_scene_parse_mode(slice(&previous.bytes,0,len(&previous.bytes)),true);
+            if base.status != 0 || len(&base.scene.world.order) == 0 { return false; }
+            let old: &AkEntity = &base.scene.world.entities[cast<USize>(base.scene.world.order[0])-1];
+            if len(&old.prefab) != 0 {
+                output.world.entities[cast<USize>(root.index)-1].prefab = ak_edit_copy(&old.prefab);
+                output.world.entities[cast<USize>(root.index)-1].prefab_rev = old.prefab_rev;
+            }
+        }
+        let mut chain: Buffer<U64> = buffer<U64>(0);
+        push(&mut chain,ak_asset_hash(path,14695981039346656037));
+        if !ak_link_expand(&mut output,&doc.root,&mut chain,0) {
+            return ak_edit_fail(doc,"Cycle or conflicting prefab dependency",path,0);
+        }
         let status: I32 = ak_scene_save(&output,full);
         if status != 0 { return ak_edit_fail(doc,"Cannot save prefab",path,status); }
         if apply { return true; }
+        let stamp: U64 = ak_link_cache(&doc.root,&output);
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         next.scene.world.entities[cast<USize>(id.index)-1].prefab = ak_text_copy(path);
+        next.scene.world.entities[cast<USize>(id.index)-1].prefab_rev = stamp;
         return ak_edit_apply(doc,move next,false,false);
     }
 
@@ -248,11 +521,20 @@ native {
         let file: Buffer<U8> = ak_asset_join(slice(&doc.root,0,len(&doc.root)),path);
         let bytes: OsRead = os_file_read(slice(&file,0,len(&file)),536870912);
         if bytes.status != 0 { return ak_edit_fail(doc,"Cannot read prefab",path,bytes.status); }
-        let loaded: AkSceneLoad = ak_scene_parse_mode(slice(&bytes.bytes,0,len(&bytes.bytes)),true);
+        let mut loaded: AkSceneLoad = ak_scene_parse_mode(slice(&bytes.bytes,0,len(&bytes.bytes)),true);
         let root: AkEntityId = ak_ecs_id_at(&loaded.scene.world,0);
         if loaded.status != 0 || root.index == 0 || loaded.scene.world.entities[cast<USize>(root.index)-1].family.parent.index != 0 {
             return ak_edit_fail(doc,"Invalid prefab",path,loaded.status);
         }
+        let mut source: AkScene = move loaded.scene;
+        let mut chain: Buffer<U64> = buffer<U64>(0);
+        if !ak_link_expand(&mut source,&doc.root,&mut chain,0) { return ak_edit_fail(doc,"Cannot resolve prefab links",path,0); }
+        let stamp: U64 = ak_link_cache(&doc.root,&source);
+        return ak_link_place(doc,&source,root,path,point,revert,stamp,false);
+    }
+
+    fn ak_link_place(doc: &mut AkDocument, source: &AkScene, root: AkEntityId, path: Slice<U8>, point: AkWorldPosition,
+                     revert: Bool, stamp: U64, batch: Bool) -> Bool {
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut mode: U32 = 1;
         let mut replace: AkEntityId = zero<AkEntityId>();
@@ -271,9 +553,12 @@ native {
                 return ak_edit_fail(doc,"Cannot replace externally constrained prefab",path,0);
             }
         } else if !ak_edit_physics(&mut next.scene,&doc.live.scene,replace,replace) { return false; }
-        next.selected = ak_prefab_copy(&mut next.scene,&loaded.scene,root,mode,replace,point,path);
+        next.selected = ak_prefab_copy(&mut next.scene,source,root,mode,replace,point,path);
         if next.selected.index == 0 { return ak_edit_fail(doc,"Prefab must contain one complete hierarchy",path,0); }
-        return ak_edit_commit(doc,move next,true);
+        next.scene.world.entities[cast<USize>(next.selected.index)-1].prefab_rev = stamp;
+        if !batch { return ak_edit_commit(doc,move next,true); }
+        doc.live = move next;
+        return true;
     }
 
     fn ak_prefab_action(doc: &mut AkDocument, action: USize) -> Bool {
@@ -282,13 +567,14 @@ native {
         let at: USize = cast<USize>(id.index)-1;
         let path: Buffer<U8> = ak_edit_copy(&doc.live.scene.world.entities[at].prefab);
         if len(&path) == 0 { return ak_edit_fail(doc,"Select a prefab root",utf8_bytes(""),0); }
-        if action == 0 { return ak_prefab_save(doc,slice(&path,0,len(&path)),true); }
+        if action == 0 { return ak_prefab_save(doc,slice(&path,0,len(&path)),true) && ak_link_refresh(doc); }
         if action == 1 {
             let point: AkWorldPosition = ak_ecs_position(&doc.live.scene.world.entities[at]);
             return ak_prefab_spawn(doc,slice(&path,0,len(&path)),point,true);
         }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         resize(&mut next.scene.world.entities[at].prefab,0);
+        next.scene.world.entities[at].prefab_rev = 0;
         return ak_edit_apply(doc,move next,false,false);
     }
 }

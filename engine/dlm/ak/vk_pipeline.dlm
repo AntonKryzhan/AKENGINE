@@ -23,7 +23,9 @@ native {
         pipeline: OpaqueHandle;
         descriptors: OpaqueHandle;
         repeat_sampler: OpaqueHandle;
+        point_repeat_sampler: OpaqueHandle;
         clamp_sampler: OpaqueHandle;
+        point_clamp_sampler: OpaqueHandle;
         drop_commandPool: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_fence: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_renderPass: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
@@ -49,8 +51,14 @@ native {
         if frame.clamp_sampler != ak_vk_null() {
             call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.clamp_sampler,null<U8>());
         }
+        if frame.point_clamp_sampler != ak_vk_null() {
+            call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.point_clamp_sampler,null<U8>());
+        }
         if frame.repeat_sampler != ak_vk_null() {
             call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.repeat_sampler,null<U8>());
+        }
+        if frame.point_repeat_sampler != ak_vk_null() {
+            call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.point_repeat_sampler,null<U8>());
         }
         if frame.pipeline_layout != ak_vk_null() {
             call_trusted(vkDestroyPipelineLayout,frame.drop_pipelineLayout,frame.logical,frame.pipeline_layout,null<U8>());
@@ -78,7 +86,7 @@ native {
     unsafe fn ak_vk_frame_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkFrame,ak_vk_frame_destroy> {
         let void_: OpaqueHandle = ak_vk_null();
         return resource(AkVkFrame(device.logical,void_,void_,void_,void_,void_,void_,void_,
-            void_,void_,void_,void_,void_,void_,
+            void_,void_,void_,void_,void_,void_,void_,void_,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyCommandPool),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyFence),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyRenderPass),
@@ -294,8 +302,16 @@ native {
             let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,1,&mut frame.repeat_sampler);
             if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
         }
+        if frame.point_repeat_sampler == ak_vk_null() {
+            let repeat_: I32 = ak_vk_sampler(api,frame.logical,false,0,&mut frame.point_repeat_sampler);
+            if repeat_ != 0 { return AkVkStatus(repeat_,"vkCreateSampler repeat"); }
+        }
         if frame.clamp_sampler == ak_vk_null() {
             let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,1,&mut frame.clamp_sampler);
+            if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
+        }
+        if frame.point_clamp_sampler == ak_vk_null() {
+            let clamp_: I32 = ak_vk_sampler(api,frame.logical,true,0,&mut frame.point_clamp_sampler);
             if clamp_ != 0 { return AkVkStatus(clamp_,"vkCreateSampler clamp"); }
         }
         let sizes: Array<VkDescriptorPoolSize,3> = array<Array<VkDescriptorPoolSize,3>>(
@@ -333,9 +349,10 @@ native {
         call_trusted(vkUpdateDescriptorSets,api.updateDescriptorSets,device,1,as_raw(borrowed_ptr(&write_)),0,null<U8>());
     }
 
-    unsafe fn ak_vk_update_texture(api: &AkVkApi, frame: &AkVkFrame, texture: OpaqueHandle, view: OpaqueHandle, clamp_: Bool) -> Unit {
+    unsafe fn ak_vk_update_texture(api: &AkVkApi, frame: &AkVkFrame, texture: OpaqueHandle, view: OpaqueHandle, clamp_: Bool, point: Bool) -> Unit {
         let mut sampler: OpaqueHandle = frame.repeat_sampler;
         if clamp_ { sampler = frame.clamp_sampler; }
+        if point { sampler = frame.point_repeat_sampler; if clamp_ { sampler = frame.point_clamp_sampler; } }
         ak_vk_write_image_descriptor(api,frame.logical,texture,0,sampler,view,5);
     }
 }

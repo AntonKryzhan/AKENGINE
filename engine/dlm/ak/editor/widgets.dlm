@@ -12,7 +12,8 @@ native {
 
     fn ak_widget_parent(world: &AkWorld, selected: AkEntityId) -> AkEntityId {
         let mut id: AkEntityId = selected;
-        while ak_ecs_row(world,id) != 0 {
+        for level in 0..len(&world.order) {
+            if ak_ecs_row(world,id) == 0 { break; }
             let e: &AkEntity = &world.entities[cast<USize>(id.index)-1];
             if e.widget.kind == 1 || e.widget.kind == 2 { return id; }
             id = e.family.parent;
