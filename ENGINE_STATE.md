@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Editor · Scene gizmos and wheel navigation
+
+Open Gizmos next to 2D or use View → Gizmos. Select a particle icon to see its spawn volume and initial velocity spread, even between bursts. Mesh centers and sprite icons start hidden. Layout → Save layout stores these choices in the existing editor layout. Scene and player formats are unchanged.
+
+In perspective view the wheel follows the cursor through the orbit pivot. Minimum travel per step is 0.25 m, 0.025 m with Ctrl or 1 m with Shift. Orthographic zoom stays anchored to the cursor. Run the workspace probe with `--gizmos` or `--gizmos-vulkan`.
+
 ## Editor · Components and geographic sky
 
 Use GameObject → Null Object for a transform, Add Component for optional object systems, and Systems for scene tools. The inspector can disable runtime modules without discarding authored values. Bounds and World cell expose the spatial data owned by the engine. Scene rotation and scale support axis dragging. Console → Copy includes the current selection and diagnostic history.

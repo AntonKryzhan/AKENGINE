@@ -12,7 +12,7 @@ native {
     record AkThumb repr(C) { key: USize; stamp: U64; image: AkFrameBuffer; }
     record AkDesk repr(C) {
         dock: AkDock; split: U32; before: AkDock; offset: I32;
-        hand: Bool; game: Bool; no_grid: Bool; no_gizmos: Bool;
+        hand: Bool; game: Bool; no_grid: Bool; no_gizmos: Bool; gizmo_flags: U32;
         menu: USize; item: USize; x: I32; y: I32; hover: U32;
         filter: Buffer<U8>; properties: Buffer<U8>; groups: U32;
         line: USize; folder_line: USize; history_line: USize; console_line: USize;
@@ -20,6 +20,13 @@ native {
         trail: AkSelectionTrail; paste: Bool; copied: AkEulerTransform; point: AkWorldPosition;
         log: Buffer<AkDeskMessage>; head: USize; digest: U64; revision: U64; error_only: Bool; playing: Bool; design: Bool;
         thumbs: Buffer<AkThumb>; clock: U64; attempted: Bool; pending_thumb: Bool; folder_hash: U64;
+    }
+
+    // Store deviations from the default set. Old layouts have zero in bytes 22..23.
+    // 0..7 are particle, camera, light, sound, decal, empty, mesh and sprite markers.
+    // 8..10 are transform handles, the orientation widget and emission guides.
+    fn ak_gizmo_visible(d: &AkDesk, kind: U32) -> Bool {
+        return !d.no_gizmos && ((d.gizmo_flags ^ U32(0x73f)) & (U32(1) << kind)) != 0;
     }
 
     fn ak_desk_name(id: U32) -> Utf8 {
@@ -132,12 +139,17 @@ native {
     }
 
     fn ak_dock_encode(d: AkDock) -> Buffer<U8> {
+        return ak_dock_pack(d,0);
+    }
+
+    fn ak_dock_pack(d: AkDock, options: U16) -> Buffer<U8> {
         let mut bytes: Buffer<U8> = buffer<U8>(32);
         write_le<U32>(&mut bytes,0,U32(0x31444b41));
         write_le<I32>(&mut bytes,4,d.left); write_le<I32>(&mut bytes,8,d.right);
         write_le<I32>(&mut bytes,12,d.bottom); write_le<U32>(&mut bytes,16,d.tab);
         if d.hidden { bytes[20] = 1; }
         if d.list { bytes[21] = 1; }
+        write_le<U16>(&mut bytes,22,options);
         let hash: U64 = ak_asset_hash(slice(&bytes,0,24),U64(14695981039346656037));
         write_le<U64>(&mut bytes,24,hash);
         return move bytes;
@@ -154,15 +166,22 @@ native {
     }
 
     fn ak_dock_store(d: &mut AkDock, project: &AkProject, doc: &AkDocument, save: Bool) -> Bool {
+        let mut options: U16 = 0;
+        return ak_dock_transfer(d,project,doc,save,&mut options);
+    }
+
+    fn ak_dock_transfer(d: &mut AkDock, project: &AkProject, doc: &AkDocument, save: Bool, options: &mut U16) -> Bool {
         let file: Buffer<U8> = ak_desk_layout_path(project,doc);
         let path: Slice<U8> = slice(&file,0,len(&file));
         if save {
-            let bytes: Buffer<U8> = ak_dock_encode(*d);
+            let bytes: Buffer<U8> = ak_dock_pack(*d,*options);
             return os_make_directories(slice(&file,0,ak_settings_parent(path))) == 0 &&
                 os_file_write_atomic(path,slice(&bytes,0,len(&bytes))) == 0;
         }
         let data_: OsRead = os_file_read(path,32);
-        return data_.status == 0 && ak_dock_decode(d,&data_.bytes);
+        if data_.status != 0 || !ak_dock_decode(d,&data_.bytes) { return false; }
+        *options = read_le<U16>(&data_.bytes,22);
+        return true;
     }
 
     fn ak_desk_component(doc: &mut AkDocument, id: U32) -> Bool {

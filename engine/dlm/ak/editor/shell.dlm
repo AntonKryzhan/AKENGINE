@@ -3,12 +3,12 @@ import ak.editor.shelf
 
 native {
     fn ak_menu_entry(menu: USize, index: USize) -> U32 {
-        let map_: Array<U32,288> = array<Array<U32,288>>(
+        let map_: Array<U32,304> = array<Array<U32,304>>(
             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
             11,37,36,38,6,29,7,30,31,35,62,0,0,0,0,0,
             14,9,10,94,92,93,11,5,17,91,69,70,68,88,90,0,
             11,1,2,3,4,33,34,39,40,64,65,196,0,0,0,0,
-            15,42,18,19,20,86,14,43,44,32,12,25,26,27,28,13,
+            15,42,18,19,20,86,14,43,300,32,12,25,26,27,28,13,
             15,46,47,48,49,50,51,52,53,54,55,56,41,62,90,180,
             6,59,60,45,61,82,83,0,0,0,0,0,0,0,0,0,
             14,12,17,94,92,93,11,64,65,69,70,68,5,1,2,0,
@@ -21,7 +21,8 @@ native {
             3,160,161,162,0,0,0,0,0,0,0,0,0,0,0,0,
             8,1,2,3,4,33,34,39,40,0,0,0,0,0,0,0,
             5,170,171,172,173,174,0,0,0,0,0,0,0,0,0,0,
-            7,181,182,183,184,185,186,187,0,0,0,0,0,0,0,0);
+            7,181,182,183,184,185,186,187,0,0,0,0,0,0,0,0,
+            15,44,301,302,303,304,305,306,307,308,32,309,310,311,312,313);
         return map_[menu*16+index];
     }
 
@@ -29,6 +30,12 @@ native {
 
     fn ak_menu_title(id: U32) -> Utf8 {
         if id < 95 { return ak_palette_title(id); }
+        if id >= 300 && id <= 313 {
+            let names: Array<Utf8,14> = array<Array<Utf8,14>>("Gizmos...","Particles","Cameras","Lights",
+                "Audio sources","Decals","Empty objects","Mesh centers","Sprites","Transform handles",
+                "Scene compass","Emission guides","Enable all","Reset defaults");
+            return names[cast<USize>(id)-300];
+        }
         if id == 187 { return "TEXGEN"; }
         if id == 197 { return "Physics Queries..."; }
         if id >= 188 && id <= 196 {
@@ -59,6 +66,7 @@ native {
     fn ak_menu_active(app: &AkEditor, id: U32) -> Bool {
         if id >= 46 && id <= 53 && app.tex.open { return false; }
         if id >= 100 && id <= 112 { return app.browser.kind == id-100; }
+        if id >= 301 && id <= 311 { return ak_gizmo_visible(&app.desk,id-301); }
         if id == 187 { return app.tex.open; }
         if id == 181 { return app.land.open; }
         if id == 182 || id == 183 { return app.sky_panel && app.sky_page == cast<USize>(id)-182; }
@@ -144,7 +152,8 @@ native {
             let y: I32 = box_.y+5+cast<I32>(i)*step;
             let mut enabled: Bool = (id < 95 && ak_desk_enabled(app,id)) ||
                 (id >= 100 && !app.play.active && (id < 185 || id == 187 || ak_mat_visible(app)));
-            if id >= 188 { enabled = ak_module_available(app,id); }
+            if id >= 300 { enabled = true; }
+            else if id >= 188 { enabled = ak_module_available(app,id); }
             let mut color: U32 = 0xffe3e8f1; let mut key: U32 = 0xffa4afbf;
             if !enabled { color = 0xff7c8697; key = color; }
             else if id == 5 || id == 0 { color = 0xffffa697; }
@@ -152,11 +161,20 @@ native {
                 ak_chrome_box(c,AkRect(box_.x+5,y,box_.w-10,step),0xff2f6099);
                 color = 0xffffffff; key = 0xffdae8ff;
             }
-            if ak_menu_active(app,id) { ak_symbol(c,box_.x+9,y+(step-16)/2,104,0xff87c5ff); }
+            if d.menu == 18 && id < 312 {
+                let mut live: Bool = ak_menu_active(app,id);
+                if id == 32 && d.no_gizmos { live = false; }
+                let mut bg: U32 = 0xff171d25;
+                if live { bg = 0xff356ead; }
+                ak_chrome_box(c,AkRect(box_.x+10,y+(step-14)/2,14,14),bg);
+                if live { ak_symbol(c,box_.x+9,y+(step-16)/2,104,0xffedf8ff); }
+                if id == 44 || id == 311 { ak_rect(&mut c.frame,AkRect(box_.x+6,y+step-1,box_.w-12,1),0xff48505b); }
+            } else if ak_menu_active(app,id) { ak_symbol(c,box_.x+9,y+(step-16)/2,104,0xff87c5ff); }
             let mut space: I32 = box_.w-116;
-            if id >= 100 || d.menu == 9 { space = box_.w-40; }
+            if id >= 100 || d.menu == 9 || d.menu == 18 { space = box_.w-40; }
             ak_ink(c,AkRect(box_.x+32,y,space,step),ak_menu_title(id),color);
-            if id < 95 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
+            if d.menu == 18 && id == 32 { ak_ui_text(c,AkRect(box_.x+box_.w-32,y,28,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
+            else if id < 95 && d.menu != 18 { ak_ui_text(c,AkRect(box_.x+box_.w-93,y,88,step),utf8_bytes(ak_palette_shortcut(id)),13,key); }
         }
     }
 
@@ -200,6 +218,29 @@ native {
         let menu: USize = app.desk.menu;
         if menu == 0 || app.desk.item >= ak_menu_count(menu) { app.desk.menu = 0; return; }
         let id: U32 = ak_menu_entry(menu,app.desk.item+1);
+        if id == 300 {
+            app.desk.menu = 18; app.desk.item = 0;
+            return;
+        }
+        if menu == 18 {
+            // Keep the list open for multiple changes. A hidden layer can be re-enabled in one click.
+            if id == 44 { ak_desk_action(app,44); }
+            else if id == 32 {
+                if app.desk.no_gizmos { app.colliders = true; }
+                else { ak_editor_command(app,32,utf8_bytes(""),true); }
+                app.desk.no_gizmos = false;
+            } else if id >= 301 && id <= 311 {
+                let hidden: Bool = app.desk.no_gizmos;
+                app.desk.no_gizmos = false;
+                if !hidden || !ak_gizmo_visible(&app.desk,id-301) {
+                    app.desk.gizmo_flags = app.desk.gizmo_flags ^ (U32(1) << (id-301));
+                }
+            } else if id == 312 || id == 313 {
+                app.desk.gizmo_flags = 0; app.desk.no_gizmos = false; app.colliders = id == 312;
+                if id == 312 { app.desk.gizmo_flags = 192; }
+            }
+            return;
+        }
         app.desk.menu = 0; app.desk.hover = 0;
         if id < 95 {
             if id >= 46 && id <= 53 { app.tex.open = false; }
@@ -367,6 +408,10 @@ native {
                     ak_editor_play_control(app,cast<USize>(hit)-210);
                 }
             } else if hit >= 200 { ak_menu_open(app,cast<USize>(hit)-199,r.menus[cast<USize>(hit)-200].x,28); }
+            else if hit == 44 {
+                let b: AkRect = r.controls[44];
+                ak_menu_open(app,18,b.x+b.w-212,b.y+b.h+3);
+            }
             else if ak_desk_enabled(&*app,hit) {
                 if hit == 46 && ak_desk_click(app,200000000) { app.desk.dock.maximized = !app.desk.dock.maximized; }
                 ak_editor_command(app,hit,utf8_bytes(""),true);
@@ -495,6 +540,15 @@ native {
                     ak_symbol(c,b.x+9,b.y+7,icon,color);
                     ak_ink(c,AkRect(b.x+31,b.y,b.w-31,29),names[i-46],color);
                 } else { ak_ink_center(c,b,utf8_bytes(names[i-46]),15,color); }
+            } else if i == 44 {
+                if b.w < 74 { ak_desk_toggle(c,b,"Gizmos",0,hot,active,enabled); }
+                else {
+                    ak_desk_toggle(c,b,"Gizmos    ",0,hot,active,enabled);
+                    for j in 0..4 {
+                        let k: I32 = cast<I32>(j);
+                        ak_rect(&mut c.frame,AkRect(b.x+b.w-16+k,b.y+10+k,7-2*k,1),0xffd9e0ed);
+                    }
+                }
             } else if i == 86 {
                 let mut space: Utf8 = "World"; if active { space = "Local"; }
                 ak_desk_toggle(c,b,space,0,hot,active,enabled);

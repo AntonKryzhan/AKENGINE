@@ -500,7 +500,7 @@ native {
             os_console(utf8_bytes("AK startup: safe mode, default graphics and layout, manual asset scan\n"),false);
         } else if !app.project.valid {
             ak_editor_watch(&mut app,args.interval);
-            if !args.headless { ak_dock_store(&mut app.desk.dock,&app.project,&app.doc,false); }
+            if !args.headless { ak_editor_layout(&mut app,false); }
         }
         ak_prof_end(&mut app.perf,0,init); ak_prof_commit(&mut app.perf,3);
         for i in 0..len(&args.edits) {

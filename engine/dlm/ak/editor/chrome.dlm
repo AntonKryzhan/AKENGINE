@@ -113,6 +113,11 @@ native {
             r.controls[46+i] = AkRect(x,64,tabs[i],29);
             x = x+tabs[i];
         }
+        // Keep the TEXGEN tab and the 2D and maximize controls clear of the dropdown.
+        if x+225 <= side {
+            let w: I32 = ak_desk_clamp(side-x-167,58,85);
+            r.controls[44] = AkRect(side-84-w,66,w,24);
+        }
         r.controls[45] = AkRect(side-30,65,27,26);
         if x+87 < side { r.controls[87] = AkRect(side-79,67,40,22); }
         r.path = AkRect(10,end,width/3-14,24);

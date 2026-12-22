@@ -1325,6 +1325,19 @@ native {
         return true;
     }
 
+    fn ak_editor_layout(app: &mut AkEditor, save: Bool) -> Bool {
+        let mut options: U16 = cast<U16>(app.desk.gizmo_flags);
+        if app.desk.no_gizmos { options = options | U16(2048); }
+        if app.colliders { options = options | U16(4096); }
+        if !ak_dock_transfer(&mut app.desk.dock,&app.project,&app.doc,save,&mut options) { return false; }
+        if !save {
+            app.desk.gizmo_flags = cast<U32>(options) & U32(2047);
+            app.desk.no_gizmos = (options & U16(2048)) != 0;
+            app.colliders = (options & U16(4096)) != 0;
+        }
+        return true;
+    }
+
     fn ak_editor_load_project(app: &mut AkEditor, path: Slice<U8>, scene: Slice<U8>, create: U32) -> Bool {
         if app.play.active || (ak_edit_dirty(&app.doc) && (app.doc.next > 1 || app.doc.saved != 0)) {
             return ak_edit_fail(&mut app.doc,"Save your scene before switching projects",path,0);
@@ -1360,7 +1373,7 @@ native {
         next.project_row = at;
         ak_editor_frame_scene(&mut next);
         ak_editor_watch(&mut next,interval);
-        ak_dock_store(&mut next.desk.dock,&next.project,&next.doc,false);
+        ak_editor_layout(&mut next,false);
         *app = move next;
         return true;
     }
@@ -1697,7 +1710,7 @@ native {
             return ak_editor_play_control(app,0);
         } else if id == 81 { return ak_editor_play_control(app,1); }
         else if id == 82 || id == 83 {
-            if !ak_dock_store(&mut app.desk.dock,&app.project,&app.doc,id == 82) {
+            if !ak_editor_layout(app,id == 82) {
                 return ak_edit_fail(&mut app.doc,"Layout missing, invalid or not writable",utf8_bytes(""),0);
             }
             if id == 82 { app.notice = ak_text_copy(utf8_bytes("Layout saved")); }

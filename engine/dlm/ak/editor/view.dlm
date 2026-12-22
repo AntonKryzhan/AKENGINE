@@ -24,7 +24,7 @@ native {
     }
 
     // Preserve the exact shot (including roll and projection) at the matched
-    // pose. Orbit, pan and zoom resume the normal editor controls.
+    // pose. A dolly keeps that lens. Orbit and pan resume the editor controls.
     fn ak_view_matched(view: AkView) -> Bool {
         let m: AkViewMatch = view.match_;
         return !view.ortho && m.camera.tangent_y > 0.0 && view.yaw == m.yaw && view.pitch == m.pitch &&
@@ -223,15 +223,52 @@ native {
         if ak_edit_position_valid(point) { view.focus = point; }
     }
 
-    fn ak_view_zoom(view: &mut AkView, x: F32, y: F32, height: F32, closer: Bool) -> Unit {
-        let before: F32 = ak_view_units(*view,height);
-        let mut factor: F32 = 1.2;
-        if closer { factor = 1.0/factor; }
-        view.distance = ak_math_clamp(view.distance*factor,0.01,100000000.0);
-        let delta: F32 = before-ak_view_units(*view,height);
-        let offset: AkVec3 = ak_geo_rotate(ak_view_rotation(*view),AkVec3(x*delta,-y*delta,0.0));
+    // A dolly step has a minimum travel in metres. When the orbit pivot gets
+    // close, carry it forward with the eye instead of stopping at the pivot.
+    fn ak_view_scroll(view: &mut AkView, x: F32, y: F32, height: F32, closer: Bool, mods: U32) -> Unit {
+        if !(height > 0.0 && view.distance > 0.0) || !is_finite(height) || !is_finite(view.distance) ||
+            !is_finite(x) || !is_finite(y) { return; }
+        let mut ratio: F32 = 1.2;
+        let mut minimum: F32 = 0.25;
+        if (mods & 1) != 0 { ratio = 1.02; minimum = 0.025; }
+        else if (mods & 2) != 0 { ratio = 1.8; minimum = 1.0; }
+        let old: F32 = view.distance;
+        let mut distance: F32 = old*ratio;
+        if closer { distance = old/ratio; }
+        let mut travel: F32 = old-distance;
+        if view.ortho {
+            distance = ak_math_clamp(distance,0.01,100000000.0);
+            travel = old-distance;
+        } else {
+            if abs(travel) < minimum {
+                travel = -minimum;
+                if closer { travel = minimum; }
+            }
+            distance = ak_math_clamp(old-travel,ak_geo_min_scalar(old,0.75),100000000.0);
+            if !closer { travel = old-distance; }
+        }
+        if travel == 0.0 { return; }
+        let rotation: AkQuat = ak_view_rotation(*view);
+        let mut delta: F32 = travel*(0.932615316/height);
+        if ak_view_matched(*view) {
+            let mut camera: AkRasterCamera = ak_view_camera(*view);
+            delta = travel*(2.0*camera.tangent_y/height);
+            let dir: AkVec3 = ak_geo_rotate(rotation,AkVec3(x*delta,-y*delta,travel));
+            if !ak_geo_vec_finite(dir) { return; }
+            camera.position = ak_world_add_offset(camera.position,dir,1024.0);
+            let aspect: F32 = view.aspect;
+            if ak_edit_position_valid(camera.position) { ak_view_match(view,camera,distance,aspect); }
+            return;
+        }
+        let carry: F32 = travel-(old-distance);
+        let offset: AkVec3 = ak_geo_rotate(rotation,AkVec3(x*delta,-y*delta,carry));
+        if !ak_geo_vec_finite(offset) { return; }
         let point: AkWorldPosition = ak_world_add_offset(view.focus,offset,1024.0);
-        if ak_edit_position_valid(point) { view.focus = point; }
+        if ak_edit_position_valid(point) { view.focus = point; view.distance = distance; }
+    }
+
+    fn ak_view_zoom(view: &mut AkView, x: F32, y: F32, height: F32, closer: Bool) -> Unit {
+        ak_view_scroll(view,x,y,height,closer,0);
     }
 
     fn ak_view_handle(view: AkView, entity: &AkEntity, axis: USize, point: AkViewPoint, height: F32) -> AkHandle {

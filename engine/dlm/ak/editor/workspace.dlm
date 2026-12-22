@@ -745,7 +745,7 @@ native {
 
     fn ak_compass_visible(app: &AkEditor, vp: AkRect) -> Bool {
         return vp.w >= 360 && vp.h >= 232 && !app.play.active && !app.desk.game && !app.ui.open && app.media.panel == 0 &&
-            !app.desk.no_gizmos && !app.material_panel && !app.sky_panel && !app.graph.open && !app.play.panel && !app.land.open;
+            ak_gizmo_visible(&app.desk,9) && !app.material_panel && !app.sky_panel && !app.graph.open && !app.play.panel && !app.land.open;
     }
 
     fn ak_compass_nodes(view: AkView, vp: AkRect) -> Array<AkRect,7> {

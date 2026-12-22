@@ -11,7 +11,7 @@ native {
     record AkViewStamp repr(C) {
         solo: USize; query: U64;
         valid: Bool; mode: U32; revision: U64; generation: U64; time: F64;
-        view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; game: Bool;
+        view: AkView; selected: AkEntityId; colliders: Bool; skeleton: Bool; grid: Bool; gizmos: Bool; flags: U32; game: Bool;
     }
     record AkViewHit repr(C) { x: I32; y: I32; id: U32; }
     record AkViewport repr(C) {
@@ -113,13 +113,13 @@ native {
         let mut query: U64 = 0;
         if app.play.panel && app.query.open { query = app.query.revision; }
         return AkViewStamp(solo,query,eligible,mode,app.doc.live.revision,app.doc.library.generation,app.doc.library.canvas_time,
-            app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.game);
+            app.view,app.doc.live.selected,app.colliders,app.skeleton,!app.desk.no_grid,!app.desk.no_gizmos,app.desk.gizmo_flags,app.desk.game);
     }
 
     fn ak_view_same(a: AkViewStamp, b: AkViewStamp) -> Bool {
         if !a.valid || !b.valid || a.solo != b.solo || a.query != b.query || a.mode != b.mode || a.revision != b.revision || a.generation != b.generation ||
             a.time != b.time || a.selected.index != b.selected.index || a.selected.generation != b.selected.generation ||
-            a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.game != b.game { return false; }
+            a.colliders != b.colliders || a.skeleton != b.skeleton || a.grid != b.grid || a.gizmos != b.gizmos || a.flags != b.flags || a.game != b.game { return false; }
         let p: AkView = a.view;
         let q: AkView = b.view;
         if ak_view_matched(p) != ak_view_matched(q) { return false; }
@@ -393,13 +393,21 @@ native {
         return target.active && target.gpu.native_[0] != 0;
     }
 
+    // Marker hits are independent of the scene ID image. Both rendering paths
+    // use paint order so overlapping icons select the same object.
+    fn ak_marker_index(target: &AkViewport, x: I32, y: I32) -> U32 {
+        for j in 0..len(&target.markers) {
+            let b: AkViewHit = target.markers[len(&target.markers)-1-j];
+            if x >= b.x-10 && x <= b.x+10 && y >= b.y-10 && y <= b.y+10 { return b.id; }
+        }
+        return 0;
+    }
+
     fn ak_view_index(target: &AkViewport, x: I32, y: I32) -> U32 {
         if x < 0 || y < 0 || cast<USize>(x) >= target.frame.width || cast<USize>(y) >= target.frame.height { return 0; }
+        let marker: U32 = ak_marker_index(target,x,y);
+        if marker != 0 { return marker; }
         if ak_view_direct(target) {
-            for j in 0..len(&target.markers) {
-                let box_: AkViewHit = target.markers[len(&target.markers)-1-j];
-                if x >= box_.x-10 && x <= box_.x+10 && y >= box_.y-10 && y <= box_.y+10 { return box_.id; }
-            }
             if target.hit.x == x && target.hit.y == y { return target.hit.id; }
             return 0;
         }
@@ -408,33 +416,46 @@ native {
         return target.pass_.ids[i];
     }
 
-    fn ak_view_marker(target: &mut AkViewport, entity: &AkEntity, id: U32, p: AkViewPoint, selected: Bool) -> Unit {
+    fn ak_marker_kind(d: &AkDesk, e: &AkEntity) -> U32 {
+        if e.widget.kind != 0 || !ak_life_known(e) { return 8; }
+        // A renderer or sprite can back an emitter. Never substitute a mesh
+        // icon when the user explicitly hides the particle layer.
+        if e.emitter.mode != 0 && ak_gizmo_visible(d,0) { return 0; }
+        if (e.components & 4) != 0 && ak_gizmo_visible(d,1) { return 1; }
+        if (e.components & 8) != 0 && ak_gizmo_visible(d,2) { return 2; }
+        if len(&e.clip) != 0 && ak_gizmo_visible(d,3) { return 3; }
+        if e.decal.kind != 0 && ak_gizmo_visible(d,4) { return 4; }
+        if e.emitter.mode != 0 || e.decal.kind != 0 || len(&e.clip) != 0 || (e.components & 12) != 0 { return 8; }
+        let mut kind: U32 = 5;
+        if (e.components & 64) != 0 { kind = 7; }
+        else if (e.components & 16) != 0 { kind = 6; }
+        if ak_gizmo_visible(d,kind) { return kind; }
+        return 8;
+    }
+
+    fn ak_view_marker(target: &mut AkViewport, entity: &AkEntity, id: U32, p: AkViewPoint, selected: Bool, kind: U32) -> Unit {
         let x: I32 = cast<I32>(floor(p.x+0.5));
         let y: I32 = cast<I32>(floor(p.y+0.5));
         if selected { ak_rect(&mut target.frame,AkRect(x-11,y-11,23,23),0xff66f6d2); }
         ak_rect(&mut target.frame,AkRect(x-10,y-10,21,21),0xff101924);
-        let mut rows: USize = 21;
-        if ak_view_direct(&*target) {
-            push(&mut target.markers,AkViewHit(x,y,id));
-            rows = 0;
-        }
-        for i in 0..rows {
-            let py: I32 = y-10+cast<I32>(i);
-            if py < 0 || py >= cast<I32>(target.frame.height) { continue; }
-            let base: USize = cast<USize>(py)*target.frame.width;
-            for j in 0..21 {
-                let px: I32 = x-10+cast<I32>(j);
-                if px >= 0 && px < cast<I32>(target.frame.width) { target.pass_.ids[base+cast<USize>(px)] = id; }
-            }
-        }
-        if (entity.components & 4) != 0 {
+        push(&mut target.markers,AkViewHit(x,y,id));
+        if kind == 0 {
+            let color: U32 = 0xffffa954;
+            ak_rect(&mut target.frame,AkRect(x-3,y+4,7,3),color);
+            ak_line(&mut target.frame,p.x-2.0,p.y+2.0,p.x-5.0,p.y-2.0,color);
+            ak_line(&mut target.frame,p.x+2.0,p.y+2.0,p.x+5.0,p.y-2.0,color);
+            ak_rect(&mut target.frame,AkRect(x-7,y-6,3,3),0xffffd681);
+            ak_rect(&mut target.frame,AkRect(x-1,y-8,3,3),0xffffedac);
+            ak_rect(&mut target.frame,AkRect(x-1,y-3,3,4),color);
+            ak_rect(&mut target.frame,AkRect(x+5,y-5,3,3),0xffffd681);
+        } else if kind == 1 {
             ak_rect(&mut target.frame,AkRect(x-7,y-4,9,9),0xff8ac8ff);
             for j in 0..5 {
                 let h: I32 = cast<I32>(j);
                 ak_rect(&mut target.frame,AkRect(x+3+h,y-h,1,1+2*h),0xff8ac8ff);
             }
             if entity.camera.primary { ak_rect(&mut target.frame,AkRect(x-7,y+7,15,2),0xff66f6d2); }
-        } else if (entity.components & 8) != 0 {
+        } else if kind == 2 {
             for j in 0..8 {
                 let angle: F32 = cast<F32>(j)*0.7853981634;
                 let u: F32 = cos(angle);
@@ -442,6 +463,26 @@ native {
                 ak_line(&mut target.frame,p.x+u*5.0,p.y+v*5.0,p.x+u*8.0,p.y+v*8.0,0xffffc958);
             }
             ak_rect(&mut target.frame,AkRect(x-2,y-2,5,5),0xffffd477);
+        } else if kind == 3 {
+            ak_rect(&mut target.frame,AkRect(x-7,y-2,4,5),0xff91e4bf);
+            for j in 0..5 {
+                let h: I32 = cast<I32>(j);
+                ak_rect(&mut target.frame,AkRect(x-4+h,y-2-h,1,5+2*h),0xff91e4bf);
+                ak_rect(&mut target.frame,AkRect(x+6-h/3,y-h,2,1),0xff91e4bf);
+                ak_rect(&mut target.frame,AkRect(x+6-h/3,y+h,2,1),0xff91e4bf);
+            }
+        } else if kind == 4 || kind == 6 || kind == 7 {
+            let mut color: U32 = 0xff70d7cf;
+            if kind == 4 { color = 0xffc7a6ff; }
+            if kind == 7 { color = 0xffffa1bf; }
+            ak_rect(&mut target.frame,AkRect(x-6,y-6,13,13),color);
+            ak_rect(&mut target.frame,AkRect(x-4,y-4,9,9),0xff101924);
+            if kind == 7 {
+                ak_line(&mut target.frame,p.x-4.0,p.y+3.0,p.x+1.0,p.y-2.0,color);
+                ak_line(&mut target.frame,p.x+1.0,p.y-2.0,p.x+4.0,p.y+1.0,color);
+            } else if kind == 4 {
+                ak_line(&mut target.frame,p.x-3.0,p.y+3.0,p.x+3.0,p.y-3.0,color);
+            } else { ak_rect(&mut target.frame,AkRect(x-1,y-1,3,3),color); }
         } else {
             ak_line(&mut target.frame,p.x-6.0,p.y,p.x+6.0,p.y,0xffc7d7e8);
             ak_line(&mut target.frame,p.x,p.y-6.0,p.x,p.y+6.0,0xffc7d7e8);
@@ -550,6 +591,62 @@ native {
         }
     }
 
+    // Draw the authored spawn volume and initial velocity envelope, even
+    // before a delayed burst starts. No particle simulation or scene edits.
+    fn ak_view_emission(frame: &mut AkFrameBuffer, camera: AkRasterCamera, ortho: Bool, e: &AkEntity) -> Unit {
+        let c: AkVec3 = ak_world_relative(ak_ecs_position(e),camera.position,1024.0);
+        let flat: Bool = (e.components & U32(64)) != 0;
+        let t: AkEulerTransform = e.transform.value;
+        let mut q: AkQuat = ak_transform_quat_from_euler(t.rotation);
+        if flat { q = ak_geo_axis_angle(AkVec3(0.0,1.0,0.0),t.rotation.y*0.01745329252); }
+        let x: AkVec3 = ak_geo_rotate(q,AkVec3(t.scale.x,0.0,0.0));
+        let mut y: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,t.scale.y,0.0));
+        let mut z: AkVec3 = ak_geo_rotate(q,AkVec3(0.0,0.0,t.scale.z));
+        if flat { y = z; z = zero<AkVec3>(); }
+        let mut wire: AkWireView = AkWireView(camera,ortho,0xff75e4eb);
+        let size: AkVec3 = e.vfx.extent;
+        if e.vfx.shape == 2 {
+            ak_wire_box(frame,wire,AkPhysicsBox(c,x,y,z,size));
+        } else if e.vfx.shape >= 3 {
+            let a: AkVec3 = ak_geo_scale(x,size.x);
+            let b: AkVec3 = ak_geo_scale(y,size.y);
+            let d: AkVec3 = ak_geo_scale(z,size.z);
+            if flat || e.vfx.shape == 3 { ak_wire_arc(frame,wire,c,a,b,32); }
+            if !flat {
+                ak_wire_arc(frame,wire,c,a,d,32);
+                if e.vfx.shape == 3 { ak_wire_arc(frame,wire,c,b,d,32); }
+            }
+        }
+        if e.emitter.speed <= 0.0 { return; }
+        let reach: F32 = ak_math_clamp(e.emitter.speed*ak_geo_min_scalar(e.emitter.lifetime,0.35),0.25,3.0);
+        let angle: F32 = e.emitter.spread*0.01745329252;
+        wire.color = 0xffffce72;
+        let tip: AkVec3 = ak_geo_add(c,ak_geo_scale(y,reach));
+        ak_wire_segment(frame,wire,c,tip);
+        if angle <= 0.0001 { return; }
+        wire.color = 0xfff89b47;
+        let center: AkVec3 = ak_geo_add(c,ak_geo_scale(y,reach*cos(angle)));
+        let radius: F32 = reach*sin(angle);
+        if !flat && radius > 0.0001 {
+            ak_wire_arc(frame,wire,center,ak_geo_scale(x,radius),ak_geo_scale(z,radius),32);
+        }
+        let mut planes: USize = 2;
+        if flat { planes = 1; }
+        for j in 0..planes {
+            let mut side: AkVec3 = x;
+            if j != 0 { side = z; }
+            let mut prior: AkVec3 = c;
+            for k in 0..17 {
+                let arc: F32 = (cast<F32>(k)*0.125-1.0)*angle;
+                let next: AkVec3 = ak_geo_add(c,ak_geo_add(ak_geo_scale(y,reach*cos(arc)),ak_geo_scale(side,reach*sin(arc))));
+                ak_wire_segment(frame,wire,prior,next);
+                prior = next;
+            }
+            ak_wire_segment(frame,wire,prior,c);
+        }
+    }
+
+
     fn ak_view_render(target: &mut AkViewport, app: &AkEditor, width: USize, height: USize) -> Bool {
         return ak_view_layers(target,app,width,height,false);
     }
@@ -612,20 +709,30 @@ native {
         }
         if app.play.active && app.play.panel && app.play.physics_panel.open { ak_contacts_wire(&mut target.frame,app,camera); }
         if app.colliders { ak_wire_colliders(&mut target.frame,app,camera); }
-        for row in 0..len(&world.order) {
-            let index: U32 = world.order[row];
-            let e: &AkEntity = &world.entities[cast<USize>(index)-1];
-            if e.widget.kind != 0 || (e.components & 16) != 0 { continue; }
-            let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
-            if p.visible { ak_view_marker(target,e,index,p,selected == index); }
+        let valid: Bool = ak_ecs_row(world,app.doc.live.selected) != 0;
+        if valid && ak_gizmo_visible(&app.desk,0) && ak_gizmo_visible(&app.desk,10) {
+            let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
+            if e.emitter.mode != 0 { ak_view_emission(&mut target.frame,camera,app.view.ortho,e); }
         }
-        if ak_ecs_row(world,app.doc.live.selected) != 0 && world.entities[cast<USize>(selected)-1].widget.kind == 0 {
+        // Optional geometry centers go behind functional icons, including coincident emitters.
+        for layer in 0..2 {
+            if layer == 0 && !ak_gizmo_visible(&app.desk,6) && !ak_gizmo_visible(&app.desk,7) { continue; }
+            for row in 0..len(&world.order) {
+                let index: U32 = world.order[row];
+                let e: &AkEntity = &world.entities[cast<USize>(index)-1];
+                let kind: U32 = ak_marker_kind(&app.desk,e);
+                if kind == 8 || ((kind >= 6) != (layer == 0)) { continue; }
+                let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
+                if p.visible { ak_view_marker(target,e,index,p,selected == index,kind); }
+            }
+        }
+        if valid && world.entities[cast<USize>(selected)-1].widget.kind == 0 {
             if app.skeleton { ak_view_skeleton(&mut target.frame,&app.doc,camera,app.view.ortho); }
             let e: &AkEntity = &world.entities[cast<USize>(selected)-1];
             let p: AkViewPoint = ak_view_project(camera,app.view.ortho,cast<F32>(width),cast<F32>(height),ak_ecs_position(e));
-            if app.media.panel == 5 && app.fx.tab == 1 && e.decal.kind != 0 {
+            if app.media.panel == 5 && app.fx.tab == 1 && e.decal.kind != 0 && ak_gizmo_visible(&app.desk,4) {
                 ak_view_projector(&mut target.frame,camera,app.view.ortho,e);
-            } else if p.visible { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
+            } else if p.visible && ak_gizmo_visible(&app.desk,8) { ak_view_axes(&mut target.frame,app.view,e,p,app.drag); }
         }
         return true;
     }
@@ -663,7 +770,7 @@ native {
             app.drag.axis = 11; return;
         }
         if button == 1 && app.desk.hand { app.drag.axis = 10; return; }
-        if button != 1 || ((!app.play.active || ak_editor_live_ready(&*app,app.doc.live.selected)) && !app.desk.no_gizmos && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
+        if button != 1 || ((!app.play.active || ak_editor_live_ready(&*app,app.doc.live.selected)) && ak_gizmo_visible(&app.desk,8) && ak_drag_handle(&mut app.drag,&app.doc,cast<F32>(target.frame.width),cast<F32>(target.frame.height))) { return; }
         app.drag = zero<AkDrag>();
         let index: U32 = ak_view_index(target,x,y);
         let mut id: AkEntityId = zero<AkEntityId>();

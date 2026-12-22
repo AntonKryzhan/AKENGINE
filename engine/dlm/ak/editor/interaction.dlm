@@ -129,7 +129,9 @@ native {
             if app.desk.hand || app.field_ != 0 || app.drag.button != 0 || ak_input_key(&app.input,0x1ffe9).down ||
                 ak_input_key(&app.input,0x1ffea).down { return false; }
         } else if event[0] != 3 || !app.drop.active { return false; }
-        return ak_rect_hit(r.viewport,cast<I32>(event[1]),cast<I32>(event[2]));
+        let x: I32 = cast<I32>(event[1]);
+        let y: I32 = cast<I32>(event[2]);
+        return ak_rect_hit(r.viewport,x,y) && ak_marker_index(target,x-r.viewport.x,y-r.viewport.y) == 0;
     }
 
     fn ak_view_request_id(target: &mut AkViewport, x: I32, y: I32) -> AkVkStatus {
@@ -440,7 +442,7 @@ native {
         } else if app.media.panel == 5 && ak_rect_hit(vp,x,y) && !app.play.active {
             ak_view_zoom(&mut app.view,0.0,0.0,cast<F32>(vp.h),up);
         } else if ak_rect_hit(vp,x,y) && app.media.panel == 0 && !app.ui.open && !app.desk.game {
-            ak_view_zoom(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up);
+            ak_view_scroll(&mut app.view,dx-cast<F32>(vp.w)*0.5,dy-cast<F32>(vp.h)*0.5,cast<F32>(vp.h),up,ak_input_modifiers(&app.input));
         }
         return true;
     }
