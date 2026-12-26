@@ -65,19 +65,42 @@ jobs:
           "DLM_HOME=$root" >> $env:GITHUB_ENV
           "DLM_PATH=$root\lib" >> $env:GITHUB_ENV
           cargo build --manifest-path "$root\Cargo.toml" --locked --release --target x86_64-pc-windows-gnu --bin dlm
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v4
         with:
-          path: build/codec-src
-          key: ak-codecs-${{ hashFiles('scripts/asset_codecs.py') }}
+          repository: ufbx/ufbx
+          ref: 6ca5309972f03625e6990f3084ff4c1cc55a09b6
+          path: .sdk/ufbx
+          persist-credentials: false
+          sparse-checkout: |
+            ufbx.c
+            ufbx.h
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nothings/stb
+          ref: f0569113c93ad095470c54bf34a17b36646bbbb5
+          path: .sdk/stb
+          persist-credentials: false
+          sparse-checkout: stb_image.h
+          sparse-checkout-cone-mode: false
+      - name: Extract exact codec blobs without working-tree newline conversion
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/codec-src
+          git -C .sdk/ufbx cat-file blob HEAD:ufbx.c > build/codec-src/ufbx.c
+          git -C .sdk/ufbx cat-file blob HEAD:ufbx.h > build/codec-src/ufbx.h
+          git -C .sdk/stb cat-file blob HEAD:stb_image.h > build/codec-src/stb_image.h
       - name: Exercise missing SDK files, ABI, CRT, cache and rollback
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
           python scripts/test_sdk.py --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/sdk.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:AK_CODEC_DIR = (Resolve-Path build/codec-src).Path
           python -c "import sys,pathlib; sys.path.insert(0,'scripts'); import asset_codecs; asset_codecs.sources(pathlib.Path('build'))"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "AK_CODEC_DIR=$pwd\build\codec-src" >> $env:GITHUB_ENV
+          "AK_CODEC_DIR=$env:AK_CODEC_DIR" >> $env:GITHUB_ENV
       - name: Validate CMake graph and build Win64
         shell: pwsh
         run: |

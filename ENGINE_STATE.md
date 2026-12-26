@@ -4,7 +4,7 @@
 
 The [QA commands](README.md#проверки-r02) build the Workspace and Play probes alongside both hosts, Scriptprobe and the test DLL. The runner records the revision, commands, input hashes, timings, frames, logs and counts. Check-Win64.cmd exercises the DLL and asset project switch without an SDK. The legacy PowerShell gate resolves the selected preset and fails if a required probe is absent. Linked prefab tests now cover AKSCENE 37 plus unpacked UI 23 and media 24. No changes to the runtime API or asset formats.
 
-Linux passed 13 SDK checks, 7 gate tests, 4 quick and 20 full groups. The hardware profile returned 2 on llvmpipe. Full includes TEXGEN export through software Vulkan. MapMagic needs external Unity graphs. GitHub Windows built DLM after the GNU fix and passed the original SDK suite before a codec HTTP 503. The workflow now retries transient errors, checks cached bytes, runs both QA profiles and collects their evidence. Native Windows and physical GPU results remain separate. R03 follows with the two-level Publish acceptance project.
+Linux passed 13 SDK checks, 7 gate tests, 4 quick and 20 full groups. The hardware profile returned 2 on llvmpipe. Full includes TEXGEN export through software Vulkan. MapMagic needs external Unity graphs. GitHub Windows built DLM after the GNU fix and passed the original SDK suite before a codec HTTP 503. After repeated HTTP 503 responses, CI now reads the three source blobs from pinned ufbx and stb Git revisions, verifies their SHA-256 digests and builds offline. The standalone downloader retries transient errors. Native Windows and physical GPU results remain separate. R03 follows with the two-level Publish acceptance project.
 
 ## R01 · Reproducible DLM builds
 
