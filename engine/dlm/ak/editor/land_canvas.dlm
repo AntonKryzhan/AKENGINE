@@ -1,10 +1,9 @@
 module ak.editor.land_canvas
-import ak.editor.land_nodes
-import ak.editor.land_stream
+import ak.editor.forest_panel
 
 native {
     fn ak_land_button(vp: AkRect, i: USize) -> AkRect { return AkRect(vp.x+8,vp.y+7+cast<I32>(i)*29,113,26); }
-    fn ak_land_tab(vp: AkRect, i: USize) -> AkRect { return AkRect(vp.x+8+cast<I32>(i)*67,vp.y+39,65,27); }
+    fn ak_land_tab(vp: AkRect, i: USize) -> AkRect { return AkRect(vp.x+8+cast<I32>(i)*56,vp.y+39,54,27); }
     fn ak_land_row(vp: AkRect, row: USize, col: USize, cols: USize) -> AkRect {
         let w: I32 = 234/cast<I32>(cols);
         return AkRect(vp.x+13+cast<I32>(col)*w,vp.y+76+cast<I32>(row)*28,w-3,25);
@@ -50,6 +49,7 @@ native {
             let mut best: AkTerrainPoint = zero<AkTerrainPoint>();
             for i in 0..len(&field.tiles) {
                 let tile: &AkGroundTile = &field.tiles[i];
+                if tile.static_owner != 0 { continue; }
                 // Brush strokes belong to the authored tile. A player start or a
                 // height sample can use any visible procedural neighbour.
                 if app.land.brush != 0 && app.land.brush != 6 && app.land.brush != 9 && (tile.x != 0 || tile.z != 0) { continue; }
@@ -196,8 +196,9 @@ native {
         let s: &AkLandStudio = &app.terrain;
         let mut page: USize = s.page;
         if !selected { page = 3; } else { ak_land_cursor(c,app,vp); }
-        let tabs: Array<Utf8,5> = array<Array<Utf8,5>>("Sculpt","Paint","Plants","Tiles","Graph");
-        for i in 0..5 { ak_ui_button(c,ak_land_tab(vp,i),tabs[i],page == i,i == 3 || selected); }
+        let tabs: Array<Utf8,6> = array<Array<Utf8,6>>("Sculpt","Paint","Plants","Tiles","Graph","Forests");
+        for i in 0..6 { ak_ui_button(c,ak_land_tab(vp,i),tabs[i],page == i,i == 3 || selected); }
+        if page == 5 { ak_forest_panel(c,app,vp); return; }
         if page == 4 { ak_land_nodes_draw(c,app,vp); return; }
         ak_rect(&mut c.frame,AkRect(vp.x+8,vp.y+71,242,288),0xff1a212b);
         for row in 0..10 {
@@ -647,10 +648,13 @@ native {
         ak_land_preset(&app.doc,&mut app.terrain);
         let selected: Bool = ak_land_selected(&app.doc);
         if button == 1 {
-            for i in 0..5 {
+            for i in 0..6 {
                 if !ak_rect_hit(ak_land_tab(vp,i),x,y) { continue; }
                 if !selected && i != 3 { return true; }
+                let forest: Bool = app.terrain.page == 5 || i == 5;
                 app.terrain.page = i; app.terrain.wire = 0; app.land.brush = 0;
+                app.terrain.forest.pick = false;
+                if forest { ak_land_preview(&mut app.terrain); }
                 if i == 0 { app.land.brush = 1; }
                 if i == 1 { app.land.brush = 8; }
                 if i == 2 { app.land.brush = 7; }
@@ -660,6 +664,20 @@ native {
         }
         let mut page: USize = app.terrain.page;
         if !selected { page = 3; }
+        if page == 5 {
+            if button == 1 && ak_forest_press(app,vp,x,y,0) { return true; }
+            if app.terrain.forest.pick {
+                app.terrain.forest.pick = false;
+                if button == 1 {
+                    let hit: AkTerrainPoint = ak_land_hit(&*app,vp,x,y);
+                    if !hit.hit || !ak_forest_clearing(&mut app.terrain,hit.p.x,hit.p.z) {
+                        app.notice = ak_text_copy(utf8_bytes("Pick terrain inside the editable area with two free graph nodes"));
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
         if page == 4 { app.terrain.focused = true; }
         if page == 4 && button == 1 && vp.w >= 530 {
             if vp.w >= 970 && ak_rect_hit(ak_land_clip(vp,6),x,y) {

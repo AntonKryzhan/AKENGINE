@@ -567,17 +567,24 @@ native {
             state.grid.cells[at].ready = ready;
             if !ready && state.grid.cells[at].active { state.waiting = true; }
         }
-        // Keep only the two sources resident when their authoring cell falls
-        // outside the camera grid. Never pin the rest of the authoring cell.
+        // An active tile may reference several species outside the camera grid.
+        // Keep their resource bindings alive, never the entire authoring cell.
         for row in 0..len(&world.order) {
             let root: USize = cast<USize>(world.order[row])-1;
             let t: &AkTerrain = &world.entities[root].terrain;
-            if !t.streaming { continue; }
-            for k in 0..2 {
+            if !t.streaming && (state.library.bindings[root].mesh == 0 || !ak_forest_present(t)) { continue; }
+            for k in 0..len(&t.nodes)+2 {
                 let mut slot: USize = root;
                 if k == 1 {
                     if t.scatter == 0 || ak_ecs_row(world,AkEntityId(t.scatter,t.scatter_generation)) == 0 { continue; }
                     slot = cast<USize>(t.scatter)-1;
+                } else if k >= 2 {
+                    let ref_: AkLandNode = t.nodes[k-2];
+                    if ref_.kind != 77 || ref_.amount == 0.0 || ref_.detail == 0.0 { continue; }
+                    let id: AkEntityId = AkEntityId(cast<U32>(ref_.amount),cast<U32>(ref_.detail));
+                    if ak_ecs_row(world,id) == 0 { continue; }
+                    slot = cast<USize>(id.index)-1;
+                    if world.entities[slot].terrain.cells != 0 || (world.entities[slot].components & U32(17)) != 17 { continue; }
                 }
                 if state.library.bindings[slot].mesh != 0 { continue; }
                 if !ak_residency_member(state,source,world,slot,AkCellDemand(0,true)) {
@@ -585,7 +592,6 @@ native {
                     state.waiting = true;
                 }
             }
-            break;
         }
         for j in 0..len(&state.bound) {
             let slot: USize = state.bound[j];

@@ -102,6 +102,24 @@ native {
         return zero<AkEntityId>();
     }
 
+    fn ak_prefab_land(t: &mut AkTerrain, ids: &Buffer<AkEntityId>, src: &AkWorld, keep: Bool) -> Unit {
+        if t.cells == 0 { return; }
+        if t.scatter != 0 {
+            let old: AkEntityId = AkEntityId(t.scatter,t.scatter_generation);
+            let mut mapped: AkEntityId = zero<AkEntityId>();
+            if ak_ecs_row(src,old) != 0 { mapped = ak_prefab_target(ids,old,keep); }
+            t.scatter = mapped.index; t.scatter_generation = mapped.generation;
+        }
+        for j in 0..len(&t.nodes) {
+            let n: &mut AkLandNode = &mut t.nodes[j];
+            if n.kind != 77 || n.amount == 0.0 { continue; }
+            let old: AkEntityId = AkEntityId(cast<U32>(n.amount),cast<U32>(n.detail));
+            let mut mapped: AkEntityId = zero<AkEntityId>();
+            if ak_ecs_row(src,old) != 0 { mapped = ak_prefab_target(ids,old,keep); }
+            n.amount = cast<F32>(mapped.index); n.detail = cast<F32>(mapped.generation);
+        }
+    }
+
     // Allocate all handles before resolving forward references. On revert, retain
     // the root and match descendants under their original parent by name.
     fn ak_prefab_handles(dst: &mut AkWorld, src: &AkWorld, group: &Buffer<AkEntityId>,
@@ -176,6 +194,7 @@ native {
                 if mode != 0 { item.name = ak_edit_copy(&name); }
                 if mode != 2 { item.prefab = ak_text_copy(path); item.prefab_rev = 0; }
             }
+            ak_prefab_land(&mut item.terrain,&ids,&src.world,mode == 2);
             let goal: AkEntityId = ak_prefab_target(&ids,item.goal,mode == 2);
             if item.goal.index != 0 && goal.index == 0 { return none; }
             item.goal = goal;

@@ -124,6 +124,10 @@ native {
             return ak_studio_use(app,drag.key,point,0);
         }
         if app.media.panel != 0 || app.desk.game { return false; }
+        if app.land.open && !app.ui.open && ak_land_selected(&app.doc) && app.terrain.page == 5 &&
+            ak_rect_hit(AkRect(vp.x+8,vp.y+71,341,288),x,y) {
+            return ak_forest_asset_drop(app,slice(&asset,0,len(&asset)));
+        }
         if app.land.open && !app.ui.open && ak_land_selected(&app.doc) && app.terrain.page == 3 &&
             ak_rect_hit(AkRect(vp.x+258,vp.y+104,181,107),x,y) {
             return ak_land_scatter_asset(&mut app.doc,slice(&asset,0,len(&asset)));

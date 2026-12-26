@@ -7,8 +7,8 @@ native {
         return len(&s.nodes);
     }
 
-    fn ak_recipe_species(s: &mut AkLandStudio, species: USize) -> Bool {
-        if species >= 6 || len(&s.nodes)+21 > 192 { return false; }
+    fn ak_recipe_tree_nodes(s: &mut AkLandStudio, species: USize) -> USize {
+        if species >= 6 || len(&s.nodes)+21 > 192 { return 0; }
         let mut top: I32 = -119;
         for j in 0..len(&s.nodes) { if s.nodes[j].y > top { top = s.nodes[j].y; } }
         if top > 7500 { top = -119; }
@@ -50,6 +50,12 @@ native {
             if j/7 == 1 { col = 6-col; }
             last = ak_recipe_node(s,k,last,0,a,b,col,1+top/119+cast<I32>(j/7));
         }
+        return last;
+    }
+
+    fn ak_recipe_species(s: &mut AkLandStudio, species: USize) -> Bool {
+        let last: USize = ak_recipe_tree_nodes(s,species);
+        if last == 0 { return false; }
         ak_land_select_node(s,last); s.display = 2; s.wire = 0;
         ak_land_preview(s);
         return s.tree_id == last;

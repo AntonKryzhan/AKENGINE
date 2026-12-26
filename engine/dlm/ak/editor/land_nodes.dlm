@@ -3,38 +3,44 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_world_label(k: USize) -> Utf8 {
-        if k < 71 || k > 118 { return ""; }
-        let items: Array<Utf8,48> = array<Array<Utf8,48>>(
+        if k < 71 || k > 127 { return ""; }
+        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
             "Terrain In","Slope deg","Paint gate","Spacing","Scale","Yaw","Mesh ref","Mesh set",
             "Scatter out","Grass mix","Infinite","Altitude","Paint out","Road out","City zone","City pivot",
             "Road net","Blocks lots","Building set","City place","City out","Exclude","World pin","Circle",
             "Road mask","Primitive","Footprint","Lot mask","Tree seed","Trunk","Taper bend","Branches",
             "Angles","Crown","Leaves","Leaf size","Bark","Leaf veins","Tree asset","Materials",
-            "Growth","Wind trunk","Branch form","Twist","Twig taper","Tree LOD","Road line","Place here");
+            "Growth","Wind trunk","Branch form","Twist","Twig taper","Tree LOD","Road line","Place here",
+            "Water band","Incline","Moisture","Soil layer","Tree clusters","Biome out","Forest grid","Species",
+            "Clearing");
         return items[k-71];
     }
 
     fn ak_world_first_label(k: USize) -> Utf8 {
-        if k < 71 || k > 118 { return ""; }
-        let items: Array<Utf8,48> = array<Array<Utf8,48>>(
+        if k < 71 || k > 127 { return ""; }
+        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
             "Water min","Min deg","Layer 1-12","Gap (m)","Small","From deg","Scene slot","Weight",
             "Threshold","Species","Enabled","Min (m)","Layer 1-12","Layer 1-12","Radius","X (m)",
             "Block (m)","Per side","Weight","Occupancy","Grade","Cutoff","X (m)","Radius",
             "Shoulder","Mesh 1-9","Width","Margin","Seed","Height","Tip ratio","Count",
             "Angle deg","Width x","Per twig","Length","Ridges","Veins","Triangles","Bark layer",
-            "Start","Wind 0/1","Radius x","Step deg","Tip ratio","Segments","Width (m)","Yaw");
+            "Start","Wind 0/1","Radius x","Step deg","Tip ratio","Segments","Width (m)","Yaw",
+            "Min (m)","Min deg","Dry limit","Layer / any 0","Radius (m)","Trees / ha","Gap (m)","Weight",
+            "Radius (m)");
         return items[k-71];
     }
 
     fn ak_world_second_label(k: USize) -> Utf8 {
-        if k < 71 || k > 118 { return ""; }
-        let items: Array<Utf8,48> = array<Array<Utf8,48>>(
+        if k < 71 || k > 127 { return ""; }
+        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
             "Water max","Max deg","Min weight","Salt","Large","To deg","Generation","Size",
             "Per tile","Per tile","Seed","Max (m)","Opacity","Grading","Seed","Z (m)",
             "Width","Setback","Height x","Front deg","Layer 1-12","Feather","Z (m)","Falloff",
             "Gain","Size","Depth","Gain","Variation","Radius","Bend","Length x",
             "Spread","Profile","Shape 1-4","Width","Tone","Hue","LOD error","Leaf layer",
-            "End","Collider x","Bend","Jitter deg","Gravity","Sides","Feather","Clear (m)");
+            "End","Collider x","Bend","Jitter deg","Gravity","Sides","Feather","Clear (m)",
+            "Max (m)","Max deg","Wet limit","Min weight","Strength","Enabled","Seed","Size",
+            "Feather (m)");
         return items[k-71];
     }
 
@@ -332,6 +338,12 @@ native {
                 if k == 73 || k == 83 || k == 84 || k == 91 || k == 110 { hint = "1 Base 2 Rock 3 Sand 4 Snow"; }
                 if k == 77 { hint = "Bind via Next mesh"; }
                 if k == 117 { hint = "Two World pins > Road out"; }
+                if k == 119 { hint = "A Height or current surface"; }
+                if k == 121 { hint = "B Optional habitat mask"; }
+                if k == 123 { hint = "B Optional exclusion mask"; }
+                if k == 124 { hint = "A Scale    B Species"; }
+                if k == 126 { hint = "A Tree    B Next species"; }
+                if k == 127 { hint = "A World pin"; }
                 if k == 118 { hint = "A World pin    B mesh set"; }
                 if k == 79 || k == 90 { hint = "A zone / lots   B mesh set"; }
                 if k == 78 || k == 89 { hint = "A mesh    B previous set"; }

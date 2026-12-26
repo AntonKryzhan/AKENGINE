@@ -983,6 +983,24 @@ native {
             let kind: U32 = record_.fields.kind;
             if kind == 0 {
                 if has_optics { scene.world.post.enabled = hdr_enabled; }
+                // Mesh references can point forward. Resolve after every file ID is known,
+                // including scenes saved with gaps or reused ECS generations.
+                if header.version >= 29 {
+                    for row in 0..len(&scene.world.order) {
+                        let t: &mut AkTerrain = &mut scene.world.entities[cast<USize>(scene.world.order[row])-1].terrain;
+                        if t.cells == 0 { continue; }
+                        if t.scatter != 0 {
+                            let resolved: AkEntityId = ak_scene_map_get(&map,AkEntityId(t.scatter,t.scatter_generation));
+                            t.scatter = resolved.index; t.scatter_generation = resolved.generation;
+                        }
+                        for j in 0..len(&t.nodes) {
+                            let n: &mut AkLandNode = &mut t.nodes[j];
+                            if n.kind != 77 || n.amount == 0.0 || n.detail == 0.0 { continue; }
+                            let ref_: AkEntityId = ak_scene_map_get(&map,AkEntityId(cast<U32>(n.amount),cast<U32>(n.detail)));
+                            n.amount = cast<F32>(ref_.index); n.detail = cast<F32>(ref_.generation);
+                        }
+                    }
+                }
                 if header.version >= 22 && (!ak_tree_build(&mut scene.world) || ak_tree_sync(&mut scene.world) < 0) {
                     return AkSceneLoad(zero<AkScene>(),-3,offset);
                 }
@@ -1045,7 +1063,7 @@ native {
                     let child: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let owner: AkEntityId = ak_scene_read_id(input,&mut cursor,&map);
                     let kind_: U32 = ak_scene_u32(input,&mut cursor);
-                    if !cursor.valid || child.index == 0 || owner.index == 0 || kind_ == 0 || kind_ > 2 ||
+                    if !cursor.valid || child.index == 0 || owner.index == 0 || kind_ == 0 || kind_ > 3 ||
                         scene.world.entities[cast<USize>(child.index)-1].family.parent.index != 0 { return AkSceneLoad(zero<AkScene>(),-3,offset); }
                     scene.world.entities[cast<USize>(child.index)-1].family.parent = owner;
                     scene.world.entities[cast<USize>(child.index)-1].family.detail = kind_;

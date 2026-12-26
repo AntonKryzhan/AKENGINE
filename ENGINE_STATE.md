@@ -1,5 +1,15 @@
 # AK Engine State
 
+## VEG4 · Mixed forests on terrain
+
+Select a terrain and open Landscape / Forests. Add a biome, set water-relative height, slope, procedural moisture and soil channel (0 means any). Species accepts Project drops and native tree recipes. Weights are relative, zero mutes one species. Pattern controls the shared seed, minimum spacing, local clustering and scale. Add clearings on the preview or pick in Scene. Apply commits the graph and owned mesh sources together. Save the scene to persist them.
+
+Nodes 119–127 extend the existing graph. Habitat and exclusion masks connect to the second ports of Moisture and Tree clusters. A Water band without a height input samples the authored terrain. Plant detail 3 is a non-rendered source owned by a terrain. Legacy plant kinds 1 and 2 retain their roles. Graph mesh references follow entity IDs through scene load, clone and prefab operations. Apply new Project references before exporting a graph. Standalone graph references use scene-local handles.
+
+The shared grid uses terrain-local metres and a deterministic neighbour test across signed tiles. Trees per hectare is a target before environmental filtering, limited by spacing, 90×90 candidates and the existing 8192-site tile budget. The preview shows the authoring tile. Finite terrains retain their own render and collision meshes. Streaming uses the existing 3×3 ring and native tree LODs, impostors and colliders.
+
+[Forest probe](tools/forestprobe/dlm/forestprobe.dlm) takes an Oak.treegen path. Pass --capture as a second argument to save the four panels.
+
 ## VEG1–3 · TreeGen Studio and native terrain trees
 
 Win64 builds can stage the offline [TreeGen Studio 2.28.0](https://github.com/SamG-Coder/ProcThreeTree/releases/tag/v2.28.0) with `scripts/build_win64.py --vegetation`. [The packager](scripts/build_vegetation.py) pins the editor, optional oak samples and WebView2 SDK by digest and includes their notices. For a cached build of the editor extension alone use `python scripts/build_vegetation.py --offline --cache PATH --output build/Win64 --samples`. Keep Vegetation beside ak_editor.exe. Only the TreeGen editor window needs the WebView2 Runtime. Its installed host accepts bounded TGE1 packets. The engine owns validation, the save dialog and the project asset index.

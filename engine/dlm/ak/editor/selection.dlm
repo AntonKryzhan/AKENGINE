@@ -124,6 +124,7 @@ native {
             e.family = zero<AkFamily>();
             e.family.detail = w.entities[key-1].family.detail;
             e.family.parent = parent;
+            ak_prefab_land(&mut e.terrain,&ids,w,mode == 2);
             e.goal = ak_prefab_target(&ids,e.goal,mode == 2);
             e.health.fragments = ak_prefab_target(&ids,e.health.fragments,mode == 2);
             if e.health.fragments.index == 0 { e.health.pieces = 0; }
@@ -181,7 +182,7 @@ native {
             if slot >= len(&lib.bindings) || slot >= len(&doc.live.scene.world.entities) { return false; }
             let at: USize = cast<USize>(w.order[len(&doc.live.scene.world.order)+i])-1;
             let e: &AkEntity = &w.entities[at];
-            if e.terrain.streaming || e.terrain.scatter != 0 || (e.widget.kind == 9 && slot >= len(&lib.ui_images)) || e.life.source.index != 0 { return false; }
+            if e.terrain.streaming || ak_forest_present(&e.terrain) || e.terrain.scatter != 0 || (e.widget.kind == 9 && slot >= len(&lib.ui_images)) || e.life.source.index != 0 { return false; }
             if (e.components & U32(17)) == 17 && lib.bindings[slot].mesh == 0 { return false; }
             if at < len(&doc.live.scene.world.slots) && ak_ecs_row(&doc.live.scene.world,AkEntityId(cast<U32>(at+1),doc.live.scene.world.slots[at].generation)) != 0 { return false; }
         }

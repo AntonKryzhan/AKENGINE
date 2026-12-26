@@ -421,6 +421,10 @@ native {
         }
         if app.land.open && !app.play.active && !app.project_panel && !app.desk.game && !app.ui.open && app.media.panel == 0 &&
             app.field_ == 0 && app.drag.button == 0 && vp.w >= 360 && vp.h >= 365 && ak_land_selected(&app.doc) {
+            if app.terrain.page == 5 && event[0] == 8 && ak_rect_hit(vp,x,y) {
+                let mut direction: I32 = -1; if event[3] == 1 { direction = 1; }
+                if ak_forest_press(app,vp,x,y,direction) { return true; }
+            }
             if app.terrain.page == 4 && event[0] == 8 && ak_rect_hit(vp,x,y) {
                 ak_land_zoom(&mut app.terrain,ak_land_board(vp),x,y,event[3] == 1); return true;
             }

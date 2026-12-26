@@ -1,5 +1,5 @@
 module ak.editor.land
-import ak.editor.land_recipes
+import ak.editor.land_forests
 
 native {
     fn ak_land_selected(doc: &AkDocument) -> Bool {
@@ -54,7 +54,7 @@ native {
     }
 
     fn ak_land_streamed(doc: &AkDocument) -> Bool {
-        return doc.library.ground.active && doc.library.ground.owner == cast<USize>(doc.live.selected.index);
+        return doc.library.ground.active && doc.library.ground.streamed && doc.library.ground.owner == cast<USize>(doc.live.selected.index);
     }
 
     // All coordinates are in the owner's local space. Use the same stitched
@@ -64,6 +64,7 @@ native {
         let f: &AkGroundField = &doc.library.ground;
         for i in 0..len(&f.tiles) {
             let tile: &AkGroundTile = &f.tiles[i];
+            if tile.static_owner != 0 { continue; }
             let u: F32 = x-cast<F32>(tile.x)*t.span;
             let v: F32 = z-cast<F32>(tile.z)*t.span;
             if abs(u) > t.span*0.5 || abs(v) > t.span*0.5 { continue; }
@@ -163,7 +164,7 @@ native {
             for j in 0..len(&old.order) {
                 let idx: USize = cast<USize>(old.order[j])-1;
                 let plant: &AkEntity = &old.entities[idx];
-                if plant.family.detail == 0 || plant.family.parent.index != cast<U32>(slot+1) || (plant.components & U32(80)) != 16 { continue; }
+                if plant.family.detail == 0 || plant.family.detail == 3 || plant.family.parent.index != cast<U32>(slot+1) || (plant.components & U32(80)) != 16 { continue; }
                 let mesh: U32 = ak_mesh_kind(slice(&plant.mesh.mesh,0,len(&plant.mesh.mesh)));
                 if mesh != 8 && mesh != 9 { continue; }
                 let pos: AkWorldPosition = ak_ecs_position(plant);
@@ -307,7 +308,7 @@ native {
         let slot: USize = cast<USize>(s.owner.index)-1;
         ak_land_read_base(s,&doc.live.scene.world.entities[slot].terrain);
         for i in 0..len(&s.nodes) {
-            if s.nodes[i].kind == 69 || s.nodes[i].kind == 70 || s.nodes[i].kind == 73 { ak_land_preview(s); break; }
+            if s.nodes[i].kind == 69 || s.nodes[i].kind == 70 || s.nodes[i].kind == 73 || s.nodes[i].kind == 124 { ak_land_preview(s); break; }
         }
     }
 
@@ -321,6 +322,8 @@ native {
             ak_land_rebase(doc,s); return;
         }
         s.stamp_first = 0; s.stamp_last = 0;
+        s.forest.pick = false;
+        resize(&mut s.forest.files,0);
         let t: &AkTerrain = &doc.live.scene.world.entities[cast<USize>(id.index)-1].terrain;
         s.owner = id; s.revision = doc.live.revision;
         ak_land_read_base(s,t);
@@ -526,7 +529,7 @@ native {
                     if k != slot && doc.library.bindings[k].mesh == shared { full = true; break; }
                 }
             }
-            if a.streaming || b.streaming || a.scatter != b.scatter || a.scatter_generation != b.scatter_generation { full = true; }
+            if a.streaming || b.streaming || ak_forest_present(a) || ak_forest_present(b) || a.scatter != b.scatter || a.scatter_generation != b.scatter_generation { full = true; }
             if ak_land_has_pbr(a) || ak_land_has_pbr(b) { full = true; }
             if current && ak_land_texture_changed(a,b) { push(&mut paint,slot); }
             if rebuild { push(&mut geometry,slot); }
@@ -793,13 +796,28 @@ native {
             if k == 53 || k == 54 { vegetation = true; }
             if k == 14 || k == 53 || k == 54 { budget = budget+cast<USize>(s.nodes[i].detail); }
         }
-        if !populate && field.height == 0 && !layers { return ak_edit_fail(doc,"Connect Height or Layer before Apply",utf8_bytes(""),0); }
+        let mut woods: Bool = false;
+        for i in 0..len(&s.nodes) { if s.nodes[i].kind == 124 || s.nodes[i].kind == 125 { woods = true; } }
+        if !populate && !woods && field.height == 0 && !layers { return ak_edit_fail(doc,"Connect Height or Layer before Apply",utf8_bytes(""),0); }
         if populate && !scatter && !vegetation { return ak_edit_fail(doc,"Connect Grass, Trees or Scatter",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut changed: Buffer<USize> = buffer<USize>(1);
         changed[0] = slot;
         let mut outputs: Buffer<AkLandMaps> = buffer<AkLandMaps>(0);
-        if !populate { ak_land_apply_maps(&mut next.scene.world.entities[slot].terrain,s,&field,layers); }
+        if !populate && !grid && woods && s.page == 5 && ak_forest_same_land(s,&doc.live.scene.world.entities[slot].terrain) {
+            resize(&mut next.scene.world.entities[slot].terrain.nodes,len(&s.nodes));
+            for j in 0..len(&s.nodes) { next.scene.world.entities[slot].terrain.nodes[j] = s.nodes[j]; }
+            if !ak_forest_bind(&mut next.scene.world,doc.live.selected,s) {
+                return ak_edit_fail(doc,"Check forest ranges, connections and mesh references",utf8_bytes(""),0);
+            }
+            return ak_edit_apply(doc,move next,true,false);
+        }
+        if !populate {
+            ak_land_apply_maps(&mut next.scene.world.entities[slot].terrain,s,&field,layers);
+            if woods && !ak_forest_bind(&mut next.scene.world,doc.live.selected,s) {
+                return ak_edit_fail(doc,"Check forest ranges, connections and mesh references",utf8_bytes(""),0);
+            }
+        }
         if !populate && next.scene.world.entities[slot].terrain.streaming { vegetation = false; }
         if vegetation || populate { push(&mut outputs,ak_land_masks(s,&field)); }
         if grid {
@@ -813,7 +831,13 @@ native {
                 for j in 0..len(&s.nodes) {
                     if ak_land_output(s.nodes[j].kind) && !maps.ready[j+1] { return false; }
                 }
-                if !populate { ak_land_apply_maps(&mut next.scene.world.entities[part.slot].terrain,s,&maps,layers); }
+                if !populate {
+                    ak_land_apply_maps(&mut next.scene.world.entities[part.slot].terrain,s,&maps,layers);
+                    if woods {
+                        let owner: AkEntityId = AkEntityId(cast<U32>(part.slot+1),next.scene.world.slots[part.slot].generation);
+                        if !ak_forest_bind(&mut next.scene.world,owner,s) { return false; }
+                    }
+                }
                 if vegetation || populate { push(&mut outputs,ak_land_masks(s,&maps)); }
                 push(&mut changed,part.slot);
             }
@@ -1108,7 +1132,7 @@ native {
                 let p: &AkEntity = &doc.live.scene.world.entities[index];
                 let kind: U32 = ak_mesh_kind(slice(&p.mesh.mesh,0,len(&p.mesh.mesh)));
                 if (kind != 8 && kind != 9) || s.trees != (kind == 9) || p.family.children != 0 ||
-                    len(&p.behaviours) != 0 || len(&p.prefab) != 0 || p.family.detail == 0 || p.family.parent.index != doc.live.selected.index { continue; }
+                    len(&p.behaviours) != 0 || len(&p.prefab) != 0 || p.family.detail == 0 || p.family.detail == 3 || p.family.parent.index != doc.live.selected.index { continue; }
                 if (p.components & U32(51)) != p.components || p.script.kind != 0 || len(&p.keys) != 0 ||
                     len(&p.maps) != 0 || len(&p.shader) != 0 { continue; }
                 let local: AkVec3 = ak_geo_rotate(inv,ak_world_relative(ak_ecs_position(p),ak_ecs_position(e),1024.0));

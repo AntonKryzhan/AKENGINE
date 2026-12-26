@@ -203,7 +203,7 @@ native {
 
     fn ak_life_active(e: &AkEntity) -> Bool { return e.life.state == 0 || e.life.state == 3; }
     fn ak_life_known(e: &AkEntity) -> Bool { return e.life.state != 2 && e.life.state != 5; }
-    fn ak_ecs_visible(e: &AkEntity) -> Bool { return ak_life_active(e) && ak_script_visible(e.script); }
+    fn ak_ecs_visible(e: &AkEntity) -> Bool { return e.family.detail != 3 && ak_life_active(e) && ak_script_visible(e.script); }
 
     fn ak_vfx_span(e: &AkEntity, seconds: F64) -> AkParticleSpan {
         if !ak_life_active(e) || e.fx_state.stopped { return zero<AkParticleSpan>(); }

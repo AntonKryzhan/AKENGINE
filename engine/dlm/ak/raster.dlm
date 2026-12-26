@@ -1403,7 +1403,7 @@ native {
         let mut items: Buffer<AkVoxelItem> = buffer<AkVoxelItem>(0);
         for row in 0..ak_raster_instance_count(world,&lib.selection) {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
-            if lib.ground.active && slot+1 == lib.ground.owner { continue; }
+            if lib.ground.active && lib.ground.streamed && slot+1 == lib.ground.owner { continue; }
             let mut item: AkRasterInstance = zero<AkRasterInstance>();
             if len(&batch) != 0 { item = batch[row]; }
             else { item = ak_raster_instance(&world.entities[slot],slot,camera,lib,box_,view); }
@@ -1411,6 +1411,7 @@ native {
         }
         if lib.ground.active {
             for i in 0..len(&lib.ground.tiles) {
+                if lib.ground.tiles[i].static_owner != 0 { continue; }
                 let item: AkRasterInstance = ak_raster_ground(lib.ground.tiles[i].shape,camera,lib,box_,view);
                 if item.visible { push(&mut items,AkVoxelItem(lib.ground.owner-1,item,zero<AkPlayback>())); }
             }
@@ -2052,7 +2053,7 @@ native {
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
-            if library.ground.active && slot+1 == library.ground.owner { continue; }
+            if library.ground.active && library.ground.streamed && slot+1 == library.ground.owner { continue; }
             let mut instance: AkRasterInstance = zero<AkRasterInstance>();
             if row < len(&batch) { instance = batch[row]; }
             else { instance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view); }
@@ -2089,7 +2090,10 @@ native {
         pass_.entity = cast<U32>(library.ground.owner); pass_.deforming = false;
         for i in 0..len(&library.ground.tiles) {
             let tile: &AkGroundTile = &library.ground.tiles[i];
+            pass_.entity = cast<U32>(library.ground.owner);
+            if tile.static_owner != 0 { pass_.entity = cast<U32>(tile.static_owner); }
             for j in 0..len(&tile.objects)+1 {
+                if j == 0 && tile.static_owner != 0 { continue; }
                 let mut item: AkGroundItem = tile.shape;
                 if j != 0 { item = tile.objects[j-1]; }
                 let instance: AkRasterInstance = ak_raster_ground(item,camera,library,frustum,view);

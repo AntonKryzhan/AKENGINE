@@ -51,6 +51,9 @@ native {
     }
 
     fn ak_ground_assets(lib: &mut AkMeshLibrary, world: &AkWorld, t: &AkTerrain) -> Unit {
+        lib.ground.assets = zero<Array<AkMeshBinding,193>>();
+        lib.ground.stems = zero<Array<AkVec3,193>>();
+        lib.ground.explicit = false;
         lib.ground.grass = len(&lib.materials);
         for j in 0..4 { lib.ground.blades[j] = 8; }
         for i in 0..len(&t.nodes) {
@@ -72,10 +75,14 @@ native {
         }
         for i in 0..len(&t.nodes) {
             let n: AkLandNode = t.nodes[i]; let k: USize = n.kind;
-            if k == 79 || k == 91 || k == 118 { lib.ground.explicit = true; }
+            if k == 79 || k == 91 || k == 118 || k == 124 { lib.ground.explicit = true; }
             if k == 96 {
                 let mesh: USize = cast<USize>(n.amount);
                 let mut mat: USize = 0;
+                if mesh == 9 && ak_forest_present(t) {
+                    lib.pine_enabled = true; lib.animated = true;
+                    lib.ground.stems[i+1] = AkVec3(0.13,ak_geo_max_scalar(0.1,lib.meshes[9].bounds.maximum.y),0.0);
+                }
                 if mesh >= 8 { mat = lib.ground.foliage+mesh-8; }
                 lib.ground.assets[i+1] = AkMeshBinding(mesh,mat);
             }
@@ -111,9 +118,12 @@ native {
                 if pt.asset == 203 { size.y = size.y*1.72; size.x = size.x*0.62; }
                 if pt.asset == 204 { size.y = size.y*1.25; size.z = size.z*1.48; }
             } else if pt.asset != 0 && pt.asset <= len(&t.nodes) {
-                b = lib.ground.assets[pt.asset]; trunk = lib.ground.stems[pt.asset];
-                let n: AkLandNode = t.nodes[pt.asset-1];
-                if n.kind == 77 && b.mesh > 0 {
+                let mut asset: USize = pt.asset;
+                if t.nodes[asset-1].kind == 126 { asset = t.nodes[asset-1].a; }
+                if asset == 0 || asset > len(&t.nodes) { continue; }
+                b = lib.ground.assets[asset]; trunk = lib.ground.stems[asset];
+                let n: AkLandNode = t.nodes[asset-1];
+                if n.kind == 77 && b.mesh > 0 && world.entities[cast<USize>(n.amount)-1].family.detail != 3 {
                     let tx: AkEulerTransform = world.entities[cast<USize>(n.amount)-1].transform.value;
                     size = AkVec3(size.x*tx.scale.x,size.y*tx.scale.y,size.z*tx.scale.z);
                     rot = ak_geo_add(rot,tx.rotation);
@@ -225,20 +235,22 @@ native {
         dst.owner = zero<AkEntityId>();
         let t: &AkTerrain = &world.entities[f.owner-1].terrain;
         let n: USize = t.cells;
-        if n == 0 || len(&f.tiles) != 9 { return; }
+        if n == 0 || (f.streamed && len(&f.tiles) < 9) { return; }
         resize(&mut dst.trunks,0);
         resize(&mut dst.plants,0);
         resize(&mut dst.branches,0);
         let mut offsets: Buffer<USize> = buffer<USize>(len(&lib.meshes));
         let mut extents: Buffer<F32> = buffer<F32>(len(&lib.meshes));
         let row: USize = 3*n+1;
-        dst.height.cells = n*3; dst.height.span = t.span*3.0;
-        resize(&mut dst.height.heights,row*row);
-        for i in 0..9 {
+        if f.streamed {
+            dst.height.cells = n*3; dst.height.span = t.span*3.0;
+            resize(&mut dst.height.heights,row*row);
+        } else { dst.height = zero<AkTerrain>(); }
+        for i in 0..len(&f.tiles) {
             let tile: &AkGroundTile = &f.tiles[i];
             for j in 0..len(&tile.trunks) { push(&mut dst.trunks,tile.trunks[j]); }
-            if !tile.valid || tile.shape.binding.mesh >= len(&lib.meshes) ||
-                tile.x < f.x-1 || tile.x > f.x+1 || tile.z < f.z-1 || tile.z > f.z+1 { return; }
+            if !tile.valid || tile.shape.binding.mesh >= len(&lib.meshes) { return; }
+            if tile.static_owner == 0 && (tile.x < f.x-1 || tile.x > f.x+1 || tile.z < f.z-1 || tile.z > f.z+1) { return; }
             // Share the local-space capsules once per species across the active ring.
             for j in 0..len(&tile.objects) {
                 let item: AkGroundItem = tile.objects[j];
@@ -258,6 +270,7 @@ native {
                 let extent: F32 = extents[idx]*ak_geo_max_scalar(abs(s.x),ak_geo_max_scalar(abs(s.y),abs(s.z)));
                 push(&mut dst.plants,AkPlantObstacle(item.position,s,ak_transform_quat_from_euler(item.rotation),extent,offsets[idx]-1,len(caps)));
             }
+            if tile.static_owner != 0 { continue; }
             let src: &AkMesh = &lib.meshes[tile.shape.binding.mesh];
             if len(&src.vertices) < (n+1)*(n+1) { return; }
             let base: USize = n*(cast<USize>(tile.x-f.x+1)+row*cast<USize>(tile.z-f.z+1));
@@ -266,6 +279,55 @@ native {
             }
         }
         dst.x = f.x; dst.z = f.z; dst.generation = f.generation; dst.owner = id;
+    }
+
+    // Finite maps keep their original geometry, edit precision, paint and pick IDs.
+    // Append only the trees, using one temporary site buffer for all resident tiles.
+    fn ak_ground_woods(lib: &mut AkMeshLibrary, world: &AkWorld) -> Unit {
+        let scratch: USize = len(&lib.ground.seeds);
+        let assets: Array<AkMeshBinding,193> = lib.ground.assets;
+        let stems: Array<AkVec3,193> = lib.ground.stems;
+        let mut row: USize = 0;
+        if lib.ground.streamed { row = 9; }
+        for i in 0..len(&world.entities) {
+            if world.slots[i].row == 0 || i >= len(&lib.bindings) || lib.bindings[i].mesh == 0 { continue; }
+            let e: &AkEntity = &world.entities[i];
+            let t: &AkTerrain = &e.terrain;
+            if t.cells == 0 || t.streaming || !ak_forest_present(t) { continue; }
+            let tx: AkEulerTransform = e.transform.value;
+            let domain: AkVec3 = AkVec3(0.0,ak_land_sealevel(e,world.weather.level),0.0);
+            let field: AkLandMaps = ak_land_sample_graph(&t.nodes,t.cells,t.seed,domain,t);
+            if field.side == 0 { continue; }
+            if len(&lib.ground.seeds) == scratch { resize(&mut lib.ground.seeds,scratch+1); }
+            resize(&mut lib.ground.seeds[scratch].points,0);
+            ak_forest_layout(&mut lib.ground.seeds[scratch].points,&t.nodes,&field,domain,t.span,t.seed);
+            if row == len(&lib.ground.tiles) { resize(&mut lib.ground.tiles,row+1); }
+            if lib.ground.tiles[row].static_owner != i+1 {
+                ak_ground_assets(lib,world,t);
+                resize(&mut lib.ground.tiles[row].local_assets,len(&t.nodes));
+                resize(&mut lib.ground.tiles[row].local_stems,len(&t.nodes));
+                for j in 0..len(&t.nodes) {
+                    lib.ground.tiles[row].local_assets[j] = lib.ground.assets[j+1];
+                    lib.ground.tiles[row].local_stems[j] = lib.ground.stems[j+1];
+                }
+            } else {
+                // Placement changed. Keep procedural meshes and their baked atlases.
+                for j in 0..len(&lib.ground.tiles[row].local_assets) {
+                    lib.ground.assets[j+1] = lib.ground.tiles[row].local_assets[j];
+                    lib.ground.stems[j+1] = lib.ground.tiles[row].local_stems[j];
+                }
+            }
+            lib.ground.tiles[row].static_owner = i+1;
+            lib.ground.tiles[row].valid = true;
+            lib.ground.tiles[row].shape = AkGroundItem(lib.bindings[i],ak_ecs_position(e),tx.rotation,tx.scale);
+            resize(&mut lib.ground.tiles[row].objects,0);
+            ak_ground_sites(lib,world,row,scratch,t);
+            row = row+1;
+        }
+        resize(&mut lib.ground.tiles,row);
+        resize(&mut lib.ground.seeds,scratch);
+        lib.ground.assets = assets;
+        lib.ground.stems = stems;
     }
 
     fn ak_ground_tick(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition, enabled: Bool) -> Bool {
@@ -281,7 +343,9 @@ native {
         if owner == 0 || lib.ground.generation != lib.generation {
             owner = 0;
             for i in 0..len(&world.entities) {
-                if world.slots[i].row != 0 && world.entities[i].terrain.streaming && i < len(&lib.bindings) { owner = i+1; break; }
+                if world.slots[i].row == 0 || i >= len(&lib.bindings) { continue; }
+                if world.entities[i].terrain.streaming { owner = i+1; break; }
+                if owner == 0 && lib.bindings[i].mesh != 0 && ak_forest_present(&world.entities[i].terrain) { owner = i+1; }
             }
         }
         if owner == 0 {
@@ -291,7 +355,7 @@ native {
         let entity: &AkEntity = &world.entities[owner-1];
         let t: &AkTerrain = &entity.terrain;
         let tx: AkEulerTransform = entity.transform.value;
-        if !t.streaming || t.cells == 0 || len(&t.nodes) == 0 || abs(tx.scale.x) < 0.00001 || abs(tx.scale.z) < 0.00001 {
+        if t.cells == 0 || len(&t.nodes) == 0 || abs(tx.scale.x) < 0.00001 || abs(tx.scale.z) < 0.00001 {
             lib.ground.active = false; return running;
         }
         let origin: AkWorldPosition = ak_ecs_position(entity);
@@ -304,21 +368,34 @@ native {
             let p: AkVec3 = ak_geo_rotate(inverse,ak_world_relative(pivot,origin,1024.0));
             if abs(d.x-p.x) > t.span*abs(tx.scale.x) || abs(d.z-p.z) > t.span*abs(tx.scale.z) { d = p; }
         }
-        let cx: I32 = cast<I32>(floor(ak_math_clamp(d.x/(t.span*tx.scale.x),-8000000.0,8000000.0)+0.5));
-        let cz: I32 = cast<I32>(floor(ak_math_clamp(d.z/(t.span*tx.scale.z),-8000000.0,8000000.0)+0.5));
+        let mut cx: I32 = cast<I32>(floor(ak_math_clamp(d.x/(t.span*tx.scale.x),-8000000.0,8000000.0)+0.5));
+        let mut cz: I32 = cast<I32>(floor(ak_math_clamp(d.z/(t.span*tx.scale.z),-8000000.0,8000000.0)+0.5));
+        if !t.streaming { cx = 0; cz = 0; }
         let level: F32 = ak_land_sealevel(entity,world.weather.level);
         let reuse: Bool = lib.ground.owner == owner && lib.ground.generation == lib.generation;
-        let placed: Bool = reuse && lib.ground.level == level &&
+        let mut placed: Bool = reuse && lib.ground.level == level &&
             ak_geo_length_squared(ak_world_relative(lib.ground.origin,origin,1024.0)) == 0.0 &&
             ak_geo_length_squared(ak_geo_subtract(lib.ground.rotation,tx.rotation)) == 0.0 &&
             ak_geo_length_squared(ak_geo_subtract(lib.ground.scale,tx.scale)) == 0.0;
+        if placed {
+            let mut first: USize = 0;
+            if t.streaming { first = 9; }
+            for j in first..len(&lib.ground.tiles) {
+                let item: &AkGroundTile = &lib.ground.tiles[j];
+                let e: &AkEntity = &world.entities[item.static_owner-1];
+                if ak_geo_length_squared(ak_world_relative(ak_ecs_position(e),item.shape.position,1024.0)) != 0.0 ||
+                    ak_geo_length_squared(ak_geo_subtract(e.transform.value.rotation,item.shape.rotation)) != 0.0 ||
+                    ak_geo_length_squared(ak_geo_subtract(e.transform.value.scale,item.shape.scale)) != 0.0 { placed = false; break; }
+            }
+        }
         if placed && lib.ground.x == cx && lib.ground.z == cz {
             lib.ground.active = true; return !running;
         }
         lib.ground.active = false;
         if !reuse {
             lib.ground = zero<AkGroundField>();
-            resize(&mut lib.ground.tiles,9); resize(&mut lib.ground.seeds,16);
+            lib.ground.streamed = t.streaming;
+            if t.streaming { resize(&mut lib.ground.tiles,9); resize(&mut lib.ground.seeds,16); }
             lib.ground.foliage = len(&lib.materials);
             for k in 0..2 {
                 let mut m: AkMeshMaterial = lib.materials[0];
@@ -326,7 +403,22 @@ native {
                 if k == 1 { m.diffuse = AkVec3(0.048,0.224,0.085); }
                 push(&mut lib.materials,m);
             }
-            ak_ground_assets(lib,world,t);
+            ak_ground_woods(lib,world);
+            if t.streaming { ak_ground_assets(lib,world,t); }
+        } else if !placed {
+            let mut first: USize = 0;
+            if t.streaming { first = 9; }
+            if len(&lib.ground.tiles) > first {
+                ak_ground_woods(lib,world);
+            }
+        }
+        if !t.streaming {
+            lib.ground.origin = origin; lib.ground.rotation = tx.rotation; lib.ground.scale = tx.scale; lib.ground.level = level;
+            lib.ground.active = true; lib.ground.owner = owner;
+            lib.generation = wrapping_add(lib.generation,U64(1));
+            lib.geometry_epoch = wrapping_add(lib.geometry_epoch,U64(1));
+            lib.ground.generation = lib.generation;
+            return true;
         }
         let mut s: AkLandStudio = zero<AkLandStudio>();
         ak_land_init(&mut s);

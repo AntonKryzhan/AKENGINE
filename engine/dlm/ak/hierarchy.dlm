@@ -171,9 +171,12 @@ native {
                     !ak_tree_valid_scale(world.entities[k].transform.value.scale) { return false; }
                 if world.entities[k].family.detail != 0 { return false; }
                 if world.entities[j].family.detail != 0 {
-                    if world.entities[k].terrain.cells == 0 || world.entities[j].family.detail > 2 { return false; }
+                    if world.entities[k].terrain.cells == 0 || world.entities[j].family.detail > 3 { return false; }
                     let ref_: Slice<U8> = slice(&world.entities[j].mesh.mesh,0,len(&world.entities[j].mesh.mesh));
-                    if ak_text_equal(ref_,utf8_bytes("builtin:grass")) { world.entities[k].family.grass = world.entities[k].family.grass+1; }
+                    if world.entities[j].family.detail == 3 {
+                        // An owned prototype provides the mesh and materials, never a second visible tree.
+                        if (world.entities[j].components & U32(17)) != 17 || world.entities[j].terrain.cells != 0 || len(ref_) == 0 { return false; }
+                    } else if ak_text_equal(ref_,utf8_bytes("builtin:grass")) { world.entities[k].family.grass = world.entities[k].family.grass+1; }
                     else if ak_text_equal(ref_,utf8_bytes("builtin:pine")) { world.entities[k].family.trees = world.entities[k].family.trees+1; }
                     else { return false; }
                 }

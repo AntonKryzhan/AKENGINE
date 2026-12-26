@@ -942,7 +942,7 @@ native {
         for row in 0..count {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
-            if deferred && library.ground.active && slot+1 == library.ground.owner { continue; }
+            if deferred && library.ground.active && library.ground.streamed && slot+1 == library.ground.owner { continue; }
             let cut: USize = ak_cut_visible(world,slot);
             if cut != 0 {
                 let item: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
@@ -1003,11 +1003,13 @@ native {
             for i in 0..len(&library.ground.tiles) {
                 let tile: &AkGroundTile = &library.ground.tiles[i];
                 for j in 0..len(&tile.objects)+1 {
+                    if j == 0 && tile.static_owner != 0 { continue; }
                     let mut item: AkGroundItem = tile.shape;
                     if j != 0 { item = tile.objects[j-1]; }
                     part.transform.value.scale = item.scale; part.transform.value.rotation = item.rotation;
                     ak_ecs_set_position(&mut part,item.position,true);
-                    let slot: USize = library.ground.owner-1;
+                    let mut slot: USize = library.ground.owner-1;
+                    if tile.static_owner != 0 { slot = tile.static_owner-1; }
                     let obj: AkGpuReady = ak_gpu_object(&part,slot,item.binding,library.meshes[item.binding.mesh].bounds,camera,0);
                     ak_gpu_commit(&mut collector,&part,slot,library,camera,obj);
                 }

@@ -5,7 +5,13 @@ native {
     record AkLandTools repr(C) { open: Bool; brush: U32; radius: F32; strength: F32; }
     record AkLandNeighbor repr(C) { slot: USize; offset: AkVec3; stroke: AkTerrain; }
     record AkLandSnapshot repr(C) { nodes: Buffer<AkLandNode>; selected: USize; seed: F32; }
+    record AkForestSource repr(C) { path: Buffer<U8>; }
+    record AkForestPanel repr(C) {
+        tab: USize; biome: USize; species: USize; hole: USize; preset: USize; pick: Bool;
+        files: Buffer<AkForestSource>;
+    }
     record AkLandStudio repr(C) {
+        forest: AkForestPanel;
         points: Buffer<AkGrovePoint>; tree: AkMesh; atlas: Buffer<U32>; image: Buffer<U32>; yaw: F32; display: USize; tree_id: USize;
         omitted: USize; history: Buffer<AkLandSnapshot>; cursor: USize; focused: Bool; copied: AkLandNode; category: USize;
         initialized: Bool; page: USize; values: Array<F32,17>; layer: USize; square: Bool; trees: Bool;
@@ -223,7 +229,7 @@ native {
     }
 
     fn ak_land_add_node(s: &mut AkLandStudio, kind: USize, x: I32, y: I32) -> Bool {
-        if kind == 0 || kind > 118 || len(&s.nodes) >= 192 { return false; }
+        if kind == 0 || kind > 127 || len(&s.nodes) >= 192 { return false; }
         let defaults: Array<F32,71> = array<Array<F32,71>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
             8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5,
             0.5,0.0,45.0,0.0,0.6,0.8,1.0,0.48,0.52,12.0,12.0,22.0,3.0,3.0,0.6,6.0,4.0,12.0,0.02,0.5,0.45,5.0,3.0,0.15,0.7,3.0,0.25,0.45,
@@ -234,7 +240,7 @@ native {
             0.5,0.01,0.01,1.2,1.5,0.55,0.45,0.5,0.3,0.0,0.0,1.0,0.7,0.8,0.0,1.0);
         let mut input: USize = 0;
         if ak_land_ports(kind) > 0 && s.selected != 0 && s.selected <= len(&s.nodes) && ak_world_port(kind,s.nodes[s.selected-1].kind,false) { input = s.selected; }
-        if kind == 12 || kind == 81 {
+        if kind == 12 || kind == 81 || kind == 125 {
             for i in 0..len(&s.nodes) { if s.nodes[i].kind == kind { ak_land_select_node(s,i+1); return false; } }
         }
         if kind >= 71 {
@@ -660,8 +666,8 @@ native {
             let id: USize = order[index]+1;
             let n: AkLandNode = nodes[id-1];
             let k: USize = n.kind;
-            if (ak_land_ports(k) > 0 && !result.ready[n.a]) || (ak_land_ports(k) > 1 && !result.ready[n.b] &&
-                !((k == 78 || k == 89) && n.b == 0)) { continue; }
+            if (ak_land_ports(k) > 0 && !result.ready[n.a] && !(k == 119 && n.a == 0 && base.cells > 0 && len(&base.heights) == (base.cells+1)*(base.cells+1))) || (ak_land_ports(k) > 1 && !result.ready[n.b] &&
+                !((k == 78 || k == 89 || k == 121 || k == 123 || k == 126) && n.b == 0)) { continue; }
             if k >= 71 {
                 ak_land_world_map(&mut result.data,nodes,id,side,domain,base,seed);
                 result.ready[id] = true; continue;
@@ -825,6 +831,9 @@ native {
     }
 
     fn ak_land_graph_key(s: &mut AkLandStudio, key: U64, ctrl: Bool, shift: Bool) -> Bool {
+        if s.page == 5 && s.drag == 0 && ctrl && (key == ak_input_ascii("z") || key == ak_input_ascii("y")) {
+            return ak_land_history(s,shift || key == ak_input_ascii("y"));
+        }
         if !s.focused || s.page != 4 || s.drag != 0 { return false; }
         if ctrl && (key == ak_input_ascii("z") || key == ak_input_ascii("y")) {
             ak_land_history(s,shift || key == ak_input_ascii("y")); return true;
@@ -867,6 +876,7 @@ native {
         ak_scene_emit_signed(&mut out,cast<I64>(len(&s.nodes)));
         for i in 0..len(&s.nodes) {
             let n: AkLandNode = s.nodes[i];
+            if n.kind == 77 && n.amount == 0.0 && n.detail != 0.0 { return buffer<U8>(0); }
             push(&mut out,U8(10));
             ak_scene_emit_signed(&mut out,cast<I64>(n.kind));
             ak_scene_emit_signed(&mut out,cast<I64>(n.a)); ak_scene_emit_signed(&mut out,cast<I64>(n.b));
@@ -956,9 +966,11 @@ native {
             if s.nodes[i].kind == 81 && s.nodes[i].a != 0 { s.values[14] = s.nodes[i].detail; }
         }
         ak_land_checkpoint(s);
-        s.preview = ak_land_sample_graph(&s.nodes,31,cast<U32>(s.values[14]),s.domain,&s.base);
+        let mut cells: USize = 31;
+        if s.page == 5 && s.base.cells != 0 { cells = s.base.cells; }
+        s.preview = ak_land_sample_graph(&s.nodes,cells,cast<U32>(s.values[14]),s.domain,&s.base);
         ak_world_layout(&mut s.points,&s.nodes,&s.preview,s.domain,s.base.span,cast<U32>(s.values[14]));
-        ak_land_tree_view(s);
+        if s.page != 5 { ak_land_tree_view(s); }
     }
 
     fn ak_land_parameter(s: &mut AkLandStudio, tools: &mut AkLandTools, i: USize, n: F32) -> Bool {
