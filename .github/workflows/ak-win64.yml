@@ -50,6 +50,41 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-mesa
+      - name: Provision software Vulkan for TEXGEN on the hosted Windows VM
+        id: vulkan
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64'
+          # The loader can ignore environment overrides for elevated Windows runners.
+          $env:PATH = "$prefix\bin;$env:PATH"
+          # Register only a job-unique manifest, on this disposable hosted VM.
+          New-Item -ItemType Directory -Force build | Out-Null
+          $loader = Join-Path $env:SystemRoot 'System32\vulkan-1.dll'
+          if (!(Test-Path -LiteralPath $loader)) {
+            [IO.File]::Copy("$prefix\bin\vulkan-1.dll", $loader, $false)
+          }
+          $driver = (Resolve-Path "$prefix\bin\vulkan_lvp.dll").Path
+          $icd = Get-Content -Raw "$prefix\share\vulkan\icd.d\lvp_icd.x86_64.json" | ConvertFrom-Json
+          $icd.ICD.library_path = $driver.Replace('\','/')
+          $manifest = Join-Path $env:RUNNER_TEMP ("ak-lvp-" + [guid]::NewGuid() + ".json")
+          $icd | ConvertTo-Json -Depth 16 | Set-Content -Encoding utf8NoBOM $manifest
+          $env:VK_DRIVER_FILES = $manifest
+          $env:VK_ICD_FILENAMES = $manifest
+          $drivers = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\Khronos\Vulkan\Drivers')
+          try {
+            $drivers.SetValue($manifest, 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+          } finally {
+            $drivers.Dispose()
+          }
+          "AK_CI_DRIVER=$manifest" >> $env:GITHUB_ENV
+          "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+          Get-FileHash $loader, $driver, $manifest | Format-List | Out-File build/vulkan.log
+          $env:VK_LOADER_DEBUG = 'error,warn'
+          python scripts/check_vulkan.py --require-software 2>&1 | Tee-Object -Append build/vulkan.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --only-binary=:all: Pillow==13.0.0
+          exit $LASTEXITCODE
       - name: Build the selected compiler
         shell: pwsh
         run: |
@@ -114,24 +149,6 @@ jobs:
         run: |
           python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --qa --output "build/Повтор Win64" --compare build/cmake/Win64/build.json 2>&1 | Tee-Object build/repeat.log
           exit $LASTEXITCODE
-      - name: Provision software Vulkan for TEXGEN on the hosted Windows VM
-        id: vulkan
-        shell: pwsh
-        run: |
-          $prefix = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64'
-          # DLM opens the Windows system loader only. Keep the driver local to the job.
-          $loader = Join-Path $env:SystemRoot 'System32\vulkan-1.dll'
-          if (!(Test-Path -LiteralPath $loader)) {
-            [IO.File]::Copy("$prefix\bin\vulkan-1.dll", $loader, $false)
-          }
-          $driver = (Resolve-Path "$prefix\bin\vulkan_lvp.dll").Path
-          $icd = Get-Content -Raw "$prefix\share\vulkan\icd.d\lvp_icd.x86_64.json" | ConvertFrom-Json
-          $icd.ICD.library_path = $driver.Replace('\','/')
-          $manifest = Join-Path $env:RUNNER_TEMP 'ak-lvp.json'
-          $icd | ConvertTo-Json -Depth 16 | Set-Content -Encoding utf8NoBOM $manifest
-          "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
-          "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
-          Get-FileHash $loader, $driver, $manifest | Format-List | Out-File build/vulkan.log
       - name: Check standalone kit and required tests
         shell: pwsh
         run: |
@@ -168,6 +185,17 @@ jobs:
             build/cmake/Win64/*.akscene
             build/cmake/Win64/*.aktlib
           if-no-files-found: error
+      - name: Remove the job-specific Vulkan manifest
+        if: always() && env.AK_CI_DRIVER != ''
+        shell: pwsh
+        run: |
+          $drivers = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Khronos\Vulkan\Drivers', $true)
+          try {
+            $drivers.DeleteValue($env:AK_CI_DRIVER, $false)
+          } finally {
+            $drivers.Dispose()
+          }
+          Remove-Item -LiteralPath $env:AK_CI_DRIVER
       - name: Summarize QA results
         if: always()
         shell: pwsh
@@ -190,6 +218,7 @@ jobs:
             build/*.log
             build/qa/**/report.json
             build/qa/**/run.log
+            build/qa/**/AKEditor-*.log
             build/qa/**/frame.bmp
             build/qa/**/state.akscene
             build/cmake/Win64/*.json

@@ -199,6 +199,15 @@ def probes(root, editor, player):
         level.write_text(text, encoding="utf-8")
         return capture(player, level, *flags, frames=frames)
 
+    def check_resident(samples, budget):
+        # vk_probes uploads two vec4 bounds and one uint32 tag per update.
+        expected = 2 * 16 + 4 * budget
+        assert len(samples) > 1
+        for frame, row in enumerate(samples[1:], 1):
+            assert row["probeUpdates"] == row["probeHistory"] == budget
+            assert not row["probeRelight"], ("unexpected relight", frame)
+            assert row["probeUploadBytes"] == expected, (frame, row["probeUploadBytes"], expected)
+
     disabled, direct = render(stage, frames=1)
     assert not disabled[0]["probeBytes"] and not disabled[0]["probeRays"]
     assert direct == render(stage.replace("red.mtl", "black.mtl"), frames=1)[1]
@@ -207,8 +216,7 @@ def probes(root, editor, player):
         _, dark = render(text.replace("red.mtl", "black.mtl"), flag)
         assert rows[0]["probeMode"] == mode and rows[0]["probeCount"] == rows[0]["probeUpdates"] == 256
         assert rows[0]["probeRays"] == 65536 and rows[0]["probeRelight"] and rows[0]["probeVoxels"] > 0
-        assert rows[-1]["probeUpdates"] == rows[-1]["probeHistory"] == 64
-        assert rows[-1]["probeUploadBytes"] == 256 and not rows[-1]["probeRelight"]
+        check_resident(rows, 64)
         assert sum(a > b+20 for a, b in zip(lit[2::4], dark[2::4])) > 30000
     _, sealed = render(stage+wall, "--irradiance-probes")
     _, dark = render(stage.replace("red.mtl", "black.mtl")+wall, "--irradiance-probes")
@@ -217,6 +225,8 @@ def probes(root, editor, player):
 
     def delta(*flags):
         a, b = [render(chrome, "--ddgi", "--probe-budget", "256", *flags, frames=n) for n in (5, 6)]
+        if not flags:
+            check_resident(b[0], 256)
         assert b[0][-1]["probeDenoise"] == int(not flags)
         assert b[0][-1]["probeHistory"] == (0 if flags else 256)
         return sum(abs(x-y) for x, y in zip(a[1], b[1]))
@@ -231,7 +241,8 @@ def probes(root, editor, player):
     rows, binned = render(stage+lamp+unused, "--ddgi")
     assert rows[0]["probeLights"] == 64 and rows[0]["localLights"] == 1 and binned == direct
     edit, _ = capture(editor, level, "--ddgi", "--probe-spacing", "4", "--probe-budget", "17", editor=True)
-    assert edit[-1]["probeMode"] == 3 and edit[-1]["probeHistory"] == 17
+    assert edit[-1]["probeMode"] == 3
+    check_resident(edit, 17)
     print("Light bins match full traversal and Editor honors the probe budget")
 
 

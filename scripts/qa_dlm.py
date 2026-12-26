@@ -111,6 +111,11 @@ def execute(name, command, folder, timeout):
                "LOCALAPPDATA": str(home), "APPDATA": str(home), "XDG_DATA_HOME": str(home),
                "XDG_CONFIG_HOME": str(home)}
         env.pop("PYTHONOPTIMIZE", None)
+        if os.name == "nt" and name == "texgen":
+            # The isolated graph worker writes its own AKEditor log in %TEMP%.
+            diagnostics = work / "temp"
+            diagnostics.mkdir()
+            env.update(TEMP=str(diagnostics), TMP=str(diagnostics))
         with log.open("wb") as stream:
             proc = subprocess.Popen(command, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
                                     env=env, start_new_session=os.name != "nt")
@@ -130,6 +135,10 @@ def execute(name, command, folder, timeout):
         case["exit"] = code
         if code:
             detail = log.read_bytes()[-900:].decode("utf-8", "replace").strip()
+            if os.name == "nt" and name == "texgen":
+                journals = sorted(diagnostics.glob("AKEditor-*.log"), key=lambda f: f.stat().st_mtime_ns)
+                for journal in journals[-2:]:
+                    detail += "\n" + journal.name + "\n" + journal.read_bytes()[-1200:].decode("utf-8", "replace")
             if name == "adapter" and code == 77:
                 case.update(status="blocked", reason=detail or "No usable hardware Vulkan device")
                 return case
