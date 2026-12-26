@@ -1,5 +1,6 @@
 """R01 regression tests. All destructive operations run in private temporary directories."""
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -132,6 +133,22 @@ class SdkTests(unittest.TestCase):
         (self.output / "test.akdlm.1234567890abcdef.dll").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             build_win64.verify_script(self.output, "objdump", "ak_script_v1")
+
+    def test_codec_retry_limit_and_permanent_errors(self):
+        def error(code):
+            return asset_codecs.HTTPError("https://example.invalid", code, "test", {}, None)
+        with patch.object(asset_codecs.time, "sleep") as pause, patch.object(asset_codecs, "urlopen") as fetch:
+            fetch.side_effect = [error(503), error(429), io.BytesIO(b"ok")]
+            self.assertEqual(asset_codecs.download("test"), b"ok")
+            self.assertEqual(pause.call_count, 2)
+            fetch.side_effect = error(404)
+            with self.assertRaises(asset_codecs.HTTPError):
+                asset_codecs.download("test")
+            self.assertEqual(pause.call_count, 2)
+            fetch.side_effect = error(503)
+            with self.assertRaises(asset_codecs.HTTPError):
+                asset_codecs.download("test")
+            self.assertEqual(pause.call_count, 5)
 
     def test_corrupt_codec_in_offline_cache(self):
         cache = self.temp / "offline"

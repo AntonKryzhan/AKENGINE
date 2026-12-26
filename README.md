@@ -23,7 +23,7 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### План разработки
 
-[25 этапов](ENGINE_ROADMAP.md) · [Ближайший патч R01](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит EDITOR 8](docs/roadmap/EDITOR_8.md)
+[25 этапов](ENGINE_ROADMAP.md) · [Проверки R01–R02](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит EDITOR 8](docs/roadmap/EDITOR_8.md)
 
 Сначала проверяем комплект DLM и воспроизводимость сборки, подключаем обязательные тесты и выпускаем игру через Publish. Цель R01–R19 — AKENGINE 1.0 для Windows x64. R20–R25 охватывают расширения, большие миры, 2D, сетевые игры, новые платформы и сравнение с Unity.
 
@@ -108,6 +108,20 @@ python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-projec
 
 Сверить новую сборку с предыдущей можно с помощью `--output build/Repeat --compare build/Win64/build.json`. В CMake тот же комплект собирает цель `ak_win64_bundle`. Скриптовый модуль из tools/scriptprobe предназначен только для проверки.
 
+### Проверки R02
+
+В Windows выполните из корня репозитория после настройки DLM. Первые две команды собирают обязательные программы проверок. Профиль `full` включает все проверки `quick`.
+
+```powershell
+cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/x86_64-pc-windows-gnu/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON -DAK_WIN64_QA=ON
+cmake --build build/cmake --target ak_win64_bundle
+python scripts/qa_dlm.py --profile quick --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib"
+python scripts/qa_dlm.py --profile full --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib"
+python scripts/qa_dlm.py --profile hardware --bin build/cmake/Win64
+```
+
+Для полного прогона TEXGEN нужен Vulkan. Для этого теста подходит программное устройство. Отчёты и кадры хранятся в `build/qa/<SHA>`. Код 1 означает ошибку, код 2 в аппаратном профиле означает, что проверка GPU остаётся открытой. На машине без SDK запустите `Check-Win64.cmd` из тестового комплекта для проверки игровой DLL и смены проекта.
+
 ### Быстрый старт
 
 Закройте редактор и плеер. Распакуйте оба архива GAME6 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
@@ -143,7 +157,7 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 
 ### Development roadmap
 
-[25 milestones](ENGINE_ROADMAP.md) · [Next patch R01](tasks/NEXT_PATCH.md) · [12 acceptance scenarios](tasks/ACCEPTANCE.md) · [EDITOR 8 audit](docs/roadmap/EDITOR_8.md)
+[25 milestones](ENGINE_ROADMAP.md) · [R01–R02 verification](tasks/NEXT_PATCH.md) · [12 acceptance scenarios](tasks/ACCEPTANCE.md) · [EDITOR 8 audit](docs/roadmap/EDITOR_8.md)
 
 The first milestones cover a reproducible DLM build, mandatory tests and a playable game built through Publish. R01–R19 target AKENGINE 1.0 for Windows x64. R20–R25 cover extensions, large worlds, 2D, multiplayer, additional platforms and workflow comparisons with Unity.
 
@@ -220,6 +234,10 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 ### R01 build verification
 
 Use Python 3.9+, Git and the [pinned DLM checkout](scripts/dlm_sdk.json). Build `dlm` using `.\tools\build_windows.ps1 -SkipTests` there. Set `DLM_HOME` to that checkout and put its `target/x86_64-pc-windows-gnu/release` and MinGW-w64 UCRT on PATH. The R01 commands above check dependencies and build both hosts and the test module. CMake exposes the same bundle as `ak_win64_bundle`. See the [Windows CI steps](.github/workflows/ak-win64.yml) for the offline rebuild and DLL loading checks.
+
+### R02 test profiles
+
+Use the [commands above](#проверки-r02) to build the QA bundle and run the quick, full or hardware profile. TEXGEN in the full profile accepts a software Vulkan implementation. Each invocation saves its own logs, images and report under `build/qa/<SHA>`. Missing required tests fail the run. A CPU Vulkan device leaves hardware acceptance open (exit 2).
 
 ### Build and run
 

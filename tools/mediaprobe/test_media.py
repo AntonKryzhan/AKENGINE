@@ -107,7 +107,9 @@ def check(work):
          "timeline.key play 0.100125", "timeline.key stop 0.900125", "timeline.key event 0.55 87",
          "timeline.seek 0.25", "view.timeline", "prefab.save Audio.akprefab", export=pak, render=work / "track.bmp")
     original = scene.read_bytes()
-    assert original.startswith(b"AKSCENE 24\n")
+    assert original.startswith(b"AKSCENE 37\n")
+    link = next(line for line in original.splitlines() if line.startswith(b"prefab "))
+    assert link.startswith(b'prefab 4 1 "Audio.akprefab" ') and any(map(int, link.split()[-2:]))
     edit("select Start", "view.mixer", path=scene, save=copy, render=work / "mixer.bmp")
     assert original == copy.read_bytes() and (work / "track.bmp").read_bytes() != (work / "mixer.bmp").read_bytes()
     edit("select Start", "timeline.length 0.5", path=scene, save=None, reject=True)
@@ -135,7 +137,11 @@ def check(work):
     assert abs(float(widget[-6]) - 0.15625) < 1e-5
     edit("script.run 15", "script.stop", path=scene, save=copy)
     assert copy.read_bytes() == original
-    copy.write_bytes(original.replace(b"AKSCENE 24", b"AKSCENE 23"))
+    edit("select Start", "prefab.unpack", path=scene, save=copy)
+    unlinked = copy.read_bytes()
+    assert unlinked.startswith(b"AKSCENE 24\n") and b"\nprefab " not in unlinked
+    run(PLAYER, copy, "--assets", assets)
+    copy.write_bytes(unlinked.replace(b"AKSCENE 24", b"AKSCENE 23"))
     edit(path=copy, save=None, reject=True)
     for bad in (original.replace(b"tone.wav", b"../tone.wav"),
                 original + b"timeline 4000 3\n", original + b"key 4 1 16 26400 0 87\n",

@@ -3126,6 +3126,34 @@ native {
         if a.browser.check != 1 || len(&jobs) != 1 { return 55; }
         ak_shelf_press(&mut a,r,check.x+1,check.y+1);
         if !probe_cards_wait(&mut a,&mut jobs) || a.browser.cards[idx[0]].pack.state != 0 { return 56; }
+        // Saving the linked prefab dirtied the source scene. A real switch
+        // must pass the editor's unsaved-changes guard before it can commit.
+        if !ak_edit_save(&mut a.doc,utf8_bytes("cards/Before.akscene")) { return 57; }
+        // Leave the corrupt archive's inventory in flight. Two projects may
+        // have the same generation counter and a model with the same name.
+        ak_shelf_press(&mut a,r,check.x+1,check.y+1);
+        ak_cards_tick(&mut a,&mut jobs);
+        if a.browser.check != 1 || len(&jobs) != 1 { return 57; }
+        let epoch: U64 = a.browser.generation;
+        let second: Slice<U8> = utf8_bytes("cards/Second");
+        if !ak_editor_load_project(&mut a,second,utf8_bytes(""),1) {
+            os_console(slice(&a.doc.error,0,len(&a.doc.error)),true);
+            return 58;
+        }
+        if !ak_edit_equal(&a.project.root,second) || a.browser.check != 0 ||
+            len(&a.browser.archive) != 0 || len(&a.desk.thumbs) != 0 { return 63; }
+        if os_file_write_atomic(utf8_bytes("cards/Second/Assets/model.obj"),obj) != 0 ||
+            !ak_editor_index(&mut a,false) { return 59; }
+        let slot: USize = ak_browser_find(&a.manifest,utf8_bytes("model.obj"));
+        if slot < 7 || slot-7 >= len(&a.browser.cards) { return 60; }
+        let current: AkAssetGuid = a.manifest.records[slot-7].guid;
+        ak_cards_reset(&mut a,true);
+        a.browser.generation = epoch;
+        if !probe_cards_wait(&mut a,&mut jobs) || a.browser.generation != epoch ||
+            a.browser.cards[slot-7].pack.state == 5 || a.browser.cards[slot-7].check != 1 ||
+            !ak_asset_same_guid(current,a.manifest.records[slot-7].guid) { return 61; }
+        if !ak_browser_select(&mut a.browser,&a.manifest,&a.doc.root,slot) ||
+            !probe_cards_wait(&mut a,&mut jobs) || a.browser.preview.width != 64 { return 62; }
         return 0;
     }
 
@@ -3407,10 +3435,32 @@ native {
     }
 
 
+    fn probe_hardware() -> I32 {
+        let mut gpu: AkViewGpu = zero<AkViewGpu>();
+        let meshes: AkMeshLibrary = zero<AkMeshLibrary>();
+        unsafe {
+            let opened: AkVkStatus = ak_view_open(&mut gpu,VkExtent2D(256,144),&meshes,false);
+            let mut info: Buffer<U8> = buffer<U8>(0);
+            for i in 0..256 { if gpu.adapter[i] == 0 { break; } push(&mut info,gpu.adapter[i]); }
+            if opened.result != 0 {
+                os_console(utf8_bytes(opened.operation),true);
+                os_console(utf8_bytes("\n"),true);
+                os_console(slice(&info,0,len(&info)),true);
+                return 77;
+            }
+            if gpu.software || len(&info) == 0 { return 77; }
+            os_console(utf8_bytes("Vulkan hardware: "),false);
+            os_console(slice(&info,0,len(&info)),false);
+            os_console(utf8_bytes("\n"),false);
+        }
+        return 0;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--hardware")) { return probe_hardware(); }
             if ak_edit_equal(&mode,utf8_bytes("--asset-cards")) { return probe_asset_cards(); }
             if ak_edit_equal(&mode,utf8_bytes("--editor-seven")) { return probe_editor_seven(); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-next")) { return probe_next_studio(3); }

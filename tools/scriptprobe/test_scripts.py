@@ -8,15 +8,7 @@ import wave
 
 HERE = Path(__file__).resolve().parent
 BUILDER = HERE.parents[1] / "scripts/build_scripts.py"
-SCENE = """AKSCENE 6
-name "Mod"
-entity 1 1 "Eye" 0 1 -4 0 0 0 1 1 1
-camera 1 1 55 0.05 150 1
-entity 2 1 "Box" 0 0 0 0 0 0 1 1 1
-mesh 2 1 "builtin:cube" "builtin:default"
-entity 3 1 "Floor" 0 -0.75 0 0 0 0 3 1 3
-mesh 3 1 "builtin:cube" "builtin:default"
-"""
+SCENE = (HERE / "Smoke.akscene").read_text(encoding="utf-8")
 
 
 def run(*cmd, error=None):

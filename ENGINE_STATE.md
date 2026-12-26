@@ -1,5 +1,11 @@
 # AK Engine State
 
+## R02 · Required DLM checks
+
+The [QA commands](README.md#проверки-r02) build the Workspace and Play probes alongside both hosts, Scriptprobe and the test DLL. The runner records the revision, commands, input hashes, timings, frames, logs and counts. Check-Win64.cmd exercises the DLL and asset project switch without an SDK. The legacy PowerShell gate resolves the selected preset and fails if a required probe is absent. Linked prefab tests now cover AKSCENE 37 plus unpacked UI 23 and media 24. No changes to the runtime API or asset formats.
+
+Linux passed 13 SDK checks, 7 gate tests, 4 quick and 20 full groups. The hardware profile returned 2 on llvmpipe. Full includes TEXGEN export through software Vulkan. MapMagic needs external Unity graphs. GitHub Windows built DLM after the GNU fix and passed the original SDK suite before a codec HTTP 503. The workflow now retries transient errors, checks cached bytes, runs both QA profiles and collects their evidence. Native Windows and physical GPU results remain separate. R03 follows with the two-level Publish acceptance project.
+
 ## R01 · Reproducible DLM builds
 
 The shared SDK checker resolves actual entry point imports for CMake, Win64 and script builds. The lock records the DLM revision, library digest and script ABI layouts. The optional Win64 bundle stages both hosts, a script probe and a versioned module before replacing any working outputs. The original CLI options, scene files and AKDLM 1 format are unchanged.

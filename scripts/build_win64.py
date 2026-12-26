@@ -17,6 +17,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = {"ak_editor": "editor/dlm/editor.dlm", "ak_player": "runtime/dlm/player.dlm"}
+QA_PROGRAMS = {"ak_workspaceprobe": "tools/workspaceprobe/dlm/workspaceprobe.dlm",
+               "ak_playprobe": "tools/playprobe/dlm/playprobe.dlm"}
 LIBS = "user32 gdi32 shell32 ole32 ws2_32 bcrypt winmm uuid comdlg32 advapi32".split()
 
 
@@ -109,9 +111,10 @@ def build(args, folder, name):
                 b"dn_raise();", b"ak_editor_dlm_failure(dn_error_site,s);dn_raise();")))
             diagnostic_flags.append("-DAK_DLM_SITES")
     resources = [texgen_resources(args, folder)] if name in ("ak_editor", "ak_workflows") else []
-    if name in ("ak_editor", "ak_workflows", "ak_worldprobe", "ak_player", "ak_scriptprobe"):
+    if name in QA_PROGRAMS or name in ("ak_editor", "ak_workflows", "ak_worldprobe", "ak_player", "ak_scriptprobe"):
         resources.append(ROOT / "engine/dlm/native/editor_log.c")
-    run(args, [args.cc, "-std=gnu11", "-O2", *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
+    optimization = "-O0" if name in QA_PROGRAMS else "-O2"
+    run(args, [args.cc, "-std=gnu11", optimization, *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
                     "-Wa,-mbig-obj", "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
                     "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *(getattr(args, "codecs", None) or asset_codecs.sources(folder)), *resources,
                     "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]])
@@ -272,6 +275,8 @@ def pipeline(args):
             if name not in jobs:
                 artifacts[name + ".exe"] = build(args, folder, name)
         files = [ROOT / "assets/TexGen.aktlib", ROOT / "scripts/Start-Editor-Safe.cmd"]
+        if args.qa:
+            files.extend([ROOT / "scripts/Check-Win64.cmd", ROOT / "tools/scriptprobe/Smoke.akscene"])
         if args.world:
             files.append(ROOT / "tools/worldprobe/Check-World.cmd")
         for path in files:
@@ -301,6 +306,7 @@ def main():
     parser.add_argument("--locked", action="store_true", help="Require the pinned DLM checkout and library")
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=2)
     parser.add_argument("--script-project", type=Path, help="Build and verify game/*.dlm as test.akdlm and Win64 DLL")
+    parser.add_argument("--qa", action="store_true", help="Build Workspace, Play, script probe and test module")
     parser.add_argument("--script-probe", action="store_true", help="Build the hot reload integration probe")
     parser.add_argument("--report", type=Path, help="Write machine-readable results even on failure")
     parser.add_argument("--compare", type=Path, help="Reject differences from a previous successful report")
@@ -318,6 +324,12 @@ def main():
         PROGRAMS["ak_worldprobe"] = "tools/worldprobe/dlm/worldprobe.dlm"
     if args.workflows:
         PROGRAMS["ak_workflows"] = "tools/transitionprobe/dlm/transitionprobe.dlm"
+    if args.qa:
+        if args.script_project and args.script_project.resolve() != ROOT / "tools/scriptprobe":
+            parser.error("--qa requires the repository scriptprobe project")
+        args.script_project = ROOT / "tools/scriptprobe"
+        args.script_probe = True
+        PROGRAMS.update(QA_PROGRAMS)
     if args.script_probe:
         PROGRAMS["ak_scriptprobe"] = "tools/scriptprobe/dlm/scriptprobe.dlm"
     started = time.monotonic()

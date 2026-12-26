@@ -1,5 +1,6 @@
 param(
-    [string]$Preset = "windows-vs-debug"
+    [string]$Preset = "windows-vs-debug",
+    [switch]$ProbesOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,15 +24,13 @@ function Invoke-Checked {
     }
 }
 
-Invoke-Checked "CMake configure" {
-    cmake --preset $Preset
-}
-
-Invoke-Checked "CMake build" {
-    cmake --build --preset $Preset
-}
-
-$bin = Join-Path $repoRoot "build\windows-vs-debug\bin\Debug"
+$presets = Get-Content -LiteralPath "CMakePresets.json" -Raw | ConvertFrom-Json
+$build = @($presets.buildPresets | Where-Object { $_.name -eq $Preset })
+if ($build.Count -ne 1) { throw "Unknown build preset $Preset" }
+$configure = @($presets.configurePresets | Where-Object { $_.name -eq $build[0].configurePreset })
+if ($configure.Count -ne 1) { throw "No configure preset for $Preset" }
+$dir = $configure[0].binaryDir.Replace('${sourceDir}', $repoRoot)
+$bin = Join-Path $dir "bin"
 
 $probes = @(
     "ak_editorsceneviewprobe.exe",
@@ -41,15 +40,30 @@ $probes = @(
     "ak_editorcommandstateprobe.exe"
 )
 
+Invoke-Checked "CMake configure" {
+    cmake --preset ($configure[0].name)
+}
+
+if (Select-String -Quiet -LiteralPath (Join-Path $dir "CMakeCache.txt") -Pattern '^CMAKE_CONFIGURATION_TYPES:[^=]+=.+') {
+    $bin = Join-Path $bin $build[0].configuration
+}
+
+$targets = @($probes | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+if (!$ProbesOnly) {
+    Invoke-Checked "CMake build" {
+        cmake --build --preset $Preset
+    }
+}
+Invoke-Checked "Required probes" {
+    cmake --build --preset $Preset --target @targets
+}
+
+$missing = @($probes | Where-Object { !(Test-Path -LiteralPath (Join-Path $bin $_) -PathType Leaf) })
+if ($missing.Count) { throw "Missing required probes in $bin - $($missing -join ', ')" }
 foreach ($probe in $probes) {
     $path = Join-Path $bin $probe
-
-    if (Test-Path -LiteralPath $path) {
-        Invoke-Checked $probe {
-            & $path
-        }
-    } else {
-        Write-Host "Skipping missing probe: $probe" -ForegroundColor Yellow
+    Invoke-Checked $probe {
+        & $path
     }
 }
 

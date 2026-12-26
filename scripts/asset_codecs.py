@@ -1,8 +1,10 @@
 """Pinned, statically linked readers. Set AK_CODEC_DIR for an offline build."""
 from hashlib import sha256
 import os
+import time
 from pathlib import Path
 from threading import Lock
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 _UFBX = "https://raw.githubusercontent.com/ufbx/ufbx/v0.17.1/"
@@ -19,6 +21,18 @@ def pinned_hashes():
     return {name: value[1] for name, value in _FILES.items()}
 
 
+def download(url):
+    for attempt in range(4):
+        try:
+            with urlopen(url, timeout=60) as src:
+                return src.read(4 * 1024 * 1024)
+        except (URLError, TimeoutError, ConnectionError) as error:
+            if attempt == 3 or (isinstance(error, HTTPError) and
+                                error.code not in (408, 429, 500, 502, 503, 504)):
+                raise
+            time.sleep(2 ** attempt)
+
+
 def sources(folder):
     with _guard:
         offline = os.getenv("AK_CODEC_DIR")
@@ -30,8 +44,7 @@ def sources(folder):
             if offline or path.exists():
                 data = path.read_bytes()
             else:
-                with urlopen(url + name, timeout=60) as src:
-                    data = src.read(4 * 1024 * 1024)
+                data = download(url + name)
             if sha256(data).hexdigest() != digest:
                 raise ValueError(f"Unexpected asset codec source: {path}")
             if not path.exists():

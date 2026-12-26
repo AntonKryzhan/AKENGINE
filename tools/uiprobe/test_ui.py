@@ -48,7 +48,9 @@ def check_scene(work):
     edit(["--new-3d", "--assets", assets], "ui.panel Menu", "ui.set flow column", "ui.text Label",
          'ui.set text Меню "Пауза"', "ui.button Go", "ui.set receiver Label", "ui.set fill ff114477",
          "ui.toggle Pause", "select Menu", f"prefab.save {kit}", save=original, render=work / "ed.bmp")
-    assert original.read_bytes().startswith(b"AKSCENE 23\n")
+    assert original.read_bytes().startswith(b"AKSCENE 37\n")
+    link = next(line for line in original.read_bytes().splitlines() if line.startswith(b"prefab "))
+    assert link.startswith(b'prefab 4 1 "Menus/Panel.akprefab" ') and any(map(int, link.split()[-2:]))
     assert widgets(original)[3][3:5] == ["5", "1"] and widgets(assets / kit)[2][3:5] == ["2", "1"]
     source = [original, "--assets", assets]
     edit(source, "select Menu", "edit.duplicate_selection", f"prefab.spawn {kit}", save=copy)
@@ -67,12 +69,16 @@ def check_scene(work):
     for cmd in ("ui.set visible off", "ui.set enabled off"):
         edit(source, "select Menu", cmd, save=copy)
         run(PLAYER, copy, "--ui-click", "Go", reject=True)
-    data = original.read_text(encoding="utf-8")
+    edit(source, "select Menu", "prefab.unpack", save=copy)
+    data = copy.read_text(encoding="utf-8")
+    assert data.startswith("AKSCENE 23\n") and "\nprefab " not in data
+    run(PLAYER, copy)
     row = next(line for line in data.splitlines() if line.startswith("widget 6 "))
     copy.write_text(data.replace("AKSCENE 23", "AKSCENE 27"), encoding="utf-8")
     run(PLAYER, copy)
     for bad in (data + row + "\n", data.replace("widget 6 1 5 1 ", "widget 6 1 5 2 "),
                 data.replace("widget 6 1 5 1 4 ", "widget 6 1 5 1 20 "), data.replace("AKSCENE 23", "AKSCENE 9999")):
+        assert bad != data
         copy.write_text(bad, encoding="utf-8")
         run(PLAYER, copy, reject=True)
     edit(["--new-2d"], "ui.text Label", "ui.set text Первая\nВторая", save=original)

@@ -46,7 +46,10 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: mingw-w64-ucrt-x86_64-gcc
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-mesa
       - name: Build the selected compiler
         shell: pwsh
         run: |
@@ -62,6 +65,10 @@ jobs:
           "DLM_HOME=$root" >> $env:GITHUB_ENV
           "DLM_PATH=$root\lib" >> $env:GITHUB_ENV
           cargo build --manifest-path "$root\Cargo.toml" --locked --release --target x86_64-pc-windows-gnu --bin dlm
+      - uses: actions/cache@v4
+        with:
+          path: build/codec-src
+          key: ak-codecs-${{ hashFiles('scripts/asset_codecs.py') }}
       - name: Exercise missing SDK files, ABI, CRT, cache and rollback
         shell: pwsh
         run: |
@@ -74,27 +81,89 @@ jobs:
       - name: Validate CMake graph and build Win64
         shell: pwsh
         run: |
-          cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/x86_64-pc-windows-gnu/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON
+          cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/x86_64-pc-windows-gnu/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON -DAK_WIN64_QA=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/cmake --target ak_win64_bundle 2>&1 | Tee-Object build/first.log
           exit $LASTEXITCODE
       - name: Rebuild offline in a separate path and compare all files
         shell: pwsh
         run: |
-          python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe --output "build/Повтор Win64" --compare build/cmake/Win64/build.json 2>&1 | Tee-Object build/repeat.log
+          python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --qa --output "build/Повтор Win64" --compare build/cmake/Win64/build.json 2>&1 | Tee-Object build/repeat.log
           exit $LASTEXITCODE
-      - name: Load the same DLL in both hosts and exercise ABI v1 to v2 reloads
+      - name: Provision software Vulkan for TEXGEN on the hosted Windows VM
         shell: pwsh
         run: |
-          $bin = (Resolve-Path 'build/Повтор Win64').Path
-          python tools/scriptprobe/test_scripts.py --editor "$bin/ak_editor.exe" --player "$bin/ak_player.exe" --probe "$bin/ak_scriptprobe.exe" --prebuilt "$bin/test.akdlm" --dlm (Get-Command dlm.exe).Source --lib "$env:DLM_HOME\lib" --windows-cc (Get-Command gcc.exe).Source 2>&1 | Tee-Object build/hosts.log
+          $prefix = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64'
+          # DLM opens the Windows system loader only. Keep the driver local to the job.
+          $loader = Join-Path $env:SystemRoot 'System32\vulkan-1.dll'
+          if (!(Test-Path -LiteralPath $loader)) {
+            [IO.File]::Copy("$prefix\bin\vulkan-1.dll", $loader, $false)
+          }
+          $driver = (Resolve-Path "$prefix\bin\vulkan_lvp.dll").Path
+          $icd = Get-Content -Raw "$prefix\share\vulkan\icd.d\lvp_icd.x86_64.json" | ConvertFrom-Json
+          $icd.ICD.library_path = $driver.Replace('\','/')
+          $manifest = Join-Path $env:RUNNER_TEMP 'ak-lvp.json'
+          $icd | ConvertTo-Json -Depth 16 | Set-Content -Encoding utf8NoBOM $manifest
+          "VK_DRIVER_FILES=$manifest" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$manifest" >> $env:GITHUB_ENV
+          Get-FileHash $loader, $driver, $manifest | Format-List | Out-File build/vulkan.log
+      - name: Check standalone kit and required tests
+        shell: pwsh
+        run: |
+          & ".\build\Повтор Win64\Check-Win64.cmd"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test_qa.py --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/negative.log
           exit $LASTEXITCODE
+      - name: Quick DLM gate
+        shell: pwsh
+        run: |
+          python scripts/qa_dlm.py --profile quick --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/quick.log
+          exit $LASTEXITCODE
+      - name: Full DLM gate
+        shell: pwsh
+        run: |
+          python scripts/qa_dlm.py --profile full --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/full.log
+          exit $LASTEXITCODE
+      - name: Verify five legacy C++ probes in the VS 2022 preset
+        shell: pwsh
+        run: |
+          ./scripts/quality-gate.ps1 -Preset windows-vs-debug -ProbesOnly 2>&1 | Tee-Object build/legacy.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AKENGINE-QA-Win64-${{ github.sha }}
+          path: |
+            build/cmake/Win64/*.exe
+            build/cmake/Win64/*.dll
+            build/cmake/Win64/*.akdlm
+            build/cmake/Win64/*.cmd
+            build/cmake/Win64/*.akscene
+            build/cmake/Win64/*.aktlib
+          if-no-files-found: error
+      - name: Summarize QA results
+        if: always()
+        shell: pwsh
+        run: |
+          "### $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          $reports = @(Get-ChildItem build/qa -Filter report.json -Recurse -ErrorAction SilentlyContinue)
+          if (!$reports.Count) { "No profile completed. Inspect the build or preflight logs." >> $env:GITHUB_STEP_SUMMARY }
+          foreach ($file in $reports) {
+            $r = Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json
+            if ($r.revision -ne $env:GITHUB_SHA) { throw "Unrelated QA report $($file.FullName)" }
+            $c = $r.counts
+            "* $($r.profile) $($r.status) · planned $($c.planned) · executed $($c.executed) · passed $($c.passed) · failed $($c.failed) · blocked $($c.blocked) · skipped $($c.skipped)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "Hardware acceptance requires a physical Vulkan adapter." >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: AKENGINE-Win64-${{ github.sha }}
           path: |
             build/*.log
+            build/qa/**/report.json
+            build/qa/**/run.log
+            build/qa/**/frame.bmp
+            build/qa/**/state.akscene
             build/cmake/Win64/*.json
             build/Повтор Win64/*.json
             build/cmake/ak_*_dependencies.txt

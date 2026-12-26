@@ -1,8 +1,12 @@
-# R01 · Воспроизводимая сборка AKENGINE для Windows x64
+# R01–R02 · Сборка и обязательные проверки AKENGINE для Windows x64
 
 [План](../ENGINE_ROADMAP.md#r01) · [Состояние](../ENGINE_STATE.md) · [Аудит SDK](../docs/roadmap/EDITOR_8.md#s01) · [Приёмка игры](ACCEPTANCE.md)
 
-**Next patch** · Verify the DLM SDK before compilation, then build Editor, Player and a test script module with one recorded toolchain. Start a minimal CI run. R02 extends this to the required test matrix.
+**R02** · [Команды сборки и запуска](../README.md#проверки-r02) · [Проверки](../scripts/qa_dlm.py) · [Windows CI](../.github/workflows/ak-win64.yml)
+
+В быстром профиле четыре группы, в полном двадцать. В аппаратном профиле сначала открываем устройство через Vulkan в редакторе. Если выбран CPU, тест возвращает код 2 и перечисляет невыполненные проверки. На дискретной или встроенной GPU нужен отдельный успешный отчёт. Для прогона MapMagic требуются внешние графы из проекта Unity.
+
+**Next patch** · Verify the native Windows reports for both builds and the required tests. R03 takes a complete two-level game through Publish.
 
 ## Задача
 
@@ -22,8 +26,8 @@
 
 ## Границы первого патча
 
-- [ ] Согласовать [сборку Win64](../scripts/build_win64.py), [сборку модулей](../scripts/build_scripts.py) и [CMake](../cmake/AKNativeDLM.cmake). Зафиксировать ревизию компилятора, содержимое `lib`, целевую архитектуру, версии Python, MinGW-w64 UCRT, Vulkan SDK и кодеков. Сохранить проверку хешей [ufbx и stb_image](../scripts/asset_codecs.py).
-- [ ] До запуска компиляции проверить прямые и транзитивные импорты для выбранных целей, архитектуру, доступность GCC, windres и objdump. При неполном комплекте перечислить все отсутствующие пути и источники импортов за один запуск. Явно переданный `--lib` имеет приоритет.
+- [x] Согласовать [сборку Win64](../scripts/build_win64.py), [сборку модулей](../scripts/build_scripts.py) и [CMake](../cmake/AKNativeDLM.cmake). Зафиксировать ревизию компилятора, содержимое `lib`, целевую архитектуру, версии Python, MinGW-w64 UCRT, Vulkan SDK и кодеков. Сохранить проверку хешей [ufbx и stb_image](../scripts/asset_codecs.py).
+- [x] До запуска компиляции проверить прямые и транзитивные импорты для выбранных целей, архитектуру, доступность GCC, windres и objdump. При неполном комплекте перечислить все отсутствующие пути и источники импортов за один запуск. Явно переданный `--lib` имеет приоритет.
 - [ ] Получить три артефакта одним воспроизводимым путём. Для DLL использовать [скрипты тестового проекта](../tools/scriptprobe/game/logic.dlm), сверить ABI и загрузку в обоих процессах через [интеграционную проверку](../tools/scriptprobe/test_scripts.py).
 - [ ] Выполнить минимальный запуск CI на Windows. Сохранить SHA, команды, версии, состав PE, хеши, коды возврата и журналы. Проверить, что неполный SDK останавливает сборку и сохраняет последний исправный результат.
 
