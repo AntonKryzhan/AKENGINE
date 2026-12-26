@@ -214,12 +214,20 @@ native {
                 let p: AkPost = app.doc.live.scene.world.post;
                 let old: F32 = ak_post_control_value(&app.doc,p,ak_fx_key(j));
                 if !ak_fx_switch_click(&mut app,p,vp,cell.x+90,cell.y+8) { return 18; }
+                if j == 10 {
+                    if !app.grade.open || app.grade.values[10] != old || app.doc.live.scene.world.post.film[5] != old { return 81; }
+                    let mut mix: F32 = 0.375;
+                    if old > 0.0 { mix = 0.0; }
+                    app.grade.values[10] = mix;
+                    if !ak_cc_apply(&mut app) || app.grade.open || app.doc.live.scene.world.post.film[5] != mix ||
+                        app.doc.live.scene.world.lut.edge != 2 || !ak_lut_valid(&app.doc.live.scene.world.lut) { return 82; }
+                }
                 let q: AkPost = app.doc.live.scene.world.post;
                 if !ak_post_valid(q) || (p.enabled && ((ak_post_control_value(&app.doc,q,ak_fx_key(j))>0.0) == (old>0.0))) { return cast<I32>(30+j); }
             }
         }
         for j in 0..12 { if !ak_fx_reset(&mut app,j) { return cast<I32>(60+j); } }
-        os_console(utf8_bytes("Shadow exclusion, 18 switches with LUT, 12 resets passed\n"),false);
+        os_console(utf8_bytes("Shadow exclusion, 17 switches and LUT Mix editor, 12 resets passed\n"),false);
         return 0;
     }
 }
