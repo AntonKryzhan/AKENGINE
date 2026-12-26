@@ -25,6 +25,12 @@ native {
             if row == 5 { if !b { return AkForestControl(r.cluster,false,1.0); } return AkForestControl(r.cluster,true,0.05); }
             if row == 7 { return AkForestControl(r.scale,b,0.05); }
         }
+        if s.forest.tab == 4 && r.floor_id != 0 {
+            if row == 3 && !b { return AkForestControl(r.floor_id,true,50.0); }
+            if row == 4 { return AkForestControl(r.sizes,b,0.05); }
+            if row == 5 { if b { return AkForestControl(r.light,true,0.1); } return AkForestControl(r.light,false,0.05); }
+            if row == 6 { if b { return AkForestControl(r.niche,true,0.5); } return AkForestControl(r.niche,false,0.05); }
+        }
         if s.forest.tab == 3 {
             if row == 4 { return AkForestControl(r.pin,b,1.0); }
             if row == 5 { return AkForestControl(r.hole,b,0.5); }
@@ -44,6 +50,10 @@ native {
         if n.kind == 123 || n.kind == 127 { label = "Radius"; if v.detail { label = "Blend"; } }
         if n.kind == 124 { label = "Per ha"; }
         if n.kind == 125 && !v.detail { label = "Gap m"; }
+        if n.kind == 128 { label = "Per ha"; }
+        if n.kind == 129 { label = "Min"; if v.detail { label = "Max"; } }
+        if n.kind == 130 { label = "Shade"; if v.detail { label = "Gap m"; } }
+        if n.kind == 131 { label = "Wet"; if v.detail { label = "Patch"; } }
         if n.kind == 75 { label = "Min"; if v.detail { label = "Max"; } }
         let text: Buffer<U8> = ak_property_decimal(cast<F64>(value),true);
         ak_ui_text(c,AkRect(box_.x+2,box_.y,49,box_.h),utf8_bytes(label),12,0xffd0dbe8);
@@ -107,12 +117,15 @@ native {
         if panel.w == 0 || r.output == 0 || s.preview.side < 2 { return; }
         ak_rect(&mut c.frame,panel,0xff17212c);
         let x: I32 = panel.x+11; let y: I32 = panel.y+30;
-        let valid: Bool = s.preview.ready[r.output];
+        let ground: Bool = s.forest.tab == 4;
+        let mut mask: USize = r.output;
+        if ground && r.floor_id != 0 { mask = r.floor_id; }
+        let valid: Bool = s.preview.ready[mask];
         for i in 0..56*56 {
             let u: F32 = (cast<F32>(i%56)+0.5)/56.0;
             let v: F32 = (cast<F32>(i/56)+0.5)/56.0;
             let mut value: F32 = 0.0;
-            if valid { value = ak_site_weight(&s.preview,r.output,u,v); }
+            if valid { value = ak_site_weight(&s.preview,mask,u,v); }
             let tint: U32 = U32(0xff101923)+cast<U32>(floor(value*29.0))*U32(0x010302);
             ak_rect(&mut c.frame,AkRect(x+cast<I32>(i%56)*4,y+cast<I32>(i/56)*4,4,4),tint);
         }
@@ -124,16 +137,34 @@ native {
             if current == r.mix { palette[current] = 0xffffe283; }
             current = s.nodes[current-1].b;
         }
+        if ground {
+            let hues: Array<U32,6> = array<Array<U32,6>>(0xff49daa8,0xffa1c262,0xff58a5ec,0xffc7bac0,0xffcd9949,0xffec916d);
+            for j in 0..len(&s.nodes) {
+                let n: AkLandNode = s.nodes[j];
+                if n.kind == 128 && n.a == r.output { palette[j+1] = hues[cast<USize>(n.amount)-1]; }
+            }
+        }
         let mut selected: USize = 0; let mut total: USize = 0; let mut group: USize = 0;
         for i in 0..len(&s.points) {
             let p: AkGrovePoint = s.points[i];
-            if p.asset == 0 || p.asset > len(&s.nodes) || s.nodes[p.asset-1].kind != 126 { continue; }
+            if p.asset == 0 || p.asset > len(&s.nodes) { continue; }
+            let k: USize = s.nodes[p.asset-1].kind;
+            if ground && k == 126 {
+                let a: I32 = x+cast<I32>(floor((p.p.x/s.base.span+0.5)*224.0));
+                let b: I32 = y+cast<I32>(floor((p.p.z/s.base.span+0.5)*224.0));
+                ak_rect(&mut c.frame,AkRect(a-1,b-1,3,3),0xff08101a);
+                continue;
+            }
+            if (ground && k != 128) || (!ground && k != 126) { continue; }
             let mut color: U32 = palette[p.asset]; total = total+1;
             if color == 0 { color = 0xff687483; } else { group = group+1; }
-            if p.asset == r.mix { selected = selected+1; }
+            let picked: Bool = (ground && p.asset == r.floor_id) || (!ground && p.asset == r.mix);
+            if picked { selected = selected+1; }
+            if ground && picked { color = 0xffffe283; }
             let a: I32 = x+cast<I32>(floor((p.p.x/s.base.span+0.5)*224.0));
             let b: I32 = y+cast<I32>(floor((p.p.z/s.base.span+0.5)*224.0));
-            ak_rect(&mut c.frame,AkRect(a-1,b-1,3,3),color);
+            if ground && !picked { ak_rect(&mut c.frame,AkRect(a,b,2,2),color); }
+            else { ak_rect(&mut c.frame,AkRect(a-1,b-1,3,3),color); }
         }
         if r.pin != 0 && s.forest.tab == 3 {
             let pin: AkLandNode = s.nodes[r.pin-1];
@@ -150,6 +181,7 @@ native {
         ak_text_unsigned(&mut label,cast<U64>(total));
         ak_ink_center(c,AkRect(panel.x,panel.y,246,29),slice(&label,0,len(&label)),13,0xffb5cce0);
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Selected species  "));
+        if ground { line = ak_text_copy(utf8_bytes("Selected cover  ")); }
         ak_text_unsigned(&mut line,cast<U64>(selected));
         if len(&s.points) >= 8192 { line = ak_text_copy(utf8_bytes("Tile capacity reached")); }
         if !valid { line = ak_text_copy(utf8_bytes("Check connections in Graph")); }
@@ -171,6 +203,35 @@ native {
         return 0;
     }
 
+    fn ak_cover_panel(c: &mut AkCanvas, s: &AkLandStudio, vp: AkRect, r: AkForestSelection) -> Unit {
+        let active: Bool = r.floor_id != 0;
+        if active {
+            ak_ui_button(c,ak_forest_box(vp,2,0,4),"<",false,r.covers > 1);
+            ak_ui_button(c,ak_forest_box(vp,2,3,4),">",false,r.covers > 1);
+            let mut title: Buffer<U8> = ak_text_copy(utf8_bytes(ak_cover_name(cast<USize>(s.nodes[r.floor_id-1].amount))));
+            if r.custom != 0 { ak_text_append(&mut title,utf8_bytes(" *")); }
+            ak_text_append(&mut title,utf8_bytes("    "));
+            ak_text_unsigned(&mut title,cast<U64>(r.layer_at+1)); ak_text_append(&mut title,utf8_bytes(" / "));
+            ak_text_unsigned(&mut title,cast<U64>(r.covers));
+            ak_ink_center(c,AkRect(vp.x+95,vp.y+132,165,25),slice(&title,0,len(&title)),13,0xffc7e4f9);
+            ak_ui_button(c,ak_forest_box(vp,3,1,2),"Remove layer",false,true);
+        } else {
+            ak_forest_caption(c,vp,2,"Ground cover for this biome");
+            ak_forest_caption(c,vp,3,"Choose a layer or add the automatic mix");
+            ak_forest_caption(c,vp,4,"Shade   -1 sun    0 any    +1 under trees");
+            ak_forest_caption(c,vp,5,"Wet   -1 dry    0 any    +1 damp");
+            ak_forest_caption(c,vp,6,"Gap from trunks and patch size in metres");
+        }
+        for i in 0..6 {
+            ak_ui_button(c,ak_forest_box(vp,7,i,6),ak_cover_name(i+1),false,len(&s.nodes) <= 188);
+        }
+        ak_ui_button(c,ak_forest_box(vp,8,0,3),"Auto mix",false,len(&s.nodes) <= 188);
+        ak_ui_button(c,ak_forest_box(vp,8,1,3),"Reset",false,r.niche != 0);
+        let mut mesh: Utf8 = "Project mesh";
+        if r.custom != 0 { mesh = "Use native"; }
+        ak_ui_button(c,ak_forest_box(vp,8,2,3),mesh,r.custom != 0,r.sizes != 0);
+    }
+
     fn ak_forest_panel(c: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
         let s: &AkLandStudio = &app.terrain;
         let r: AkForestSelection = ak_forest_selection(s);
@@ -185,8 +246,8 @@ native {
             if s.nodes[r.output-1].detail != 0.0 { toggle = "On"; }
             ak_ui_button(c,ak_forest_box(vp,0,6,8),toggle,s.nodes[r.output-1].detail != 0.0,true);
             ak_ui_button(c,ak_forest_box(vp,0,7,8),"X",false,true);
-            let tabs: Array<Utf8,4> = array<Array<Utf8,4>>("Habitat","Species","Pattern","Clearings");
-            for i in 0..4 { ak_ui_button(c,ak_forest_box(vp,1,i,4),tabs[i],tab == i,true); }
+            let tabs: Array<Utf8,5> = array<Array<Utf8,5>>("Habitat","Species","Pattern","Clearings","Cover");
+            for i in 0..5 { ak_ui_button(c,ak_forest_box(vp,1,i,5),tabs[i],tab == i,true); }
             if tab == 0 {
                 ak_forest_caption(c,vp,2,"Height above water / slope / moisture");
                 ak_ui_button(c,ak_forest_box(vp,7,1,2),"Reset habitat",false,r.band != 0);
@@ -228,7 +289,8 @@ native {
                 ak_forest_caption(c,vp,6,"Random scale before species multiplier");
                 ak_ui_button(c,ak_forest_box(vp,8,0,2),"New seed",false,r.grid != 0);
                 ak_ui_button(c,ak_forest_box(vp,8,1,2),"Reset pattern",false,true);
-            } else {
+            } else if tab == 4 { ak_cover_panel(c,s,vp,r); }
+            else {
                 if r.hole != 0 {
                     ak_ui_button(c,ak_forest_box(vp,2,0,4),"<",false,r.holes > 1);
                     ak_forest_count(c,AkRect(vp.x+96,vp.y+132,165,25),"Clearing  ",s.forest.hole%r.holes,r.holes);
@@ -284,10 +346,14 @@ native {
         if mesh == 0 || mesh == 8 || mesh == 9 || mesh >= len(&store_.library.meshes) || len(&store_.library.meshes[mesh].rig.weights) != 0 {
             return ak_edit_fail(&mut app.doc,"Forest requires a readable static mesh",path,store_.issue.status);
         }
+        if app.terrain.forest.tab == 4 && ak_forest_selection(&app.terrain).sizes == 0 {
+            return ak_edit_fail(&mut app.doc,"Select a ground cover layer first",path,0);
+        }
         if !ak_forest_file(&mut app.terrain,path) {
             return ak_edit_fail(&mut app.doc,"Forest needs two free graph nodes",path,0);
         }
-        app.notice = ak_text_copy(utf8_bytes("Species added to preview. Apply to update the scene."));
+        if app.terrain.forest.tab == 4 { app.notice = ak_text_copy(utf8_bytes("Cover mesh changed. Apply to update the scene.")); }
+        else { app.notice = ak_text_copy(utf8_bytes("Species added to preview. Apply to update the scene.")); }
         return true;
     }
 
@@ -361,8 +427,8 @@ native {
             return true;
         }
         if r.output == 0 { return true; }
-        for i in 0..4 {
-            if ak_rect_hit(ak_forest_box(vp,1,i,4),x,y) { app.terrain.forest.tab = i; return true; }
+        for i in 0..5 {
+            if ak_rect_hit(ak_forest_box(vp,1,i,5),x,y) { app.terrain.forest.tab = i; return true; }
         }
         for j in 0..2 {
             if ak_rect_hit(ak_forest_box(vp,0,2+j*3,8),x,y) {
@@ -374,6 +440,7 @@ native {
             }
             if ak_rect_hit(ak_forest_box(vp,2,j*3,4),x,y) {
                 if tab == 1 && r.entries > 0 { app.terrain.forest.species = (r.entry+r.entries+2*j-1)%r.entries; }
+                if tab == 4 && r.covers > 0 { app.terrain.forest.cover = (r.layer_at+r.covers+2*j-1)%r.covers; }
                 if tab == 3 && r.holes > 0 { app.terrain.forest.hole = (app.terrain.forest.hole+r.holes+2*j-1)%r.holes; }
                 return true;
             }
@@ -383,6 +450,41 @@ native {
             ak_land_select_node(&mut app.terrain,r.output); ak_land_preview(&mut app.terrain); return true;
         }
         if ak_rect_hit(ak_forest_box(vp,0,7,8),x,y) { ak_forest_remove(&mut app.terrain,0); return true; }
+        if tab == 4 {
+            for j in 0..6 {
+                if ak_rect_hit(ak_forest_box(vp,7,j,6),x,y) {
+                    if !ak_cover_add(&mut app.terrain,j+1) { app.notice = ak_text_copy(utf8_bytes("A layer needs four free nodes")); }
+                    return true;
+                }
+            }
+            if ak_rect_hit(ak_forest_box(vp,8,0,3),x,y) {
+                if !ak_cover_add(&mut app.terrain,0) { app.notice = ak_text_copy(utf8_bytes("All layers present or graph full")); }
+                return true;
+            }
+            if ak_rect_hit(ak_forest_box(vp,3,1,2),x,y) { ak_forest_remove(&mut app.terrain,3); return true; }
+            if r.niche != 0 && ak_rect_hit(ak_forest_box(vp,8,1,3),x,y) {
+                let kind: USize = cast<USize>(app.terrain.nodes[r.floor_id-1].amount);
+                ak_cover_defaults(&mut app.terrain,r.floor_id,kind);
+                ak_land_select_node(&mut app.terrain,r.floor_id); ak_land_preview(&mut app.terrain); return true;
+            }
+            if r.custom != 0 && ak_rect_hit(ak_forest_box(vp,8,2,3),x,y) {
+                ak_cover_detach(&mut app.terrain,r);
+                let layer: USize = ak_forest_selection(&app.terrain).floor_id;
+                ak_land_select_node(&mut app.terrain,layer);
+                ak_land_preview(&mut app.terrain); return true;
+            }
+        }
+        if (tab == 4 && r.sizes != 0 && ak_rect_hit(ak_forest_box(vp,8,2,3),x,y)) ||
+            (tab == 1 && ak_rect_hit(ak_forest_box(vp,7,0,2),x,y)) {
+            let id: USize = app.browser.selected;
+            if id == 0 || (id >= 8 && (id-8 >= len(&app.manifest.records) || app.manifest.records[id-8].risk || app.manifest.records[id-8].duplicate)) {
+                app.notice = ak_text_copy(utf8_bytes("Select a .treegen or a static model in Project"));
+            } else {
+                let path: Buffer<U8> = ak_browser_path(&app.manifest,id-1);
+                ak_forest_asset_drop(app,slice(&path,0,len(&path)));
+            }
+            return true;
+        }
         if tab == 0 && ak_rect_hit(ak_forest_box(vp,7,1,2),x,y) { ak_forest_reset(&mut app.terrain,r); }
         if tab == 1 {
             if ak_rect_hit(ak_forest_box(vp,5,1,2),x,y) && r.entries > 1 {
@@ -394,15 +496,6 @@ native {
                     let src: USize = ak_forest_sources(&app.terrain,preset);
                     if !ak_forest_add_source(&mut app.terrain,src) { app.notice = ak_text_copy(utf8_bytes("Species needs one free node")); }
                 } else if !ak_forest_tree(&mut app.terrain,preset) { app.notice = ak_text_copy(utf8_bytes("Need 22 free nodes for a tree recipe or 2 for Pine")); }
-            }
-            if ak_rect_hit(ak_forest_box(vp,7,0,2),x,y) {
-                let id: USize = app.browser.selected;
-                if id == 0 || (id >= 8 && (id-8 >= len(&app.manifest.records) || app.manifest.records[id-8].risk || app.manifest.records[id-8].duplicate)) {
-                    app.notice = ak_text_copy(utf8_bytes("Select a .treegen or a static model in Project"));
-                } else {
-                    let path: Buffer<U8> = ak_browser_path(&app.manifest,id-1);
-                    ak_forest_asset_drop(app,slice(&path,0,len(&path)));
-                }
             }
             if ak_rect_hit(ak_forest_box(vp,7,1,2),x,y) && r.mix != 0 {
                 let source: USize = app.terrain.nodes[r.mix-1].a;

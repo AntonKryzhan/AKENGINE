@@ -111,7 +111,7 @@ native {
             for i in 0..count { (*m)[out+i] = 1.0; }
             return;
         }
-        if (k >= 74 && k <= 76) || k == 80 || k == 81 || k == 84 || k == 124 || (k == 122 && n.amount == 0.0) {
+        if (k >= 74 && k <= 76) || k == 80 || k == 81 || k == 84 || k == 124 || k == 129 || k == 130 || (k == 122 && n.amount == 0.0) {
             for i in 0..count { (*m)[out+i] = (*m)[a+i]; }
             return;
         }
@@ -130,14 +130,32 @@ native {
             }
         }
         let mut salt: U32 = seed;
-        if k == 121 || k == 123 { salt = ak_forest_seed(nodes,seed); }
+        if k == 121 || k == 123 || k == 131 { salt = ak_forest_seed(nodes,seed); }
         let lo: F32 = cos(n.amount*0.01745329252); let hi: F32 = cos(n.detail*0.01745329252);
         for i in 0..count {
             let x: USize = i%side; let z: USize = i/side;
             let u: F32 = (domain.x+cast<F32>(x)/cast<F32>(cells)-0.5)*span;
             let v: F32 = (domain.z+cast<F32>(z)/cast<F32>(cells)-0.5)*span;
             let mut w: F32 = (*m)[a+i];
-            if k == 119 {
+            if k == 131 {
+                if n.a == 0 { w = 1.0; }
+                if n.amount != 0.0 {
+                    let wet: F32 = ak_forest_noise(u/112.0,v/112.0,salt ^ U32(47587));
+                    w = w*ak_math_saturate(1.0-abs(n.amount)+n.amount*(wet*2.0-1.0));
+                }
+                if n.detail > 0.0 {
+                    let key: U32 = salt ^ wrapping_mul(cast<U32>(id),U32(0x54f92379));
+                    let radius: F32 = ak_geo_max_scalar(0.01,n.detail);
+                    let patch: F32 = ak_forest_noise(u/radius,v/radius,key);
+                    w = w*ak_math_saturate((patch-0.09)*2.1);
+                }
+            } else if k == 128 {
+                w = w*(*m)[b+i]*nodes[n.a-1].detail;
+                if w > 0.0 && n.amount == 5.0 {
+                    let h: F32 = ak_forest_elevation(&*m,nodes,height,side,i,base)-domain.y;
+                    w = w*ak_math_saturate((1.8-abs(h-0.25))/1.2);
+                }
+            } else if k == 119 {
                 let y: F32 = ak_forest_elevation(&*m,nodes,height,side,i,base)-domain.y;
                 w = 0.0;
                 if y >= n.amount && y <= n.detail { w = 1.0; }

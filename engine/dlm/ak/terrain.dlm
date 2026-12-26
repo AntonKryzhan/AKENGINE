@@ -90,8 +90,8 @@ native {
     }
 
     fn ak_world_sockets(k: USize) -> USize {
-        if k < 71 || k > 127 { return 0; }
-        let items: Array<USize,57> = array<Array<USize,57>>(
+        if k < 71 || k > 131 { return 0; }
+        let items: Array<USize,61> = array<Array<USize,61>>(
             1,1,1,1,1,1,0,2,
             2,1,1,1,1,1,1,1,
             1,1,2,2,1,2,0,1,
@@ -99,13 +99,13 @@ native {
             1,1,1,1,1,1,1,1,
             1,1,1,1,1,1,2,2,
             1,1,2,1,2,2,0,2,
-            1);
+            1,2,2,1,1);
         return items[k-71];
     }
 
     fn ak_world_integral(k: USize) -> USize {
-        if k < 71 || k > 127 { return 0; }
-        let items: Array<USize,57> = array<Array<USize,57>>(
+        if k < 71 || k > 131 { return 0; }
+        let items: Array<USize,61> = array<Array<USize,61>>(
             0,0,1,2,0,0,3,0,
             2,3,3,0,1,1,2,0,
             0,1,0,0,2,0,0,0,
@@ -113,13 +113,13 @@ native {
             0,0,3,0,0,0,1,3,
             0,1,0,0,0,3,0,0,
             0,0,0,1,0,2,2,0,
-            0);
+            0,1,0,0,0);
         return items[k-71];
     }
 
     fn ak_world_amount_default(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             0.15,0.0,1.0,1.5,0.75,-180.0,0.0,1.0,
             0.0,1.0,1.0,-100.0,5.0,2.0,65.0,0.0,
             24.0,2.0,1.0,0.8,0.85,0.1,0.0,12.0,
@@ -127,13 +127,13 @@ native {
             53.0,1.0,6.0,0.38,14.0,7.0,6000.0,0.0,
             0.23,1.0,0.36,137.5,0.12,5.0,4.0,0.0,
             0.0,0.0,0.0,0.0,25.0,220.0,3.0,1.0,
-            6.0);
+            6.0,1.0,0.75,0.5,0.2);
         return items[k-71];
     }
 
     fn ak_world_amount_min(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             -8192.0,0.0,1.0,0.0,0.01,-360.0,0.0,0.001,
             0.0,1.0,0.0,-8192.0,1.0,1.0,1.0,-65536.0,
             4.0,1.0,0.001,0.0,0.0,0.0,-65536.0,0.01,
@@ -141,13 +141,13 @@ native {
             0.0,0.05,0.0,0.005,1.0,1.0,128.0,0.0,
             0.0,0.0,0.01,-360.0,0.01,2.0,0.05,-360.0,
             -32768.0,0.0,0.0,0.0,1.0,0.0,0.25,0.0,
-            0.05);
+            0.05,1.0,0.05,-1.0,-1.0);
         return items[k-71];
     }
 
     fn ak_world_amount_max(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             8192.0,90.0,12.0,256.0,100.0,360.0,16777215.0,1000.0,
             0.99,4.0,1.0,8192.0,12.0,12.0,16384.0,65536.0,
             512.0,8.0,1000.0,1.0,1.0,1.0,65536.0,16384.0,
@@ -155,13 +155,13 @@ native {
             160.0,3.0,48.0,3.0,80.0,32.0,24000.0,12.0,
             1.0,1.0,1.0,360.0,1.0,12.0,512.0,360.0,
             32768.0,90.0,1.0,12.0,4096.0,30000.0,256.0,1000.0,
-            4096.0);
+            4096.0,6.0,10.0,1.0,1.0);
         return items[k-71];
     }
 
     fn ak_world_detail_default(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             8000.0,34.0,0.2,17.0,1.25,180.0,0.0,1.0,
             64.0,450.0,17.0,100.0,1.0,0.85,31.0,0.0,
             4.0,1.0,1.0,0.0,2.0,0.2,0.0,2.0,
@@ -169,13 +169,13 @@ native {
             18.0,0.6,1.0,0.2,0.5,0.3,0.2,0.0,
             0.98,1.0,0.16,30.0,0.1,8.0,0.6,4.0,
             8000.0,35.0,1.0,0.2,0.6,1.0,131.0,1.0,
-            1.0);
+            1.0,800.0,1.3,0.4,4.0);
         return items[k-71];
     }
 
     fn ak_world_detail_min(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             -8192.0,0.0,0.0,0.0,0.01,-360.0,0.0,0.01,
             1.0,1.0,0.0,-8192.0,0.0,0.0,0.0,-65536.0,
             0.25,0.0,0.05,-360.0,1.0,0.0,-65536.0,0.0,
@@ -183,13 +183,13 @@ native {
             0.0,-1.0,1.0,0.002,0.0,0.0,0.01,0.0,
             0.0,0.0,-1.0,0.0,-1.0,3.0,0.01,0.05,
             -32768.0,0.0,0.0,0.0,0.0,0.0,0.0,0.01,
-            0.0);
+            0.0,0.0,0.05,0.0,0.0);
         return items[k-71];
     }
 
     fn ak_world_detail_max(k: USize) -> F32 {
-        if k < 71 || k > 127 { return 0.0; }
-        let items: Array<F32,57> = array<Array<F32,57>>(
+        if k < 71 || k > 131 { return 0.0; }
+        let items: Array<F32,61> = array<Array<F32,61>>(
             8192.0,90.0,1.0,16777215.0,100.0,360.0,16777215.0,200.0,
             4096.0,4096.0,16777215.0,8192.0,1.0,1.0,16777215.0,65536.0,
             64.0,16.0,100.0,360.0,12.0,1.0,65536.0,4096.0,
@@ -197,11 +197,11 @@ native {
             90.0,1.0,4.0,2.0,1.0,1.0,20.0,12.0,
             1.0,5.0,1.0,180.0,1.0,16.0,64.0,512.0,
             32768.0,90.0,1.0,1.0,1.0,1.0,16777215.0,100.0,
-            1024.0);
+            1024.0,50000.0,10.0,6.0,512.0);
         return items[k-71];
     }
 
-    fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54 || k == 79 || k == 80 || k == 81 || k == 83 || k == 84 || k == 91 || k == 118 || k == 124 || k == 127; }
+    fn ak_land_output(k: USize) -> Bool { return (k >= 12 && k <= 14) || k == 53 || k == 54 || k == 79 || k == 80 || k == 81 || k == 83 || k == 84 || k == 91 || k == 118 || k == 124 || k == 127 || k == 128; }
 
     fn ak_land_ports(kind: USize) -> USize {
         if kind >= 71 { return ak_world_sockets(kind); }
@@ -295,6 +295,11 @@ native {
     }
 
     fn ak_world_port(k: USize, source: USize, second: Bool) -> Bool {
+        if k == 128 { if second { return source == 129; } return source == 124; }
+        if k == 129 { if second { return source == 77; } return source == 130; }
+        if k == 130 { return source == 131; }
+        if k == 131 { return source < 99 && source != 93 && !ak_world_source(source) && ak_land_compatible(k,source); }
+        if source >= 128 { return false; }
         if k == 119 { return source == 12; }
         if k == 127 { return source == 93; }
         if k == 126 {
@@ -349,7 +354,7 @@ native {
                 if done[i+1] { continue; }
                 let n: AkLandNode = nodes[i];
                 let k: USize = n.kind;
-                if k < 1 || k > 127 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
+                if k < 1 || k > 131 || n.a > count || n.b > count || n.x < -8192 || n.x > 8192 || n.y < -8192 || n.y > 8192 ||
                     !(n.amount >= ak_land_node_limit(k,false,false) && n.amount <= ak_land_node_limit(k,false,true)) ||
                     !(n.detail >= ak_land_node_limit(k,true,false) && n.detail <= ak_land_node_limit(k,true,true)) { return false; }
                 if (ak_land_integer(k,false) && n.amount != floor(n.amount)) ||

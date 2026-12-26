@@ -4,6 +4,7 @@ import ak.editor.land_recipes
 native {
     record AkForestSelection repr(C) {
         grid: USize; count: USize; at: USize; output: USize; mix: USize; entries: USize; entry: USize;
+        covers: USize; floor_id: USize; layer_at: USize; sizes: USize; light: USize; niche: USize; custom: USize;
         holes: USize; hole: USize; pin: USize; scale: USize; cluster: USize; layer: USize; wet: USize; slope: USize; band: USize;
     }
 
@@ -22,6 +23,19 @@ native {
             }
         }
         if r.output == 0 { return r; }
+        for i in 0..len(&s.nodes) {
+            if s.nodes[i].kind != 128 || s.nodes[i].a != r.output { continue; }
+            if r.covers == 0 || s.forest.cover == r.covers {
+                r.floor_id = i+1; r.layer_at = r.covers;
+                r.sizes = s.nodes[i].b;
+            }
+            r.covers = r.covers+1;
+        }
+        if r.sizes != 0 {
+            r.custom = s.nodes[r.sizes-1].b;
+            r.light = s.nodes[r.sizes-1].a;
+            if r.light != 0 { r.niche = s.nodes[r.light-1].a; }
+        }
         r.scale = s.nodes[r.output-1].a;
         r.cluster = ak_land_find(&s.nodes,r.scale,123);
         r.layer = ak_land_find(&s.nodes,r.scale,122);
@@ -73,6 +87,68 @@ native {
         return true;
     }
 
+    fn ak_cover_name(family: USize) -> Utf8 {
+        let names: Array<Utf8,6> = array<Array<Utf8,6>>("Fern","Grass","Shrub","Rock","Reed","Bloom");
+        if family < 1 || family > 6 { return ""; }
+        return names[family-1];
+    }
+
+    fn ak_cover_defaults(s: &mut AkLandStudio, layer: USize, family: USize) -> Unit {
+        let sizes: USize = s.nodes[layer-1].b;
+        let light: USize = s.nodes[sizes-1].a; let niche: USize = s.nodes[light-1].a;
+        let density: Array<F32,6> = array<Array<F32,6>>(950.0,2650.0,340.0,185.0,1250.0,680.0);
+        let shade: Array<F32,6> = array<Array<F32,6>>(0.9,-0.72,0.18,0.0,-0.42,-0.87);
+        let gap: Array<F32,6> = array<Array<F32,6>>(0.28,0.26,0.88,0.83,0.32,0.32);
+        let wet: Array<F32,6> = array<Array<F32,6>>(0.45,0.0,0.15,-0.36,0.52,0.08);
+        let patch: Array<F32,6> = array<Array<F32,6>>(4.0,6.0,9.0,12.0,3.0,5.0);
+        let lo: Array<F32,6> = array<Array<F32,6>>(0.66,0.54,0.63,0.23,0.62,0.7);
+        let hi: Array<F32,6> = array<Array<F32,6>>(1.35,1.18,1.54,1.85,1.45,1.26);
+        let i: USize = family-1;
+        s.nodes[layer-1].amount = cast<F32>(family); s.nodes[layer-1].detail = density[i];
+        s.nodes[sizes-1].amount = lo[i]; s.nodes[sizes-1].detail = hi[i];
+        s.nodes[light-1].amount = shade[i]; s.nodes[light-1].detail = gap[i];
+        s.nodes[niche-1].amount = wet[i]; s.nodes[niche-1].detail = patch[i];
+    }
+
+    // Family zero adds the missing habitat rules as one undoable edit.
+    fn ak_cover_add(s: &mut AkLandStudio, family: USize) -> Bool {
+        let r: AkForestSelection = ak_forest_selection(&*s);
+        if r.output == 0 || family > 6 { return false; }
+        let mut present: Array<Bool,7> = zero<Array<Bool,7>>();
+        let mut missing: USize = 6;
+        for i in 0..len(&s.nodes) {
+            let n: AkLandNode = s.nodes[i];
+            if n.kind != 128 || n.a != r.output { continue; }
+            let k: USize = cast<USize>(n.amount);
+            if !present[k] { present[k] = true; missing = missing-1; }
+        }
+        if family != 0 { missing = 1; }
+        if missing == 0 || len(&s.nodes)+missing*4 > 192 { return false; }
+        let mut selected: USize = 0;
+        for k in 1..7 {
+            if (family == 0 && present[k]) || (family != 0 && k != family) { continue; }
+            let y: I32 = ak_forest_row(&*s);
+            let niche: USize = ak_recipe_node(s,131,0,0,0.0,0.0,4,y);
+            let light: USize = ak_recipe_node(s,130,niche,0,0.0,0.0,5,y);
+            let sizes: USize = ak_recipe_node(s,129,light,0,1.0,1.0,6,y);
+            let id: USize = ak_recipe_node(s,128,r.output,sizes,cast<F32>(k),0.0,7,y);
+            ak_cover_defaults(s,id,k);
+            if selected == 0 { selected = id; }
+        }
+        s.forest.cover = r.covers; s.forest.tab = 4;
+        ak_land_select_node(s,selected); ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_cover_detach(s: &mut AkLandStudio, r: AkForestSelection) -> Unit {
+        if r.sizes == 0 || r.custom == 0 { return; }
+        s.nodes[r.sizes-1].b = 0;
+        if ak_forest_users(&*s,r.custom) == 0 {
+            s.selected = r.custom;
+            ak_land_remove_node(s);
+        }
+    }
+
     fn ak_forest_add_source(s: &mut AkLandStudio, source: USize) -> Bool {
         let r: AkForestSelection = ak_forest_selection(&*s);
         if r.output == 0 || len(&s.nodes) >= 192 || source == 0 || source > len(&s.nodes) ||
@@ -102,7 +178,12 @@ native {
 
     fn ak_forest_file(s: &mut AkLandStudio, path: Slice<U8>) -> Bool {
         let r: AkForestSelection = ak_forest_selection(&*s);
-        if r.output == 0 || len(&s.nodes)+2 > 192 || len(path) == 0 { return false; }
+        let cover: Bool = s.forest.tab == 4;
+        if r.output == 0 || len(path) == 0 { return false; }
+        if cover {
+            if r.sizes == 0 || len(&s.nodes) >= 192 { return false; }
+            ak_cover_detach(s,r);
+        } else if len(&s.nodes)+2 > 192 { return false; }
         let mut file: USize = 0;
         for i in 0..len(&s.forest.files) {
             if ak_edit_equal(&s.forest.files[i].path,path) { file = i+1; break; }
@@ -113,6 +194,12 @@ native {
         }
         let y: I32 = ak_forest_row(&*s);
         let id: USize = ak_recipe_node(s,77,0,0,0.0,cast<F32>(file),4,y);
+        if cover {
+            let current: AkForestSelection = ak_forest_selection(&*s);
+            s.nodes[current.sizes-1].b = id;
+            ak_land_select_node(s,id); ak_land_preview(s);
+            return true;
+        }
         return ak_forest_add_source(s,id);
     }
 
@@ -148,10 +235,16 @@ native {
             id = r.mix; s.nodes[parent-1].b = s.nodes[id-1].b; s.forest.species = 0;
             if ak_forest_users(&*s,id) > 0 { ak_land_preview(s); return true; }
         }
+        if what == 3 { id = r.floor_id; s.forest.cover = 0; }
         if what == 2 { id = r.hole; s.forest.hole = 0; }
         if id == 0 { return false; }
         let mut remove: Array<Bool,193> = zero<Array<Bool,193>>();
         remove[id] = true;
+        if what == 0 {
+            for j in 0..len(&s.nodes) {
+                if s.nodes[j].kind == 128 && s.nodes[j].a == id { remove[j+1] = true; }
+            }
+        }
         for round in 0..len(&s.nodes) {
             let mut more: Bool = false;
             for i in 0..len(&s.nodes) {
@@ -160,10 +253,10 @@ native {
                 for port in 0..2 {
                     let mut src: USize = n.a;
                     if port == 1 {
-                        if n.kind != 124 && (n.kind != 126 || what == 1) { continue; }
+                        if n.kind != 124 && n.kind != 128 && n.kind != 129 && (n.kind != 126 || what == 1) { continue; }
                         src = n.b;
                     }
-                    if src == 0 || remove[src] || n.kind == 119 { continue; }
+                    if src == 0 || remove[src] || n.kind == 119 || n.kind == 131 || (n.kind == 128 && port == 0) { continue; }
                     let k: USize = s.nodes[src-1].kind;
                     if k < 119 && k != 75 && k != 77 && k != 93 && k != 96 && !(k >= 99 && k <= 116) { continue; }
                     let mut used: Bool = false;
@@ -246,8 +339,13 @@ native {
                 if n.a == 0 || n.b == 0 || s.nodes[n.a-1].amount > s.nodes[n.a-1].detail ||
                     ak_land_find(&s.nodes,n.a,119) == 0 { return false; }
             }
-            if n.kind != 126 || n.a == 0 || s.nodes[n.a-1].kind != 77 { continue; }
-            let source: AkLandNode = s.nodes[n.a-1];
+            let mut ref_: USize = n.a;
+            if n.kind == 129 {
+                if n.a == 0 || n.amount > n.detail { return false; }
+                ref_ = n.b;
+            } else if n.kind != 126 { continue; }
+            if ref_ == 0 || s.nodes[ref_-1].kind != 77 { continue; }
+            let source: AkLandNode = s.nodes[ref_-1];
             let mut id: AkEntityId = AkEntityId(cast<U32>(source.amount),cast<U32>(source.detail));
             if id.index == 0 {
                 let pending: USize = cast<USize>(source.detail);
@@ -264,8 +362,8 @@ native {
                 }
             }
             if id.index == 0 || id.index > 16777215 || id.generation > 16777215 { return false; }
-            w.entities[slot].terrain.nodes[n.a-1].amount = cast<F32>(id.index);
-            w.entities[slot].terrain.nodes[n.a-1].detail = cast<F32>(id.generation);
+            w.entities[slot].terrain.nodes[ref_-1].amount = cast<F32>(id.index);
+            w.entities[slot].terrain.nodes[ref_-1].detail = cast<F32>(id.generation);
         }
         let mut old: Buffer<AkEntityId> = buffer<AkEntityId>(0);
         for i in 0..len(&w.order) {

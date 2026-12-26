@@ -526,8 +526,14 @@ native {
                 library.materials[material].shader == 0 && library.materials[material].texture.index == 0;
             // Reuse the stable four-pass Morton sort for tree stands and
             // repeated rigid imports. Each 64-lane tile owns conservative bounds.
+            let mut ground_cover: Bool = false;
+            if mode == 2 && index >= 10 {
+                for k in 0..6 {
+                    if library.ground.cover_assets[k].mesh == index { ground_cover = true; break; }
+                }
+            }
             let forest: Bool = !library.policy.no_clusters && (!sections || mode == 4) && len(&bucket.objects) >= 32 &&
-                (mode == 4 || (index == 9 && mode >= 2) || (index >= 10 && mode == 1)) &&
+                (mode == 4 || ground_cover || (index == 9 && mode >= 2) || (index >= 10 && mode == 1)) &&
                 !ak_material_blends(library.materials[material].surface);
             if grass || forest {
                 if i >= len(&cache.grass) { resize(&mut cache.grass,i+1); }

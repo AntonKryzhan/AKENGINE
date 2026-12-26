@@ -55,7 +55,81 @@ native {
         return 0;
     }
 
-    fn forest_world(path: Slice<U8>, infinite: Bool) -> I32 {
+    fn cover_ecology() -> I32 {
+        let mut s: AkLandStudio = zero<AkLandStudio>();
+        ak_land_init(&mut s); s.page = 5;
+        s.base = ak_terrain_generate(32,64.0,0.0,17);
+        if !ak_forest_add(&mut s,false) { return 75; }
+        let base: AkForestSelection = ak_forest_selection(&s);
+        s.nodes[base.cluster-1].detail = 0.0;
+        ak_land_preview(&mut s);
+        let mut before: Buffer<AkGrovePoint> = buffer<AkGrovePoint>(len(&s.points));
+        for i in 0..len(&before) { before[i] = s.points[i]; }
+        if len(&before) == 0 || !ak_cover_add(&mut s,0) || len(&s.points) <= len(&before) { return 76; }
+        for i in 0..len(&before) {
+            let a: AkGrovePoint = before[i]; let b: AkGrovePoint = s.points[i];
+            if a.asset != b.asset || a.angle != b.angle || a.scale.x != b.scale.x || a.p.x != b.p.x || a.p.z != b.p.z { return 77; }
+        }
+        let graph: Buffer<U8> = ak_land_encode(&s);
+        let mut copy: AkLandStudio = zero<AkLandStudio>();
+        if !ak_land_decode(&mut copy,slice(&graph,0,len(&graph))) || ak_forest_selection(&copy).covers != 6 { return 78; }
+        if !ak_land_history(&mut s,false) || ak_forest_selection(&s).covers != 0 || !ak_cover_add(&mut s,1) { return 79; }
+        let r: AkForestSelection = ak_forest_selection(&s);
+        s.nodes[r.output-1].amount = 0.0;
+        s.nodes[r.niche-1].amount = 0.0; s.nodes[r.niche-1].detail = 0.0;
+        s.nodes[r.light-1].amount = 1.0; ak_land_preview(&mut s);
+        if len(&s.points) != 0 { return 80; }
+        s.nodes[r.light-1].amount = -1.0; ak_land_preview(&mut s);
+        let full: USize = len(&s.points);
+        if full < 250 || !ak_forest_clearing(&mut s,3.0,-2.0) || len(&s.points) >= full { return 81; }
+        for i in 0..len(&s.points) {
+            let x: F32 = s.points[i].p.x-3.0; let z: F32 = s.points[i].p.z+2.0;
+            if x*x+z*z < 36.0 { return 82; }
+        }
+        s.nodes[r.layer-1].amount = 2.0; ak_land_preview(&mut s);
+        if len(&s.points) != 0 { return 83; }
+        s.nodes[r.layer-1].amount = 0.0; s.nodes[r.output-1].detail = 0.0; ak_land_preview(&mut s);
+        if len(&s.points) != 0 { return 84; }
+        s.nodes[r.output-1].detail = 1.0; s.nodes[r.floor_id-1].detail = 0.0; ak_land_preview(&mut s);
+        if len(&s.points) != 0 { return 85; }
+        s.nodes[r.floor_id-1].amount = 2.5;
+        let invalid: Buffer<U8> = ak_land_encode(&s);
+        if len(&invalid) != 0 { return 86; }
+        // Opposite sides of a signed tile seam, with and without a trunk gap.
+        let mut g: AkCoverGrid = ak_cover_grid(64.0);
+        let mut trees: Buffer<AkGrovePoint> = buffer<AkGrovePoint>(0);
+        push(&mut trees,AkGrovePoint(AkVec3(-31.8,0.0,0.0),r.mix,0.0,AkVec3(1.0,1.0,1.0),0.0));
+        ak_cover_index(&mut g,&s.nodes,&trees,64.0,0.0);
+        let mut rule: AkLandNode = AkLandNode(130,0,0,1.0,0.6,0,0);
+        if ak_cover_light(&g,31.8,0.0,rule) != 0.0 || ak_cover_light(&g,31.4,0.0,rule) < 0.9 ||
+            ak_cover_light(&g,29.0,0.0,rule) != 0.0 { return 87; }
+        rule.amount = -1.0;
+        if ak_cover_light(&g,31.4,0.0,rule) > 0.1 || ak_cover_light(&g,29.0,0.0,rule) != 1.0 { return 88; }
+        forest_number("Sun-loving sites without trees ",full);
+        return 0;
+    }
+
+    fn cover_shapes(lib: &AkMeshLibrary) -> Bool {
+        for i in 0..6 {
+            let b: AkMeshBinding = lib.ground.cover_assets[i];
+            if b.mesh < 10 || b.material == 0 { return false; }
+            let m: &AkMesh = &lib.meshes[b.mesh];
+            let mat: AkMeshMaterial = lib.materials[b.material];
+            if !ak_geo_valid_aabb(m.bounds) || len(&m.levels) != 2 || mat.texture.index == 0 ||
+                mat.maps.images[0] == 0 || (mat.effect == 0) != (i == 3) { return false; }
+            if len(&lib.textures[mat.texture.index].levels) < 2 { return false; }
+            let mut last: USize = len(&m.indices);
+            for j in 0..2 {
+                let l: &AkMeshLod = &m.levels[j];
+                if len(&l.indices) >= last || len(&l.indices) == 0 || len(&l.indices)%3 != 0 { return false; }
+                last = len(&l.indices);
+                for k in 0..last { if cast<USize>(l.indices[k]) >= len(&m.vertices) { return false; } }
+            }
+        }
+        return true;
+    }
+
+    fn forest_world(path: Slice<U8>, infinite: Bool, cover: Bool) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         let at: USize = ak_settings_parent(path);
         app.doc.root = ak_text_copy(slice(&path,0,at));
@@ -80,10 +154,32 @@ native {
         app.terrain.nodes[r.cluster-1].detail = 0.0;
         app.terrain.nodes[r.band-1].amount = -100.0;
         ak_land_preview(&mut app.terrain);
+        let trees: USize = len(&app.terrain.points);
+        if cover {
+            if !ak_cover_add(&mut app.terrain,0) { return 61; }
+            if ak_cover_add(&mut app.terrain,0) { return 62; }
+            if ak_forest_selection(&app.terrain).covers != 6 || len(&app.terrain.points) <= trees { return 63; }
+        }
+        if cover && infinite {
+            let c: AkForestSelection = ak_forest_selection(&app.terrain);
+            let density: F32 = app.terrain.nodes[c.floor_id-1].detail;
+            app.terrain.nodes[c.floor_id-1].detail = density+200.0;
+            if !ak_cover_cached(&app.terrain.forest.crowns,&app.terrain.nodes,app.terrain.domain,32,64.0,17) { return 90; }
+            ak_land_preview(&mut app.terrain);
+            app.terrain.nodes[c.floor_id-1].detail = density;
+            app.terrain.nodes[c.output-1].amount = 0.0;
+            if ak_cover_cached(&app.terrain.forest.crowns,&app.terrain.nodes,app.terrain.domain,32,64.0,17) { return 91; }
+            app.terrain.nodes[c.output-1].amount = 220.0; ak_land_preview(&mut app.terrain);
+        }
         let amount: USize = len(&app.terrain.points);
         if amount < 10 || !ak_land_bake(&mut app.doc,&app.terrain,false,false) { return 25; }
         let mut encoded: Buffer<U8> = buffer<U8>(0);
         if ak_scene_encode(&app.doc.live.scene,&mut encoded) != 0 { return 26; }
+        if cover && os_arg_count() == 2 {
+            let mut file: Utf8 = "Cover.akscene";
+            if infinite { file = "Stream.akscene"; }
+            if ak_scene_save(&app.doc.live.scene,utf8_bytes(file)) != 0 { return 64; }
+        }
         let restored: AkSceneLoad = ak_scene_parse(slice(&encoded,0,len(&encoded)));
         if restored.status != 0 { return 27; }
         let w: &AkWorld = &restored.scene.world;
@@ -120,7 +216,20 @@ native {
             if len(&system.field.plants) == 0 || len(&system.field.trunks) == 0 { return 34; }
             forest_number("TreeGen instances ",len(&system.field.plants));
             forest_number("Pine instances ",len(&system.field.trunks));
-            if !infinite && len(&system.field.plants)+len(&system.field.trunks) != amount { return 35; }
+            if !cover && !infinite && len(&system.field.plants)+len(&system.field.trunks) != amount { return 35; }
+            if cover {
+                if !cover_shapes(&state.library) || (infinite && state.library.ground.ring != 5) { return 65; }
+                if j != 1 {
+                    let tile: &AkGroundTile = &state.library.ground.tiles[0];
+                    forest_number("Authoring tile with ground cover ",len(&tile.objects));
+                    if len(&tile.objects) != amount { forest_number("Preview ",amount); return 66; }
+                    for k in 0..amount {
+                        let p: AkVec3 = ak_world_relative(tile.objects[k].position,origin,1024.0);
+                        let q: AkVec3 = app.terrain.points[k].p;
+                        if abs(p.x-q.x) > 0.0001 || abs(p.z-q.z) > 0.0001 { return 67; }
+                    }
+                }
+            }
             if j == 2 && len(&prev) != len(&system.field.plants) { return 36; }
             for k in 0..len(&system.field.plants) {
                 let p: AkVec3 = ak_world_relative(system.field.plants[k].pos,origin,1024.0);
@@ -134,6 +243,11 @@ native {
         view.distance = 100.0; view.pitch = 22.0; view.aspect = 512.0/288.0;
         if ak_vk_render_deferred(&mut frame,w,ak_view_camera(view),&state.library,false).result != 0 ||
             frame.gpu_stats[0]+frame.gpu_stats[1]+frame.gpu_stats[2] == 0 { return 39; }
+        if cover && os_arg_count() == 2 {
+            let mut file: Utf8 = "floor.bmp";
+            if infinite { file = "stream.bmp"; }
+            if ak_raster_save(&frame,utf8_bytes(file)) != 0 { return 68; }
+        }
         return 0;
     }
 
@@ -153,23 +267,36 @@ native {
         let a: AkForestSelection = ak_forest_selection(&app.terrain);
         if a.entries != 1 || a.count != 1 || !ak_forest_press(&mut app,vp,33,164,-1) ||
             app.terrain.nodes[a.band-1].amount != -1.0 { return 42; }
-        if !forest_click(&mut app,vp,ak_forest_box(vp,1,1,4)) || !ak_land_click(&mut app,vp,166,251,1) { return 43; }
+        if !forest_click(&mut app,vp,ak_forest_box(vp,1,1,5)) || !ak_land_click(&mut app,vp,166,251,1) { return 43; }
         let b: AkForestSelection = ak_forest_selection(&app.terrain);
         if b.entries != 2 || !ak_forest_asset_drop(&mut app,slice(&path,at,len(path)-at)) { return 44; }
         let d: AkForestSelection = ak_forest_selection(&app.terrain);
-        if d.entries != 3 || !forest_click(&mut app,vp,ak_forest_box(vp,1,3,4)) || !ak_land_click(&mut app,vp,481,214,1) { return 45; }
+        if d.entries != 3 || !forest_click(&mut app,vp,ak_forest_box(vp,1,3,5)) || !ak_land_click(&mut app,vp,481,214,1) { return 45; }
         let hole: AkForestSelection = ak_forest_selection(&app.terrain);
         if hole.holes != 1 || app.terrain.nodes[hole.pin-1].amount != 0.0 { return 46; }
         let mut canvas: AkCanvas = ak_canvas_new();
         if !ak_frame_resize(&mut canvas.frame,720,400) { return 47; }
-        for i in 0..4 {
-            if !forest_click(&mut app,vp,ak_forest_box(vp,1,i,4)) { return 48; }
+        for i in 0..5 {
+            if !forest_click(&mut app,vp,ak_forest_box(vp,1,i,5)) || app.terrain.forest.tab != i { return 48; }
+            if i == 4 {
+                if !forest_click(&mut app,vp,ak_forest_box(vp,8,0,3)) || ak_forest_selection(&app.terrain).covers != 6 { return 69; }
+                if !forest_click(&mut app,vp,ak_forest_box(vp,2,3,4)) { return 70; }
+                let next: AkForestSelection = ak_forest_selection(&app.terrain);
+                if next.layer_at != 1 || !ak_forest_press(&mut app,vp,33,164,1) || app.terrain.nodes[next.floor_id-1].detail != 2700.0 { return 71; }
+                if !ak_forest_asset_drop(&mut app,slice(&path,at,len(path)-at)) ||
+                    ak_forest_selection(&app.terrain).custom == 0 { return 72; }
+                if !forest_click(&mut app,vp,ak_forest_box(vp,8,2,3)) || ak_forest_selection(&app.terrain).custom != 0 { return 73; }
+                if !forest_click(&mut app,vp,ak_forest_box(vp,3,1,2)) || ak_forest_selection(&app.terrain).covers != 5 ||
+                    !ak_land_history(&mut app.terrain,false) || ak_forest_selection(&app.terrain).covers != 6 { return 74; }
+            }
             ak_land_draw(&mut canvas,&app,vp);
             if os_arg_count() == 2 {
-                let files: Array<Utf8,4> = array<Array<Utf8,4>>("habitat.bmp","species.bmp","pattern.bmp","clearings.bmp");
+                let files: Array<Utf8,5> = array<Array<Utf8,5>>("habitat.bmp","species.bmp","pattern.bmp","clearings.bmp","cover.bmp");
                 if ak_raster_save(&canvas.frame,utf8_bytes(files[i])) != 0 { return 49; }
             }
         }
+        // The cover and tree layers intentionally share one hidden Project source.
+        if !ak_forest_asset_drop(&mut app,slice(&path,at,len(path)-at)) { return 89; }
         let count: USize = len(&app.doc.live.scene.world.order);
         if !forest_click(&mut app,vp,ak_forest_box(vp,9,3,4)) || len(&app.doc.live.scene.world.order) != count+1 { return 50; }
         if !ak_edit_history(&mut app.doc,false) || len(&app.doc.live.scene.world.order) != count ||
@@ -189,7 +316,7 @@ native {
         if !ak_family_duplicate(&mut app.doc) { return 55; }
         let copy: AkEntityId = app.doc.live.selected;
         if copy.index == owner.index { return 56; }
-        let mut found: Bool = false;
+        let mut found: USize = 0;
         {
             let t: &AkTerrain = &app.doc.live.scene.world.entities[cast<USize>(copy.index)-1].terrain;
             for i in 0..len(&t.nodes) {
@@ -198,10 +325,10 @@ native {
                 let id: AkEntityId = AkEntityId(cast<U32>(node.amount),cast<U32>(node.detail));
                 if ak_ecs_row(&app.doc.live.scene.world,id) == 0 ||
                     app.doc.live.scene.world.entities[cast<USize>(id.index)-1].family.parent.index != copy.index { return 57; }
-                found = true;
+                found = found+1;
             }
         }
-        if !found || !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) ||
+        if found != 2 || !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) ||
             len(&app.doc.library.ground.tiles) != 2 || len(&app.doc.library.ground.tiles[1].objects) == 0 { return 58; }
         if !ak_edit_history(&mut app.doc,false) || app.doc.live.selected.index != owner.index { return 59; }
         if !forest_click(&mut app,vp,ak_forest_box(vp,0,7,8)) || !forest_click(&mut app,vp,ak_forest_box(vp,9,3,4)) ||
@@ -213,6 +340,8 @@ native {
     fn main() -> I32 {
         let result: I32 = forest_spacing();
         if result != 0 { return result; }
+        let ecology: I32 = cover_ecology();
+        if ecology != 0 { return ecology; }
         if os_arg_count() < 1 || os_arg_count() > 2 { return 20; }
         if os_arg_count() == 2 {
             let flag: Buffer<U8> = os_arg(1);
@@ -221,8 +350,10 @@ native {
         let path: Buffer<U8> = os_arg(0);
         let ui: I32 = forest_editor(slice(&path,0,len(&path)));
         if ui != 0 { return ui; }
-        let check: I32 = forest_world(slice(&path,0,len(&path)),false);
-        if check != 0 { return check; }
-        return forest_world(slice(&path,0,len(&path)),true);
+        for i in 0..4 {
+            let check: I32 = forest_world(slice(&path,0,len(&path)),i%2 == 1,i >= 2);
+            if check != 0 { return check; }
+        }
+        return 0;
     }
 }

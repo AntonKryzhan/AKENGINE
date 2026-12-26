@@ -1,13 +1,18 @@
 module ak.editor.land_graph
 import ak.editor.land_preview
+import ak.editor.land_cover
 
 native {
     record AkLandTools repr(C) { open: Bool; brush: U32; radius: F32; strength: F32; }
     record AkLandNeighbor repr(C) { slot: USize; offset: AkVec3; stroke: AkTerrain; }
     record AkLandSnapshot repr(C) { nodes: Buffer<AkLandNode>; selected: USize; seed: F32; }
     record AkForestSource repr(C) { path: Buffer<U8>; }
+    record AkCoverPreview repr(C) {
+        nodes: Buffer<AkLandNode>; domain: AkVec3; cells: USize; span: F32; seed: U32; grid: AkCoverGrid;
+    }
     record AkForestPanel repr(C) {
-        tab: USize; biome: USize; species: USize; hole: USize; preset: USize; pick: Bool;
+        crowns: AkCoverPreview;
+        tab: USize; biome: USize; species: USize; cover: USize; hole: USize; preset: USize; pick: Bool;
         files: Buffer<AkForestSource>;
     }
     record AkLandStudio repr(C) {
@@ -229,7 +234,7 @@ native {
     }
 
     fn ak_land_add_node(s: &mut AkLandStudio, kind: USize, x: I32, y: I32) -> Bool {
-        if kind == 0 || kind > 127 || len(&s.nodes) >= 192 { return false; }
+        if kind == 0 || kind > 131 || len(&s.nodes) >= 192 { return false; }
         let defaults: Array<F32,71> = array<Array<F32,71>>(0.0,4.0,5.0,0.5,1.0,8.0,6.0,2.0,1.0,0.22,1.6,0.08,14.0,1.0,0.55,
             8.0,0.62,0.28,8.0,8.0,1.0,1.5,1.0,1.0,0.5,0.46,0.5,
             0.5,0.0,45.0,0.0,0.6,0.8,1.0,0.48,0.52,12.0,12.0,22.0,3.0,3.0,0.6,6.0,4.0,12.0,0.02,0.5,0.45,5.0,3.0,0.15,0.7,3.0,0.25,0.45,
@@ -666,8 +671,8 @@ native {
             let id: USize = order[index]+1;
             let n: AkLandNode = nodes[id-1];
             let k: USize = n.kind;
-            if (ak_land_ports(k) > 0 && !result.ready[n.a] && !(k == 119 && n.a == 0 && base.cells > 0 && len(&base.heights) == (base.cells+1)*(base.cells+1))) || (ak_land_ports(k) > 1 && !result.ready[n.b] &&
-                !((k == 78 || k == 89 || k == 121 || k == 123 || k == 126) && n.b == 0)) { continue; }
+            if (ak_land_ports(k) > 0 && !result.ready[n.a] && !(k == 131 && n.a == 0) && !(k == 119 && n.a == 0 && base.cells > 0 && len(&base.heights) == (base.cells+1)*(base.cells+1))) || (ak_land_ports(k) > 1 && !result.ready[n.b] &&
+                !((k == 78 || k == 89 || k == 121 || k == 123 || k == 126 || k == 129) && n.b == 0)) { continue; }
             if k >= 71 {
                 ak_land_world_map(&mut result.data,nodes,id,side,domain,base,seed);
                 result.ready[id] = true; continue;
@@ -961,6 +966,57 @@ native {
         ak_grove_view(&mut s.image,&s.tree,&s.atlas,s.yaw);
     }
 
+    // A cover edit cannot feed back into the forest graph. Keep the nine-tile
+    // crown grid while editing the understorey, including numeric drags.
+    fn ak_cover_cached(c: &AkCoverPreview, nodes: &Buffer<AkLandNode>, domain: AkVec3, cells: USize, span: F32, seed: U32) -> Bool {
+        if c.cells != cells || c.span != span || c.seed != seed || c.domain.x != domain.x || c.domain.y != domain.y ||
+            c.domain.z != domain.z || len(&c.nodes) != len(nodes) { return false; }
+        for i in 0..len(nodes) {
+            let a: AkLandNode = c.nodes[i]; let b: AkLandNode = nodes[i];
+            if a.kind >= 128 && b.kind >= 128 { continue; }
+            if a.kind != b.kind || a.a != b.a || a.b != b.b || a.amount != b.amount || a.detail != b.detail { return false; }
+        }
+        return true;
+    }
+
+    fn ak_cover_preview(s: &mut AkLandStudio, domain: AkVec3, seed: U32) -> Unit {
+        let span: F32 = s.base.span;
+        if span < 1.0 { return; }
+        let mut streamed: Bool = false;
+        for i in 0..len(&s.nodes) {
+            if s.nodes[i].kind == 81 && s.nodes[i].amount > 0.0 && s.preview.ready[i+1] { streamed = true; }
+        }
+        if !streamed {
+            resize(&mut s.points,0);
+            ak_forest_layout(&mut s.points,&s.nodes,&s.preview,domain,span,seed);
+            ak_cover_static(&mut s.points,&s.nodes,&s.preview,domain,span,seed);
+            return;
+        }
+        ak_world_layout(&mut s.points,&s.nodes,&s.preview,domain,span,seed);
+        let mut sites: Buffer<AkCoverSite> = buffer<AkCoverSite>(0);
+        ak_cover_candidates(&mut sites,&s.nodes,&s.preview,domain,span,seed);
+        if len(&sites) == 0 { return; }
+        let cells: USize = s.preview.side-1;
+        if !ak_cover_cached(&s.forest.crowns,&s.nodes,domain,cells,span,seed) {
+            let mut grid: AkCoverGrid = ak_cover_grid(span);
+            let mut trees: Buffer<AkGrovePoint> = buffer<AkGrovePoint>(0);
+            ak_cover_index(&mut grid,&s.nodes,&s.points,0.0,0.0);
+            for i in 0..9 {
+                if i == 4 { continue; }
+                let x: F32 = cast<F32>(i%3)-1.0; let z: F32 = cast<F32>(i/3)-1.0;
+                let d: AkVec3 = ak_geo_add(domain,AkVec3(x,0.0,z));
+                let m: AkLandMaps = ak_land_sample_graph(&s.nodes,cells,seed,d,&s.base);
+                ak_world_layout(&mut trees,&s.nodes,&m,d,span,seed);
+                ak_cover_index(&mut grid,&s.nodes,&trees,x*span,z*span);
+            }
+            s.forest.crowns.grid = move grid;
+            s.forest.crowns.domain = domain; s.forest.crowns.cells = cells; s.forest.crowns.span = span; s.forest.crowns.seed = seed;
+            resize(&mut s.forest.crowns.nodes,len(&s.nodes));
+            for i in 0..len(&s.nodes) { s.forest.crowns.nodes[i] = s.nodes[i]; }
+        }
+        ak_cover_place(&mut s.points,&sites,&s.nodes,&s.forest.crowns.grid);
+    }
+
     fn ak_land_preview(s: &mut AkLandStudio) -> Unit {
         for i in 0..len(&s.nodes) {
             if s.nodes[i].kind == 81 && s.nodes[i].a != 0 { s.values[14] = s.nodes[i].detail; }
@@ -968,8 +1024,15 @@ native {
         ak_land_checkpoint(s);
         let mut cells: USize = 31;
         if s.page == 5 && s.base.cells != 0 { cells = s.base.cells; }
-        s.preview = ak_land_sample_graph(&s.nodes,cells,cast<U32>(s.values[14]),s.domain,&s.base);
-        ak_world_layout(&mut s.points,&s.nodes,&s.preview,s.domain,s.base.span,cast<U32>(s.values[14]));
+        let seed: U32 = cast<U32>(s.values[14]);
+        let cover: Bool = s.page == 5 && ak_cover_active(&s.nodes);
+        let mut domain: AkVec3 = s.domain;
+        // The runtime centres each owned forest on its own transform. The
+        // neighbouring terrain offset is only for the landscape height bake.
+        if cover && s.owner.index != 0 { domain.x = 0.0; domain.z = 0.0; }
+        s.preview = ak_land_sample_graph(&s.nodes,cells,seed,domain,&s.base);
+        if cover && s.preview.side != 0 { ak_cover_preview(s,domain,seed); }
+        else { ak_world_layout(&mut s.points,&s.nodes,&s.preview,domain,s.base.span,seed); }
         if s.page != 5 { ak_land_tree_view(s); }
     }
 

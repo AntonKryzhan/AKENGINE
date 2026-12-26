@@ -49,12 +49,14 @@ native {
     record AkGrovePoint repr(C) {
         p: AkVec3; asset: USize; angle: F32; scale: AkVec3; lot: F32;
     }
-    record AkGroundSeed repr(C) { x: I32; z: I32; valid: Bool; data: AkTerrain; plants: Buffer<AkVec3>; points: Buffer<AkGrovePoint>; }
+    record AkCoverSite repr(C) { point: AkGrovePoint; roll: F32; }
+    record AkGroundSeed repr(C) { cover: Buffer<AkCoverSite>; main_count: USize; x: I32; z: I32; valid: Bool; data: AkTerrain; plants: Buffer<AkVec3>; points: Buffer<AkGrovePoint>; }
     record AkGroundTile repr(C) {
         static_owner: USize; local_assets: Buffer<AkMeshBinding>; local_stems: Buffer<AkVec3>;
         x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
     }
     record AkGroundField repr(C) {
+        ring: I32; cover_assets: Array<AkMeshBinding,6>;
         streamed: Bool;
         checked: Bool; active: Bool; owner: USize; generation: U64; x: I32; z: I32; foliage: USize;
         origin: AkWorldPosition; rotation: AkVec3; scale: AkVec3; level: F32;

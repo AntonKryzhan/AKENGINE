@@ -54,7 +54,7 @@ native {
                 // height sample can use any visible procedural neighbour.
                 if app.land.brush != 0 && app.land.brush != 6 && app.land.brush != 9 && (tile.x != 0 || tile.z != 0) { continue; }
                 let offset: AkVec3 = AkVec3(cast<F32>(tile.x)*e.terrain.span,0.0,cast<F32>(tile.z)*e.terrain.span);
-                let src: &AkTerrain = &field.seeds[ak_ground_index(tile.x,tile.z,4)].data;
+                let src: &AkTerrain = &field.seeds[ak_ground_index(tile.x,tile.z,field.ring)].data;
                 let mut p: AkTerrainPoint = ak_terrain_pick(src,ak_geo_subtract(start,offset),ray);
                 if !p.hit { continue; }
                 p.p = ak_geo_add(p.p,offset);

@@ -3,8 +3,8 @@ import ak.editor.shader_canvas
 
 native {
     fn ak_world_label(k: USize) -> Utf8 {
-        if k < 71 || k > 127 { return ""; }
-        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
+        if k < 71 || k > 131 { return ""; }
+        let items: Array<Utf8,61> = array<Array<Utf8,61>>(
             "Terrain In","Slope deg","Paint gate","Spacing","Scale","Yaw","Mesh ref","Mesh set",
             "Scatter out","Grass mix","Infinite","Altitude","Paint out","Road out","City zone","City pivot",
             "Road net","Blocks lots","Building set","City place","City out","Exclude","World pin","Circle",
@@ -12,13 +12,13 @@ native {
             "Angles","Crown","Leaves","Leaf size","Bark","Leaf veins","Tree asset","Materials",
             "Growth","Wind trunk","Branch form","Twist","Twig taper","Tree LOD","Road line","Place here",
             "Water band","Incline","Moisture","Soil layer","Tree clusters","Biome out","Forest grid","Species",
-            "Clearing");
+            "Clearing","Ground cover","Cover size","Canopy light","Cover niche");
         return items[k-71];
     }
 
     fn ak_world_first_label(k: USize) -> Utf8 {
-        if k < 71 || k > 127 { return ""; }
-        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
+        if k < 71 || k > 131 { return ""; }
+        let items: Array<Utf8,61> = array<Array<Utf8,61>>(
             "Water min","Min deg","Layer 1-12","Gap (m)","Small","From deg","Scene slot","Weight",
             "Threshold","Species","Enabled","Min (m)","Layer 1-12","Layer 1-12","Radius","X (m)",
             "Block (m)","Per side","Weight","Occupancy","Grade","Cutoff","X (m)","Radius",
@@ -26,13 +26,13 @@ native {
             "Angle deg","Width x","Per twig","Length","Ridges","Veins","Triangles","Bark layer",
             "Start","Wind 0/1","Radius x","Step deg","Tip ratio","Segments","Width (m)","Yaw",
             "Min (m)","Min deg","Dry limit","Layer / any 0","Radius (m)","Trees / ha","Gap (m)","Weight",
-            "Radius (m)");
+            "Radius (m)","Family 1-6","Min size","Shade +/-","Wet +/-");
         return items[k-71];
     }
 
     fn ak_world_second_label(k: USize) -> Utf8 {
-        if k < 71 || k > 127 { return ""; }
-        let items: Array<Utf8,57> = array<Array<Utf8,57>>(
+        if k < 71 || k > 131 { return ""; }
+        let items: Array<Utf8,61> = array<Array<Utf8,61>>(
             "Water max","Max deg","Min weight","Salt","Large","To deg","Generation","Size",
             "Per tile","Per tile","Seed","Max (m)","Opacity","Grading","Seed","Z (m)",
             "Width","Setback","Height x","Front deg","Layer 1-12","Feather","Z (m)","Falloff",
@@ -40,7 +40,7 @@ native {
             "Spread","Profile","Shape 1-4","Width","Tone","Hue","LOD error","Leaf layer",
             "End","Collider x","Bend","Jitter deg","Gravity","Sides","Feather","Clear (m)",
             "Max (m)","Max deg","Wet limit","Min weight","Strength","Enabled","Seed","Size",
-            "Feather (m)");
+            "Feather (m)","Sites / ha","Max size","Gap (m)","Patch (m)");
         return items[k-71];
     }
 
@@ -320,7 +320,7 @@ native {
                 } else { ak_ink_center(c,AkRect(r.x+3,r.y+22,r.w-6,size),utf8_bytes("Next mesh"),11,0xffefbd90); }
             } else { ak_land_thumbnail(c,&s.preview,i+1,r.x+(r.w-size)/2,r.y+23,size); }
             for j in 0..3 {
-                if (j < 2 && j >= ak_land_ports(n.kind)) || (j == 2 && n.kind != 12 && ak_land_output(n.kind)) { continue; }
+                if (j < 2 && j >= ak_land_ports(n.kind)) || (j == 2 && n.kind != 12 && n.kind != 124 && ak_land_output(n.kind)) { continue; }
                 let pin: AkRect = ak_land_port(r,j);
                 let mut tint: U32 = 0xff84cdf3;
                 if j == 2 { tint = 0xff6ae4b8; if s.wire == i+1 { tint = 0xffffc369; } }
@@ -343,6 +343,10 @@ native {
                 if k == 123 { hint = "B Optional exclusion mask"; }
                 if k == 124 { hint = "A Scale    B Species"; }
                 if k == 126 { hint = "A Tree    B Next species"; }
+                if k == 128 { hint = "A Biome out    B Cover size"; }
+                if k == 129 { hint = "A Canopy light    B Optional mesh"; }
+                if k == 130 { hint = "A Cover niche    -1 sun to +1 shade"; }
+                if k == 131 { hint = "A Optional mask    -1 dry to +1 wet"; }
                 if k == 127 { hint = "A World pin"; }
                 if k == 118 { hint = "A World pin    B mesh set"; }
                 if k == 79 || k == 90 { hint = "A zone / lots   B mesh set"; }
@@ -510,7 +514,7 @@ native {
                 app.terrain.zoom = 1.0; app.terrain.pan_x = board.w/2-59-n.x; app.terrain.pan_y = board.h/2-47-n.y;
                 app.terrain.wire = 0; return;
             }
-            if (n.kind == 12 || !ak_land_output(n.kind)) && ak_rect_hit(ak_land_port(r,2),x,y) {
+            if (n.kind == 12 || n.kind == 124 || !ak_land_output(n.kind)) && ak_rect_hit(ak_land_port(r,2),x,y) {
                 app.terrain.wire = id; app.terrain.drag = 4;
             } else {
                 app.terrain.wire = 0; app.terrain.drag = 2;

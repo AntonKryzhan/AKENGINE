@@ -68,7 +68,7 @@ native {
             let u: F32 = x-cast<F32>(tile.x)*t.span;
             let v: F32 = z-cast<F32>(tile.z)*t.span;
             if abs(u) > t.span*0.5 || abs(v) > t.span*0.5 { continue; }
-            let mut hit: AkTerrainPoint = ak_terrain_sample(&f.seeds[ak_ground_index(tile.x,tile.z,4)].data,u,v);
+            let mut hit: AkTerrainPoint = ak_terrain_sample(&f.seeds[ak_ground_index(tile.x,tile.z,f.ring)].data,u,v);
             hit.p.x = x; hit.p.z = z;
             return hit;
         }
@@ -294,6 +294,7 @@ native {
     }
 
     fn ak_land_read_base(s: &mut AkLandStudio, t: &AkTerrain) -> Unit {
+        s.forest.crowns.cells = 0;
         s.base.cells = t.cells; s.base.span = t.span;
         resize(&mut s.base.layers,0);
         for i in 0..len(&t.layers) { push(&mut s.base.layers,ak_land_layer_copy(&t.layers[i])); }

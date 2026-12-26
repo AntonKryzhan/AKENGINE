@@ -1,5 +1,6 @@
 module ak.editor.land_stream
 import ak.editor.land
+import ak.editor.cover_mesh
 
 native {
     // The sample with positive tile coordinates owns a shared edge and its corner.
@@ -23,6 +24,8 @@ native {
         ak_land_apply_output(&mut dst.data,s,&field,layers,true);
         dst.x = x; dst.z = z; dst.valid = true;
         ak_world_layout(&mut dst.points,&s.nodes,&field,domain,t.span,t.seed);
+        dst.main_count = len(&dst.points);
+        ak_cover_candidates(&mut dst.cover,&s.nodes,&field,domain,t.span,t.seed);
         resize(&mut dst.plants,0);
         for i in 0..len(&s.nodes) {
             let node: AkLandNode = s.nodes[i];
@@ -76,6 +79,10 @@ native {
         for i in 0..len(&t.nodes) {
             let n: AkLandNode = t.nodes[i]; let k: USize = n.kind;
             if k == 79 || k == 91 || k == 118 || k == 124 { lib.ground.explicit = true; }
+            if k == 128 && n.b != 0 && n.detail > 0.0 && t.nodes[n.b-1].b == 0 {
+                let b: AkMeshBinding = ak_cover_install(lib,cast<USize>(n.amount));
+                lib.ground.assets[i+1] = b;
+            }
             if k == 96 {
                 let mesh: USize = cast<USize>(n.amount);
                 let mut mat: USize = 0;
@@ -111,6 +118,7 @@ native {
             let mut b: AkMeshBinding = zero<AkMeshBinding>();
             let mut trunk: AkVec3 = zero<AkVec3>();
             let mut rot: AkVec3 = AkVec3(0.0,pt.angle+shape.rotation.y,0.0);
+            let mut family: USize = 0;
             if pt.asset == 205 { b = AkMeshBinding(9,lib.ground.foliage+1); }
             else if pt.asset >= 201 {
                 b = AkMeshBinding(lib.ground.blades[pt.asset-201],lib.ground.grass+pt.asset-201);
@@ -119,7 +127,12 @@ native {
                 if pt.asset == 204 { size.y = size.y*1.25; size.z = size.z*1.48; }
             } else if pt.asset != 0 && pt.asset <= len(&t.nodes) {
                 let mut asset: USize = pt.asset;
-                if t.nodes[asset-1].kind == 126 { asset = t.nodes[asset-1].a; }
+                if t.nodes[asset-1].kind == 128 {
+                    let layer: AkLandNode = t.nodes[asset-1];
+                    let custom: USize = t.nodes[layer.b-1].b;
+                    if custom != 0 { asset = custom; }
+                    else { family = cast<USize>(layer.amount); }
+                } else if t.nodes[asset-1].kind == 126 { asset = t.nodes[asset-1].a; }
                 if asset == 0 || asset > len(&t.nodes) { continue; }
                 b = lib.ground.assets[asset]; trunk = lib.ground.stems[asset];
                 let n: AkLandNode = t.nodes[asset-1];
@@ -150,7 +163,23 @@ native {
                 if radius > allowed { size = ak_geo_scale(size,allowed/radius); }
             }
             let mut pos: AkWorldPosition = ak_ground_point(shape,hit.p);
-            if trunk.y == 0.0 && lib.meshes[b.mesh].canopy.key == 0 {
+            if family != 0 {
+                // Terrain normals transform by the inverse transpose. Leave tall plants
+                // mostly upright while grass and stones follow the local surface.
+                let mut follow: F32 = 0.32;
+                if family == 2 || family == 4 { follow = 1.0; }
+                let up: AkVec3 = AkVec3(0.0,1.0,0.0);
+                let normal: AkVec3 = ak_geo_normalize(AkVec3(hit.n.x*shape.scale.y/shape.scale.x,hit.n.y,hit.n.z*shape.scale.y/shape.scale.z),up);
+                let axis: AkVec3 = ak_geo_normalize(ak_geo_add(ak_geo_scale(normal,follow),ak_geo_scale(up,1.0-follow)),up);
+                let tilt: AkQuat = ak_geo_quat_normalize(AkQuat(axis.z,0.0,-axis.x,1.0+axis.y));
+                let yaw: AkQuat = ak_geo_axis_angle(up,pt.angle*0.01745329252);
+                rot = ak_tree_euler(ak_geo_quat_multiply(ak_transform_quat_from_euler(shape.rotation),ak_geo_quat_multiply(tilt,yaw)));
+                if family == 4 {
+                    size.z = size.z*(0.94+0.18*sin(pt.angle*0.071));
+                    size.y = size.y*(0.95+0.23*cos(pt.angle*0.042));
+                    if abs(size.x) >= 1.35 { trunk = AkVec3(0.43,0.39,0.0); }
+                }
+            } else if trunk.y == 0.0 && lib.meshes[b.mesh].canopy.key == 0 {
                 pos = ak_world_add_offset(pos,AkVec3(0.0,-ak_geo_min_scalar(bounds.minimum.y*size.y,bounds.maximum.y*size.y),0.0),1024.0);
             }
             if trunk.x > 0.0 {
@@ -160,10 +189,25 @@ native {
         }
     }
 
+    fn ak_ground_cover(f: &mut AkGroundField, seed: USize, t: &AkTerrain) -> Unit {
+        if len(&f.seeds[seed].cover) == 0 { return; }
+        let x: I32 = f.seeds[seed].x; let z: I32 = f.seeds[seed].z;
+        let mut grid: AkCoverGrid = ak_cover_grid(t.span);
+        for i in 0..9 {
+            let dx: I32 = cast<I32>(i%3)-1; let dz: I32 = cast<I32>(i/3)-1;
+            let at: USize = ak_ground_index(x+dx,z+dz,f.ring);
+            ak_cover_index(&mut grid,&t.nodes,&f.seeds[at].points,cast<F32>(dx)*t.span,cast<F32>(dz)*t.span);
+        }
+        let src: &mut AkGroundSeed = &mut f.seeds[seed];
+        resize(&mut src.points,src.main_count);
+        ak_cover_place(&mut src.points,&src.cover,&t.nodes,&grid);
+    }
+
     fn ak_ground_objects(lib: &mut AkMeshLibrary, world: &AkWorld, row: USize, seed: USize, t: &AkTerrain) -> Unit {
         let shape: AkGroundItem = lib.ground.tiles[row].shape;
         let x: I32 = lib.ground.tiles[row].x; let z: I32 = lib.ground.tiles[row].z;
         resize(&mut lib.ground.tiles[row].objects,0);
+        ak_ground_cover(&mut lib.ground,seed,t);
         ak_ground_sites(lib,world,row,seed,t);
         if !lib.ground.explicit && t.scatter != 0 && cast<USize>(t.scatter) <= len(&lib.bindings) && cast<USize>(t.scatter) <= len(&world.entities) {
             let slot: USize = cast<USize>(t.scatter)-1;
@@ -199,7 +243,7 @@ native {
         if v < 0 { if b > f.z-1 { b = b-1; v = v+n; } else { v = 0; } }
         if u >= n { a = a+1; u = u-n; }
         if v >= n { b = b+1; v = v-n; }
-        return f.seeds[ak_ground_index(a,b,4)].data.heights[cast<USize>(u+v*(n+1))];
+        return f.seeds[ak_ground_index(a,b,f.ring)].data.heights[cast<USize>(u+v*(n+1))];
     }
 
     fn ak_ground_normals(lib: &mut AkMeshLibrary, n: I32, span: F32) -> Unit {
@@ -301,6 +345,7 @@ native {
             if len(&lib.ground.seeds) == scratch { resize(&mut lib.ground.seeds,scratch+1); }
             resize(&mut lib.ground.seeds[scratch].points,0);
             ak_forest_layout(&mut lib.ground.seeds[scratch].points,&t.nodes,&field,domain,t.span,t.seed);
+            ak_cover_static(&mut lib.ground.seeds[scratch].points,&t.nodes,&field,domain,t.span,t.seed);
             if row == len(&lib.ground.tiles) { resize(&mut lib.ground.tiles,row+1); }
             if lib.ground.tiles[row].static_owner != i+1 {
                 ak_ground_assets(lib,world,t);
@@ -395,7 +440,14 @@ native {
         if !reuse {
             lib.ground = zero<AkGroundField>();
             lib.ground.streamed = t.streaming;
-            if t.streaming { resize(&mut lib.ground.tiles,9); resize(&mut lib.ground.seeds,16); }
+            if t.streaming {
+                // A 5x5 sample ring gives every visible tile a full crown halo.
+                // Keep the 4x4 height-only ring for all older graphs.
+                lib.ground.ring = 4;
+                if ak_cover_active(&t.nodes) { lib.ground.ring = 5; }
+                resize(&mut lib.ground.tiles,9);
+                resize(&mut lib.ground.seeds,cast<USize>(lib.ground.ring*lib.ground.ring));
+            }
             lib.ground.foliage = len(&lib.materials);
             for k in 0..2 {
                 let mut m: AkMeshMaterial = lib.materials[0];
@@ -429,9 +481,11 @@ native {
             if t.nodes[i].kind == 13 { layers = true; }
             push(&mut s.nodes,t.nodes[i]);
         }
-        for i in 0..16 {
-            let x: I32 = cx+cast<I32>(i%4)-1; let z: I32 = cz+cast<I32>(i/4)-1;
-            let j: USize = ak_ground_index(x,z,4);
+        let ring: I32 = lib.ground.ring;
+        let width: USize = cast<USize>(ring);
+        for i in 0..width*width {
+            let x: I32 = cx+cast<I32>(i%width)+3-ring; let z: I32 = cz+cast<I32>(i/width)+3-ring;
+            let j: USize = ak_ground_index(x,z,ring);
             if lib.ground.level != level { lib.ground.seeds[j].valid = false; }
             if !ak_ground_seed(&mut lib.ground.seeds[j],&s,t,x,z,layers) { return running; }
         }
@@ -439,7 +493,7 @@ native {
             let x: I32 = cx+cast<I32>(i%3)-1; let z: I32 = cz+cast<I32>(i/3)-1;
             let j: USize = ak_ground_index(x,z,3);
             if placed && lib.ground.tiles[j].valid && lib.ground.tiles[j].x == x && lib.ground.tiles[j].z == z { continue; }
-            let at: USize = ak_ground_index(x,z,4);
+            let at: USize = ak_ground_index(x,z,ring);
             let mut tile: AkTerrain = ak_terrain_copy(t);
             {
                 let data_: &AkTerrain = &lib.ground.seeds[at].data;
@@ -451,9 +505,9 @@ native {
                     for m in 0..len(&data_.layers[h].mask) { tile.layers[h].mask[m] = data_.layers[h].mask[m]; }
                 }
             }
-            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x+1,z,4)].data,1,true);
-            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x,z+1,4)].data,3,true);
-            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x+1,z+1,4)].data,5,true);
+            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x+1,z,ring)].data,1,true);
+            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x,z+1,ring)].data,3,true);
+            ak_land_stitch_channels(&mut tile,&lib.ground.seeds[ak_ground_index(x+1,z+1,ring)].data,5,true);
             let mesh: AkMesh = ak_mesh_terrain(&tile);
             let mut b: AkMeshBinding = lib.ground.tiles[j].shape.binding;
             if !lib.ground.tiles[j].valid {

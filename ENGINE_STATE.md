@@ -1,5 +1,13 @@
 # AK Engine State
 
+## VEG5 · Forest ground cover
+
+Landscape / Forests / Cover adds fern, grass, shrub, rock, reed and bloom layers to a biome. Auto mix inserts only missing families in one undo step. Drag a static mesh from Project onto Cover to replace the selected model. Apply, then save the scene. Per ha is the requested density before filtering. Shade and Wet range from −1 (open or dry) to +1 (shaded or wet). Gap is the trunk clearance in metres. Patch at zero disables patch noise.
+
+Optional graph nodes 128–131 store the layer, size, canopy response and moisture mask. Scene and graph versions are unchanged. Existing graphs keep their original tree sequence and streaming footprint. Cover shares the 8192-site tile budget, runs after the trees and uses a 90×90 maximum candidate grid. Canopy influence uses scaled crown estimates from the biome trees. Streaming samples 5×5 tiles for a 3×3 visible area. Finite terrains each use their own forest. The six built-in meshes have three LODs, mipmapped colour and normal maps. Native tree impostors are unchanged.
+
+[Forest probe](tools/forestprobe/dlm/forestprobe.dlm) with an Oak.treegen path checks layer editing, shared references, clearings, cross-tile shade and trunk clearance, mesh LODs, save/load, preview parity and return after a teleport. Add --capture to write the five panels and two Vulkan renders.
+
 ## VEG4 · Mixed forests on terrain
 
 Select a terrain and open Landscape / Forests. Add a biome, set water-relative height, slope, procedural moisture and soil channel (0 means any). Species accepts Project drops and native tree recipes. Weights are relative, zero mutes one species. Pattern controls the shared seed, minimum spacing, local clustering and scale. Add clearings on the preview or pick in Scene. Apply commits the graph and owned mesh sources together. Save the scene to persist them.
