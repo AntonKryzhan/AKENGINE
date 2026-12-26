@@ -102,6 +102,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "AK_CODEC_DIR=$env:AK_CODEC_DIR" >> $env:GITHUB_ENV
       - name: Validate CMake graph and build Win64
+        id: bundle
         shell: pwsh
         run: |
           cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/x86_64-pc-windows-gnu/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON -DAK_WIN64_QA=ON
@@ -114,6 +115,7 @@ jobs:
           python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --qa --output "build/Повтор Win64" --compare build/cmake/Win64/build.json 2>&1 | Tee-Object build/repeat.log
           exit $LASTEXITCODE
       - name: Provision software Vulkan for TEXGEN on the hosted Windows VM
+        id: vulkan
         shell: pwsh
         run: |
           $prefix = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64'
@@ -133,21 +135,24 @@ jobs:
       - name: Check standalone kit and required tests
         shell: pwsh
         run: |
-          & ".\build\Повтор Win64\Check-Win64.cmd"
+          & ".\build\Повтор Win64\Check-Win64.cmd" 2>&1 | Tee-Object build/standalone.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test_qa.py --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/negative.log
           exit $LASTEXITCODE
       - name: Quick DLM gate
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: pwsh
         run: |
           python scripts/qa_dlm.py --profile quick --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/quick.log
           exit $LASTEXITCODE
       - name: Full DLM gate
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' && steps.vulkan.outcome == 'success' }}
         shell: pwsh
         run: |
           python scripts/qa_dlm.py --profile full --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/full.log
           exit $LASTEXITCODE
       - name: Verify five legacy C++ probes in the VS 2022 preset
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: pwsh
         run: |
           ./scripts/quality-gate.ps1 -Preset windows-vs-debug -ProbesOnly 2>&1 | Tee-Object build/legacy.log

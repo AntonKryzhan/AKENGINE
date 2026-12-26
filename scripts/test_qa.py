@@ -58,7 +58,9 @@ class Checks(unittest.TestCase):
             row, = [r for r in report["tests"] if r["name"] == key]
             self.assertEqual(row["status"], "failed")
             self.assertNotEqual(row["exit"], 0)
-            self.assertIn(str(scene), row["command"])
+            # Windows TEMP can spell the same directory as RUNNER~1 or
+            # runneradmin. The first argument must identify this exact file.
+            self.assertTrue(scene.samefile(row["command"][1]), row["command"])
 
     def test_failing_child_is_not_skipped(self):
         case = [sys.executable, "-c", "import sys; print('negative-test'); sys.exit(9)"]

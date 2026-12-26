@@ -22,7 +22,7 @@
 
 | Этап | Результат | Scope | Зависит от | Статус |
 |---|---|---|---|---|
-| [R01](#r01) | Воспроизводимый SDK | Reproducible SDK | Старт | Проверка Win64 |
+| [R01](#r01) | Воспроизводимый SDK | Reproducible SDK | Старт | [Сборки и запуск Win64 проверены](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51955163152) |
 | [R02](#r02) | Обязательные проверки DLM | Required DLM checks and CI | [R01](#r01) | Проверка Win64 и GPU |
 | [R03](#r03) | Первая игра через штатный Publish | Publish a complete game | [R01](#r01) [R02](#r02) | В плане |
 | [R04](#r04) | Постоянные ID и миграция | Asset IDs and migration | [R03](#r03) | В плане |
