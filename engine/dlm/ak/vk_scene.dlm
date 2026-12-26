@@ -464,7 +464,12 @@ native {
                         let start: USize = len(&scene.indices);
                         if (lod >= 2 && mesh.canopy.key == 0) || len(&level.indices) > USize(4294967295)-start { break; }
                         resize(&mut scene.indices,start+len(&level.indices));
-                        for j in 0..len(&level.indices) { scene.indices[start+j] = level.indices[j]; }
+                        // Imported levels can reference vertices past the entire base mesh.
+                        for j in 0..len(&level.indices) {
+                            let id: U32 = level.indices[j];
+                            if id > 65535 { scene.index_type = 1; }
+                            scene.indices[start+j] = id;
+                        }
                         geometry.ranges[lod+1] = AkGpuRange(cast<U32>(start),cast<U32>(len(&level.indices)),geometry.ranges[0].base);
                         geometry.levels = lod+2;
                     }

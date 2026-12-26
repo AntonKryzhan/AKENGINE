@@ -13,6 +13,37 @@ native {
         os_console(slice(&line,0,len(&line)),false);
     }
 
+    // A compact base mesh does not imply a compact aggregate index buffer.
+    fn plant_index_width(world: &AkWorld, cam: AkRasterCamera) -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let slot: USize = len(&lib.meshes);
+        let mut mesh: AkMesh = zero<AkMesh>();
+        mesh.bounds = ak_geo_empty_aabb();
+        ak_mesh_cube(&mut mesh);
+        let top: AkMeshVertex = mesh.vertices[2];
+        resize(&mut mesh.vertices,65537);
+        mesh.vertices[65535] = top; mesh.vertices[65536] = top;
+        let mut level: AkMeshLod = zero<AkMeshLod>();
+        level.error = 0.1;
+        push(&mut level.indices,0); push(&mut level.indices,1); push(&mut level.indices,65535);
+        push(&mut mesh.levels,move level);
+        push(&mut lib.meshes,move mesh);
+        for i in 0..len(&world.entities) { push(&mut lib.bindings,AkMeshBinding(slot,0)); }
+        for width in 0..2 {
+            lib.generation = cast<U64>(width+1);
+            lib.meshes[slot].levels[0].indices[2] = cast<U32>(65535+width);
+            let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+            for j in 0..2 {
+                let scene: AkVkScene = ak_vk_collect_scene(world,cam,&lib,true,true,&mut cache);
+                if scene.status.result != 0 || scene.index_type != cast<U32>(width) { return false; }
+                let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+                if plan.index_type != scene.index_type || (j == 0 && len(&scene.indices) != 39) { return false; }
+                cache.ready = scene.keep_meshes;
+            }
+        }
+        return true;
+    }
+
     fn plant_terrain(path: Slice<U8>, capsules: USize) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         let at: USize = ak_settings_parent(path);
@@ -44,6 +75,13 @@ native {
             plant_number(len(&system.field.plants)); plant_number(len(&system.field.branches));
             os_console(utf8_bytes("\n"),false);
         }
+        if !ak_ground_tick(&mut app.doc.library,&restored.scene.world,origin,true) { return 31; }
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut frame,512,288) { return 32; }
+        let mut view: AkView = ak_view_default();
+        view.distance = 114.0; view.pitch = 22.0; view.aspect = 512.0/288.0;
+        if ak_vk_render_deferred(&mut frame,&restored.scene.world,ak_view_camera(view),&app.doc.library,false).result != 0 { return 33; }
+        if frame.gpu_stats[0]+frame.gpu_stats[1]+frame.gpu_stats[2] == 0 { return 34; }
         let layout: AkWorkspace = ak_workspace_for(1280,800,app.desk.dock);
         let tab: AkRect = ak_studio_tab(layout);
         if tab.w == 0 || tab.x+tab.w > layout.controls[44].x || tab.x < ak_tex_tab(layout).x+ak_tex_tab(layout).w { return 30; }
@@ -113,6 +151,7 @@ native {
         for i in 0..5 { plant_number(cast<USize>(frame.gpu_stats[i])); }
         os_console(utf8_bytes("\n"),false);
         if frame.gpu_stats[0]+frame.gpu_stats[1]+frame.gpu_stats[2] != 2 { return 14; }
+        if !plant_index_width(&world,cam) { return 15; }
         return plant_terrain(slice(&path,0,len(&path)),capsules);
     }
 }
