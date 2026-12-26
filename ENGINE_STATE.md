@@ -6,6 +6,8 @@ The shared SDK checker resolves actual entry point imports for CMake, Win64 and 
 
 Changes cover AKNativeDLM, the Editor, Player and asset compiler CMake dependencies, SDK metadata, codec pins, both builders, SDK and script integration tests, the Windows workflow and roadmap links. Linux checks passed for the asset compiler, five C++ command and scene probes, twelve SDK tests, the DLM script suite with one prebuilt module in both hosts, and the Publish suite including a Win64 cross-export. The VS 2022 generator is unavailable on Linux, so windows-vs-debug could not configure or build. Native Windows acceptance requires the Windows run and its reports. R02 follows with mandatory test profiles.
 
+Two Linux-hosted Win64 cross-builds in separate directories (one with Cyrillic characters) produced matching PE, DLL, manifest and data hashes. The first Windows job failed in MSVC linking DLM with LNK2019 for ldexpf. The workflow now builds the pinned compiler with the GNU target and UCRT64 linker used by DLM's own Windows launcher.
+
 ## Roadmap · 26 December 2026
 
 [Next patch R01](tasks/NEXT_PATCH.md) starts with a reproducible Windows x64 build of the DLM editor, player and script module. [R02 and R03](ENGINE_ROADMAP.md#r02) cover mandatory tests and the first game through Publish. Viewport work continues alongside these milestones under [R08](ENGINE_ROADMAP.md#r08) and [R14](ENGINE_ROADMAP.md#r14).

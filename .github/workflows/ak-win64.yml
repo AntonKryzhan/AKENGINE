@@ -53,11 +53,15 @@ jobs:
           $root = (Resolve-Path .sdk/DLM).Path
           $ucrt = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64\bin'
           if (!(Test-Path "$ucrt\gcc.exe")) { throw "UCRT64 missing at $ucrt" }
+          $env:PATH = "$ucrt;$env:PATH"
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "$ucrt\gcc.exe"
+          rustup target add x86_64-pc-windows-gnu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $ucrt >> $env:GITHUB_PATH
-          "$root\target\release" >> $env:GITHUB_PATH
+          "$root\target\x86_64-pc-windows-gnu\release" >> $env:GITHUB_PATH
           "DLM_HOME=$root" >> $env:GITHUB_ENV
           "DLM_PATH=$root\lib" >> $env:GITHUB_ENV
-          cargo build --manifest-path "$root\Cargo.toml" --locked --release --bin dlm
+          cargo build --manifest-path "$root\Cargo.toml" --locked --release --target x86_64-pc-windows-gnu --bin dlm
       - name: Exercise missing SDK files, ABI, CRT, cache and rollback
         shell: pwsh
         run: |
@@ -70,7 +74,7 @@ jobs:
       - name: Validate CMake graph and build Win64
         shell: pwsh
         run: |
-          cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON
+          cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/x86_64-pc-windows-gnu/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/cmake --target ak_win64_bundle 2>&1 | Tee-Object build/first.log
           exit $LASTEXITCODE

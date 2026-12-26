@@ -99,7 +99,7 @@ WASD — движение, Shift — бег, пробел — прыжок. Мы
 
 ### Проверка сборки R01
 
-Для повторяемой сборки возьмите [закреплённую ревизию DLM](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0). Укажите её корень в `DLM_HOME`, добавьте `target\release` и MinGW-w64 UCRT в PATH. Нужны Python 3.9+ и Git. Первый запуск проверяет зависимости, второй собирает оба приложения, DLL и тест совместимости. Для автономной сборки задайте `AK_CODEC_DIR` с исходниками ufbx и stb_image.
+Для повторяемой сборки возьмите [закреплённую ревизию DLM](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0). Укажите её корень в `DLM_HOME`, добавьте MinGW-w64 UCRT в PATH. В каталоге DLM выполните `.\tools\build_windows.ps1 -SkipTests` и добавьте `target\x86_64-pc-windows-gnu\release` в PATH. Нужны Python 3.9+ и Git. Первый запуск проверяет зависимости, второй собирает оба приложения, DLL и тест совместимости. Для автономной сборки задайте `AK_CODEC_DIR` с исходниками ufbx и stb_image.
 
 ```powershell
 python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe --check-only
@@ -219,7 +219,7 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 
 ### R01 build verification
 
-Use Python 3.9+, Git and the [pinned DLM checkout](scripts/dlm_sdk.json). Build `dlm` using `cargo build --release --locked --bin dlm` there. Set `DLM_HOME` to that checkout and put its `target/release` and MinGW-w64 UCRT on PATH. The R01 commands above check dependencies and build both hosts and the test module. CMake exposes the same bundle as `ak_win64_bundle`. See the [Windows CI steps](.github/workflows/ak-win64.yml) for the offline rebuild and DLL loading checks.
+Use Python 3.9+, Git and the [pinned DLM checkout](scripts/dlm_sdk.json). Build `dlm` using `.\tools\build_windows.ps1 -SkipTests` there. Set `DLM_HOME` to that checkout and put its `target/x86_64-pc-windows-gnu/release` and MinGW-w64 UCRT on PATH. The R01 commands above check dependencies and build both hosts and the test module. CMake exposes the same bundle as `ak_win64_bundle`. See the [Windows CI steps](.github/workflows/ak-win64.yml) for the offline rebuild and DLL loading checks.
 
 ### Build and run
 
