@@ -109,21 +109,23 @@ def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False,
         commands = [args + ["--target", "sharedlib"] + (["--c-only"] if windows_cc else []) +
                     [str(entry), "-o", str(binary)]]
         if windows_cc:
-            cc = [windows_cc]
+            cc = [ak_sdk.executable(windows_cc)]
             if Path(windows_cc).stem.lower() == "zig":
                 cc.extend(["cc", "-target", "x86_64-windows-gnu"])
             # MinGW hashes the full output path for the default DLL base. Pin only
             # the preferred address, keeping relocations and ASLR enabled.
             flags = [] if Path(windows_cc).stem.lower() == "zig" else [
                 "-static", "-s", "-Wl,--no-insert-timestamp,--image-base,0x180000000,--dynamicbase", "-ffp-contract=off", "-fno-fast-math"]
-            commands.append(cc + ["-shared", "-O2", *flags, f"{binary}.c", "-o", str(binary)])
+            commands.append(cc + ["-shared", "-O2", *flags, f"{binary.name}.c", "-o", binary.name])
         for command in commands:
+            options = {}
             if windows_cc and command is commands[-1]:
+                options["cwd"] = binary.parent
                 ak_sdk.compare_abi(ak_sdk.layout_digests(Path(f"{binary}.c").read_bytes()), "layouts")
             if runner:
-                runner(command)
+                runner(command, **options)
                 continue
-            proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
             if proc.returncode:
                 raise ValueError(proc.stdout.decode("utf-8", "replace").strip())
         data = binary.read_bytes()

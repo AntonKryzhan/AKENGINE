@@ -23,7 +23,8 @@ LIBS = "user32 gdi32 shell32 ole32 ws2_32 bcrypt winmm uuid comdlg32 advapi32".s
 
 
 def verify(exe, objdump, abi=None):
-    pe = subprocess.check_output([objdump, "-p", exe], env={**os.environ, "LC_ALL": "C"},
+    pe = subprocess.check_output([objdump, "-p", exe.name], cwd=exe.parent,
+                                 env={**os.environ, "LC_ALL": "C"},
                                  text=True, errors="replace")
     imports = {dll.lower() for dll in re.findall(r"DLL Name:\s+(\S+)", pe)}
     invalid = sorted(dll for dll in imports if dll.startswith(("msvcr", "libgcc_s", "libwinpthread", "libstdc++")))
@@ -56,6 +57,8 @@ def verify_script(folder, objdump, abi):
 def run(args, command, **options):
     before = time.monotonic()
     record = {"argv": [str(c) for c in command]}
+    if options.get("cwd") is not None:
+        record["cwd"] = str(options["cwd"])
     if hasattr(args, "report_data"):
         args.report_data["commands"].append(record)
     try:
@@ -87,7 +90,21 @@ def texgen_resources(args, folder):
         lines.append('463 RCDATA "first.bin"')
     (folder / "texgen.rc").write_text("\n".join(lines) + "\n", encoding="ascii")
     run(args, [windres, "-i", "texgen.rc", "-O", "coff", "-o", "texgen.o"], cwd=folder)
-    return folder / "texgen.o"
+    return "texgen.o"
+
+
+def stage_native_sources(folder):
+    # MinGW tools may decode argv in a legacy code page. Use the Unicode
+    # working directory supplied by Python and only ASCII filenames in argv.
+    # A stable spelling also keeps __FILE__ independent of the codec cache.
+    _, cache, adapter, reader = asset_codecs.sources(folder)
+    for path in (adapter, reader, cache / "ufbx.h", cache / "stb_image.h",
+                 ROOT / "engine/dlm/native/editor_log.c"):
+        shutil.copyfile(path, folder / path.name)
+    for name, digest in asset_codecs.pinned_hashes().items():
+        if ak_sdk.file_hash(folder / name) != digest:
+            raise ValueError(f"Staged codec digest mismatch: {name}")
+    return ["-I", ".", adapter.name, reader.name]
 
 
 def build(args, folder, name):
@@ -112,12 +129,13 @@ def build(args, folder, name):
             diagnostic_flags.append("-DAK_DLM_SITES")
     resources = [texgen_resources(args, folder)] if name in ("ak_editor", "ak_workflows") else []
     if name in QA_PROGRAMS or name in ("ak_editor", "ak_workflows", "ak_worldprobe", "ak_player", "ak_scriptprobe"):
-        resources.append(ROOT / "engine/dlm/native/editor_log.c")
+        resources.append("editor_log.c")
     optimization = "-O0" if name in QA_PROGRAMS else "-O2"
     run(args, [args.cc, "-std=gnu11", optimization, *diagnostic_flags, "-ffp-contract=off", "-fno-fast-math",
                     "-Wa,-mbig-obj", "-Wno-discarded-qualifiers", "-ffunction-sections", "-fdata-sections", "-static", "-s",
-                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c"), *(getattr(args, "codecs", None) or asset_codecs.sources(folder)), *resources,
-                    "-o", base.with_suffix(".exe"), *["-l" + lib for lib in LIBS]])
+                    "-Wl,--gc-sections,--no-insert-timestamp,--stack,67108864", base.with_suffix(".c").name,
+                    *args.codecs, *resources, "-o", base.with_suffix(".exe").name,
+                    *["-l" + lib for lib in LIBS]], cwd=folder)
     return verify(base.with_suffix(".exe"), args.objdump)
 
 
@@ -241,6 +259,7 @@ def pipeline(args):
     if args.verify_only:
         if not args.objdump:
             args.objdump = subprocess.check_output([args.cc, "-print-prog-name=objdump"], text=True).strip()
+        args.objdump = ak_sdk.executable(args.objdump)
         for name in PROGRAMS:
             artifacts[name + ".exe"] = verify(args.output / (name + ".exe"), args.objdump)
         if adapter:
@@ -251,12 +270,12 @@ def pipeline(args):
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output) as directory:
         folder = Path(directory).resolve()
-        args.codecs = asset_codecs.sources(folder)
+        args.codecs = stage_native_sources(folder)
         # A version string alone does not establish that windres accepts this
         # target or that objdump can inspect its objects.
         (folder / "target.rc").write_text("1 RCDATA { 1 }\n", encoding="ascii")
         run(args, [args.windres, "-i", "target.rc", "-O", "coff", "-o", "target.o"], cwd=folder)
-        co = subprocess.check_output([args.objdump, "-f", folder / "target.o"],
+        co = subprocess.check_output([args.objdump, "-f", "target.o"], cwd=folder,
                                      env={**os.environ, "LC_ALL": "C"}, encoding="utf-8", errors="replace")
         if "file format pe-x86-64" not in co:
             raise ValueError(f"windres and objdump must support x86-64 COFF: {co[:300]}")
@@ -264,7 +283,7 @@ def pipeline(args):
             return
         if adapter:
             build_scripts.build(args.script_project, folder / "test.akdlm", args.dlm, args.lib,
-                                windows_cc=args.cc, runner=lambda command: run(args, command))
+                                windows_cc=args.cc, runner=lambda command, **kw: run(args, command, **kw))
             key, info = verify_script(folder, args.objdump, abi)
             artifacts[key] = info
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:

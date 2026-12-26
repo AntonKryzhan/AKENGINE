@@ -158,6 +158,17 @@ class SdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected asset codec source"):
                 asset_codecs.sources(self.temp)
 
+    def test_unicode_pe_paths_use_working_directory(self):
+        folder = self.temp / "Проверка с пробелами"
+        folder.mkdir()
+        target = folder / "ak_player.exe"
+        target.write_bytes(b"test")
+        with patch.object(subprocess, "check_output",
+                          return_value="file format pei-x86-64\nDLL Name: ucrtbase.dll\n") as dump:
+            build_win64.verify(target, "objdump")
+        self.assertEqual(dump.call_args.args[0], ["objdump", "-p", "ak_player.exe"])
+        self.assertEqual(dump.call_args.kwargs["cwd"], folder)
+
     def test_interrupted_publish(self):
         staging = self.output / "staging"
         staging.mkdir()
