@@ -1,0 +1,5 @@
+AKPROJECT 1
+assets "Assets"
+start "Scenes/Dive.akscene"
+scene "Scenes/Dive.akscene"
+scene "Scenes/Furnace.akscene"

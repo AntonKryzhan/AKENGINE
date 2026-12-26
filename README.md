@@ -23,9 +23,15 @@ AK Engine — игровой движок Антона Крыжана с виз�
 
 ### План разработки
 
-[25 этапов](ENGINE_ROADMAP.md) · [Проверки R01–R02](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит EDITOR 8](docs/roadmap/EDITOR_8.md)
+[25 этапов](ENGINE_ROADMAP.md) · [Проверки R01–R03](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит EDITOR 8](docs/roadmap/EDITOR_8.md)
 
 Сначала проверяем комплект DLM и воспроизводимость сборки, подключаем обязательные тесты и выпускаем игру через Publish. Цель R01–R19 — AKENGINE 1.0 для Windows x64. R20–R25 охватывают расширения, большие миры, 2D, сетевые игры, новые платформы и сравнение с Unity.
+
+### SOUNDER · Подводная экспедиция
+
+[Игра для Windows x64](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/Sounder_Win64.zip) · [Проект](projects/Sounder) · [Прохождение](projects/Sounder/Replays/Survey.akreplay)
+
+Распакуйте все пять файлов вместе и запустите `Sounder.exe`. Управляйте лодкой клавишами **WASD**. Подойдите к узлам 01, 02 и 03 по порядку, нажимая **F** у каждого, затем нажмите **F** у шлюза LOCK. Красные мины повреждают корпус. Чтобы вернуться к последней точке, запустите `.\Sounder.exe --resume-slot 0`. Для продолжения разработки откройте `projects\Sounder\Edit.cmd` в комплекте редактора.
 
 ### EDITOR 8 · Проверка ассетов
 
@@ -157,9 +163,15 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 
 ### Development roadmap
 
-[25 milestones](ENGINE_ROADMAP.md) · [R01–R02 verification](tasks/NEXT_PATCH.md) · [12 acceptance scenarios](tasks/ACCEPTANCE.md) · [EDITOR 8 audit](docs/roadmap/EDITOR_8.md)
+[25 milestones](ENGINE_ROADMAP.md) · [R01–R03 verification](tasks/NEXT_PATCH.md) · [12 acceptance scenarios](tasks/ACCEPTANCE.md) · [EDITOR 8 audit](docs/roadmap/EDITOR_8.md)
 
 The first milestones cover a reproducible DLM build, mandatory tests and a playable game built through Publish. R01–R19 target AKENGINE 1.0 for Windows x64. R20–R25 cover extensions, large worlds, 2D, multiplayer, additional platforms and workflow comparisons with Unity.
+
+### SOUNDER · Underwater survey
+
+[Windows x64 game](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/Sounder_Win64.zip) · [Project](projects/Sounder) · [Release check](tools/publishprobe/r03.py)
+
+Extract all five files together and run `Sounder.exe`. Steer with **WASD**, press **F** at each relay in numerical order, then at the lock. Avoid red mines. Run `.\Sounder.exe --resume-slot 0` to continue at the last checkpoint. The editor kit includes `projects\Sounder\Edit.cmd` and the matching behaviour module.
 
 ### EDITOR 8 · Asset checks
 

@@ -1,0 +1,8 @@
+AKSCENE 21
+name "Prefabs/Drifter.akprefab"
+entity 1 1 "Drifter" 0 0 0 0 0 0 1.7999999523162842 1 1.7999999523162842
+worldpos 1 1 0 0 0 0 0 0 1
+mesh 1 1 "builtin:plane" "drifter.png"
+bounds 1 1 -0.5 -0.0010000000474974513 -0.5 0.5 0.0010000000474974513 0.5
+sprite 1 1 4 0.5 0.5 1 1 1 1 6 1 0 6 9 1 0
+behaviour 1 1 Drifter 1 0 0 0 0 0 0 0 0 0 0 0

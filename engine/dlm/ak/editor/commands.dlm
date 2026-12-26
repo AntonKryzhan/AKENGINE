@@ -1,4 +1,5 @@
 module ak.editor.commands
+import ak.replay
 import ak.editor.vfx
 import ak.editor.texgen_tools
 import ak.editor.selection
@@ -2537,12 +2538,45 @@ native {
     }
 
     fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
+        return ak_editor_play_input(app,zero<AkCharacterInput>());
+    }
+
+    fn ak_editor_play_input(app: &mut AkEditor, input: AkCharacterInput) -> Bool {
         ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
-        if !ak_play_profile(&mut app.play,&mut app.doc,zero<AkCharacterInput>(),&mut app.perf) { return false; }
+        if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return false; }
         let level: U64 = ak_prof_start(&app.perf);
         let ok: Bool = ak_editor_play_pump(app,true);
         ak_prof_end(&mut app.perf,0,level); ak_prof_commit(&mut app.perf,0);
         return ok;
+    }
+
+    fn ak_editor_play_feed(app: &mut AkEditor, c: AkControls) -> AkCharacterInput {
+        let input: AkCharacterInput = ak_simulation_controls(app.play.camera,c);
+        if app.play.camera.canvas {
+            ak_simulation_sprite_axes(&mut app.doc.live.scene,&app.play.players,c.x,c.z,app.play.config.fixed_delta);
+        }
+        app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
+        return input;
+    }
+
+    fn ak_editor_replay(app: &mut AkEditor, path: Slice<U8>) -> Bool {
+        let mut replay: AkReplay = zero<AkReplay>();
+        if !ak_replay_read(&mut replay,path) { return ak_edit_fail(&mut app.doc,"Invalid AKREPLAY",path,0); }
+        if !ak_editor_play_start(app) || app.play.flow.mode != 0 { return false; }
+        let mut at: AkReplayCursor = zero<AkReplayCursor>();
+        app.play.paused = false;
+        for tick in 0..replay.ticks {
+            let c: AkControls = ak_replay_controls(&replay,&mut at,tick);
+            let input: AkCharacterInput = ak_editor_play_feed(app,c);
+            if !ak_editor_play_input(app,input) { app.play.paused = true; return false; }
+            if !app.play.active { return false; }
+            ak_replay_sample(&mut at,&app.doc.live.scene.world,app.play.flow.current,app.play.flow.mode);
+            if app.play.paused || app.play.flow.mode != 0 { break; }
+        }
+        ak_control_reset(&mut app.play.controls,&mut app.input);
+        app.play.paused = true;
+        ak_replay_report(&at);
+        return true;
     }
 
     fn ak_editor_play_control(app: &mut AkEditor, button: USize) -> Bool {
@@ -2627,11 +2661,7 @@ native {
         while app.play.timing.pending != 0 {
             let mut c: AkControls = zero<AkControls>();
             if app.desk.game { c = ak_control_evaluate(&app.play.controls,&app.input,&app.play.preferences); }
-            let input: AkCharacterInput = ak_simulation_controls(app.play.camera,c);
-            if app.play.camera.canvas {
-                ak_simulation_sprite_axes(&mut app.doc.live.scene,&app.play.players,c.x,c.z,app.play.config.fixed_delta);
-            }
-            app.play.game.host.pressed = c.buttons.pressed; app.play.game.host.held = c.buttons.active;
+            let input: AkCharacterInput = ak_editor_play_feed(app,c);
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
             ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
             if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
@@ -2686,6 +2716,7 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("view.profiler")) {
             return len(arg) == 0 && ak_editor_command(app,41,arg,false);
         }
+        if ak_scene_equals(input,command,utf8_bytes("play.replay")) { return ak_editor_replay(app,arg); }
         if command.count > 5 && ak_text_equal(slice(&input,command.start,5),utf8_bytes("play.")) {
             if !ak_editor_play_start(app) { return false; }
             let order: Slice<U8> = slice(&input,command.start+5,len(input)-command.start-5);

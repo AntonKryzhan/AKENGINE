@@ -1,4 +1,18 @@
-# R01–R02 · Сборка и обязательные проверки AKENGINE для Windows x64
+# R03 · SOUNDER и следующий этап R04
+
+[Игра](../projects/Sounder) · [Запись ввода](../projects/Sounder/Replays/Survey.akreplay) · [Проверка выпуска](../tools/publishprobe/r03.py)
+
+После сборки с --qa запустите в PowerShell
+
+```powershell
+python tools/publishprobe/r03.py --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" --out build/R03
+```
+
+Сверьте UI.akgame, CLI.akgame, report.json и Sounder_Win64.zip. В отдельном задании Windows проверяются запуск без DLM, прохождение и продолжение из автосохранения.
+
+**Дальше** · [R04](../ENGINE_ROADMAP.md#r04) — постоянные ID исходников, вложенных мешей и клипов. Проверить перенос каталога с 1000 ссылок, дубликаты, откат прерванной миграции и повторную сборку после очистки кеша.
+
+## R01–R02 · Сборка и обязательные проверки AKENGINE для Windows x64
 
 [План](../ENGINE_ROADMAP.md#r01) · [Состояние](../ENGINE_STATE.md) · [Аудит SDK](../docs/roadmap/EDITOR_8.md#s01) · [Приёмка игры](ACCEPTANCE.md)
 
@@ -6,7 +20,7 @@
 
 В быстром профиле четыре группы, в полном двадцать. В аппаратном профиле сначала открываем устройство через Vulkan в редакторе. Если выбран CPU, тест возвращает код 2 и перечисляет невыполненные проверки. На дискретной или встроенной GPU нужен отдельный успешный отчёт. Для прогона MapMagic требуются внешние графы из проекта Unity.
 
-**Next patch** · Verify the native Windows reports for both builds and the required tests. R03 takes a complete two-level game through Publish.
+**Windows** · [Результаты R01–R02](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51960569940)
 
 ## Задача
 
@@ -72,4 +86,4 @@ python scripts/build_scripts.py tools/scriptprobe --lib "$env:DLM_HOME\lib" -o b
 
 Пройти применимые проверки [QUALITY_GATE.md](../QUALITY_GATE.md), включая конфигурацию и сборку `windows-vs-debug` на Windows, общие пробы и запуск редактора при наличии рабочего стола. Зафиксировать отдельно результаты DLM и C++. Указать изменённые файлы, команды, результаты, причины пропусков, совместимость и следующий шаг в [ENGINE_STATE.md](../ENGINE_STATE.md).
 
-После подтверждения R01 перейти к [R02](../ENGINE_ROADMAP.md#r02) и затем [R03](../ENGINE_ROADMAP.md#r03). Проверки окна Vulkan для EDITOR 9 идут параллельно в [R08](../ENGINE_ROADMAP.md#r08) и [R14](../ENGINE_ROADMAP.md#r14).
+Проверки окна Vulkan для EDITOR 9 идут параллельно в [R08](../ENGINE_ROADMAP.md#r08) и [R14](../ENGINE_ROADMAP.md#r14).

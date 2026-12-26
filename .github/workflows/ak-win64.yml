@@ -144,6 +144,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/cmake --target ak_win64_bundle 2>&1 | Tee-Object build/first.log
           exit $LASTEXITCODE
+      - name: Publish Sounder through editor input and CLI
+        id: sounder
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python tools/publishprobe/r03.py --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" --out build/R03 2>&1 | Tee-Object build/r03.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: steps.sounder.outcome == 'success'
+        with:
+          name: Sounder-Win64
+          path: build/R03/
+          if-no-files-found: error
       - name: Rebuild offline in a separate path and compare all files
         shell: pwsh
         run: |
@@ -196,6 +209,10 @@ jobs:
             $drivers.Dispose()
           }
           Remove-Item -LiteralPath $env:AK_CI_DRIVER
+      - name: Require the two-scene release
+        if: always() && steps.bundle.outcome == 'success' && steps.sounder.outcome != 'success'
+        shell: pwsh
+        run: throw "Sounder release checks failed. See build/r03.log"
       - name: Summarize QA results
         if: always()
         shell: pwsh
@@ -216,6 +233,7 @@ jobs:
           name: AKENGINE-Win64-${{ github.sha }}
           path: |
             build/*.log
+            build/R03/report.json
             build/qa/**/report.json
             build/qa/**/run.log
             build/qa/**/AKEditor-*.log
@@ -225,3 +243,31 @@ jobs:
             build/Повтор Win64/*.json
             build/cmake/ak_*_dependencies.txt
           if-no-files-found: warn
+
+  standalone:
+    needs: reproduce
+    if: ${{ !cancelled() && needs.reproduce.result == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sounder-Win64
+      - name: Play the relocated ZIP on a fresh machine without a checkout or DLM
+        shell: pwsh
+        run: |
+          $report = Get-Content report.json -Raw | ConvertFrom-Json
+          $replay = (Resolve-Path Survey.akreplay).Path
+          $folder = Join-Path $env:RUNNER_TEMP 'Готовая игра'
+          if (!$report.passed -or (Get-FileHash Sounder_Win64.zip).Hash -ne $report.zip) { throw 'Archive mismatch' }
+          Expand-Archive Sounder_Win64.zip $folder
+          $game = Join-Path $folder 'Sounder.exe'
+          $env:PATH = "$env:SystemRoot\System32"
+          Set-Location $env:RUNNER_TEMP
+          $log = & $game --verify-game --flow-stats --replay $replay 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or !$log.Contains("Replay samples=774 trajectory=$($report.trajectory)") -or
+              !$log.Contains('won level="Scenes/Furnace.akscene" ticks=774')) { throw $log }
+          $log
+          $log = & $game --resume-slot 0 --headless --flow-stats --ticks 0 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or !$log.Contains('playing level="Scenes/Furnace.akscene" ticks=0')) { throw $log }
+          $log

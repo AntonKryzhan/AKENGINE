@@ -1,5 +1,15 @@
 # AK Engine State
 
+## R03 · SOUNDER
+
+[The project](projects/Sounder) uses two scenes, one linked mine prefab, animated sprites, HUD, audio and a trusted DLM module. Play and Player share logical input in AKREPLAY 1. Each record holds a positive tick count followed by idle or lowercase action names joined with +. Spaces in action names become hyphens. Edges occur on transitions. Player accepts --replay with an optional --ticks prefix. The corresponding editor command is play.replay. The trajectory check includes scene index, flow mode, transforms, component masks and lifetime states.
+
+After a successful slot write, multi-level games maintain a versioned AKRESUME index under Saves. It points into the registered level list. --resume-slot validates the current scene bytes and fixed delta before loading. --load-slot and existing .aksave files retain their level-local meaning. Old slots without an index still open with --level and --load-slot.
+
+[Release test](tools/publishprobe/r03.py) runs the actual toolbar, keyboard and project panel handlers without an OS picker. It compares both manifests, all five files, Play, source Player and a relocated build. The separate Windows job consumes the ZIP without an SDK. Hardware Vulkan and interactive desktop acceptance remain separate. R04 covers stable asset IDs and migration.
+
+[Windows R02 on 901fbf2](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51960569940) passed after the software Vulkan fix.
+
 ## R02 · Required DLM checks
 
 [Windows on 191ccb6](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51957351250) passed two clean builds, the standalone, 7 negative tests, 4 quick cases, 19/20 full and all five VS 2022 probes. TEXGEN export failed in the graph worker. CI now checks the system Vulkan loader and CPU driver before compiling, registers the driver for the lifetime of the hosted job, installs Pillow for embedded image imports and captures worker logs. A separate Linux run on llvmpipe passed all 14 software Vulkan cases with warm caches. The shadow test checks every resident frame for two vec4 bounds plus one word per probe at budgets 17, 64 and 256.

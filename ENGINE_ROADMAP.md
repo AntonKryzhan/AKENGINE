@@ -1,6 +1,6 @@
 # AK Engine Roadmap · План разработки
 
-[Сборка и проверки R01–R02](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит 48 направлений](docs/roadmap/EDITOR_8.md) · [История изменений](ENGINE_STATE.md)
+[Сборка и проверки R01–R03](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит 48 направлений](docs/roadmap/EDITOR_8.md) · [История изменений](ENGINE_STATE.md)
 
 **Цель AKENGINE 1.0** — автор открывает чужой 3D-проект, меняет его, собирает игру под Windows x64 с Vulkan и передаёт её на ПК без SDK. Обновление сохраняет прогресс игрока. Второй автор повторяет путь без специальных изменений ядра.
 
@@ -23,8 +23,8 @@
 | Этап | Результат | Scope | Зависит от | Статус |
 |---|---|---|---|---|
 | [R01](#r01) | Воспроизводимый SDK | Reproducible SDK | Старт | [Сборки и запуск Win64 проверены](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51955163152) |
-| [R02](#r02) | Обязательные проверки DLM | Required DLM checks and CI | [R01](#r01) | Проверка Win64 и GPU |
-| [R03](#r03) | Первая игра через штатный Publish | Publish a complete game | [R01](#r01) [R02](#r02) | В плане |
+| [R02](#r02) | Обязательные проверки DLM | Required DLM checks and CI | [R01](#r01) | [Win64 пройден](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51960569940), физическая GPU отдельно |
+| [R03](#r03) | Первая игра через штатный Publish | Publish a complete game | [R01](#r01) [R02](#r02) | [SOUNDER](projects/Sounder) · [проверка сборок](tools/publishprobe/r03.py) |
 | [R04](#r04) | Постоянные ID и миграция | Asset IDs and migration | [R03](#r03) | В плане |
 | [R05](#r05) | Единая схема компонентов и полей | Components and properties | [R03](#r03) | В плане |
 | [R06](#r06) | Отмена без полной копии при каждой правке | Undo, copy and paste | [R04](#r04) [R05](#r05) | В плане |
@@ -83,6 +83,8 @@
 <a name="r03"></a>
 
 ### R03. Первая игра через штатный Publish
+
+**Реализовано** · [SOUNDER](projects/Sounder) проходит две сцены за 774 такта. [Проверка](tools/publishprobe/r03.py) сравнивает траектории Play и Player, манифесты и файлы двух сборок. [Windows CI](.github/workflows/ak-win64.yml) запускает ZIP в отдельном задании без исходников и SDK DLM. Окно выбора папки и физическую видеокарту проверяем отдельно.
 
 Создать минимальный проект с двумя уровнями, скриптом, префабом, текстурой, звуком, HUD и сохранением. Описать фиксированный ввод. Собрать из UI и командной строки. Выделить обязательные зависимости проекта от движка.
 

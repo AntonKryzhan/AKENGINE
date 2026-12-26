@@ -3456,10 +3456,62 @@ native {
         return 0;
     }
 
+    fn probe_publish_loop() -> I32 {
+        if os_arg_count() != 4 { return 1; }
+        let project: Buffer<U8> = os_arg(1);
+        let replay: Buffer<U8> = os_arg(3);
+        let mut a: AkEditor = zero<AkEditor>();
+        let r: AkWorkspace = ak_workspace(1500,920);
+        a.view = ak_view_default(); a.scanned = true; a.bindings = ak_input_defaults();
+        a.play.scripts = os_arg(2);
+        if !ak_editor_load_project(&mut a,slice(&project,0,len(&project)),utf8_bytes(""),0) ||
+            len(&a.project.levels) != 2 || a.project.start != 0 || ak_project_current(&a.project,&a.doc) != 0 { return 2; }
+        let mut original: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&a.doc.live.scene,&mut original) != 0 { return 3; }
+        a.project_panel = true;
+        desk_click(&mut a,r,r.play[0]);
+        if !a.play.active || a.play.paused || a.project_panel || a.play.flow.current != 0 { return 4; }
+        desk_key(&mut a,r,0x1ffc2);
+        if !a.play.paused || a.play.ticks != 0 { return 5; }
+        desk_click(&mut a,r,r.play[1]);
+        if !a.play.paused || a.play.ticks != 1 { return 6; }
+        desk_click(&mut a,r,r.play[2]);
+        if a.play.active || ak_edit_dirty(&a.doc) { return 7; }
+        desk_key(&mut a,r,0x1ffc2);
+        if !a.play.active || a.play.paused || !ak_editor_replay(&mut a,slice(&replay,0,len(&replay))) { return 8; }
+        ak_flow_info(&a.play.flow);
+        if a.play.flow.mode != 4 || a.play.flow.current != 1 || a.play.flow.activated != 1 { return 9; }
+        desk_click(&mut a,r,r.play[3]);
+        if !a.play.active || a.play.flow.current != 1 { return 10; }
+        desk_key(&mut a,r,0x1ffc4);
+        let mut restored: Buffer<U8> = buffer<U8>(0);
+        if a.play.active || ak_edit_dirty(&a.doc) || ak_project_current(&a.project,&a.doc) != 0 ||
+            ak_scene_encode(&a.doc.live.scene,&mut restored) != 0 || !ak_edit_equal(&original,slice(&restored,0,len(&restored))) { return 11; }
+        let box_: AkRect = ak_studio_box(r);
+        let levels: AkRect = ak_studio_levels(box_);
+        a.project_panel = true;
+        desk_click(&mut a,r,AkRect(levels.x,levels.y+29,levels.w-20,29));
+        desk_click(&mut a,r,ak_studio_control(box_,12));
+        if a.project_panel || ak_project_current(&a.project,&a.doc) != 1 { return 12; }
+        a.project_panel = true;
+        desk_key(&mut a,r,0x1ffc2);
+        if !a.play.active || a.project_panel || a.play.flow.current != 1 || a.play.flow.startup != 0 { return 13; }
+        desk_key(&mut a,r,0x1ffc3);
+        if !a.play.paused || a.play.ticks != 1 { return 14; }
+        desk_key(&mut a,r,0x1ffc4);
+        if a.play.active || ak_edit_dirty(&a.doc) { return 15; }
+        a.project_panel = true;
+        desk_click(&mut a,r,ak_studio_control(box_,17));
+        if a.project_panel || ak_project_current(&a.project,&a.doc) != 1 || a.project.start != 0 { return 16; }
+        os_console(utf8_bytes("Toolbar and F5/F6/F7 passed. Stop restored source. Publish from second scene passed.\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--publish-loop")) { return probe_publish_loop(); }
             if ak_edit_equal(&mode,utf8_bytes("--hardware")) { return probe_hardware(); }
             if ak_edit_equal(&mode,utf8_bytes("--asset-cards")) { return probe_asset_cards(); }
             if ak_edit_equal(&mode,utf8_bytes("--editor-seven")) { return probe_editor_seven(); }
