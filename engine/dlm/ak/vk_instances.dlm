@@ -9,7 +9,7 @@ native {
         rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64; moving: Bool;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
-    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,3>; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
+    record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,9>; canopy: USize; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
     record AkGpuCollector repr(C) {
         lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;

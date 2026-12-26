@@ -1,5 +1,15 @@
 # AK Engine State
 
+## VEG1–3 · TreeGen Studio and native terrain trees
+
+Win64 builds can stage the offline [TreeGen Studio 2.28.0](https://github.com/SamG-Coder/ProcThreeTree/releases/tag/v2.28.0) with `scripts/build_win64.py --vegetation`. [The packager](scripts/build_vegetation.py) pins the editor, optional oak samples and WebView2 SDK by digest and includes their notices. For a cached build of the editor extension alone use `python scripts/build_vegetation.py --offline --cache PATH --output build/Win64 --samples`. Keep Vegetation beside ak_editor.exe. Only the TreeGen editor window needs the WebView2 Runtime. Its installed host accepts bounded TGE1 packets. The engine owns validation, the save dialog and the project asset index.
+
+Select a .treegen asset in Project to reopen it, or open TreeGen with no tree selected to start a new one. Save to AK writes one TGE1 file inside Assets with an optional akProject field for editable Studio state. Existing exports reopen from their recipe. Use the model in Scene or Landscape / Tiles / Add mesh + scatter, then Mesh ref into Scatter in the forest graph. Player, scene loading and AKPAK use [the native reader](engine/dlm/ak/treegen.dlm). Limits are 256 MiB per file, 16 MiB per header, eight mesh levels and 4,194,304 vertices. Terrain instances share trunk and branch capsule definitions for character contacts.
+
+The Vulkan path keeps authored levels, vertex tint, wind and material maps. A per-content 9×9 octahedral atlas uses native GPU baking, BC3/BC5 and the .akcache/oct cache. Mesh LODs remain available if the atlas cannot be used. The existing pine path and scene versions are unchanged.
+
+[vegetationprobe](tools/vegetationprobe/dlm/vegetationprobe.dlm) takes an oak .treegen file and checks truncation, mesh ranges, two collections, coverage of 81 views, deferred rendering, terrain recipe serialization, streaming, capsule sharing and compact tab layout. Local checks used both upstream oaks and a five-level Studio edit on Vulkan llvmpipe. The offline Studio save/reopen check used Chromium with simulated WebView messages. The editor exported a scene with two trees and builtin:pine to AKPAK. Player streamed both assets and drew five instances. Seven invalid TGE1 inputs were rejected. Win64 binaries passed the cross-build and UCRT import checks. Windows WebView2 interaction and hardware GPU timings require a desktop run.
+
 ## R03 · SOUNDER
 
 [The project](projects/Sounder) uses two scenes, one linked mine prefab, animated sprites, HUD, audio and a trusted DLM module. Play and Player share logical input in AKREPLAY 1. Each record holds a positive tick count followed by idle or lowercase action names joined with +. Spaces in action names become hyphens. Edges occur on transitions. Player accepts --replay with an optional --ticks prefix. The corresponding editor command is play.replay. The trajectory check includes scene index, flow mode, transforms, component masks and lifetime states.

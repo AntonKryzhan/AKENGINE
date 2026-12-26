@@ -244,6 +244,7 @@ native {
                 if !ak_editor_present_failed(target,app,ready,switching) { return 1; }
                 reading = false; refresh = waiting; redraw = true;
             }
+            if !busy && !waiting && app.studio != zero<RawFnPtr>() && ak_studio_poll(app) { redraw = true; }
             // Esc must be able to restore the scene while an older submission
             // is still in flight. Use the same CPU preview as at startup.
             if busy && target.gpu.chains == 0 && tex_canvas && !tex && !reading && !waiting && redraw {

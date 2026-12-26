@@ -4,18 +4,39 @@ layout(local_size_x=64) in;
 layout(std430,binding=0) buffer Bake { uint d[]; };
 layout(push_constant) uniform Job { uint triangles; uint raw; uint blocks; uint passIndex; } job;
 vec3 read3(uint a) { return uintBitsToFloat(uvec3(d[a],d[a+1],d[a+2])); }
-void raster(uint id) {
-    uint face=id/job.triangles;
-    if (face>=81u) return;
-    uint i=21u*(id%job.triangles);
+// A TGE1 bake resolves the winning triangle after the depth atomic. Keeping
+// the triangle ID prevents a losing invocation from overwriting its colour.
+mat3 octView(uint face) {
     vec2 o=vec2(face%9u,face/9u)*.25-1.;
     float y=1.-abs(o.x)-abs(o.y);
     if (y<0.) o=(1.-abs(o.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(o,vec2(0)));
     vec3 dir=normalize(vec3(o.x,y,o.y));
     vec3 r=dot(dir.xz,dir.xz)<1e-8 ? vec3(1,0,0) : normalize(vec3(-dir.z,0,dir.x));
     mat3 m=transpose(mat3(r,cross(r,dir),dir));
+    return m;
+}
+vec2 tex(uint v) { return uintBitsToFloat(uvec2(d[v+6u],d[v+7u])); }
+vec3 tintAt(uint v) { return vec3((uvec3(d[v+8u])>>uvec3(0,10,20))&1023u)/255.75; }
+vec4 sampleTree(uint tri,uvec3 v,vec3 w) {
+    uint m=d[tri+3u];
+    vec2 uv=tex(v.x)*w.x+tex(v.y)*w.y+tex(v.z)*w.z;
+    uvec2 size=uvec2(d[m],d[m+1u]);
+    uvec2 cell=min(uvec2(fract(uv)*vec2(size)),size-1u);
+    vec4 c=unpackUnorm4x8(d[m+3u+cell.y*size.x+cell.x]);
+    c.a*=uintBitsToFloat(d[m+2u]);
+    return c;
+}
+void raster(uint id) {
+    uint face=id/job.triangles;
+    if (face>=81u) return;
+    bool tree=job.passIndex==2u;
+    uint tri=id%job.triangles;
+    uint i=21u*tri;
+    uvec3 vertex=uvec3(i,i+7u,i+14u);
+    if(tree) vertex=uvec3(d[4u*tri],d[4u*tri+1u],d[4u*tri+2u]);
+    mat3 m=octView(face);
     vec3 center=vec3(0,2.44,0);
-    vec3 a=m*(read3(i)-center), b=m*(read3(i+7)-center), c=m*(read3(i+14)-center);
+    vec3 a=m*(read3(vertex.x)-center), b=m*(read3(vertex.y)-center), c=m*(read3(vertex.z)-center);
     a.xy=a.xy*(48./5.76)+24.; b.xy=b.xy*(48./5.76)+24.; c.xy=c.xy*(48./5.76)+24.;
     vec3 u=b-a,v=c-a;
     float det=u.x*v.y-u.y*v.x;
@@ -27,6 +48,12 @@ void raster(uint id) {
         vec2 jk=vec2(p.x*v.y-p.y*v.x,u.x*p.y-u.y*p.x)/det;
         vec3 w=vec3(1.-jk.x-jk.y,jk);
         if (min(w.x,min(w.y,w.z))<-.00001) continue;
+        if(tree) {
+            if(sampleTree(4u*tri,vertex,w).a<.5) continue;
+            uint z=uint(clamp(128.5+44.*dot(w,vec3(a.z,b.z,c.z)),1.,255.));
+            atomicMax(d[job.raw+face*2304u+uint(y0*48+x)],(z<<24u)|tri);
+            continue;
+        }
         vec3 n=m*(mat3(read3(i+3),read3(i+10),read3(i+17))*w);
         n=dot(n,n)<1e-10 ? vec3(0,0,1) : normalize(n);
         uint depth=uint(clamp(128.5+44.*dot(w,vec3(a.z,b.z,c.z)),1.,255.));
@@ -59,21 +86,59 @@ uint grey565(uint v) {
     uint r=(v*31u+127u)/255u;
     return (r<<11u)|(((v*63u+127u)/255u)<<5u)|r;
 }
+uint rgb565(vec3 color) {
+    uvec3 c=uvec3(clamp(color,0.,1.)*vec3(31,63,31)+.5);
+    return (c.r<<11u)|(c.g<<5u)|c.b;
+}
+vec3 resolveTree(uint packedId,uint at,out uvec2 normal) {
+    uint tri=4u*(packedId&0xffffffu);
+    uvec3 v=uvec3(d[tri],d[tri+1],d[tri+2]);
+    mat3 m=octView(at/2304u);
+    vec3 center=vec3(0,2.44,0);
+    vec2 a=(m*(read3(v.x)-center)).xy;
+    vec2 b=(m*(read3(v.y)-center)).xy;
+    vec2 c=(m*(read3(v.z)-center)).xy;
+    vec2 p=(vec2(at%48u,at/48u%48u)-23.5)*(5.76/48.);
+    vec2 jk=inverse(mat2(b-a,c-a))*(p-a);
+    vec3 w=vec3(1.-jk.x-jk.y,jk);
+    vec3 n=m*(mat3(read3(v.x+3u),read3(v.y+3u),read3(v.z+3u))*w);
+    n=dot(n,n)<1e-10 ? vec3(0,0,1) : normalize(n);
+    if(n.z<0.) n=-n;
+    normal=uvec2(clamp(n.xy*127.+127.5,0.,254.));
+    vec3 albedo=sampleTree(tri,v,w).rgb;
+    vec3 tint=mat3(tintAt(v.x),tintAt(v.y),tintAt(v.z))*w;
+    return clamp(albedo*sqrt(max(tint,vec3(0))),0.,1.);
+}
 void compress(uint id) {
     if(id>=11664u) return;
     uint origin=job.raw+(id/144u)*2304u+((id%144u)/12u)*192u+(id%12u)*4u;
     uint nx[16],ny[16],t[16],z[16];
+    vec3 colors[16],lo=vec3(1),hi=vec3(0);
+    bool tree=job.passIndex==3u;
     uint low=255u,high=0u;
     for(uint i=0u;i<16u;++i) {
         uint v=d[origin+(i/4u)*48u+i%4u];
         nx[i]=v&255u; ny[i]=(v>>8u)&255u; t[i]=(v>>16u)&255u; z[i]=v>>24u;
+        if(tree && v!=0u) {
+            uvec2 n;
+            colors[i]=resolveTree(v,origin+(i/4u)*48u+i%4u-job.raw,n);
+            nx[i]=n.x; ny[i]=n.y;
+            lo=min(lo,colors[i]); hi=max(hi,colors[i]);
+        }
         if(v!=0u) { low=min(t[i],low); high=max(t[i],high); }
         else { nx[i]=127u; ny[i]=127u; }
     }
     if(high<low) low=0u;
     uint mask=0u;
     for(uint i=0u;i<16u;++i) {
-        if(z[i]==0u || high==low) continue;
+        if(z[i]==0u) continue;
+        if(tree) {
+            vec3 axis=lo-hi;
+            uint q=uint(clamp(dot(colors[i]-hi,axis)*3./max(dot(axis,axis),1.e-6)+.5,0.,3.));
+            mask|=(q==0u ? 0u : (q==3u ? 1u : q+1u))<<(2u*i);
+            continue;
+        }
+        if(high==low) continue;
         uint q=((high-t[i])*3u+(high-low)/2u)/(high-low);
         mask|=(q==0u ? 0u : (q==3u ? 1u : q+1u))<<(2u*i);
     }
@@ -81,9 +146,10 @@ void compress(uint id) {
     uint at=job.blocks+id*8u;
     d[at]=alpha.x; d[at+1]=alpha.y;
     d[at+2]=grey565(high)|(grey565(low)<<16u); d[at+3]=mask;
+    if(tree) d[at+2]=rgb565(hi)|(rgb565(min(lo,hi))<<16u);
     d[at+4]=x.x; d[at+5]=x.y; d[at+6]=y.x; d[at+7]=y.y;
 }
 void main() {
-    uint id=gl_GlobalInvocationID.x;
-    if(job.passIndex==0u) raster(id); else compress(id);
+    uint id=gl_GlobalInvocationID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x*64u;
+    if((job.passIndex&1u)==0u) raster(id); else compress(id);
 }

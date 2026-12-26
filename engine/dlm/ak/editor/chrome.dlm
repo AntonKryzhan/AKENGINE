@@ -106,7 +106,10 @@ native {
             }
         } else { r.controls[61] = AkRect(width-37,end,30,23); }
         r.viewport = AkRect(left,94,side-left,base-94);
-        let tabs: Array<I32,8> = array<Array<I32,8>>(76,75,52,61,75,64,48,48);
+        let mut tabs: Array<I32,8> = array<Array<I32,8>>(76,75,52,61,75,64,48,48);
+        if side-left < 800 && side-left >= 716 {
+            tabs = array<Array<I32,8>>(76,75,38,50,63,44,32,38);
+        }
         x = left;
         for i in 0..8 {
             if x+tabs[i] > side-35 { break; }
@@ -115,7 +118,8 @@ native {
         }
         // Keep the TEXGEN tab and the 2D and maximize controls clear of the dropdown.
         if x+225 <= side {
-            let w: I32 = ak_desk_clamp(side-x-167,58,85);
+            let mut w: I32 = ak_desk_clamp(side-x-167,58,85);
+            if side-x >= 300 { w = ak_desk_clamp(side-x-242,58,85); }
             r.controls[44] = AkRect(side-84-w,66,w,24);
         }
         r.controls[45] = AkRect(side-30,65,27,26);

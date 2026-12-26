@@ -3,6 +3,7 @@ import ak.shader_graph
 import ak.transform
 
 native {
+    record AkPlantCapsule repr(C) { a: AkVec3; b: AkVec3; radius: F32; trunk: Bool; }
     record AkTrunkObstacle repr(C) { pos: AkWorldPosition; radius: F32; height: F32; }
     record AkLandNode repr(C) { kind: USize; a: USize; b: USize; amount: F32; detail: F32; x: I32; y: I32; }
     record AkLandLayer repr(C) {

@@ -21,7 +21,11 @@ native {
     record AkCharacterInput repr(C) { direction: AkVec3; jump: Bool; active: Bool; }
     record AkCharacterStats repr(C) { updated: USize; grounded: USize; sliding: USize; sweeps: U64; hits: U64; steps: U64; }
     // Derived from the active Game ring. Never written into scene terrain or save data.
+    record AkPlantObstacle repr(C) {
+        pos: AkWorldPosition; scale: AkVec3; rotation: AkQuat; extent: F32; first: USize; count: USize;
+    }
     record AkCharacterField repr(C) {
+        plants: Buffer<AkPlantObstacle>; branches: Buffer<AkPlantCapsule>;
         trunks: Buffer<AkTrunkObstacle>;
         owner: AkEntityId; generation: U64; x: I32; z: I32; height: AkTerrain;
     }
@@ -369,6 +373,34 @@ native {
             if command.active && command.jump && (c.flags & U32(2)) != 0 { c.queued = 0.14; }
             let mut moved: AkCharacterMove = ak_character_move(&*world,c,command,dt,&mut system.stats);
             ak_character_land_field(entities,&*world,c,&mut moved,&system.field);
+            if len(&system.field.plants) != 0 {
+                let ctx: AkCharacterContext = ak_character_context(&*world,c);
+                let center: AkVec3 = ak_geo_rotate(world.bodies[c.body].rotation,ctx.collider.center);
+                let axis: AkVec3 = AkVec3(0.0,ctx.collider.half_height,0.0);
+                for j in 0..len(&system.field.plants) {
+                    let tree: AkPlantObstacle = system.field.plants[j];
+                    let delta: AkVec3 = ak_geo_add(ak_world_relative(moved.position,tree.pos,1024.0),center);
+                    let limit: F32 = tree.extent+ctx.collider.half_height+ctx.collider.radius;
+                    if ak_geo_length_squared(delta) >= limit*limit { continue; }
+                    let sc: AkVec3 = tree.scale;
+                    let radius: F32 = ak_geo_max_scalar(abs(sc.x),ak_geo_max_scalar(abs(sc.y),abs(sc.z)));
+                    let mut p: AkVec3 = delta;
+                    for k in tree.first..tree.first+tree.count {
+                        let branch: AkPlantCapsule = system.field.branches[k];
+                        let a: AkVec3 = ak_geo_rotate(tree.rotation,AkVec3(sc.x*branch.a.x,sc.y*branch.a.y,sc.z*branch.a.z));
+                        let b: AkVec3 = ak_geo_rotate(tree.rotation,AkVec3(sc.x*branch.b.x,sc.y*branch.b.y,sc.z*branch.b.z));
+                        let pair: AkPhysicsClosest = ak_pc_segment_pair(a,b,ak_geo_subtract(p,axis),ak_geo_add(p,axis));
+                        let dir: AkVec3 = ak_geo_subtract(pair.b,pair.a);
+                        let depth: F32 = ctx.collider.radius+radius*branch.radius-ak_geo_length(dir);
+                        if depth <= 0.0 { continue; }
+                        let normal: AkVec3 = ak_geo_normalize(dir,AkVec3(1.0,0.0,0.0));
+                        p = ak_geo_add(p,ak_geo_scale(normal,depth));
+                        let approach: F32 = ak_geo_dot(normal,moved.velocity);
+                        if approach < 0.0 { moved.velocity = ak_geo_subtract(moved.velocity,ak_geo_scale(normal,approach)); }
+                    }
+                    moved.position = ak_world_add_offset(moved.position,ak_geo_subtract(p,delta),1024.0);
+                }
+            }
             if len(&system.field.trunks) != 0 {
                 let ctx: AkCharacterContext = ak_character_context(&*world,c);
                 let half: F32 = ctx.collider.radius+ctx.collider.half_height;

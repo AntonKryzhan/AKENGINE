@@ -1,6 +1,7 @@
 module ak.gltf
 import ak.gltf_morph
 import ak.fbx
+import ak.treegen
 import ak.mesh_opt
 
 native {
@@ -190,6 +191,7 @@ native {
     }
 
     fn ak_gl_load(source: &mut AkAssetSource, path: Slice<U8>, input: Slice<U8>) -> AkGlModel {
+        if ak_asset_has_extension(path,utf8_bytes(".treegen")) { return ak_treegen_load(input); }
         if ak_asset_has_extension(path,utf8_bytes(".fbx")) { return ak_fbx_load(source,path,input); }
         let mut file: AkGlFile = zero<AkGlFile>();
         let mut out: AkGlModel = zero<AkGlModel>();

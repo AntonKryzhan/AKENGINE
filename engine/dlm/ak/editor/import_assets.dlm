@@ -127,6 +127,7 @@ native {
         if ak_gl_path(name) {
             let mut src: AkAssetSource = ak_asset_source_open(slice(&batch.source,0,len(&batch.source)),utf8_bytes(""));
             let gl: AkGlModel = ak_gl_load(&mut src,name,slice(&batch.files[0].bytes,0,len(&batch.files[0].bytes)));
+            if gl.status == -48 { return ak_edit_fail(doc,"Invalid TGE1 headers, materials or geometry",name,cast<I32>(gl.offset)); }
             if gl.status == -45 { return ak_edit_fail(doc,"FBX decode or supported limits",name,cast<I32>(gl.offset)); }
             if gl.status == -46 && len(&gl.dependencies) != 0 {
                 let dep: &Buffer<U8> = &gl.dependencies[len(&gl.dependencies)-1].bytes;

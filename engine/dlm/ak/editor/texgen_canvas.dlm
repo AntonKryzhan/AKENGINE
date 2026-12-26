@@ -42,6 +42,14 @@ native {
         return zero<AkRect>();
     }
 
+    fn ak_studio_tab(layout: AkWorkspace) -> AkRect {
+        let t: AkRect = ak_tex_tab(layout);
+        let mut end: I32 = layout.viewport.x+layout.viewport.w-84;
+        if layout.controls[44].w > 0 { end = layout.controls[44].x; }
+        if t.w > 0 && t.x+t.w+78 <= end { return AkRect(t.x+t.w+2,t.y,76,t.h); }
+        return zero<AkRect>();
+    }
+
     fn ak_tex_row(v: AkRect, i: USize, n: USize, y: I32) -> AkRect {
         let w: I32 = (v.w-12)/cast<I32>(n);
         return AkRect(v.x+6+cast<I32>(i)*w,v.y+y,w-2,25);

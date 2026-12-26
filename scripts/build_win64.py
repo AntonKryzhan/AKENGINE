@@ -205,6 +205,11 @@ def publish(folder, output, names):
     try:
         for name in names:
             dest = output / name
+            for parent in dest.relative_to(output).parents:
+                if parent != Path(".") and (output / parent).is_symlink():
+                    raise ValueError(f"Refusing to publish through a directory symlink: {parent}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            (backup / name).parent.mkdir(parents=True, exist_ok=True)
             if dest.is_symlink():
                 raise ValueError(f"Refusing to overwrite an output symlink: {dest}")
             if dest.exists():
@@ -247,6 +252,17 @@ def compare(reference, data):
     print("Reproduced inputs, toolchain, ABI, PE dependencies and artifact hashes", flush=True)
 
 
+def vegetation_files(folder):
+    root = folder / "Vegetation"
+    for name in ("TreeGen.html", "TreeStudio.dll", "WebView2Loader.dll", "LICENSE",
+                 "WebView2-NOTICE.txt", "WebView2-LICENSE.txt", "Field-references.md",
+                 "tree-prompt/NOTICE.md", "tree-prompt/LICENSE-2.0.txt"):
+        path = root / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"Missing TreeGen dependency: {name}")
+        yield path
+
+
 def pipeline(args):
     data = args.report_data
     artifacts = data["artifacts"]
@@ -262,6 +278,10 @@ def pipeline(args):
         args.objdump = ak_sdk.executable(args.objdump)
         for name in PROGRAMS:
             artifacts[name + ".exe"] = verify(args.output / (name + ".exe"), args.objdump)
+        if args.vegetation:
+            for path in vegetation_files(args.output):
+                artifacts[path.relative_to(args.output).as_posix()] = {
+                    "sha256": ak_sdk.file_hash(path), "bytes": path.stat().st_size}
         if adapter:
             key, info = verify_script(args.output, args.objdump, abi)
             artifacts[key] = info
@@ -293,6 +313,14 @@ def pipeline(args):
         for name in PROGRAMS:
             if name not in jobs:
                 artifacts[name + ".exe"] = build(args, folder, name)
+        if args.vegetation:
+            run(args, [sys.executable, ROOT / "scripts/build_vegetation.py", "--cc", args.cc,
+                       "--cache", args.vegetation_cache, "--output", folder])
+            for path in vegetation_files(folder):
+                artifacts[path.relative_to(folder).as_posix()] = {
+                    "sha256": ak_sdk.file_hash(path), "bytes": path.stat().st_size}
+            for name in ("scripts/build_vegetation.py", "assets/tree_studio.js"):
+                data["inputs"]["builder"][name] = ak_sdk.file_hash(ROOT / name)
         files = [ROOT / "assets/TexGen.aktlib", ROOT / "scripts/Start-Editor-Safe.cmd"]
         if args.qa:
             files.extend([ROOT / "scripts/Check-Win64.cmd", ROOT / "tools/scriptprobe/Smoke.akscene"])
@@ -320,6 +348,8 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build/Win64")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--workflows", action="store_true", help="Also build the editor workflow test")
+    parser.add_argument("--vegetation", action="store_true", help="Stage the optional offline TreeGen Studio for Win64")
+    parser.add_argument("--vegetation-cache", type=Path, default=ROOT / ".akcache/vegetation")
     parser.add_argument("--world", action="store_true", help="Also build the Landscape Graph and streaming test")
     parser.add_argument("--check-only", action="store_true", help="Validate the entire SDK and codec sources without compiling")
     parser.add_argument("--locked", action="store_true", help="Require the pinned DLM checkout and library")

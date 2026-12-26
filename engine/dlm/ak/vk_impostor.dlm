@@ -12,6 +12,11 @@ native {
 
     unsafe fn ak_oct_bake(input: &Buffer<U32>, out: &mut Buffer<U32>) -> AkVkStatus {
         if len(input) == 0 || len(input)%21 != 0 || len(input)/21 > 50000 { return AkVkStatus(-1,"Invalid atlas geometry"); }
+        return ak_oct_dispatch(input,out,len(input)/21,0);
+    }
+
+    unsafe fn ak_oct_dispatch(input: &Buffer<U32>, out: &mut Buffer<U32>, faces: USize, mode: USize) -> AkVkStatus {
+        if faces == 0 || faces > 4194304 || len(input) > 32768000 { return AkVkStatus(-1,"Atlas limits"); }
         let first: USize = len(input);
         let count: USize = first+186624+93312;
         let loader: AkVkLoader = ak_vk_loader();
@@ -30,7 +35,7 @@ native {
             VkDescriptorSetLayoutBinding(0,7,1,32,null<OpaqueHandle>()));
         status = ak_vk_set_layout(api,dev.logical,slice(&map,0,1),&mut f.set_layout);
         if status.result != 0 { return status; }
-        let code: Array<U32,4396> = ak_vk_oct_shader();
+        let code: Array<U32,6817> = ak_vk_oct_shader();
         status = ak_vk_compute_program(api,resource_get_mut(&mut program),f.set_layout,slice(&code,0,len(&code)));
         if status.result != 0 { return status; }
         let target: &AkVkRenderTarget = resource_get(&program);
@@ -60,12 +65,13 @@ native {
         call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,data(&sets),0,null<U32>());
         for pass_ in 0..2 {
-            let mut n: USize = first/21*81;
+            let mut n: USize = faces*81;
             if pass_ == 1 { n = 11664; ak_oct_barrier(api,cmd,0x800,0x800,0x40,0x60); }
-            let constants: Array<U32,4> = array<Array<U32,4>>(cast<U32>(first/21),cast<U32>(first),
-                cast<U32>(first+186624),cast<U32>(pass_));
+            let constants: Array<U32,4> = array<Array<U32,4>>(cast<U32>(faces),cast<U32>(first),
+                cast<U32>(first+186624),cast<U32>(mode+pass_));
             call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&constants)))));
-            call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,cast<U32>((n+63)/64),1,1);
+            let rows: USize = (n+4194239)/4194240;
+            call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,cast<U32>((n+64*rows-1)/(64*rows)),cast<U32>(rows),1);
         }
         ak_oct_barrier(api,cmd,0x800,0x4000,0x40,0x2000);
         let ended: I32 = call_trusted(vkEndCommandBuffer,api.endCommandBuffer,f.commands);
@@ -133,6 +139,72 @@ native {
             input[i*7+6] = bits(v.v);
         }
         return move input;
+    }
+
+    fn ak_oct_span(mesh: &AkMesh) -> F32 {
+        return ak_geo_max_scalar(0.001,ak_geo_length(ak_geo_extents(mesh.bounds))*2.08);
+    }
+
+    // Vertex references are shared across triangles. A 256px mip already
+    // oversamples each 48px view, bounding the size of the temporary SSBO.
+    fn ak_oct_tree_input(mesh: &AkMesh, lib: &AkMeshLibrary) -> Buffer<U32> {
+        let start: USize = len(&mesh.indices)/3*4;
+        let mut words: Buffer<U32> = buffer<U32>(0);
+        if start+len(&mesh.vertices)*9 > 31457280 { return move words; }
+        resize(&mut words,start+len(&mesh.vertices)*9);
+        let center: AkVec3 = ak_geo_center(mesh.bounds);
+        let scale: F32 = 5.76/ak_oct_span(mesh);
+        for i in 0..len(&mesh.vertices) {
+            let at: USize = start+9*i;
+            let v: AkMeshVertex = mesh.vertices[i];
+            let p: AkVec3 = ak_geo_scale(ak_geo_subtract(v.position,center),scale);
+            words[at] = bits(p.x); words[at+1] = bits(p.y+2.44); words[at+2] = bits(p.z);
+            words[at+3] = bits(v.normal.x); words[at+4] = bits(v.normal.y); words[at+5] = bits(v.normal.z);
+            words[at+6] = bits(v.u); words[at+7] = bits(F32(1.0)-v.v); words[at+8] = mesh.canopy.tint[i];
+        }
+        for j in 0..len(&mesh.ranges) {
+            let r: AkMeshRange = mesh.ranges[j];
+            let mat: AkMeshMaterial = lib.materials[r.material];
+            let texture: &AkTexture = &lib.textures[mat.texture.index];
+            if len(&texture.levels) == 0 { return buffer<U32>(0); }
+            let mut mip: USize = 0;
+            while mip+1 < len(&texture.levels) && (texture.levels[mip].width > 256 || texture.levels[mip].height > 256) { mip = mip+1; }
+            let dim: AkTextureLevel = texture.levels[mip];
+            let table: USize = len(&words);
+            resize(&mut words,table+3+dim.width*dim.height);
+            words[table] = cast<U32>(dim.width); words[table+1] = cast<U32>(dim.height); words[table+2] = bits(mat.surface.opacity);
+            for k in 0..dim.width*dim.height { words[table+3+k] = texture.pixels[dim.offset+k]; }
+            for k in 0..r.count/3 {
+                let t: USize = r.first/3+k;
+                for u in 0..3 { words[4*t+u] = cast<U32>(start)+mesh.indices[t*3+u]*9; }
+                words[4*t+3] = cast<U32>(table);
+            }
+        }
+        return move words;
+    }
+
+    fn ak_oct_tree(mesh: &AkMesh, lib: &AkMeshLibrary) -> Buffer<U32> {
+        let key: U64 = mesh.canopy.key;
+        let mut path: Buffer<U8> = ak_text_copy(utf8_bytes(".akcache/oct/tge1-"));
+        ak_text_unsigned(&mut path,key);
+        ak_text_append(&mut path,utf8_bytes(".akbc"));
+        let file: OsRead = os_file_read(slice(&path,0,len(&path)),373264);
+        if file.status == 0 {
+            let saved: Buffer<U32> = ak_oct_decode(&file.bytes,key);
+            if len(&saved) != 0 { return move saved; }
+        }
+        let input: Buffer<U32> = ak_oct_tree_input(mesh,lib);
+        let mut out: Buffer<U32> = buffer<U32>(0);
+        if len(&input) == 0 { return move out; }
+        unsafe {
+            let status: AkVkStatus = ak_oct_dispatch(&input,&mut out,len(&mesh.indices)/3,2);
+            if status.result != 0 { return buffer<U32>(0); }
+        }
+        if os_make_directories(utf8_bytes(".akcache/oct")) == 0 {
+            let bytes: Buffer<U8> = ak_oct_encode(&out,key);
+            os_file_write_atomic(slice(&path,0,len(&path)),slice(&bytes,0,len(&bytes)));
+        }
+        return move out;
     }
 
     fn ak_oct_atlas(mesh: &AkMesh) -> Buffer<U32> {

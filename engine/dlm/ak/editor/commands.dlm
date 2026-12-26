@@ -4,6 +4,7 @@ import ak.editor.vfx
 import ak.editor.texgen_tools
 import ak.editor.selection
 import ak.editor.platform
+import ak.script_library
 import ak.editor.browser
 import ak.editor.workbench
 import ak.editor.publish
@@ -61,6 +62,7 @@ native {
 
     record AkEditor repr(C) {
         importer: AkImportPanel;
+        studio: RawFnPtr; studio_path: Buffer<U8>;
         grade: AkGradePanel;
         stage: AkPrefabStage;
         scroll: AkScrollDrag;
@@ -790,7 +792,129 @@ native {
         return ak_editor_index(app,true);
     }
 
+    trust "ak.vegetation.v1";
+    extern "C" fn ak_tree_studio_v1(parent: USize, op: U32, bytes: Ptr<U8>, length: USize) -> I32 from "ak.vegetation.v1" guarantees(NoUnwind);
+
+    // Resolve exclusively beside the installed editor. Projects supply data only.
+    unsafe fn ak_studio_proc() -> OsLibrary {
+        let none: OpaqueHandle = handle(null<U8>());
+        let image: Buffer<U8> = ak_install_image();
+        let parent: USize = ak_settings_parent(slice(&image,0,len(&image)));
+        if parent == 0 { return OsLibrary(resource(none)); }
+        let mut path: Buffer<U8> = ak_text_copy(slice(&image,0,parent));
+        ak_text_append(&mut path,utf8_bytes("Vegetation/TreeStudio.dll"));
+        let kernel: OsLibrary = os_open_system_library(utf8_bytes("kernel32.dll"));
+        if !os_library_is_open(&kernel) { return OsLibrary(resource(none)); }
+        let raw: OpaqueHandle = ak_script_windows(&kernel,&mut path);
+        if raw == handle(null<U8>()) { return OsLibrary(resource(none)); }
+        return OsLibrary(resource(raw));
+    }
+
+    fn ak_treegen_selected(app: &mut AkEditor) -> Unit {
+        let mut selected: Buffer<U8> = buffer<U8>(0);
+        if app.browser.selected != 0 { selected = ak_browser_path(&app.manifest,app.browser.selected-1); }
+        ak_treegen_begin(app,slice(&selected,0,len(&selected)));
+    }
+
+    fn ak_treegen_begin(app: &mut AkEditor, path: Slice<U8>) -> Bool {
+        if app.play.active || app.studio != zero<RawFnPtr>() { return false; }
+        let mut header: Buffer<U8> = buffer<U8>(0);
+        let mut selected: Buffer<U8> = ak_text_copy(path);
+        if len(path) != 0 && ak_asset_has_extension(path,utf8_bytes(".treegen")) {
+            if !ak_project_safe(path) { return false; }
+            let file: Buffer<U8> = ak_asset_join(slice(&app.doc.root,0,len(&app.doc.root)),path);
+            let pack: OsRead = os_file_read(slice(&file,0,len(&file)),268435456);
+            if pack.status != 0 { return ak_edit_fail(&mut app.doc,"Cannot open TreeGen asset",path,pack.status); }
+            let input: Slice<U8> = slice(&pack.bytes,0,len(&pack.bytes));
+            let model: AkGlModel = ak_treegen_load(input);
+            if model.status != 0 { return ak_edit_fail(&mut app.doc,"Invalid TreeGen asset",path,model.status); }
+            header = ak_text_copy(slice(&input,8,cast<USize>(ak_image_le32(input,4))));
+        } else {
+            selected = ak_asset_join(slice(&app.browser.folder,0,len(&app.browser.folder)),utf8_bytes("Tree.treegen"));
+        }
+        unsafe {
+            let host: OsLibrary = ak_studio_proc();
+            if !os_library_is_open(&host) { return ak_edit_fail(&mut app.doc,"Install Vegetation beside ak_editor.exe",path,0); }
+            let proc_: RawFnPtr = os_library_procedure(&host,utf8_bytes("ak_tree_studio_v1"));
+            if proc_ == zero<RawFnPtr>() { return ak_edit_fail(&mut app.doc,"Install Vegetation beside ak_editor.exe",path,0); }
+            let code: I32 = call_trusted(ak_tree_studio_v1,proc_,app.native_window,0,data(&mut header),len(&header));
+            if code != 0 { return ak_edit_fail(&mut app.doc,"Cannot start TreeGen Studio",path,code); }
+            app.studio = proc_;
+        }
+        app.studio_path = move selected;
+        app.browser.info = false;
+        app.notice = ak_text_copy(utf8_bytes("Opening TreeGen Studio"));
+        return true;
+    }
+
+    fn ak_studio_save(app: &mut AkEditor, bytes: Slice<U8>) -> Bool {
+        let plant: AkGlModel = ak_treegen_load(bytes);
+        if plant.status != 0 { return ak_edit_fail(&mut app.doc,"Invalid TreeGen packet",utf8_bytes(""),cast<I32>(plant.offset)); }
+        let root: Buffer<U8> = ak_file_full(slice(&app.doc.root,0,len(&app.doc.root)));
+        let initial: Buffer<U8> = ak_asset_join(slice(&root,0,len(&root)),slice(&app.studio_path,0,len(&app.studio_path)));
+        let choice: AkFileChoice = ak_file_pick(app.native_window,slice(&initial,0,len(&initial)),true,17);
+        if choice.error != 0 { return ak_edit_fail(&mut app.doc,"TreeGen save dialog failed",utf8_bytes(""),cast<I32>(choice.error)); }
+        let path: Slice<U8> = slice(&choice.path,0,len(&choice.path));
+        if len(path) == 0 { return false; }
+        let at: USize = ak_dialog_relative(slice(&root,0,len(&root)),path);
+        let mut name: Buffer<U8> = ak_text_copy(slice(&path,at,len(path)-at));
+        for j in 0..len(&name) { if name[j] == 92 { name[j] = 47; } }
+        let logical: Slice<U8> = slice(&name,0,len(&name));
+        if at == 0 || !ak_project_safe(logical) || !ak_asset_has_extension(logical,utf8_bytes(".treegen")) {
+            return ak_edit_fail(&mut app.doc,"Save a .treegen inside Assets",path,0);
+        }
+        let old: OsRead = os_file_read(path,268435456);
+        let mut rc: I32 = 0;
+        if old.status == 0 { rc = os_file_write_atomic(path,bytes); }
+        else { rc = ak_import_create(path,bytes); }
+        if rc != 0 { return ak_edit_fail(&mut app.doc,"Cannot save TreeGen asset",path,rc); }
+        if !ak_editor_index(app,true) {
+            if old.status == 0 {
+                let restored: I32 = os_file_write_atomic(path,slice(&old.bytes,0,len(&old.bytes)));
+                if restored != 0 { return ak_edit_fail(&mut app.doc,"Cannot restore TreeGen asset",path,restored); }
+            }
+            return false;
+        }
+        app.preview_revision = 0;
+        app.files = true;
+        let mut folder: USize = ak_settings_parent(logical);
+        if folder > 0 { folder = folder-1; }
+        app.browser.folder = ak_text_copy(slice(&logical,0,folder));
+        app.browser.filter = 0;
+        resize(&mut app.filter,0);
+        ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,ak_browser_find(&app.manifest,logical));
+        app.notice = ak_text_copy(utf8_bytes("TreeGen saved   /   LODs "));
+        ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.levels)+1));
+        ak_text_append(&mut app.notice,utf8_bytes("   /   capsules "));
+        ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.canopy.capsules)));
+        ak_text_append(&mut app.notice,utf8_bytes("   /   Use or drag into Scene"));
+        return true;
+    }
+
+    fn ak_studio_poll(app: &mut AkEditor) -> Bool {
+        let proc_: RawFnPtr = app.studio;
+        if proc_ == zero<RawFnPtr>() { return false; }
+        unsafe {
+            let size: I32 = call_trusted(ak_tree_studio_v1,proc_,app.native_window,1,null<U8>(),0);
+            if size == 0 { return false; }
+            if size < 0 {
+                app.studio = zero<RawFnPtr>();
+                if size == -2 { ak_edit_fail(&mut app.doc,"TreeGen unavailable. Check WebView2 Runtime and Vegetation files",utf8_bytes(""),size); }
+                if size == -1 { app.notice = ak_text_copy(utf8_bytes("TreeGen closed")); }
+                return true;
+            }
+            let mut packet: Buffer<U8> = buffer<U8>(cast<USize>(size));
+            let copied: I32 = call_trusted(ak_tree_studio_v1,proc_,app.native_window,2,data(&mut packet),cast<USize>(size));
+            let mut op: U32 = 4;
+            if copied == size && ak_studio_save(app,slice(&packet,0,len(&packet))) { op = 3; }
+            call_trusted(ak_tree_studio_v1,proc_,app.native_window,op,null<U8>(),0);
+            ak_control_reset(&mut app.play.controls,&mut app.input);
+        }
+        return true;
+    }
+
     fn ak_import_open(app: &mut AkEditor, path: Slice<U8>) -> Bool {
+        if ak_asset_has_extension(path,utf8_bytes(".treegen")) { return ak_treegen_begin(app,path); }
         if app.play.active || (!ak_browser_texture(path) && !ak_gl_path(path)) { return false; }
         let mut source: AkAssetSource = ak_asset_source_open(slice(&app.doc.root,0,len(&app.doc.root)),utf8_bytes(""));
         app.importer = AkImportPanel(true,ak_text_copy(path),ak_texture_options(&mut source,path),false);

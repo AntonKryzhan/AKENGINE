@@ -1071,6 +1071,8 @@ native {
         ak_shell_draw(canvas,layout,&*app);
         let tex_tab: AkRect = ak_tex_tab(layout);
         if tex_tab.w > 0 { ak_ui_button(canvas,tex_tab,"TEXGEN",app.tex.open,!app.play.active); }
+        let plant: AkRect = ak_studio_tab(layout);
+        if plant.w > 0 { ak_ui_button(canvas,plant,"TreeGen",app.studio != zero<RawFnPtr>(),!app.play.active); }
         if target.gpu.disabled && target.reported != 2 {
             let mut reason: Buffer<U8> = ak_text_copy(utf8_bytes("CPU fallback. Vulkan viewport unavailable at "));
             ak_text_append(&mut reason,utf8_bytes(target.gpu.failure.operation));

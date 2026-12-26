@@ -126,7 +126,7 @@ native {
         let pass_: AkVkStatus = ak_vk_target_pass(api,frame.logical,size,slice(&attachments,0,1),slice(&views,0,1),0,3,
             &mut target.pass_,&mut target.framebuffer);
         if pass_.result != 0 { return pass_; }
-        let vertex: Array<U32,2856> = ak_vk_shadow_vertex_shader();
+        let vertex: Array<U32,3985> = ak_vk_shadow_vertex_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         if virtual_ {
             let fragment: Array<U32,1835> = ak_vk_vt_shadow_shader();
@@ -152,20 +152,20 @@ native {
         if status.result != 0 { return status; }
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         let program: AkVkProgram = AkVkProgram(size,4,2,true,true,false,reversed,17,cast<U32>(size_of<AkVkSurfacePush>()));
-        let vs: Array<U32,3704> = ak_vk_id_vertex_shader();
+        let vs: Array<U32,5570> = ak_vk_id_vertex_shader();
         if rays {
             if virtual_ {
-                let fs: Array<U32,25256> = ak_vk_id_ray_tiles_shader();
+                let fs: Array<U32,26106> = ak_vk_id_ray_tiles_shader();
                 return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
             }
-            let fs: Array<U32,23693> = ak_vk_id_rays_shader();
+            let fs: Array<U32,24543> = ak_vk_id_rays_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
         }
         if virtual_ {
-            let fs: Array<U32,20417> = ak_vk_id_tiles_shader();
+            let fs: Array<U32,21275> = ak_vk_id_tiles_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
         }
-        let fs: Array<U32,22635> = ak_vk_id_opaque_shader();
+        let fs: Array<U32,24318> = ak_vk_id_opaque_shader();
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
     }
 
@@ -179,17 +179,17 @@ native {
         if pass_.result != 0 { return pass_; }
         if rays {
             if virtual_ {
-                let fs: Array<U32,25304> = ak_vk_ray_tiles_shader();
+                let fs: Array<U32,26074> = ak_vk_ray_tiles_shader();
                 return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fs,0,len(&fs)),3);
             }
-            let fs: Array<U32,23741> = ak_vk_ray_gbuffer_shader();
+            let fs: Array<U32,24511> = ak_vk_ray_gbuffer_shader();
             return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fs,0,len(&fs)),3);
         }
         if virtual_ {
-            let fragment: Array<U32,20465> = ak_vk_vt_gbuffer_shader();
+            let fragment: Array<U32,21243> = ak_vk_vt_gbuffer_shader();
             return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
         }
-        let fragment: Array<U32,22659> = ak_vk_gbuffer_fragment_shader();
+        let fragment: Array<U32,24276> = ak_vk_gbuffer_fragment_shader();
         return ak_vk_geometry_program(api,frame,target,size,reversed,instances,slice(&fragment,0,len(&fragment)),3);
     }
 
@@ -211,7 +211,7 @@ native {
 
     unsafe fn ak_vk_geometry_program(api: &AkVkApi, frame: &AkVkFrame, target: &mut AkVkRenderTarget, size: VkExtent2D,
         reversed: Bool, instances: OpaqueHandle, fragment: Slice<U32>, colors: U32) -> AkVkStatus {
-        let vertex: Array<U32,3614> = ak_vk_surface_vertex_shader();
+        let vertex: Array<U32,5484> = ak_vk_surface_vertex_shader();
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(frame.set_layout,instances);
         return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vertex,0,len(&vertex)),fragment,
             AkVkProgram(size,colors,2,true,true,false,reversed,17,cast<U32>(size_of<AkVkSurfacePush>())));

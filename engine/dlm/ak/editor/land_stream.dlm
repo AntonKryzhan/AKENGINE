@@ -140,7 +140,7 @@ native {
                 if radius > allowed { size = ak_geo_scale(size,allowed/radius); }
             }
             let mut pos: AkWorldPosition = ak_ground_point(shape,hit.p);
-            if trunk.y == 0.0 {
+            if trunk.y == 0.0 && lib.meshes[b.mesh].canopy.key == 0 {
                 pos = ak_world_add_offset(pos,AkVec3(0.0,-ak_geo_min_scalar(bounds.minimum.y*size.y,bounds.maximum.y*size.y),0.0),1024.0);
             }
             if trunk.x > 0.0 {
@@ -227,6 +227,10 @@ native {
         let n: USize = t.cells;
         if n == 0 || len(&f.tiles) != 9 { return; }
         resize(&mut dst.trunks,0);
+        resize(&mut dst.plants,0);
+        resize(&mut dst.branches,0);
+        let mut offsets: Buffer<USize> = buffer<USize>(len(&lib.meshes));
+        let mut extents: Buffer<F32> = buffer<F32>(len(&lib.meshes));
         let row: USize = 3*n+1;
         dst.height.cells = n*3; dst.height.span = t.span*3.0;
         resize(&mut dst.height.heights,row*row);
@@ -235,6 +239,25 @@ native {
             for j in 0..len(&tile.trunks) { push(&mut dst.trunks,tile.trunks[j]); }
             if !tile.valid || tile.shape.binding.mesh >= len(&lib.meshes) ||
                 tile.x < f.x-1 || tile.x > f.x+1 || tile.z < f.z-1 || tile.z > f.z+1 { return; }
+            // Share the local-space capsules once per species across the active ring.
+            for j in 0..len(&tile.objects) {
+                let item: AkGroundItem = tile.objects[j];
+                let idx: USize = item.binding.mesh;
+                if idx >= len(&lib.meshes) { continue; }
+                let caps: &Buffer<AkPlantCapsule> = &lib.meshes[idx].canopy.capsules;
+                if len(caps) == 0 { continue; }
+                if offsets[idx] == 0 {
+                    offsets[idx] = len(&dst.branches)+1;
+                    for k in 0..len(caps) {
+                        let c: AkPlantCapsule = caps[k];
+                        extents[idx] = ak_geo_max_scalar(extents[idx],ak_geo_max_scalar(ak_geo_length(c.a),ak_geo_length(c.b))+c.radius);
+                        push(&mut dst.branches,c);
+                    }
+                }
+                let s: AkVec3 = item.scale;
+                let extent: F32 = extents[idx]*ak_geo_max_scalar(abs(s.x),ak_geo_max_scalar(abs(s.y),abs(s.z)));
+                push(&mut dst.plants,AkPlantObstacle(item.position,s,ak_transform_quat_from_euler(item.rotation),extent,offsets[idx]-1,len(caps)));
+            }
             let src: &AkMesh = &lib.meshes[tile.shape.binding.mesh];
             if len(&src.vertices) < (n+1)*(n+1) { return; }
             let base: USize = n*(cast<USize>(tile.x-f.x+1)+row*cast<USize>(tile.z-f.z+1));

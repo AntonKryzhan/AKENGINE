@@ -25,7 +25,7 @@ native {
             3,160,161,162,0,0,0,0,0,0,0,0,0,0,0,0,
             8,1,2,3,4,33,34,39,40,0,0,0,0,0,0,0,
             5,170,171,172,173,174,0,0,0,0,0,0,0,0,0,0,
-            7,181,182,183,184,185,186,187,0,0,0,0,0,0,0,0,
+            8,181,182,183,184,185,186,187,203,0,0,0,0,0,0,0,
             15,44,301,302,303,304,305,306,307,308,32,309,310,311,312,313);
         return map_[menu*16+index];
     }
@@ -40,6 +40,7 @@ native {
                 "Scene compass","Emission guides","Enable all","Reset defaults");
             return names[cast<USize>(id)-300];
         }
+        if id == 203 { return "TreeGen Studio"; }
         if id == 187 { return "TEXGEN"; }
         if id == 197 { return "Physics Queries..."; }
         if id == 201 { return "Create prefab variant"; }
@@ -200,6 +201,7 @@ native {
             let mut enabled: Bool = (id < 95 && ak_desk_enabled(app,id)) ||
                 (id >= 100 && !app.play.active && (id < 185 || id == 187 || ak_mat_visible(app)));
             if id >= 300 { enabled = true; }
+            else if id == 203 { enabled = !app.play.active; }
             else if id >= 188 { enabled = ak_module_available(app,id); }
             let mut color: U32 = 0xffe3e8f1; let mut key: U32 = 0xffa4afbf;
             if !enabled { color = 0xff7c8697; key = color; }
@@ -297,6 +299,7 @@ native {
         if app.play.active { return; }
         if id < 120 { app.browser.kind = id-100; app.hierarchy = 0; app.desk.line = 0; return; }
         ak_editor_reset_message(app);
+        if id == 203 { ak_treegen_selected(app); return; }
         if id >= 188 {
             if ak_module_available(&*app,id) { ak_module_add(app,id); }
             return;

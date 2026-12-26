@@ -130,6 +130,10 @@ native {
 
     fn ak_gpu_section(geometry: AkGpuGeometry, mesh: &AkMesh, section: USize, lod: USize) -> AkGpuRange {
         let mut range: AkGpuRange = geometry.ranges[lod];
+        if mesh.canopy.key != 0 && lod > len(&mesh.levels) {
+            if section != 0 && section < len(&mesh.ranges) { range.count = 0; }
+            return range;
+        }
         if section < len(&mesh.ranges) {
             let mut span: AkMeshRange = mesh.ranges[section];
             if lod != 0 && lod <= len(&mesh.levels) { span = mesh.levels[lod-1].ranges[section]; }
@@ -202,6 +206,8 @@ native {
                 if clusters != 0 { lod = i-clusters+1; }
                 range = ak_gpu_section(geometry,mesh,section,lod);
             }
+            // 3 and 4 are reserved for frustum and occlusion rejects.
+            if lod >= 3 { lod = lod+2; }
             push(&mut stream.jobs,AkGpuEmit(objects,count,choices,start+i*5,list+i*count,i*count,range,lod,i<clusters,bounds));
         }
         return AkGpuCall(start,list,objects,cast<U32>(count),commands);

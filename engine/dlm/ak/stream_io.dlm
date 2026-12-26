@@ -99,6 +99,7 @@ native {
 
     fn ak_stream_prepare_mesh(mesh: &mut AkMesh, order: &mut AkMeshOrder, keep_original: Bool) -> Unit {
         if len(&mesh.rig.weights) != 0 { return; }
+        if mesh.canopy.key != 0 { ak_mesh_partition(mesh); return; }
         ak_mesh_weld(mesh);
         if len(&mesh.indices) > 96 && len(&mesh.vertices) > 32 {
             if keep_original {
@@ -123,6 +124,7 @@ native {
         let mut size: USize = len(&mesh.vertices)*size_of<AkMeshVertex>() + len(&mesh.indices)*size_of<U32>() +
             len(&mesh.ranges)*(size_of<AkMeshRange>()+size_of<USize>()) + len(&mesh.meshlets)*size_of<AkMeshlet>() +
             (len(&model.libraries)+len(&model.names))*size_of<AkObjName>();
+        size = size+len(&mesh.canopy.tint)*8+len(&mesh.canopy.capsules)*size_of<AkPlantCapsule>();
         size = size+ak_gl_rig_size(&mesh.rig);
         for i in 0..len(&mesh.levels) {
             let lod: &AkMeshLod = &mesh.levels[i];

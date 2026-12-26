@@ -313,6 +313,11 @@ native {
         }
         if ak_nodes_pointer(app,vp,x,y,event[0],event[3]) { return true; }
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
+            if event[0] == 2 && ak_rect_hit(ak_studio_tab(layout),x,y) {
+                if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
+                ak_treegen_selected(app);
+                return true;
+            }
             if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
                 if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
                 ak_editor_event("TEXGEN tab pressed, selection",cast<I32>(app.doc.live.selected.index));

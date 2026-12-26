@@ -13,6 +13,8 @@
 #include "ak_decal.glsl"
 #include "ak_pine.glsl"
 layout(location=4) flat in vec2 pineFrame;
+layout(location=6) flat in uint plantAtlas;
+layout(location=7) in vec3 plantTint;
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 texcoord;
@@ -35,17 +37,19 @@ vec2 encodeNormal(vec3 normal) {
 void main() {
     vec4 texel = akSampleDiffuse(texcoord);
     AkSurfaceSample s = akReadSurface(viewPosition, viewNormal, texcoord);
-    if (texel.a < 0.5) discard;
+    if (plantAtlas==0u && texel.a < 0.5) discard;
 
-    vec3 base = akBaseColor(texel);
+    vec3 base = akBaseColor(texel)*plantTint;
     float alpha = texel.a;
     if (pineFrame.x>=0.0) {
-        vec3 sample_=akPineResolve(texcoord,pineFrame);
+        vec3 rgb;
+        vec3 sample_=akPineResolve(texcoord,pineFrame,plantAtlas,rgb);
         vec3 up=normalize(viewNormal);
         vec3 right=normalize(cross(-viewPosition,up));
         vec3 front=cross(up,right);
         s.n=normalize(right*sample_.x+up*sample_.y+front*sqrt(max(.001,1.0-dot(sample_.xy,sample_.xy))));
-        base=sample_.z<.002 ? vec3(.19,.085,.039) : base*(.46+.54*sample_.z);
+        if(plantAtlas!=0u) { base=rgb; s.roughness=.83; s.metallic=0.; }
+        else base=sample_.z<.002 ? vec3(.19,.085,.039) : base*(.46+.54*sample_.z);
     } else akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
     akDecals(viewPosition,s,base);
 #ifdef AK_OBJECT_ID

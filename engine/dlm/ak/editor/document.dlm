@@ -215,6 +215,7 @@ native {
             if code == -20 { reason = "Unsupported texture. Export to PNG "; }
             if code == -45 { reason = "Unsupported or malformed FBX "; }
             if code == -46 { reason = "Check FBX base color textures "; }
+            if code == -48 { reason = "Invalid TreeGen TGE1 model "; }
             if code == -47 { reason = "Invalid FBX geometry "; }
             *error = ak_text_copy(utf8_bytes(reason));
             ak_text_append(error,slice(&loaded.issue.path,0,len(&loaded.issue.path)));

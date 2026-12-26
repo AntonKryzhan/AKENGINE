@@ -59,10 +59,33 @@ void skinVertex(uint descriptor, inout vec3 p, inout vec3 n) {
 #ifndef AK_RT_SKIN
 void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
     uint descriptor = data[at+15];
-    if (descriptor != 0u) skinVertex(descriptor,p,n);
+    bool tree=(descriptor&0x80000000u)!=0u;
+    if (!tree && descriptor != 0u) skinVertex(descriptor,p,n);
     vec4 q = vec4(instanceVector(at),uintBitsToFloat(data[at+3]));
     vec3 scale = instanceVector(at+8);
-    if (surface.emission.w == 1.0 || surface.emission.w == 2.0) {
+    if (tree) {
+        uint row=data[1]+(descriptor&0x7fffffffu);
+        uint id=uint(gl_VertexIndex)-data[row+1u];
+        float height=max(.001,uintBitsToFloat(data[row+3u]));
+        vec3 wind=instanceVector(row+7u);
+        float t=uintBitsToFloat(data[data[1]+6289u])*wind.z;
+        float phase=scale.y*10.+float((data[at+11u]>>8u)%197u)*.67;
+        vec2 dir=vec2(cos(radians(wind.y)),sin(radians(wind.y)));
+        float gust=sin(t*1.72+phase)+.42*sin(t*3.35+phase*.6);
+        float f=clamp(p.y/height,0.,1.);
+        vec2 bend=dir*wind.x*min(1.,height*.55)*(.084+.112*gust+.047*sin(t*2.45+p.y+phase));
+        if (id<data[row+2u]) {
+            vec4 leaf=unpackUnorm4x8(data[row+25u+id*2u]);
+            float hz=uintBitsToFloat(data[row+11u]);
+            float rate=hz>0. ? hz*6.283185 : 8.+leaf.z*7.;
+            float a=6.283185*leaf.y+phase;
+            float wave=sin(rate*t+a)+.34*sin(rate*1.71*t+2.71*a);
+            float tip=leaf.x*leaf.x*leaf.w*wind.x*uintBitsToFloat(data[row+10u])*(.055+.13*leaf.z);
+            p+=tip*(.78+.27*gust)*(n*wave+vec3(dir.x,.35,dir.y)*.48*cos(rate*t+a));
+            n.y-=2.*f*dot(bend,n.xz)/height;
+        }
+        p.xz+=bend*f*f;
+    } else if (surface.emission.w == 1.0 || surface.emission.w == 2.0) {
         float height = surface.emission.w == 1.0 ? 0.85 : 5.0;
         float f = clamp(p.y/height,0.0,1.0);
         float t = uintBitsToFloat(data[data[1]+6289u])*1.72+scale.y*10.0+f*0.75;

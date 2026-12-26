@@ -165,6 +165,9 @@ native {
             let mut local: USize = mesh.ranges[j].material;
             if j < len(sections) { local = sections[j]; }
             mesh.ranges[j].material = first+local;
+            if mesh.canopy.key != 0 {
+                for k in 0..len(&mesh.levels) { mesh.levels[k].ranges[j].material = first+local; }
+            }
         }
         if len(&mesh.rig.clips) != 0 { library.animated = true; }
     }

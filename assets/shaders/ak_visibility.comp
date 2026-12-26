@@ -138,6 +138,18 @@ uint classify(uint at, uint meta, vec2 tangent) {
     float offAxis = (length(p.xy)+r)/(p.z-r);
     float px = 0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(scale.x,max(scale.y,scale.z))/(tangent.y*(p.z-r));
     float budget = scalar(3113);
+    if(word(meta+6)==4u) {
+        uint tree=word(at+15u)&0x7fffffffu;
+        uint realLevels=word(tree+12u);
+        float coverage=scalar(tree+3u)*px/float(work.height);
+        uint chosen=0u;
+        for(uint k=1u;k<realLevels;++k) if(coverage<=scalar(tree+16u+k)) chosen=k;
+        float cutoff=min(.055,scalar(tree+15u+realLevels)*.65);
+        if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=48.*budget &&
+           all(greaterThan(vector3(at+8),vec3(.0001))) &&
+           max(abs(scale.x-scale.z),abs(scale.x-scale.y))<.05*scale.x) chosen=realLevels;
+        return chosen>=3u ? chosen+2u : chosen;
+    }
     if (levels==3u && scalar(meta+5)>0.0 && scalar(meta+5)*px<=budget) {
         if (word(meta+6)!=3u) return 2u;
         // Full spherical coverage. Mirrored and stretched instances keep geometry.
@@ -164,7 +176,7 @@ void selectLod(uint lane, uint group, vec2 tangent) {
     if (lane<word(meta+1)) {
         uint lod = classify(word(meta)+lane*16,meta,tangent);
         data[data[1]+word(meta+3)+lane]=lod;
-        atomicAdd(masks[lod],1u);
+        atomicAdd(masks[lod>4u ? 2u : lod],1u);
     }
     barrier();
     if (lane<5u && masks[lane]!=0u) atomicAdd(data[data[1]+24+lane],masks[lane]);

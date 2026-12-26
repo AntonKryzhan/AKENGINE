@@ -20,6 +20,8 @@ layout(location=5) flat out uint objectId;
 #define AK_PINE_VERTEX
 #include "ak_pine.glsl"
 layout(location=4) flat out vec2 pineFrame;
+layout(location=6) flat out uint plantAtlas;
+layout(location=7) out vec3 plantTint;
 layout(location = 3) flat out float motionKey;
 #else
 layout(std430,set=1,binding=4) readonly buffer ParticleTable { uint data[]; };
@@ -35,10 +37,22 @@ void main() {
     objectId=surface.pages.y;
 #endif
     motionKey=-1.0;
-    pineFrame=vec2(-1,0);
+    pineFrame=vec2(-1,0); plantAtlas=0u; plantTint=vec3(1);
     if (list != 0) {
         uint at=data[1]+data[data[1]+list+gl_InstanceIndex];
-        if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p,n);
+        uint descriptor=data[at+15u];
+        if((descriptor&0x80000000u)!=0u) {
+            uint tree=descriptor&0x7fffffffu;
+            uint row=data[1]+tree;
+            uint vertex=uint(gl_VertexIndex)-data[row+1u];
+            if(vertex>=data[row+2u]) {
+                plantAtlas=data[row];
+                pineFrame=akPineFace(at,p,n,tree);
+            } else {
+                uint tint=data[row+24u+2u*vertex];
+                plantTint=vec3((uvec3(tint)>>uvec3(0,10,20))&1023u)/255.75;
+            }
+        } else if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p,n,0u);
         instanceTransform(at,p,n);
         uint key=data[at+11]>>8;
 #ifdef AK_OBJECT_ID

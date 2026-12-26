@@ -16,7 +16,7 @@ native {
     }
 
     fn ak_gl_path(path: Slice<U8>) -> Bool {
-        return ak_asset_has_extension(path,utf8_bytes(".fbx")) || ak_asset_has_extension(path,utf8_bytes(".gltf")) || ak_asset_has_extension(path,utf8_bytes(".glb"));
+        return ak_asset_has_extension(path,utf8_bytes(".treegen")) || ak_asset_has_extension(path,utf8_bytes(".fbx")) || ak_asset_has_extension(path,utf8_bytes(".gltf")) || ak_asset_has_extension(path,utf8_bytes(".glb"));
     }
     fn ak_gl_get(doc: &JsonDocument, id: USize, name: Utf8) -> USize { return json_member(doc,id,utf8_bytes(name)); }
     fn ak_gl_eq(doc: &JsonDocument, id: USize, name: Utf8) -> Bool {

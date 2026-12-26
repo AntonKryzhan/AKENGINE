@@ -186,16 +186,19 @@ native {
             } else if kind == 12 {
                 caption = "Select material"; pattern = "Material|*.akmat;*.mtl;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|"; suffix = "akmat";
             } else if kind == 13 {
-                caption = "Select mesh"; pattern = "Model|*.obj;*.fbx;*.gltf;*.glb|"; suffix = "obj";
+                caption = "Select mesh"; pattern = "Model|*.obj;*.fbx;*.gltf;*.glb;*.treegen|"; suffix = "obj";
             } else if kind == 16 {
                 caption = "Register project scene";
                 if save { caption = "Create project scene"; }
                 pattern = "AK Scene (*.akscene)|*.akscene|"; suffix = "akscene";
             } else if kind == 14 {
                 caption = "Open project"; pattern = "AK project|project.akproject|"; suffix = "akproject";
+            } else if kind == 17 {
+                caption = "Save TreeGen model in Assets";
+                pattern = "TreeGen model (*.treegen)|*.treegen|"; suffix = "treegen";
             } else if kind == 5 {
                 caption = "Import into Assets";
-                pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB)|*.obj;*.fbx;*.gltf;*.glb|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";
+                pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.treegen;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB, TreeGen)|*.obj;*.fbx;*.gltf;*.glb;*.treegen|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";
             }
             let proc_: RawFnPtr = os_library_procedure(&gui,utf8_bytes(symbol));
             let detail: RawFnPtr = os_library_procedure(&gui,utf8_bytes("CommDlgExtendedError"));
