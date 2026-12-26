@@ -97,6 +97,17 @@ WASD — движение, Shift — бег, пробел — прыжок. Мы
 - Лес разбивается на группы по 64 экземпляра для проверки видимости. Встроенная растительность и статические модели из папок `Vegetation` подгружаются по расстоянию.
 - Для плотных групп встроенной растительности добавлены экспериментальные процедурные пересечения лучей. Их работу на аппаратной трассировке ещё предстоит проверить.
 
+### Проверка сборки R01
+
+Для повторяемой сборки возьмите [закреплённую ревизию DLM](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0). Укажите её корень в `DLM_HOME`, добавьте `target\release` и MinGW-w64 UCRT в PATH. Нужны Python 3.9+ и Git. Первый запуск проверяет зависимости, второй собирает оба приложения, DLL и тест совместимости. Для автономной сборки задайте `AK_CODEC_DIR` с исходниками ufbx и stb_image.
+
+```powershell
+python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe --check-only
+python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe
+```
+
+Сверить новую сборку с предыдущей можно с помощью `--output build/Repeat --compare build/Win64/build.json`. В CMake тот же комплект собирает цель `ak_win64_bundle`. Скриптовый модуль из tools/scriptprobe предназначен только для проверки.
+
 ### Быстрый старт
 
 Закройте редактор и плеер. Распакуйте оба архива GAME6 с заменой в папку движка, где лежат `ak_editor.exe` и каталог `Aster`. Обновление содержит редактор и обе копии плеера. Файлы запуска остаются от FPS8. Для ASTER нужен установленный проект с ресурсами. Обновление сохраняет ваши сцены и настройки.
@@ -205,6 +216,10 @@ In **Post FX → Lens** or **Optics**, click **AF Off** next to Focus. The camer
 - Distant built-in pines blend three of 81 views. Vulkan bakes the atlas into BC3 and BC5 blocks and caches it in `.akcache/oct`.
 - Visibility runs in groups of 64 instances. Built-in foliage and static assets under `Vegetation` directories stream by distance.
 - Dense built-in stands have experimental procedural ray intersections. Hardware ray tracing validation is pending.
+
+### R01 build verification
+
+Use Python 3.9+, Git and the [pinned DLM checkout](scripts/dlm_sdk.json). Build `dlm` using `cargo build --release --locked --bin dlm` there. Set `DLM_HOME` to that checkout and put its `target/release` and MinGW-w64 UCRT on PATH. The R01 commands above check dependencies and build both hosts and the test module. CMake exposes the same bundle as `ak_win64_bundle`. See the [Windows CI steps](.github/workflows/ak-win64.yml) for the offline rebuild and DLL loading checks.
 
 ### Build and run
 

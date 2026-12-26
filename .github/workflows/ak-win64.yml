@@ -1,0 +1,97 @@
+name: AKENGINE Win64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ak-win64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reproduce:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUST_MIN_STACK: '33554432'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: sdk
+        name: Read pinned DLM revision
+        shell: pwsh
+        run: |
+          $pin = (Get-Content scripts/dlm_sdk.json -Raw | ConvertFrom-Json).revision
+          if ($pin -notmatch '^[0-9a-f]{40}$') { throw 'Invalid DLM revision' }
+          "revision=$pin" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          repository: AntonKryzhan/DLM
+          ref: ${{ steps.sdk.outputs.revision }}
+          path: .sdk/DLM
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Build the selected compiler
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path .sdk/DLM).Path
+          $ucrt = Join-Path $env:RUNNER_TEMP 'msys64\ucrt64\bin'
+          if (!(Test-Path "$ucrt\gcc.exe")) { throw "UCRT64 missing at $ucrt" }
+          $ucrt >> $env:GITHUB_PATH
+          "$root\target\release" >> $env:GITHUB_PATH
+          "DLM_HOME=$root" >> $env:GITHUB_ENV
+          "DLM_PATH=$root\lib" >> $env:GITHUB_ENV
+          cargo build --manifest-path "$root\Cargo.toml" --locked --release --bin dlm
+      - name: Exercise missing SDK files, ABI, CRT, cache and rollback
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          python scripts/test_sdk.py --lib "$env:DLM_HOME\lib" 2>&1 | Tee-Object build/sdk.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import sys,pathlib; sys.path.insert(0,'scripts'); import asset_codecs; asset_codecs.sources(pathlib.Path('build'))"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "AK_CODEC_DIR=$pwd\build\codec-src" >> $env:GITHUB_ENV
+      - name: Validate CMake graph and build Win64
+        shell: pwsh
+        run: |
+          cmake -S . -B build/cmake -G Ninja "-DAK_DLM_EXECUTABLE=$env:DLM_HOME/target/release/dlm.exe" "-DAK_DLM_LIBRARY=$env:DLM_HOME/lib" -DAK_DLM_SDK_LOCKED=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/cmake --target ak_win64_bundle 2>&1 | Tee-Object build/first.log
+          exit $LASTEXITCODE
+      - name: Rebuild offline in a separate path and compare all files
+        shell: pwsh
+        run: |
+          python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe --output "build/Повтор Win64" --compare build/cmake/Win64/build.json 2>&1 | Tee-Object build/repeat.log
+          exit $LASTEXITCODE
+      - name: Load the same DLL in both hosts and exercise ABI v1 to v2 reloads
+        shell: pwsh
+        run: |
+          $bin = (Resolve-Path 'build/Повтор Win64').Path
+          python tools/scriptprobe/test_scripts.py --editor "$bin/ak_editor.exe" --player "$bin/ak_player.exe" --probe "$bin/ak_scriptprobe.exe" --prebuilt "$bin/test.akdlm" --dlm (Get-Command dlm.exe).Source --lib "$env:DLM_HOME\lib" --windows-cc (Get-Command gcc.exe).Source 2>&1 | Tee-Object build/hosts.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AKENGINE-Win64-${{ github.sha }}
+          path: |
+            build/*.log
+            build/cmake/Win64/*.json
+            build/Повтор Win64/*.json
+            build/cmake/ak_*_dependencies.txt
+          if-no-files-found: warn

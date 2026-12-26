@@ -7,9 +7,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dlm_binary_directory}"
     COMMAND ${dlm_command} build --allow-unsafe --lib "${dlm_modules}" --lib "${AK_DLM_LIBRARY}"
         --target executable "${dlm_assetc}" -o "${assetc_binary}"
-    DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} "${AK_DLM_LIBRARY}/std/native_os.dlm"
-        "${dlm_assetc}" "${dlm_modules}/ak/asset_path.dlm" "${dlm_modules}/ak/assets.dlm"
-        "${dlm_modules}/ak/asset_package.dlm" "${dlm_modules}/ak/text.dlm"
+    DEPENDS "${AK_DLM_EXECUTABLE}" ${dlm_compiler_dep} ${dlm_assetc_inputs}
     VERBATIM
 )
 

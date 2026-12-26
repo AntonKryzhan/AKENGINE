@@ -1,5 +1,6 @@
 """Build game/*.dlm as a versioned AKENGINE behaviour module."""
 import argparse
+import ak_sdk
 import hashlib
 import os
 from pathlib import Path
@@ -10,9 +11,9 @@ import sys
 import tempfile
 import time
 
-MODULES = Path(__file__).resolve().parents[1] / "engine/dlm"
+MODULES = ak_sdk.MODULES
 HOOKS = ("start", "fixed", "after", "event", "reload", "stop")
-TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
+TOKEN = ak_sdk.TOKEN
 FUNCTION = re.compile(r"\bfn\s+([A-Za-z][A-Za-z0-9_]{0,47})_(" + "|".join(HOOKS) + r")\s*\(")
 
 
@@ -86,21 +87,17 @@ def registry(project, allow_empty=False):
     return "\n".join(lines), sorted(classes)
 
 
-def atomic_write(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        os.replace(f.name, path)
-    finally:
-        Path(f.name).unlink(missing_ok=True)
+atomic_write = ak_sdk.atomic_write
 
 
-def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False):
+def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False, runner=None):
     adapter, classes = registry(project, allow_empty)
     if not classes:
         return
+    compiler = ak_sdk.executable(compiler)
+    lib = ak_sdk.library(compiler, lib)
+    ak_sdk.dependencies([], lib, project, adapter)
+    ak_sdk.compare_abi(ak_sdk.abi_digests(), "records")
     suffix = ".dll" if windows_cc or os.name == "nt" else ".so"
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         entry = Path(temp) / "ak_script_entry.dlm"
@@ -115,8 +112,17 @@ def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False)
             cc = [windows_cc]
             if Path(windows_cc).stem.lower() == "zig":
                 cc.extend(["cc", "-target", "x86_64-windows-gnu"])
-            commands.append(cc + ["-shared", "-O2", f"{binary}.c", "-o", str(binary)])
+            # MinGW hashes the full output path for the default DLL base. Pin only
+            # the preferred address, keeping relocations and ASLR enabled.
+            flags = [] if Path(windows_cc).stem.lower() == "zig" else [
+                "-static", "-s", "-Wl,--no-insert-timestamp,--image-base,0x180000000,--dynamicbase", "-ffp-contract=off", "-fno-fast-math"]
+            commands.append(cc + ["-shared", "-O2", *flags, f"{binary}.c", "-o", str(binary)])
         for command in commands:
+            if windows_cc and command is commands[-1]:
+                ak_sdk.compare_abi(ak_sdk.layout_digests(Path(f"{binary}.c").read_bytes()), "layouts")
+            if runner:
+                runner(command)
+                continue
             proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if proc.returncode:
                 raise ValueError(proc.stdout.decode("utf-8", "replace").strip())
@@ -129,6 +135,7 @@ def build(project, output, compiler, lib, *, windows_cc=None, allow_empty=False)
             raise ValueError(f"Conflicting script image {image}")
         atomic_write(output, f"AKDLM 1 {digest}\n".encode("ascii"))
         print(f"{output}  {digest}  {', '.join(classes)}", flush=True)
+        return image
 
 
 def fingerprint(project):
@@ -142,6 +149,7 @@ def main():
     parser.add_argument("-o", "--output", required=True, type=Path)
     parser.add_argument("--dlm", default=shutil.which("dlm") or "dlm")
     parser.add_argument("--lib", type=Path, help="DLM standard library")
+    parser.add_argument("--windows-cc", help="Compile a Win64 DLL with this MinGW-w64 compiler or Zig")
     parser.add_argument("--watch", action="store_true")
     args = parser.parse_args()
     project, output = args.project.resolve(), args.output.resolve()
@@ -159,7 +167,7 @@ def main():
                     if current != fingerprint(project):
                         continue
                 previous = current
-                build(project, output, args.dlm, args.lib)
+                build(project, output, args.dlm, args.lib, windows_cc=args.windows_cc)
                 diagnostics.unlink(missing_ok=True)
         except (ValueError, OSError) as exc:
             print(exc, file=sys.stderr, flush=True)

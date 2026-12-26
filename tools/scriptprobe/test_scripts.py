@@ -41,6 +41,9 @@ def verify(args, work):
     module = work / "logic.akdlm"
     compiler = [sys.executable, BUILDER, project, "-o", module, "--dlm", args.dlm, "--lib", args.lib]
 
+    if args.windows_cc:
+        compiler.extend(["--windows-cc", args.windows_cc])
+
     def build(tag, text):
         code.write_text(text, encoding="utf-8")
         run(*compiler)
@@ -83,6 +86,18 @@ def verify(args, work):
     edit(base, "select Box", "script.add Motor", "script.param 0 6", "script.target 3", "script.channel 4",
          "script.add Watch", "script.channel 4", "script.up", "script.down", "script.remove",
          "edit.undo", "edit.redo", "edit.undo", save=scene, export=package)
+    if args.prebuilt:
+        # Keep the published manifest read-only. The probe later swaps a
+        # different local manifest to exercise rejected and successful reloads.
+        manifest = Path(args.prebuilt).resolve()
+        run(args.editor, scene, "--headless", "--scripts", manifest,
+            "--edit", "simulate 60", "--save", editor)
+        stats = run(args.player, scene, "--headless", "--ticks", "60", "--scripts", manifest,
+                    "--save", player, "--stream-stats")
+        require("components=2" in stats and "delivered=33" in stats and "traces=120" in stats and
+                player.read_bytes() == editor.read_bytes(), "Prebuilt module differs between Editor and Player")
+        print("Prebuilt module, 60 ticks, Editor and Player matched:", manifest.read_text().strip())
+
     previous = package.read_bytes()
     marker = Path(f"{module}.error")
     marker.write_text("invalid script", encoding="utf-8")
@@ -689,6 +704,8 @@ native {
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prebuilt", type=Path, help="Also test an existing trusted scriptprobe manifest")
+    parser.add_argument("--windows-cc", help="Build reload candidates with the same MinGW-w64 compiler")
     for name in ("dlm", "lib", "editor", "player", "probe"):
         parser.add_argument("--" + name, required=True)
     with tempfile.TemporaryDirectory(prefix="ak dlm ") as root:

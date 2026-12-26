@@ -1,5 +1,11 @@
 # AK Engine State
 
+## R01 · Reproducible DLM builds
+
+The shared SDK checker resolves actual entry point imports for CMake, Win64 and script builds. The lock records the DLM revision, library digest and script ABI layouts. The optional Win64 bundle stages both hosts, a script probe and a versioned module before replacing any working outputs. The original CLI options, scene files and AKDLM 1 format are unchanged.
+
+Changes cover AKNativeDLM, the Editor, Player and asset compiler CMake dependencies, SDK metadata, codec pins, both builders, SDK and script integration tests, the Windows workflow and roadmap links. Linux checks passed for the asset compiler, five C++ command and scene probes, twelve SDK tests, the DLM script suite with one prebuilt module in both hosts, and the Publish suite including a Win64 cross-export. The VS 2022 generator is unavailable on Linux, so windows-vs-debug could not configure or build. Native Windows acceptance requires the Windows run and its reports. R02 follows with mandatory test profiles.
+
 ## Roadmap · 26 December 2026
 
 [Next patch R01](tasks/NEXT_PATCH.md) starts with a reproducible Windows x64 build of the DLM editor, player and script module. [R02 and R03](ENGINE_ROADMAP.md#r02) cover mandatory tests and the first game through Publish. Viewport work continues alongside these milestones under [R08](ENGINE_ROADMAP.md#r08) and [R14](ENGINE_ROADMAP.md#r14).

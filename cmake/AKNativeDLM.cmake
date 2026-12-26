@@ -1,11 +1,11 @@
 find_program(AK_DLM_EXECUTABLE NAMES dlm
-    HINTS "${PROJECT_SOURCE_DIR}/../DLM/target/release" "${PROJECT_SOURCE_DIR}/../DLM/DLM-OUT/bin"
+    HINTS ENV DLM_HOME "$ENV{DLM_HOME}/bin" "${PROJECT_SOURCE_DIR}/../DLM/target/release" "${PROJECT_SOURCE_DIR}/../DLM/DLM-OUT/bin"
     REQUIRED
 )
 
 get_filename_component(dlm_bin_dir "${AK_DLM_EXECUTABLE}" DIRECTORY)
-find_path(AK_DLM_LIBRARY NAMES std/native_os.dlm
-    HINTS "${dlm_bin_dir}/../lib" "${dlm_bin_dir}/../../lib" "${PROJECT_SOURCE_DIR}/../DLM/lib"
+find_path(AK_DLM_LIBRARY NAMES std/native_os.dlm std/native_binary.dlm std/json.dlm
+    HINTS "$ENV{DLM_HOME}/lib" "${dlm_bin_dir}/../lib" "${dlm_bin_dir}/../../lib" "${PROJECT_SOURCE_DIR}/../DLM/lib"
     REQUIRED
 )
 set(AK_DLM_CC "" CACHE FILEPATH "C compiler for DLM native executables")
@@ -25,36 +25,65 @@ endif()
 
 set(dlm_modules "${PROJECT_SOURCE_DIR}/engine/dlm")
 set(AK_GAME_DLM "" CACHE PATH "Project DLM root containing game/scripts.dlm")
-set(dlm_game_modules
-    "${dlm_modules}/ak/jobs.dlm"
-    "${dlm_modules}/ak/profile.dlm" "${dlm_modules}/ak/profile_export.dlm" "${dlm_modules}/ak/profile_view.dlm"
-    "${dlm_modules}/ak/controls.dlm" "${dlm_modules}/ak/gamepad.dlm" "${dlm_modules}/ak/archive.dlm"
-    "${dlm_modules}/ak/vfx.dlm" "${dlm_modules}/ak/vfx_render.dlm"
-    "${dlm_modules}/ak/ai_types.dlm" "${dlm_modules}/ak/navmesh.dlm" "${dlm_modules}/ak/pathfinding.dlm"
-    "${dlm_modules}/ak/ai_state.dlm" "${dlm_modules}/ak/behavior.dlm" "${dlm_modules}/ak/agents.dlm"
-    "${dlm_modules}/ak/media.dlm" "${dlm_modules}/ak/wave.dlm" "${dlm_modules}/ak/sound_device.dlm"
-    "${dlm_modules}/ak/mixer.dlm" "${dlm_modules}/ak/timeline.dlm"
-    "${dlm_modules}/ak/level_io.dlm" "${dlm_modules}/ak/flow.dlm" "${dlm_modules}/ak/level_overlay.dlm"
-    "${dlm_modules}/ak/savegame.dlm" "${dlm_modules}/ak/pause.dlm"
-    "${dlm_modules}/ak/widget.dlm" "${dlm_modules}/ak/typing.dlm" "${dlm_modules}/ak/painter.dlm"
-    "${dlm_modules}/ak/ui_layout.dlm" "${dlm_modules}/ak/ui_paint.dlm" "${dlm_modules}/ak/ui_events.dlm"
-    "${AK_DLM_LIBRARY}/std/native_font.dlm" "${AK_DLM_LIBRARY}/std/native_binary.dlm"
-    "${dlm_modules}/ak/hierarchy.dlm" "${dlm_modules}/ak/project.dlm"
-    "${dlm_modules}/ak/distribution.dlm" "${dlm_modules}/ak/install_os.dlm" "${dlm_modules}/ak/assets.dlm"
-    "${AK_DLM_LIBRARY}/std/native_library.dlm"
-    "${dlm_modules}/ak/script_api.dlm" "${dlm_modules}/ak/script_library.dlm"
-    "${dlm_modules}/ak/pool.dlm" "${dlm_modules}/ak/body_actions.dlm" "${dlm_modules}/ak/damage.dlm"
-    "${dlm_modules}/ak/armory.dlm" "${dlm_modules}/ak/fracture.dlm" "${dlm_modules}/ak/ballistics.dlm"
-    "${dlm_modules}/ak/script_host.dlm" "${dlm_modules}/ak/script_runtime.dlm"
-    "${dlm_modules}/ak/gameplay.dlm" "${dlm_modules}/game/bindings.dlm" "${dlm_modules}/game/scripts.dlm")
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+option(AK_DLM_SDK_LOCKED "Require the DLM checkout and standard library in scripts/dlm_sdk.json" OFF)
+set(dlm_sdk_flags --dlm "${AK_DLM_EXECUTABLE}" --lib "${AK_DLM_LIBRARY}")
+if(AK_DLM_SDK_LOCKED)
+    list(APPEND dlm_sdk_flags --locked)
+endif()
+set(dlm_scan_flags "")
 if(AK_GAME_DLM)
     if(NOT EXISTS "${AK_GAME_DLM}/game/scripts.dlm")
         message(FATAL_ERROR "AK_GAME_DLM must contain game/scripts.dlm")
     endif()
     file(GLOB_RECURSE project_scripts CONFIGURE_DEPENDS "${AK_GAME_DLM}/*.dlm")
     list(APPEND dlm_build_flags --lib "${AK_GAME_DLM}")
-    list(APPEND dlm_game_modules ${project_scripts})
+    list(APPEND dlm_scan_flags --project "${AK_GAME_DLM}")
 endif()
+# Keep the per-target dependency graph in sync with the standalone builder.
+function(ak_dlm_dependencies name entry)
+    set(checker "${PROJECT_SOURCE_DIR}/scripts/ak_sdk.py")
+    set(lock "${PROJECT_SOURCE_DIR}/scripts/dlm_sdk.json")
+    set(depfile "${CMAKE_BINARY_DIR}/ak_${name}_dependencies.txt")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${checker}" ${dlm_sdk_flags} ${dlm_scan_flags}
+                --entry "${PROJECT_SOURCE_DIR}/${entry}" --dependencies "${depfile}"
+        RESULT_VARIABLE status ERROR_VARIABLE reason
+    )
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "DLM SDK check failed for ${name}. ${reason}")
+    endif()
+    file(STRINGS "${depfile}" inputs ENCODING UTF-8)
+    list(APPEND inputs "${checker}" "${lock}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
+    set(dlm_${name}_inputs ${inputs} PARENT_SCOPE)
+endfunction()
+
+if(AK_BUILD_EDITOR AND NOT AK_USE_LEGACY_EDITOR)
+    ak_dlm_dependencies(editor editor/dlm/editor.dlm)
+endif()
+if(AK_BUILD_PLAYER)
+    ak_dlm_dependencies(player runtime/dlm/player.dlm)
+endif()
+if(AK_BUILD_ASSETC)
+    ak_dlm_dependencies(assetc tools/assetc/dlm/assetc.dlm)
+endif()
+
+if(AK_BUILD_EDITOR AND NOT AK_USE_LEGACY_EDITOR AND AK_BUILD_PLAYER)
+    set(AK_WIN64_CC "" CACHE FILEPATH "MinGW-w64 UCRT compiler for the standalone bundle")
+    set(bundle_flags ${dlm_sdk_flags} --script-project "${PROJECT_SOURCE_DIR}/tools/scriptprobe" --script-probe)
+    if(AK_WIN64_CC)
+        list(APPEND bundle_flags --cc "${AK_WIN64_CC}")
+    endif()
+    add_custom_target(ak_win64_bundle
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/build_win64.py"
+                ${bundle_flags} --output "${CMAKE_BINARY_DIR}/Win64"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        USES_TERMINAL VERBATIM
+    )
+    set_target_properties(ak_win64_bundle PROPERTIES FOLDER "Applications")
+endif()
+
 set(dlm_binary_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 if(CMAKE_CONFIGURATION_TYPES)
     string(APPEND dlm_binary_directory "/$<CONFIG>")

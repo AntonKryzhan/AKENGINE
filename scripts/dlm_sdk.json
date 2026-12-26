@@ -1,0 +1,37 @@
+{
+  "layouts": {
+    "AkBehaviourInfo": "9e9045e392eda43694843eccee54d5e0fe4b2d4ea162a4155d6d049e014692b7",
+    "AkMessage": "5085767f7121c012e469c1fdf08519dc4475502347247ae4587d5fc56010d008",
+    "AkObjectInfo": "0e150fe9acef30688f8fe27db0651823d80f384f78384fe970b609e552e19113",
+    "AkQuat": "576df2216bfce9655c5f7204ae8dfa8de99a8894f55d51fe12f88a2c911d8c37",
+    "AkQueryFilter": "3c4905ee72d399e0e927cea40f2d96815b86b002c97eede44e1ceb63ca214b7b",
+    "AkQueryHit": "68b2da61dcaa4e468fecb454b6b57be750e1aa2f4577eaf6799195a5eb808e1c",
+    "AkScriptContext": "4bafb755575b5045ba150cfac5596cba280a6dd561b04a191beac6482bde3c73",
+    "AkScriptOrigin": "343920889772cfa3d46b8032ee157e6062c33c91842cc66fce7fe5f799485123",
+    "AkScriptOutput": "a6191b09d93bae451efaca182fc613790d0c18e65b67e148a098e62b4ad84efe",
+    "AkScriptRef": "8090fe993ec6223683fb633f107c3c0fec573aba050b3a6874211b1323a6d329",
+    "AkScriptSignal": "c451275682143f78f8e301ce1ef51fa696f7a947f42fea25aa0078aebf368d2f",
+    "AkScriptTimer": "5bfb6799ab9898310c397b5a906b7caeb97b857444f960d739939b4a628598b9",
+    "AkScriptWorld": "de17873cf9157e02f7ea429f4dd14a6abbd4c7d85afcc37e2a6e1ded043197dc",
+    "AkVec3": "c6eebed734953065baf113092a75641b317ee6f714810f31940004b8e29e829a",
+    "AkWorldRequest": "da3cd73e3ec08c89f2f747718f5ec9d62baa105defcc5f0f00e1ab68e86aecfe"
+  },
+  "lib_sha256": "785be1cfdaae0c221d92b958da5eb80513bc37c628bf20bffb465fdda881477c",
+  "records": {
+    "AkBehaviourInfo": "f52e4f619daaa3a8b0bf0df9d1be363a4c7acdb9977770d55693732e002a11ea",
+    "AkMessage": "271dec93fa6d43a98aee42d8d8afdb8e0b0eb59e6dd1c015f7e45fdca922d5d1",
+    "AkObjectInfo": "c01c251d5fba9fc47262ab3f9a775288935d820372c00b37561ca4e239213cc3",
+    "AkQueryFilter": "075c4047f5e4956f891e59fbc2997cb1ce9e92f783e7991b29b4a2c7cc1888fb",
+    "AkQueryHit": "f050e2c20f02567576f23a5791fe24742716236daee514238cf5bb1385800b52",
+    "AkScriptContext": "deaf085e91359c60e1bb19ab6de35dd1f5643dac9eac74512b22b3fa30e42533",
+    "AkScriptOrigin": "a7415ab0e9379012e688d731471a366642e0d8fd52b0e476e0704598cb2bc1e8",
+    "AkScriptOutput": "82904fe3a0ecf12cd071baea5ec5eec41a6ca90c13fd78014225a93236394258",
+    "AkScriptRef": "78b1138539f26afe94072532c3c7bd8d6544a4d1ff540378f66c6bfd45e47b93",
+    "AkScriptSignal": "cf363006d5546290a7f58fea455a998950adf4fce81d0825a8852a0e8103d66e",
+    "AkScriptTimer": "62495ecf0bec507971476b86d60aed64b094937e82d4851359fcaa381343e1b8",
+    "AkScriptWorld": "54d9ea0d6f23b0ba56a7957cf1f8cc40bf0377602d50b20b1178c30a689074b1",
+    "AkWorldRequest": "90b2a4b9daa67474738851cb01ef420c64ab01d13cbcece0515237fbaff5022d"
+  },
+  "revision": "05cbce93a07e51b3e14c44b30079874cdb83ebb0",
+  "version": "dlm 0.152.1"
+}

@@ -15,6 +15,10 @@ _FILES = {
 _guard = Lock()
 
 
+def pinned_hashes():
+    return {name: value[1] for name, value in _FILES.items()}
+
+
 def sources(folder):
     with _guard:
         offline = os.getenv("AK_CODEC_DIR")

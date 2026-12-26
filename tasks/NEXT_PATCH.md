@@ -18,7 +18,7 @@
 | `std/native_library.dlm` | [Загрузчик скриптов](../engine/dlm/ak/script_library.dlm) |
 | `std/native_font.dlm` | [Отрисовка текста](../engine/dlm/ak/painter.dlm) |
 
-С таким `--lib` текущий [build_win64.py](../scripts/build_win64.py) завершается с кодом 2 и сообщением `Pass --lib pointing to DLM's lib directory`. В [дереве DLM 05cbce9](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0/lib/std) эти файлы есть. Для контрольного теста используйте временную копию библиотеки с исключёнными модулями. Установленный SDK должен остаться неизменным.
+До R01 с таким `--lib` [build_win64.py](../scripts/build_win64.py) завершается с кодом 2 и сообщением `Pass --lib pointing to DLM's lib directory`. В [дереве DLM 05cbce9](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0/lib/std) эти файлы есть. Для контрольного теста используйте временную копию библиотеки с исключёнными модулями. Установленный SDK должен остаться неизменным.
 
 ## Границы первого патча
 
@@ -27,7 +27,18 @@
 - [ ] Получить три артефакта одним воспроизводимым путём. Для DLL использовать [скрипты тестового проекта](../tools/scriptprobe/game/logic.dlm), сверить ABI и загрузку в обоих процессах через [интеграционную проверку](../tools/scriptprobe/test_scripts.py).
 - [ ] Выполнить минимальный запуск CI на Windows. Сохранить SHA, команды, версии, состав PE, хеши, коды возврата и журналы. Проверить, что неполный SDK останавливает сборку и сохраняет последний исправный результат.
 
-### Текущие команды для сравнения
+### Проверка реализованного пути R01
+
+```powershell
+python scripts/test_sdk.py --lib "$env:DLM_HOME\lib"
+python scripts/build_win64.py --locked --lib "$env:DLM_HOME\lib" --script-project tools/scriptprobe --script-probe --output build/Win64
+python scripts/build_win64.py --locked --lib "$env:DLM_HOME\lib" --script-project tools/scriptprobe --script-probe --output "build/Повтор Win64" --compare build/Win64/build.json
+python tools/scriptprobe/test_scripts.py --editor build/Win64/ak_editor.exe --player build/Win64/ak_player.exe --probe build/Win64/ak_scriptprobe.exe --prebuilt build/Win64/test.akdlm --dlm (Get-Command dlm.exe).Source --lib "$env:DLM_HOME\lib" --windows-cc (Get-Command gcc.exe).Source
+```
+
+[Проверки Windows](../.github/workflows/ak-win64.yml) сохраняют журналы и отчёты для SHA. Для повторной сборки укажите локальный кэш через `AK_CODEC_DIR`. При проверке существующего комплекта добавьте `--verify-only` к параметрам его сборки. Метка `--locked` требует исходного дерева DLM с закреплённой ревизией.
+
+### Исходные команды для сравнения
 
 В PowerShell из корня репозитория при настроенном PATH, `DLM_HOME` и совместимом наборе инструментов выполните существующие команды.
 
@@ -37,7 +48,7 @@ python scripts/build_win64.py --verify-only
 python scripts/build_scripts.py tools/scriptprobe --lib "$env:DLM_HOME\lib" -o build/Win64/test.akdlm
 ```
 
-Сейчас `--verify-only` проверяет импорты двух EXE. Для приёмки R01 отдельно нужны проверка DLL, её загрузка и результаты повторной сборки.
+Без `--script-project` режим `--verify-only` сохраняет проверку двух EXE. С проектом он дополнительно проверяет манифест, хеш DLL, архитектуру, импорты и экспортируемые функции.
 
 ## Условия приёмки
 
