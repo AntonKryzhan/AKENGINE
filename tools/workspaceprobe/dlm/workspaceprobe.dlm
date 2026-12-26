@@ -3016,6 +3016,119 @@ native {
         return probe_rounds();
     }
 
+    fn probe_cards_wait(app: &mut AkEditor, pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>) -> Bool {
+        let start: U64 = os_monotonic_ns();
+        while true {
+            ak_cards_tick(app,pending);
+            if len(&*pending) == 0 && app.browser.check == 0 { return true; }
+            if os_monotonic_ns()-start > 30000000000 { return false; }
+        }
+    }
+
+    fn probe_asset_cards() -> I32 {
+        let mut a: AkEditor = zero<AkEditor>();
+        let r: AkWorkspace = ak_workspace(1440,900);
+        let mut jobs: Buffer<Resource<AkBootThread,ak_boot_drop>> = buffer<Resource<AkBootThread,ak_boot_drop>>(0);
+        let root: Slice<U8> = utf8_bytes("cards/Assets");
+        a.doc.root = ak_text_copy(root); a.view = ak_view_default();
+        if os_make_directories(utf8_bytes("cards/Assets/.akrefs")) != 0 || !ak_edit_new(&mut a.doc,false) { return 1; }
+        let mesh: Slice<U8> = utf8_bytes("cards/Assets/model.obj");
+        let obj: Slice<U8> = utf8_bytes("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        if os_file_write_atomic(mesh,obj) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/cracked.obj"),utf8_bytes("f 1 2 3\n")) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/blue.mtl"),utf8_bytes("newmtl Blue\nKd 0.1 0.2 0.9\n")) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/survey.xyz"),utf8_bytes("750000,500000,0\n750001 500002 1\n")) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/noise.pts"),utf8_bytes("1\nnot a point\n")) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/survey.las"),utf8_bytes("LAS")) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/.akrefs/ignored.obj"),obj) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/model.akgrade"),obj) != 0 { return 2; }
+        let mut wav: Buffer<U8> = ak_wave_header(2);
+        resize(&mut wav,52); wav[45] = 100;
+        let mut tga: Buffer<U8> = buffer<U8>(21);
+        tga[2] = 2; tga[12] = 1; tga[14] = 1; tga[16] = 24; tga[20] = 255;
+        let side: Slice<U8> = utf8_bytes("cards/Assets/model.obj.akimport");
+        let meta: Buffer<U8> = ak_texture_settings(AkTextureImport(1,0,false,false,false));
+        if os_file_write_atomic(utf8_bytes("cards/Assets/pop.wav"),slice(&wav,0,len(&wav))) != 0 ||
+            os_file_write_atomic(utf8_bytes("cards/Assets/chip.tga"),slice(&tga,0,len(&tga))) != 0 ||
+            os_file_write_atomic(side,slice(&meta,0,len(&meta))) != 0 { return 3; }
+        if !ak_edit_create(&mut a.doc,2,zero<AkWorldPosition>(),utf8_bytes("model.obj")) ||
+            !ak_edit_save(&mut a.doc,utf8_bytes("cards/Assets/sample.akscene")) { return 4; }
+        let pak: Slice<U8> = utf8_bytes("cards/demo.akpak");
+        if !ak_edit_export_game(&mut a.doc,pak) { return 5; }
+        if !ak_prefab_save(&mut a.doc,utf8_bytes("sample.akprefab"),false) { return 6; }
+        if !ak_editor_index(&mut a,false) || len(&a.manifest.records) != 10 { return 7; }
+        let list: Array<Utf8,10> = array<Array<Utf8,10>>("model.obj","cracked.obj","blue.mtl","survey.xyz",
+            "noise.pts","survey.las","pop.wav","chip.tga","sample.akscene","sample.akprefab");
+        let expected: Array<U32,10> = array<Array<U32,10>>(1,2,1,6,2,5,1,1,1,1);
+        let mut idx: Array<USize,10> = zero<Array<USize,10>>();
+        for i in 0..10 {
+            let at: USize = ak_browser_find(&a.manifest,utf8_bytes(list[i]));
+            if at < 7 || at >= 17 { return 8; }
+            idx[i] = at-7;
+        }
+        let revision: U64 = a.doc.live.revision;
+        let guid: AkAssetGuid = a.manifest.records[idx[0]].guid;
+        if !ak_browser_select(&mut a.browser,&a.manifest,&a.doc.root,idx[0]+7) || a.browser.preview.width != 0 { return 9; }
+        ak_cards_tick(&mut a,&mut jobs);
+        if len(&jobs) == 0 { return 10; }
+        ak_cards_build(&mut a,pak);
+        if !probe_cards_wait(&mut a,&mut jobs) || a.doc.live.revision != revision || a.browser.preview.width != 64 { return 11; }
+        for i in 0..10 {
+            let state: &AkCardState = &a.browser.cards[idx[i]];
+            if state.check != expected[i] {
+                os_console(utf8_bytes(ak_card_check_title(state.check)),true); os_console(utf8_bytes("   "),true);
+                os_console(utf8_bytes(list[i]),true); os_console(slice(&state.detail,0,len(&state.detail)),true);
+                return 20+cast<I32>(i);
+            }
+            if state.pack.state != 3 && i != 0 { return 30+cast<I32>(i); }
+        }
+        if a.browser.cards[idx[0]].pack.state != 1 || len(&a.desk.thumbs) != 7 { return 40; }
+        if !ak_editor_browser(&mut a,utf8_bytes("sort"),utf8_bytes("Status")) ||
+            a.browser.cards[a.browser.order[0]].check != 2 || !ak_editor_browser(&mut a,utf8_bytes("state"),utf8_bytes("Issues")) { return 41; }
+        let rows: AkShelfRows = ak_shelf_rows(&a,r.contents);
+        if len(&rows.entries) != 2 { return 42; }
+        a.browser.filter = 0;
+        ak_asset_write_guid(&mut a.desk.filter,guid);
+        let hits: AkShelfRows = ak_shelf_rows(&a,r.contents);
+        if len(&hits.entries) != 1 || hits.entries[0] != idx[0]+7 { return 43; }
+        resize(&mut a.desk.filter,0);
+        if !ak_editor_browser(&mut a,utf8_bytes("type"),utf8_bytes("Cloud")) { return 44; }
+        let clouds: AkShelfRows = ak_shelf_rows(&a,r.contents);
+        if len(&clouds.entries) != 3 { return 45; }
+        a.browser.kind = 0;
+        let mut c: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut c.frame,1440,900) || r.shelf_tools[10].w == 0 { return 46; }
+        ak_shelf_draw(&mut c,&mut a,r);
+        let info: AkRect = r.shelf_tools[8];
+        ak_shelf_press(&mut a,r,info.x+1,info.y+1);
+        if !a.browser.info { return 47; }
+        ak_card_info_draw(&mut c,r,&a);
+        let copy: AkRect = ak_card_info_rect(r,0);
+        let click: Array<U64,4> = array<Array<U64,4>>(2,0,0,1);
+        if !ak_card_info_mouse(&mut a,r,copy.x+1,copy.y+1,&click) ||
+            !ak_text_contains(slice(&a.text_clip,0,len(&a.text_clip)),utf8_bytes("Packed")) { return 48; }
+        let other: Buffer<U8> = ak_texture_settings(AkTextureImport(2,0,false,false,false));
+        if os_file_write_atomic(side,slice(&other,0,len(&other))) != 0 { return 49; }
+        let retry: AkRect = ak_card_info_rect(r,1);
+        if !ak_card_info_mouse(&mut a,r,retry.x+1,retry.y+1,&click) || !probe_cards_wait(&mut a,&mut jobs) ||
+            a.browser.cards[idx[0]].pack.state != 2 || a.browser.cards[idx[0]].check != 1 { return 50; }
+        if os_file_write_atomic(side,slice(&meta,0,len(&meta))) != 0 ||
+            os_file_write_atomic(mesh,utf8_bytes("v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\n")) != 0 { return 51; }
+        ak_cards_reset(&mut a,true);
+        if !probe_cards_wait(&mut a,&mut jobs) || a.browser.cards[idx[0]].pack.state != 2 ||
+            !ak_asset_same_guid(guid,a.manifest.records[idx[0]].guid) { return 52; }
+        if os_file_write_atomic(pak,utf8_bytes("corrupt")) != 0 { return 53; }
+        ak_cards_reset(&mut a,true);
+        if !probe_cards_wait(&mut a,&mut jobs) || a.browser.cards[idx[0]].pack.state != 5 { return 54; }
+        let check: AkRect = r.shelf_tools[10];
+        ak_shelf_press(&mut a,r,check.x+1,check.y+1);
+        ak_cards_tick(&mut a,&mut jobs);
+        if a.browser.check != 1 || len(&jobs) != 1 { return 55; }
+        ak_shelf_press(&mut a,r,check.x+1,check.y+1);
+        if !probe_cards_wait(&mut a,&mut jobs) || a.browser.cards[idx[0]].pack.state != 0 { return 56; }
+        return 0;
+    }
+
     fn probe_editor_seven() -> I32 {
         // Independent, topocentric geometric directions, no refraction. Moshier, UTC, sea level.
         let mut clock: AkGeoClock = zero<AkGeoClock>();
@@ -3298,6 +3411,7 @@ native {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
             let mode: Buffer<U8> = os_arg(0);
+            if ak_edit_equal(&mode,utf8_bytes("--asset-cards")) { return probe_asset_cards(); }
             if ak_edit_equal(&mode,utf8_bytes("--editor-seven")) { return probe_editor_seven(); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-next")) { return probe_next_studio(3); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-next-vulkan")) { return probe_next_studio(2); }

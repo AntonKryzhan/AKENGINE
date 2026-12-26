@@ -3,7 +3,15 @@ import ak.editor.import_assets
 
 native {
     record AkFolderRow repr(C) { index: USize; end: USize; count: USize; }
+    record AkPackageMark repr(C) {
+        state: U32; bytes: U64; hash: U64; side: Bool; side_hash: U64;
+    }
+    record AkCardState repr(C) {
+        check: U32; pack: AkPackageMark; detail: Buffer<U8>; hash: U64;
+    }
     record AkBrowser repr(C) {
+        cards: Buffer<AkCardState>; generation: U64; filter: U32; info: Bool; reorder: Bool;
+        check: U32; cursor: USize; archive: Buffer<U8>; base: Buffer<U8>;
         folders: Buffer<AkFolderRow>; browse: Bool;
         kind: U32; sort: U32; order: Buffer<USize>; selected: USize;
         folder: Buffer<U8>; preview: AkFrameBuffer; status: Buffer<U8>;
@@ -22,19 +30,82 @@ native {
     fn ak_browser_kind(path: Slice<U8>) -> U32 {
         if ak_tree_path(path) { return 11; }
         if ak_asset_has_extension(path,utf8_bytes(".dlm")) { return 7; }
-        return ak_asset_kind_path(path);
+        let kind: U32 = ak_asset_kind_path(path);
+        if kind != 0 { return kind; }
+        let cloud: Array<Utf8,7> = array<Array<Utf8,7>>(".xyz",".pts",".ply",".las",".laz",".e57",".uds");
+        for i in 0..7 { if ak_asset_has_extension(path,utf8_bytes(cloud[i])) { return 13; } }
+        return 0;
     }
 
     fn ak_browser_label(kind: U32) -> Utf8 {
         if kind == 0 { return "All"; }
         if kind == 11 { return "Prefab"; }
         if kind == 12 { return "Other"; }
+        if kind == 13 { return "Cloud"; }
         return ak_asset_kind_name(kind);
     }
 
     fn ak_browser_sort_name(sort: U32) -> Utf8 {
-        let options: Array<Utf8,4> = array<Array<Utf8,4>>("Name","Type","Size","Recent");
+        let options: Array<Utf8,5> = array<Array<Utf8,5>>("Name","Type","Size","Recent","Status");
         return options[cast<USize>(sort)];
+    }
+
+    fn ak_card_matches(asset: &AkAsset, query: Slice<U8>) -> Bool {
+        if ak_text_contains(slice(&asset.source,0,len(&asset.source)),query) { return true; }
+        if len(query) != 32 { return false; }
+        let mut guid: Buffer<U8> = buffer<U8>(0);
+        ak_asset_write_guid(&mut guid,asset.guid);
+        return ak_text_contains(slice(&guid,0,len(&guid)),query);
+    }
+
+    fn ak_card_filter_title(filter: U32) -> Utf8 {
+        let labels: Array<Utf8,7> = array<Array<Utf8,7>>("All states","Issues","Changed","Ready","Unchecked","Packed","Not packed");
+        return labels[cast<USize>(filter)];
+    }
+
+    fn ak_card_check_title(code: U32) -> Utf8 {
+        let labels: Array<Utf8,7> = array<Array<Utf8,7>>("Unchecked","Ready","Error","Duplicate","Size limit","Indexed","Sampled");
+        return labels[cast<USize>(code)];
+    }
+
+    fn ak_card_pack_title(code: U32) -> Utf8 {
+        let labels: Array<Utf8,6> = array<Array<Utf8,6>>("Not checked","Packed","Changed","Not packed","Not verified","Bad package");
+        return labels[cast<USize>(code)];
+    }
+
+    fn ak_card_problem(code: U32, packed: U32) -> Bool {
+        return code == 2 || code == 3 || packed == 2 || packed == 5;
+    }
+
+    fn ak_card_visible(browser: &AkBrowser, idx: USize) -> Bool {
+        if browser.filter == 0 { return true; }
+        if idx >= len(&browser.cards) { return browser.filter == 4; }
+        let card: &AkCardState = &browser.cards[idx];
+        if browser.filter == 1 { return ak_card_problem(card.check,card.pack.state); }
+        if browser.filter == 2 { return card.pack.state == 2; }
+        if browser.filter == 3 { return card.check == 1; }
+        if browser.filter == 4 { return card.check == 0; }
+        if browser.filter == 5 { return card.pack.state == 1; }
+        return card.pack.state == 3;
+    }
+
+    fn ak_card_rank(browser: &AkBrowser, idx: USize) -> U32 {
+        if idx >= len(&browser.cards) { return 4; }
+        let card: &AkCardState = &browser.cards[idx];
+        if card.check == 2 || card.check == 3 { return 0; }
+        if card.pack.state == 2 || card.pack.state == 5 { return 1; }
+        if card.check == 4 { return 2; }
+        if card.check == 0 { return 3; }
+        return 4+card.check;
+    }
+
+    fn ak_browser_compare(browser: &AkBrowser, records: &Buffer<AkAsset>, a: USize, b: USize) -> Bool {
+        if browser.sort == 4 {
+            let first: U32 = ak_card_rank(browser,a);
+            let second: U32 = ak_card_rank(browser,b);
+            if first != second { return first < second; }
+        }
+        return ak_browser_before(records,a,b,browser.sort);
     }
 
     fn ak_browser_before(records: &Buffer<AkAsset>, a: USize, b: USize, sort: U32) -> Bool {
@@ -48,6 +119,7 @@ native {
 
     fn ak_browser_order(browser: &mut AkBrowser, files: &AkAssetManifest) -> Unit {
         let n: USize = len(&files.records);
+        browser.reorder = false;
         resize(&mut browser.order,n);
         for i in 0..n { browser.order[i] = files.source_order[i]; }
         if browser.sort == 0 { return; }
@@ -62,7 +134,7 @@ native {
                 if end > n { end = n; }
                 let mut a: USize = lo; let mut b: USize = mid;
                 for i in lo..end {
-                    if b == end || (a < mid && ak_browser_before(&files.records,browser.order[a],browser.order[b],browser.sort)) {
+                    if b == end || (a < mid && ak_browser_compare(&*browser,&files.records,browser.order[a],browser.order[b])) {
                         scratch[i] = browser.order[a]; a = a+1;
                     } else { scratch[i] = browser.order[b]; b = b+1; }
                 }
@@ -177,6 +249,9 @@ native {
         }
         if prefab {
             if !ak_prefab_spawn(&mut doc,path,zero<AkWorldPosition>(),false) { return false; }
+        } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) {
+            if !ak_edit_create(&mut doc,2,zero<AkWorldPosition>(),utf8_bytes("builtin:sphere")) ||
+                !ak_edit_property(&mut doc,27,path) { *error = move doc.error; return false; }
         } else if !ak_edit_create(&mut doc,2,zero<AkWorldPosition>(),path) { *error = move doc.error; return false; }
         let mut view: AkView = ak_view_default();
         view.aspect = 1.0;
@@ -191,22 +266,17 @@ native {
         if browser.selected == key+1 && browser.preview.width != 0 { return true; }
         browser.selected = key+1;
         browser.preview = zero<AkFrameBuffer>();
+        if key >= 7 {
+            let mut state: U32 = 0;
+            if key-7 < len(&browser.cards) { state = browser.cards[key-7].check; }
+            browser.status = ak_text_copy(utf8_bytes(ak_card_check_title(state)));
+            return true;
+        }
         let text: Buffer<U8> = ak_browser_path(files,key);
         let path: Slice<U8> = slice(&text,0,len(&text));
-        let mut status: Utf8 = "Indexed";
-        let mut ok: Bool = true;
-        if key >= 7 && (files.records[key-7].duplicate || files.records[key-7].risk) { status = "Check path"; }
-        else if key >= 7 && files.records[key-7].bytes > 67108864 { status = "Over 64 MiB"; }
-        else if ak_browser_texture(path) { ok = ak_browser_bitmap(&mut browser.preview,root,path); }
-        else if key < 7 || ak_tree_path(path) || ak_asset_has_extension(path,utf8_bytes(".obj")) || ak_gl_path(path) {
-            let mut error: Buffer<U8> = buffer<U8>(0);
-            ok = ak_browser_model(&mut browser.preview,root,path,ak_tree_path(path),&mut error);
-            if !ok && len(&error) != 0 { browser.status = move error; return true; }
-        } else if ak_asset_has_extension(path,utf8_bytes(".mtl")) { status = "Material"; }
-        if !ok && ak_asset_has_extension(path,utf8_bytes(".psd")) { status = "Export merged RGB to PNG"; }
-        else if !ok { status = "Preview failed"; }
-        else if browser.preview.width != 0 { status = "Ready"; }
-        browser.status = ak_text_copy(utf8_bytes(status));
+        let mut error: Buffer<U8> = buffer<U8>(0);
+        if ak_browser_model(&mut browser.preview,root,path,false,&mut error) { browser.status = ak_text_copy(utf8_bytes("Ready")); }
+        else { browser.status = ak_text_copy(utf8_bytes("Preview failed")); }
         return true;
     }
 

@@ -147,6 +147,35 @@ def depth_and_order(work):
         run(PLAYER, saved)
 
 
+def asset_cards(work):
+    base = work / "Asset cards"
+    base.mkdir()
+    valid = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+    (base / "part.obj").write_bytes(valid)
+    (base / "empty.obj").write_bytes(b"")
+    (base / "edge.xyz").write_bytes(b"1e12 1e12 1e12\n-1e12 -1e12 -1e12\n")
+    (base / "bad.pts").write_bytes(b"NaN\n")
+    (base / "sample.obj").write_bytes(valid)
+    (base / "sample.obj.akimport").write_bytes(b"bad")
+    with (base / "large.obj").open("wb") as stream:
+        stream.truncate(67108865)
+    ignored = base / ".akrefs"
+    ignored.mkdir()
+    (ignored / "private.obj").write_bytes(valid)
+    scene = ["--new-3d", "--assets", base]
+    for name in ("part.obj", "empty.obj", "edge.xyz", "sample.obj", "large.obj"):
+        edit(scene, "assets.check", "assets.sort Status", f"assets.info {name}", render=work / (name + ".bmp"))
+    for name in (".akrefs/private.obj", "sample.obj.akimport", "missing.obj"):
+        edit(scene, f"assets.info {name}", reject=True)
+    for command in ("assets.type UnknownKind", "assets.state Invalid", "assets.check file.obj"):
+        edit(scene, command, reject=True)
+    edit(scene, "assets.check", "assets.type Cloud", "assets.state Issues", render=work / "issues.bmp")
+    edit(scene, "assets.check", "assets.type Cloud", "assets.state All states", render=work / "all.bmp")
+    assert (work / "issues.bmp").read_bytes() != (work / "all.bmp").read_bytes()
+    assert (base / "sample.obj.akimport").read_bytes() == b"bad"
+    assert (work / "part.obj.bmp").read_bytes() != (work / "empty.obj.bmp").read_bytes()
+
+
 def projects(work):
     root = work / "Игровой проект"
     main = "Scenes/Main.akscene"
@@ -428,8 +457,9 @@ def graphics(work):
 with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     if len(sys.argv) > 3:
         subprocess.run([Path(sys.argv[3]).resolve(), "--gizmos", "--layout", "gizmos/scene.akscene"], cwd=directory, check=True)
-        for mode in ("--editor-seven", "--scene-volume", "--studio-next", "--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
+        for mode in ("--asset-cards", "--editor-seven", "--scene-volume", "--studio-next", "--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
+    asset_cards(Path(directory))
     safe_start(Path(directory) / "Safe")
     hierarchy(Path(directory))
     depth_and_order(Path(directory))

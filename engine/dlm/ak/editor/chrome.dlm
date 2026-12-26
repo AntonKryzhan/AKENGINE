@@ -10,7 +10,7 @@ native {
         viewport: AkRect; status: AkRect; path: AkRect;
         menus: Array<AkRect,6>; controls: Array<AkRect,91>; divide: Array<AkRect,3>;
         shelf: AkRect; folders: AkRect; contents: AkRect; query: AkRect; inspect: AkRect; add: AkRect;
-        shelf_tools: Array<AkRect,8>;
+        shelf_tools: Array<AkRect,11>;
     }
 
     fn ak_desk_clamp(v: I32, a: I32, b: I32) -> I32 {
@@ -98,8 +98,8 @@ native {
             r.folders = AkRect(0,y+31,rail,bottom-32);
             r.contents = AkRect(rail+5,y+61,side-rail-10,bottom-64);
             x = side-6;
-            let sizes: Array<I32,8> = array<Array<I32,8>>(28,66,70,30,58,48,30,28);
-            for i in 0..8 {
+            let sizes: Array<I32,11> = array<Array<I32,11>>(28,66,70,30,58,48,30,28,47,85,84);
+            for i in 0..11 {
                 x = x-sizes[i]-3;
                 if x < rail+90 { break; }
                 r.shelf_tools[i] = AkRect(x,y+33,sizes[i],23);
@@ -233,6 +233,7 @@ native {
         if id == 114 { return "81252B8EDBD581 2589D5 898E"; }
         if id == 115 { return "424DACBCDD D5B3 2586A6"; }
         if id == 116 { return "2588D5 888D 4A8DCA"; }
+        if id == 118 { return "2333 5363 8393 4555 7585 A5B5 1727 4757 7787 A7B7 D7E7 3949 6979 99A9 C9D9 5B6B 8B9B"; }
         if id == 117 { return "832B8CD583 258888D2"; }
         return "332CCDD333";
     }

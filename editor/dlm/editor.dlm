@@ -183,6 +183,7 @@ native {
     fn ak_editor_loop(app: &mut AkEditor, canvas: &mut AkCanvas, target: &mut AkViewport, window: &Window) -> I32 {
         let mut layout: AkWorkspace = ak_workspace_for(cast<I32>(canvas.frame.width),cast<I32>(canvas.frame.height),app.desk.dock);
         let windows: Bool = os_path_separator(U8(92));
+        let mut cards: Buffer<Resource<AkBootThread,ak_boot_drop>> = buffer<Resource<AkBootThread,ak_boot_drop>>(0);
         let frame_wait: AkFrameWait = ak_frame_wait_open();
         ak_editor_event("Editor window ready",cast<I32>(target.mode));
         let mut first_canvas: Bool = true;
@@ -223,6 +224,7 @@ native {
                 ak_editor_event("Play ticks",cast<I32>(app.play.ticks%2147483647));
                 ak_editor_event("TEXGEN queued",cast<I32>(len(&target.tex_jobs)+len(&target.tex_assets)));
             }
+            if ak_cards_tick(app,&mut cards) { redraw = true; }
             if ak_tex_poll(&mut target.tex_jobs,&mut app.tex) && tex { redraw = true; }
             if ak_tex_bank_poll(&mut target.tex_assets,&mut app.tex) && tex { redraw = true; }
             if app.tex.browser.save && app.tex.browser.state == 2 { ak_tex_bank_start(&mut target.tex_assets,&mut app.tex); }
@@ -338,6 +340,7 @@ native {
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
             if ((!tex && (ak_view_starting(&*target) || len(&target.lighting) != 0)) || (tex && (len(&target.tex_jobs) != 0 ||
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
+            if (len(&cards) != 0 || app.desk.card_request != 0 || app.browser.check != 0) && !app.play.active && timeout > 16 { timeout = 16; }
             if busy || waiting { timeout = 1; }
             if !waiting && cursor < len(&queue) { timeout = 0; }
             let mut wake: U64 = 0;
@@ -529,6 +532,7 @@ native {
         target.mode = args.viewport;
         if target.mode == 0 && !args.headless { target.mode = 1; }
         if !ak_frame_resize(&mut canvas.frame,1280,800) { return 1; }
+        if app.scanned && (args.headless || len(&args.image) != 0) { ak_cards_capture(&mut app); }
         if len(&args.image) != 0 {
             let preview: AkWorkspace = ak_workspace_for(1280,800,app.desk.dock);
             if !ak_studio_draw(&mut canvas,&mut target,&mut app,preview) { return 1; }

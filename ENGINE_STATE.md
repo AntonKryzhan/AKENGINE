@@ -1,5 +1,17 @@
 # AK Engine State
 
+## EDITOR 8 · Project asset browser
+
+Search by path or full GUID. Use Check all to compare each source and its .akimport settings with the last build index, or Build/game.akpak when available. Info shows the cook target, diagnostics and copy/retry actions. Packed means that the recorded source hashes match. It does not certify the package payload or transitive dependencies.
+
+Project decodes visible files up to 8 MiB in the background. Selection and explicit checks allow 64 MiB per source. The editor keeps up to 192 thumbnails. Scene and prefab previews read the saved document without activating scripts. XYZ and PTS show a sample of up to 32,768 points. Other cloud formats use an icon. Indexed means the reader has no preview for that format.
+
+Changes cover editor.dlm, assets.dlm and editor modules asset_cards, asset_jobs, browser, chrome, commands, interaction, shelf, shell, startup, studio, viewport, workbench and workspace. The DLM workspace probe and its Python runner cover the new workflow. Use `assets.check [file.akpak]`, `assets.state Issues`, `assets.sort Status`, `assets.type Cloud` and `assets.info path` with --edit. Existing scene, asset GUID and package formats are unchanged.
+
+Linux checks cover the workspace suite with BC textures, --asset-cards, studio, gizmos, terrain and TEXGEN on Vulkan with Mesa lavapipe, and nine CMake/Ninja probes. The Visual Studio 17 2022 generator and Windows desktop were unavailable. Cross-build verification used MinGW-w64 UCRT and a PE import check.
+
+Next up is v11.0, Vulkan viewport resizing, DPI, focus and in-flight frames.
+
 ## EDITOR 1–7 · Studio
 
 Scene input coalesces motion and skips hidden picking. Copy, paste and undo can reuse resident assets. Add Component manages Sprite, Animation and Rect Transform for compatible objects. Removing World cell or Bounds hides the inspector view and preserves spatial data. Project builds, publishing and scene selection use native Windows dialogs.

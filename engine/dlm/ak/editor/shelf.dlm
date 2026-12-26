@@ -79,7 +79,7 @@ native {
         }
         if r.h < rows.step { return move rows; }
         rows.visible = cast<USize>(r.h/rows.step);
-        if len(&app.browser.folder) == 0 && (app.browser.kind == 0 || app.browser.kind == 2) {
+        if (app.browser.filter == 0 || app.browser.filter == 3) && len(&app.browser.folder) == 0 && (app.browser.kind == 0 || app.browser.kind == 2) {
             for i in 0..7 {
                 if ak_shelf_match(app,utf8_bytes(ak_asset_primitive(i))) { push(&mut rows.entries,i); }
             }
@@ -87,7 +87,11 @@ native {
         for i in 0..len(&app.browser.order) {
             let k: USize = app.browser.order[i];
             let asset: &AkAsset = &app.manifest.records[k];
-            if ak_browser_in_folder(&app.browser,asset) && ak_shelf_match(app,slice(&asset.source,0,len(&asset.source))) {
+            if !ak_browser_in_folder(&app.browser,asset) || !ak_card_visible(&app.browser,k) { continue; }
+            let mut matched: Bool = false;
+            if app.field_ == 700 { matched = ak_card_matches(asset,slice(&app.text,0,len(&app.text))); }
+            else { matched = ak_card_matches(asset,slice(&app.desk.filter,0,len(&app.desk.filter))); }
+            if matched {
                 push(&mut rows.entries,k+7);
             }
         }
@@ -101,30 +105,27 @@ native {
     }
 
     fn ak_shelf_thumb(app: &mut AkEditor, k: USize, allow: Bool) -> USize {
-        let d: &mut AkDesk = &mut app.desk;
-        d.clock = wrapping_add(d.clock,U64(1));
-        let mut at: USize = 0;
-        for i in 0..len(&d.thumbs) {
-            if d.thumbs[i].key == k {
-                d.thumbs[i].stamp = d.clock;
-                return i;
-            }
-            if d.thumbs[i].stamp < d.thumbs[at].stamp { at = i; }
-        }
+        let at: USize = ak_card_cached(&mut app.desk,k);
+        if at < len(&app.desk.thumbs) { return at; }
         if k >= 7 {
-            let file: &AkAsset = &app.manifest.records[k-7];
-            let path: Slice<U8> = slice(&file.source,0,len(&file.source));
-            if file.risk || file.duplicate || file.bytes > 8388608 ||
-                (!ak_browser_texture(path) && !ak_tree_path(path) && !ak_gl_path(path) &&
-                !ak_asset_has_extension(path,utf8_bytes(".obj"))) { return 64; }
-            if !allow || app.play.active { d.pending_thumb = !app.play.active; return 64; }
+            if allow && !app.play.active && app.browser.check == 0 && app.desk.card_request == 0 &&
+                k-7 < len(&app.browser.cards) && app.manifest.records[k-7].bytes <= 8388608 {
+                let code: U32 = app.browser.cards[k-7].check;
+                if code == 0 || code == 1 || code == 6 { app.desk.card_request = k; }
+            }
+            return 192;
         }
         let mut item: AkBrowser = zero<AkBrowser>();
         ak_browser_select(&mut item,&app.manifest,&app.doc.root,k);
-        let sample: AkThumb = AkThumb(k,d.clock,move item.preview);
-        if len(&d.thumbs) < 64 { at = len(&d.thumbs); push(&mut d.thumbs,move sample); }
-        else { d.thumbs[at] = move sample; }
-        return at;
+        return ak_card_cache(&mut app.desk,k,move item.preview);
+    }
+
+    fn ak_card_tint(check: U32, packed: U32) -> U32 {
+        if check == 2 || check == 3 || packed == 5 { return 0xffff867e; }
+        if packed == 2 || check == 4 { return 0xffffbd65; }
+        if check == 1 { return 0xff70debb; }
+        if check == 6 || check == 5 { return 0xff8cbefa; }
+        return 0xff8895a6;
     }
 
     fn ak_shelf_image(c: &mut AkCanvas, r: AkRect, frame: &AkFrameBuffer) -> Unit {
@@ -153,6 +154,7 @@ native {
         if kind == 4 { return 97; }
         if kind == 5 { return 41; }
         if kind == 1 { return 98; }
+        if kind == 13 { return 118; }
         if kind == 6 || kind == 7 { return 55; }
         return 112;
     }
@@ -170,6 +172,11 @@ native {
         }
         let name: Slice<U8> = slice(&path,start,len(&path)-start);
         if app.browser.selected == k+1 { ak_chrome_box(c,r,0xff2a5689); color = 0xffffffff; }
+        let mut check: U32 = 1; let mut packed: U32 = 0;
+        if k >= 7 && k-7 < len(&app.browser.cards) {
+            check = app.browser.cards[k-7].check; packed = app.browser.cards[k-7].pack.state;
+        }
+        let tint: U32 = ak_card_tint(check,packed);
         let mut icon: U32 = 0xff8dbffa;
         if kind == 3 || kind == 4 { icon = 0xff76d3b6; }
         if kind == 6 || kind == 7 { icon = 0xffcda3fb; }
@@ -180,11 +187,31 @@ native {
                 ak_chrome_box(c,AkRect(r.x+r.w/2-22,r.y+5,44,44),0xff2f3541);
                 ak_symbol(c,r.x+r.w/2-8,r.y+19,ak_shelf_icon(kind),icon);
             }
+            if k >= 7 {
+                let x: I32 = r.x+r.w-12;
+                ak_chrome_box(c,AkRect(x-2,r.y+4,11,11),0xff19212d);
+                ak_chrome_box(c,AkRect(x,r.y+6,7,7),tint);
+                if packed == 1 { ak_chrome_box(c,AkRect(x,r.y+16,7,2),0xff70debb); }
+            }
             ak_ink_center(c,AkRect(r.x+2,r.y+54,r.w-4,23),name,14,color);
         } else {
             ak_symbol(c,r.x+6,r.y+2,ak_shelf_icon(kind),icon);
-            ak_ui_text(c,AkRect(r.x+29,r.y,r.w-130,r.h),slice(&path,0,len(&path)),15,color);
-            ak_ink(c,AkRect(r.x+r.w-96,r.y,91,r.h),ak_browser_label(kind),0xff9caabf);
+            let mut end: I32 = r.x+r.w;
+            if r.w > 520 {
+                end = end-112;
+                if k >= 7 { ak_ink(c,AkRect(end,r.y,110,r.h),ak_card_pack_title(packed),ak_card_tint(0,packed)); }
+                else { ak_ink(c,AkRect(end,r.y,110,r.h),"Built in",0xff8cbefa); }
+            }
+            if r.w > 315 {
+                end = end-95;
+                ak_ink(c,AkRect(end,r.y,91,r.h),ak_card_check_title(check),tint);
+            }
+            if r.w > 200 {
+                end = end-88;
+                if kind == 0 { kind = 12; }
+                ak_ink(c,AkRect(end,r.y,84,r.h),ak_browser_label(kind),0xff9caabf);
+            }
+            ak_ui_text(c,AkRect(r.x+29,r.y,end-r.x-34,r.h),slice(&path,0,len(&path)),15,color);
         }
     }
 
@@ -334,7 +361,7 @@ native {
         ak_search_box(c,app,r.query,700,&app.desk.filter,"Search assets   Ctrl+Shift+F");
         ak_shelf_folders(c,app,r.folders);
         let mut end: I32 = r.shelf.w;
-        for i in 0..8 {
+        for i in 0..11 {
             let b: AkRect = r.shelf_tools[i];
             if b.w == 0 { break; }
             end = b.x;
@@ -349,8 +376,23 @@ native {
                 if i == 1 { label = ak_browser_sort_name(app.browser.sort); }
                 if i == 2 { label = ak_browser_label(app.browser.kind); }
                 if i == 5 { label = "Use"; }
+                if i == 8 { label = "Info"; }
+                if i == 9 { label = ak_card_filter_title(app.browser.filter); }
+                if i == 10 {
+                    label = "Check all";
+                    if app.browser.check != 0 {
+                        let mut progress: Buffer<U8> = ak_text_copy(utf8_bytes("Stop  "));
+                        if len(&app.browser.cards) != 0 {
+                            ak_text_unsigned(&mut progress,cast<U64>(100*app.browser.cursor/len(&app.browser.cards)));
+                            push(&mut progress,U8(37));
+                        }
+                        ak_chrome_box(c,b,0xff754932);
+                        ak_ink_center(c,b,slice(&progress,0,len(&progress)),14,0xffffdfaa);
+                        continue;
+                    }
+                }
                 let mut tint: U32 = 0xff333944;
-                if i == 2 && app.browser.kind != 0 { tint = 0xff2b578b; }
+                if (i == 9 && app.browser.filter != 0) || (i == 2 && app.browser.kind != 0) { tint = 0xff2b578b; }
                 ak_chrome_box(c,b,tint);
                 ak_ink_center(c,b,utf8_bytes(label),14,0xffe1e6ee);
             }
@@ -361,18 +403,13 @@ native {
         let rows: AkShelfRows = ak_shelf_rows(app,r.contents);
         let limit: USize = saturating_sub(rows.count,rows.visible);
         if app.desk.line > limit { app.desk.line = limit; }
-        let mut allow: Bool = true;
+        app.desk.card_request = 0;
         for i in 0..rows.visible*rows.cols {
             let offset: USize = app.desk.line*rows.cols+i;
             if offset >= len(&rows.entries) { break; }
             let k: USize = rows.entries[offset];
-            let mut at: USize = 64;
-            if rows.step > 30 && i < 64 {
-                let mut cached: Bool = false;
-                for j in 0..len(&app.desk.thumbs) { if app.desk.thumbs[j].key == k { cached = true; break; } }
-                at = ak_shelf_thumb(app,k,allow);
-                if k >= 7 && at < 64 && !cached { allow = false; }
-            }
+            let mut at: USize = 192;
+            if i < 160 && (rows.step > 30 || k >= 7) { at = ak_shelf_thumb(app,k,true); }
             ak_shelf_tile(c,app,ak_shelf_cell(r.contents,&rows,i),k,at);
         }
         if len(&rows.entries) == 0 { ak_ink(c,AkRect(path.x,path.y+30,260,25),"No assets match your filters",0xff99a6ba); }
@@ -491,10 +528,10 @@ native {
             app.hierarchy = 0; app.desk.line = 0; resize(&mut app.desk.filter,0);
             return;
         }
-        for i in 0..8 {
+        for i in 0..11 {
             if !ak_rect_hit(r.shelf_tools[i],x,y) { continue; }
             if i == 0 { ak_editor_command(app,89,utf8_bytes(""),true); }
-            if i == 1 { app.browser.sort = (app.browser.sort+1)%4; ak_browser_order(&mut app.browser,&app.manifest); }
+            if i == 1 { app.browser.sort = (app.browser.sort+1)%5; ak_browser_order(&mut app.browser,&app.manifest); }
             if i == 2 { app.desk.menu = 10; app.desk.x = x; app.desk.y = y; app.desk.item = 0; }
             if i == 3 { ak_editor_command(app,8,utf8_bytes(""),true); }
             if i == 4 { ak_editor_import_dialog(app); }
@@ -504,6 +541,20 @@ native {
             }
             if i == 6 { ak_editor_begin_text(app,279); }
             if i == 7 { ak_browser_enter(&mut app.browser,&app.manifest,1); }
+            if i == 8 {
+                if app.browser.selected >= 8 && app.browser.selected-8 < len(&app.browser.cards) { app.browser.info = true; }
+                else { app.notice = ak_text_copy(utf8_bytes("Select a project file to inspect its import and package status")); }
+                return;
+            }
+            if i == 9 { app.browser.filter = (app.browser.filter+1)%7; app.hierarchy = 0; }
+            if i == 10 && !app.play.active {
+                if app.browser.check == 0 { ak_cards_reset(app,true); }
+                else {
+                    app.browser.generation = wrapping_add(app.browser.generation,U64(1)); app.browser.check = 0;
+                    app.browser.reorder = app.browser.sort == 4;
+                }
+                return;
+            }
             app.desk.line = 0;
             return;
         }

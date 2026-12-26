@@ -761,6 +761,30 @@ native {
         ak_editor_reset_message(app);
     }
 
+    fn ak_cards_reset(app: &mut AkEditor, full: Bool) -> Unit {
+        let b: &mut AkBrowser = &mut app.browser;
+        b.generation = wrapping_add(b.generation,U64(1));
+        b.info = false; b.cursor = 0; b.check = 0;
+        if full { b.check = 1; }
+        b.reorder = b.sort == 4;
+        app.desk.card_request = 0;
+        resize(&mut app.desk.thumbs,0);
+        if b.selected >= 8 { b.preview = zero<AkFrameBuffer>(); b.status = ak_text_copy(utf8_bytes("Unchecked")); }
+        b.cards = buffer<AkCardState>(len(&app.manifest.records));
+        resize(&mut b.cards,len(&app.manifest.records));
+        for i in 0..len(&b.cards) {
+            let file: &AkAsset = &app.manifest.records[i];
+            if file.duplicate { b.cards[i].check = 3; }
+            else if file.bytes > 67108864 { b.cards[i].check = 4; }
+        }
+        app.ui.hud.invalid = true;
+    }
+
+    fn ak_cards_build(app: &mut AkEditor, path: Slice<U8>) -> Unit {
+        app.browser.archive = ak_text_copy(path);
+        if app.scanned { ak_cards_reset(app,true); }
+    }
+
     fn ak_editor_scan(app: &mut AkEditor) -> Bool {
         return ak_editor_index(app,true);
     }
@@ -792,15 +816,14 @@ native {
             return false;
         }
         app.preview_revision = 0;
-        resize(&mut app.desk.thumbs,0);
-        app.ui.hud.invalid = true;
+        ak_cards_reset(app,true);
         app.importer = zero<AkImportPanel>();
         app.notice = ak_text_copy(utf8_bytes("Texture reimported"));
         return true;
     }
 
     fn ak_editor_index(app: &mut AkEditor, refresh: Bool) -> Bool {
-        let mut files: AkAssetManifest = ak_asset_inventory(slice(&app.doc.root,0,len(&app.doc.root)),refresh);
+        let mut files: AkAssetManifest = ak_asset_inventory_mode(slice(&app.doc.root,0,len(&app.doc.root)),false,true);
         if files.status != 0 {
             if !refresh {
                 ak_desk_note(&mut app.desk,utf8_bytes("Could not index asset folder. Use Rescan to retry."),true);
@@ -816,7 +839,15 @@ native {
         }
         app.drop = zero<AkDrop>(); app.browser.selected = 0; app.browser.browse = false;
         app.manifest = move files;
-        resize(&mut app.desk.thumbs,0); app.desk.folder_hash = 0;
+        if !ak_edit_equal(&app.browser.base,slice(&app.doc.root,0,len(&app.doc.root))) {
+            if len(&app.browser.base) != 0 {
+                resize(&mut app.browser.archive,0); resize(&mut app.browser.folder,0);
+                app.browser.filter = 0; resize(&mut previous,0);
+            }
+            app.browser.base = ak_edit_copy(&app.doc.root);
+        }
+        ak_cards_reset(app,refresh);
+        app.desk.folder_hash = 0;
         app.desk.line = 0; app.desk.folder_line = 0; app.desk.last_click = 0;
         ak_browser_order(&mut app.browser,&app.manifest);
         if len(&previous) != 0 {
@@ -851,7 +882,7 @@ native {
             app.browser.selected = 0;
             app.scanned = false; app.desk.attempted = false;
         }
-        if !app.scanned && !ak_editor_scan(app) { return false; }
+        if !app.scanned && !ak_editor_index(app,false) { return false; }
         app.files = true; app.browser.browse = false;
         app.hierarchy = 0;
         if ak_text_equal(key,utf8_bytes("show")) || ak_text_equal(key,utf8_bytes("import")) { return true; }
@@ -862,7 +893,7 @@ native {
             return true;
         }
         if ak_text_equal(key,utf8_bytes("type")) {
-            for j in 0..13 {
+            for j in 0..14 {
                 let name: Utf8 = ak_browser_label(cast<U32>(j));
                 if ak_asset_same_guid(ak_asset_guid(utf8_bytes(name)),ak_asset_guid(arg)) {
                     app.browser.kind = cast<U32>(j); return true;
@@ -871,7 +902,7 @@ native {
             return false;
         }
         if ak_text_equal(key,utf8_bytes("sort")) {
-            for j in 0..4 {
+            for j in 0..5 {
                 let name: Utf8 = ak_browser_sort_name(cast<U32>(j));
                 if ak_asset_same_guid(ak_asset_guid(utf8_bytes(name)),ak_asset_guid(arg)) {
                     app.browser.sort = cast<U32>(j); ak_browser_order(&mut app.browser,&app.manifest); return true;
@@ -879,10 +910,30 @@ native {
             }
             return false;
         }
+        if ak_text_equal(key,utf8_bytes("check")) {
+            if len(arg) != 0 {
+                if !ak_asset_has_extension(arg,utf8_bytes(".akpak")) { return false; }
+                app.browser.archive = ak_text_copy(arg);
+            }
+            ak_cards_reset(app,true); return true;
+        }
+        if ak_text_equal(key,utf8_bytes("state")) {
+            for j in 0..7 {
+                if ak_asset_same_guid(ak_asset_guid(utf8_bytes(ak_card_filter_title(cast<U32>(j)))),ak_asset_guid(arg)) {
+                    app.browser.filter = cast<U32>(j); app.desk.line = 0; return true;
+                }
+            }
+            return false;
+        }
         let index: USize = ak_browser_find(&app.manifest,arg);
         if index >= len(&app.manifest.records)+7 { return ak_edit_fail(&mut app.doc,"Asset not found",arg,0); }
+        if ak_text_equal(key,utf8_bytes("info")) {
+            if index < 7 || !ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,index) { return false; }
+            app.browser.info = true; return true;
+        }
         if ak_text_equal(key,utf8_bytes("select")) { return ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,index); }
         if ak_text_equal(key,utf8_bytes("use")) {
+            if index >= 7 && app.manifest.records[index-7].duplicate { return ak_edit_fail(&mut app.doc,"Resolve duplicate asset GUID before use",arg,0); }
             if ak_asset_has_extension(arg,utf8_bytes(".wav")) { return ak_media_attach(&mut app.doc,arg); }
             return ak_browser_use(&mut app.doc,arg,app.view.focus,0);
         }
@@ -1864,6 +1915,7 @@ native {
             return ak_edit_fail(&mut app.doc,"Expected an .akpak output path",path,0);
         }
         if !ak_component_export(&mut app.doc,slice(&app.play.scripts,0,len(&app.play.scripts)),path) { return false; }
+        ak_cards_build(app,path);
         app.notice = ak_text_copy(utf8_bytes("Game built   /   "));
         ak_text_append(&mut app.notice,path);
         return true;
@@ -1994,6 +2046,7 @@ native {
             return ak_editor_publish(app,&options,arg);
         } else if ak_text_equal(key,utf8_bytes("build")) {
             if !ak_project_build(&mut app.doc,&app.project,slice(&app.play.scripts,0,len(&app.play.scripts)),arg) { return false; }
+            ak_cards_build(app,arg);
             app.notice = ak_text_copy(utf8_bytes("Project built   /   "));
             if len(arg) == 0 { ak_text_append(&mut app.notice,utf8_bytes("Build/game.akpak")); }
             else { ak_text_append(&mut app.notice,arg); }
@@ -3090,6 +3143,10 @@ native {
     }
 
     fn ak_editor_key(app: &mut AkEditor, event: &Array<U64,4>) -> Bool {
+        if app.browser.info {
+            if event[0] == 10 && event[1] == 0x1ff1b { app.browser.info = false; }
+            return true;
+        }
         if app.importer.open {
             if event[0] == 10 && event[1] == 0x1ff1b { app.importer.open = false; }
             if event[0] == 10 && event[1] == 0x1ff0d { ak_import_apply(app); }

@@ -127,6 +127,10 @@ native {
     }
 
     fn ak_asset_scan(manifest: &mut AkAssetManifest, base: Slice<U8>, relative: Slice<U8>, block: &mut Buffer<U8>) -> Unit {
+        ak_asset_collect_mode(manifest,base,relative,block,false);
+    }
+
+    fn ak_asset_collect_mode(manifest: &mut AkAssetManifest, base: Slice<U8>, relative: Slice<U8>, block: &mut Buffer<U8>, browser: Bool) -> Unit {
         let path: Buffer<U8> = ak_asset_join(base,relative);
         let absolute: Slice<U8> = slice(&path,0,len(&path));
         let mut directory: OsDirectory = os_open_directory(absolute);
@@ -144,9 +148,20 @@ native {
                 return;
             }
             if next.kind == 0 { break; }
+            // Keep private editor data out of the 8192 visible asset slots. The
+            // compiler still sees the complete inventory, including import settings.
+            if browser {
+                let leaf: Slice<U8> = slice(&name,0,next.count);
+                if next.kind == 2 && (ak_text_equal(leaf,utf8_bytes(".akrefs")) || ak_text_equal(leaf,utf8_bytes(".akcache"))) { continue; }
+                if next.kind != 2 {
+                    let suffix: Buffer<U8> = ak_asset_extension(leaf);
+                    let ext: Slice<U8> = slice(&suffix,0,len(&suffix));
+                    if ak_text_equal(ext,utf8_bytes(".akimport")) || ak_text_equal(ext,utf8_bytes(".akgrade")) { continue; }
+                }
+            }
             let source: Buffer<U8> = ak_asset_join(relative,slice(&name,0,next.count));
             if next.kind == 2 {
-                ak_asset_scan(manifest,base,slice(&source,0,len(&source)),block);
+                ak_asset_collect_mode(manifest,base,slice(&source,0,len(&source)),block,browser);
                 if manifest.status != 0 { return; }
                 continue;
             }
@@ -226,10 +241,14 @@ native {
     // Browser startup needs names, metadata and GUIDs. Explicit rescan and
     // cooking still use content digests.
     fn ak_asset_inventory(base: Slice<U8>, digest: Bool) -> AkAssetManifest {
+        return ak_asset_inventory_mode(base,digest,false);
+    }
+
+    fn ak_asset_inventory_mode(base: Slice<U8>, digest: Bool, browser: Bool) -> AkAssetManifest {
         let mut manifest: AkAssetManifest = zero<AkAssetManifest>();
         let mut block: Buffer<U8> = buffer<U8>(0);
         if digest { resize(&mut block,65536); }
-        ak_asset_scan(&mut manifest,base,utf8_bytes(""),&mut block);
+        ak_asset_collect_mode(&mut manifest,base,utf8_bytes(""),&mut block,browser);
         if manifest.status != 0 { return move manifest; }
         manifest.source_order = ak_asset_order(&manifest.records,false);
         manifest.guid_order = ak_asset_order(&manifest.records,true);

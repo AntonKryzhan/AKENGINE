@@ -2,7 +2,7 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)
 
-**Windows x64 · GAME5 + GAME6 · EDITOR 1–7**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
+**Windows x64 · GAME5 + GAME6 · EDITOR 1–8**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)
 
@@ -20,6 +20,10 @@ AK Engine — игровой движок Антона Крыжана с виз�
 | Отрисовка | PBR, непрямые команды отрисовки, отсечение геометрии, уровни детализации, тени, виртуальные текстуры |
 | Свет и камера | DDGI, AKARI, отражения, объёмные эффекты, экспозиция, TAA, bloom и глубина резкости |
 | Игровой цикл | Сцены, анимация, скрипты, звук, временная шкала и отдельный исполняемый файл игры |
+
+### EDITOR 8 · Проверка ассетов
+
+В Project нажмите **Check all**, затем выберите **Issues** или **Changed** через фильтр **All states**. **Info** показывает превью, GUID, путь и причину ошибки. После сборки редактор сверяет исходники и настройки импорта с индексом AKPAK. Поиск принимает путь или полный GUID.
 
 ### FAULTLINE · Villa 07
 
@@ -119,6 +123,10 @@ AK Engine is a game engine by Anton Kryzhan with a visual editor and a standalon
 | Renderer | PBR, indirect draws, visibility culling, geometry LOD, shadows and virtual textures |
 | Lighting and camera | DDGI, AKARI, reflections, volumetric effects, exposure, TAA, bloom and depth of field |
 | Runtime | Scene loading, animation, scripting, audio, timeline playback and standalone games |
+
+### EDITOR 8 · Asset checks
+
+In Project, choose **Check all**, then cycle **All states** to **Issues** or **Changed**. **Info** shows the preview, GUID, path and error details. After a build, the editor compares source files and import settings with the AKPAK index. Search by path or full GUID.
 
 ### FAULTLINE · Villa 07
 

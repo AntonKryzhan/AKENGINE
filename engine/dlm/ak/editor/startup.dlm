@@ -23,7 +23,7 @@ native {
         system_: OsLibrary; windows: Bool; token: USize;
         wait: FnPtr<USize,U32,U32>; close: FnPtr<USize,I32>;
         poll: FnPtr<USize,Ptr<OpaqueHandle>,I32>; join_: FnPtr<USize,Ptr<OpaqueHandle>,I32>;
-        work: Buffer<AkBootWork>; preview: Buffer<AkTexGen>;
+        work: Buffer<AkBootWork>; preview: Buffer<AkTexGen>; cards: Buffer<AkCardBatch>;
     }
 
     unsafe fn ak_boot_build(work: &mut AkBootWork) -> AkVkStatus {
@@ -110,6 +110,13 @@ native {
     unsafe fn ak_worker_launch(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>,
         work: Buffer<AkBootWork>, preview: Buffer<AkTexGen>, win_entry: FnPtr<OpaqueHandle,U32>,
         linux_entry: FnPtr<OpaqueHandle,OpaqueHandle>) -> AkVkStatus {
+        return ak_worker_launch_batch(pending,move work,move preview,buffer<AkCardBatch>(0),win_entry,linux_entry);
+    }
+
+    unsafe fn ak_worker_launch_batch(pending: &mut Buffer<Resource<AkBootThread,ak_boot_drop>>,
+        work: Buffer<AkBootWork>, preview: Buffer<AkTexGen>, cards: Buffer<AkCardBatch>,
+        win_entry: FnPtr<OpaqueHandle,U32>,
+        linux_entry: FnPtr<OpaqueHandle,OpaqueHandle>) -> AkVkStatus {
         let windows: Bool = os_path_separator(U8(92));
         let mut system_name: Utf8 = "libpthread.so.0";
         let mut launch: Utf8 = "pthread_create";
@@ -129,12 +136,13 @@ native {
         let mut owner: Resource<AkBootThread,ak_boot_drop> = resource(AkBootThread(move system_,windows,0,
             fn_ptr_cast<FnPtr<USize,U32,U32>>(test),fn_ptr_cast<FnPtr<USize,I32>>(finish),
             fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(test),fn_ptr_cast<FnPtr<USize,Ptr<OpaqueHandle>,I32>>(finish),
-            move work,move preview));
+            move work,move preview,move cards));
         {
             let job: &mut AkBootThread = resource_get_mut(&mut owner);
             let mut arg: OpaqueHandle = ak_vk_null();
             if len(&job.work) == 1 { arg = handle(data(&mut job.work)); }
             else if len(&job.preview) == 1 { arg = handle(data(&mut job.preview)); }
+            else if len(&job.cards) != 0 { arg = handle(data(&mut job.cards)); }
             else { return AkVkStatus(-1006,"Missing worker data"); }
             if windows {
                 job.token = call_trusted(CreateThread,start,null<U8>(),67108864,win_entry,arg,65536,null<U32>());

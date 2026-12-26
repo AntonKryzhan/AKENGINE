@@ -18,7 +18,7 @@ native {
             14,12,17,94,92,93,11,64,65,69,70,68,5,1,2,0,
             3,68,69,70,0,0,0,0,0,0,0,0,0,0,0,0,
             15,71,72,73,74,76,75,191,188,189,190,192,193,194,195,197,
-            13,100,101,102,103,104,105,106,107,108,109,110,111,112,0,0,
+            14,100,101,102,103,104,105,106,107,108,109,110,111,112,113,0,
             4,120,121,122,123,0,0,0,0,0,0,0,0,0,0,0,
             11,130,131,132,133,134,135,136,137,138,139,140,0,0,0,0,
             3,150,151,152,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -74,7 +74,7 @@ native {
 
     fn ak_menu_active(app: &AkEditor, id: U32) -> Bool {
         if id >= 46 && id <= 53 && app.tex.open { return false; }
-        if id >= 100 && id <= 112 { return app.browser.kind == id-100; }
+        if id >= 100 && id <= 113 { return app.browser.kind == id-100; }
         if id >= 301 && id <= 311 { return ak_gizmo_visible(&app.desk,id-301); }
         if id == 187 { return app.tex.open; }
         if id == 181 { return app.land.open; }
@@ -363,7 +363,7 @@ native {
     }
 
     fn ak_shell_key(app: &mut AkEditor, r: AkWorkspace, event: &Array<U64,4>) -> Bool {
-        if app.grade.open || app.importer.open { return ak_editor_key(app,event); }
+        if app.browser.info || app.grade.open || app.importer.open { return ak_editor_key(app,event); }
         if app.tex.open && app.tex.tab == 2 && !app.play.active && !app.graphics.open && !app.project_panel &&
             app.field_ == 0 && app.desk.menu == 0 && ak_tex_browser_key(app,r.viewport,event) { return true; }
         if app.tex.open && ak_tex_number_key(&mut app.tex,event) { return true; }

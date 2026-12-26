@@ -1,5 +1,5 @@
 module ak.editor.viewport
-import ak.editor.startup
+import ak.editor.asset_jobs
 import ak.editor.texgen_preview
 import ak.editor.texgen_library
 import ak.editor.canvas

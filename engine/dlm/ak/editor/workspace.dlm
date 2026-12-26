@@ -308,7 +308,7 @@ native {
             if len(&app.browser.folder) != 0 { push(&mut rows.entries,USize(1)); }
             for i in 0..len(&app.browser.folders) { push(&mut rows.entries,i+2); }
         } else if app.files {
-            if len(&app.browser.folder) == 0 && (app.browser.kind == 0 || app.browser.kind == 2) {
+            if (app.browser.filter == 0 || app.browser.filter == 3) && len(&app.browser.folder) == 0 && (app.browser.kind == 0 || app.browser.kind == 2) {
                 for i in 0..7 {
                     if ak_panel_match(utf8_bytes(ak_asset_primitive(i)),app) { push(&mut rows.entries,i); }
                 }
@@ -316,7 +316,11 @@ native {
             for i in 0..len(&app.browser.order) {
                 let key: USize = app.browser.order[i];
                 let asset: &AkAsset = &app.manifest.records[key];
-                if ak_browser_in_folder(&app.browser,asset) && ak_panel_match(slice(&asset.source,0,len(&asset.source)),app) {
+                if !ak_browser_in_folder(&app.browser,asset) || !ak_card_visible(&app.browser,key) { continue; }
+                let mut matched: Bool = false;
+                if app.field_ == 34 { matched = ak_card_matches(asset,slice(&app.text,0,len(&app.text))); }
+                else { matched = ak_card_matches(asset,slice(&app.filter,0,len(&app.filter))); }
+                if matched {
                     push(&mut rows.entries,key+7);
                 }
             }
@@ -514,8 +518,10 @@ native {
                     if asset.kind == 11 { color = 0xffc6a9ff; }
                     if asset.kind == 3 { color = 0xffffc480; }
                     if asset.risk || asset.duplicate { color = 0xffffb565; }
-                    let icons: Array<Utf8,12> = array<Array<Utf8,12>>("?","S","M","T","A","W","G","D","F","C","B","P");
-                    ak_label(canvas,AkRect(10,y,19,28),icons[cast<USize>(asset.kind)],color);
+                    let icons: Array<Utf8,14> = array<Array<Utf8,14>>("?","S","M","T","A","W","G","D","F","C","B","P","?","PC");
+                    let mut icon: USize = cast<USize>(asset.kind);
+                    if icon >= len(&icons) { icon = 0; }
+                    ak_label(canvas,AkRect(10,y,19,28),icons[icon],color);
                     let mut skip: USize = 0;
                     if len(&app.browser.folder) != 0 { skip = len(&app.browser.folder)+1; }
                     ak_ui_text(canvas,name,slice(&asset.source,skip,len(&asset.source)-skip),15,color);

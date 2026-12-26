@@ -1,5 +1,5 @@
 module ak.editor.workbench
-import ak.editor.browser
+import ak.editor.asset_cards
 import ak.editor.recovery
 
 native {
@@ -11,6 +11,7 @@ native {
     record AkDeskMessage repr(C) { text: Buffer<U8>; error: Bool; ms: U64; }
     record AkThumb repr(C) { key: USize; stamp: U64; image: AkFrameBuffer; }
     record AkDesk repr(C) {
+        card_request: USize;
         dock: AkDock; split: U32; before: AkDock; offset: I32;
         hand: Bool; game: Bool; no_grid: Bool; no_gizmos: Bool; gizmo_flags: U32;
         menu: USize; item: USize; x: I32; y: I32; hover: U32;
@@ -20,6 +21,29 @@ native {
         trail: AkSelectionTrail; paste: Bool; copied: AkEulerTransform; point: AkWorldPosition;
         log: Buffer<AkDeskMessage>; head: USize; digest: U64; revision: U64; error_only: Bool; playing: Bool; design: Bool;
         thumbs: Buffer<AkThumb>; clock: U64; attempted: Bool; pending_thumb: Bool; folder_hash: U64;
+    }
+
+    fn ak_card_cached(d: &mut AkDesk, key: USize) -> USize {
+        for i in 0..len(&d.thumbs) {
+            if d.thumbs[i].key == key {
+                d.clock = wrapping_add(d.clock,U64(1)); d.thumbs[i].stamp = d.clock;
+                return i;
+            }
+        }
+        return len(&d.thumbs);
+    }
+
+    fn ak_card_cache(d: &mut AkDesk, key: USize, frame: AkFrameBuffer) -> USize {
+        let mut at: USize = ak_card_cached(d,key);
+        d.clock = wrapping_add(d.clock,U64(1));
+        let sample: AkThumb = AkThumb(key,d.clock,move frame);
+        if at == len(&d.thumbs) && at < 192 { push(&mut d.thumbs,move sample); return at; }
+        if at == len(&d.thumbs) {
+            at = 0;
+            for i in 1..len(&d.thumbs) { if d.thumbs[i].stamp < d.thumbs[at].stamp { at = i; } }
+        }
+        d.thumbs[at] = move sample;
+        return at;
     }
 
     // Store deviations from the default set. Old layouts have zero in bytes 22..23.
