@@ -150,6 +150,8 @@ jobs:
         shell: pwsh
         run: |
           python tools/publishprobe/r03.py --bin build/cmake/Win64 --lib "$env:DLM_HOME\lib" --out build/R03 2>&1 | Tee-Object build/r03.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item downloads/Sounder_Win64.zip build/R03/Distributed.zip
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: steps.sounder.outcome == 'success'
@@ -262,6 +264,14 @@ jobs:
           if (!$report.passed -or (Get-FileHash Sounder_Win64.zip).Hash -ne $report.zip) { throw 'Archive mismatch' }
           Expand-Archive Sounder_Win64.zip $folder
           $game = Join-Path $folder 'Sounder.exe'
+          $package = Join-Path $env:RUNNER_TEMP 'Distributed game'
+          Expand-Archive Distributed.zip $package
+          $distributed = Join-Path $package 'Sounder.exe'
+          $expected = $report.files.'game.akpak'
+          if ((Get-FileHash (Join-Path $package 'game.akpak')).Hash -ne $expected) {
+            throw 'The downloaded game content differs from Publish. Check project data and line endings.'
+          }
+          $last = (Resolve-Path Lock.akreplay).Path
           $env:PATH = "$env:SystemRoot\System32"
           Set-Location $env:RUNNER_TEMP
           $log = & $game --verify-game --flow-stats --replay $replay 2>&1 | Out-String
@@ -270,4 +280,15 @@ jobs:
           $log
           $log = & $game --resume-slot 0 --headless --flow-stats --ticks 0 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0 -or !$log.Contains('playing level="Scenes/Furnace.akscene" ticks=0')) { throw $log }
+          $log
+          $log = & $distributed --verify-game --resume-slot 0 --flow-stats --replay $last 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or !$log.Contains('won level="Scenes/Furnace.akscene" ticks=89 loads=0')) { throw $log }
+          $log
+          $slot = Join-Path $env:RUNNER_TEMP 'Reverse saves'
+          $log = & $distributed --user-dir $slot --flow-stats --replay $replay 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or !$log.Contains("Replay samples=774 trajectory=$($report.trajectory)") -or
+              !$log.Contains('won level="Scenes/Furnace.akscene" ticks=774')) { throw $log }
+          $log
+          $log = & $game --user-dir $slot --resume-slot 0 --flow-stats --replay $last 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or !$log.Contains('won level="Scenes/Furnace.akscene" ticks=89 loads=0')) { throw $log }
           $log

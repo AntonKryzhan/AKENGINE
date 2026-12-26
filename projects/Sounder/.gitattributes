@@ -1,0 +1,8 @@
+# Scene bytes identify save slots. Prefab baselines also depend on their exact bytes.
+*.akscene text eol=lf
+*.akproject text eol=lf
+*.aksettings text eol=lf
+*.akprefab text eol=lf
+*.akbase text eol=lf
+*.akreplay text eol=lf
+*.dlm text eol=lf

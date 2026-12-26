@@ -6,7 +6,9 @@
 
 After a successful slot write, multi-level games maintain a versioned AKRESUME index under Saves. It points into the registered level list. --resume-slot validates the current scene bytes and fixed delta before loading. --load-slot and existing .aksave files retain their level-local meaning. Old slots without an index still open with --level and --load-slot.
 
-[Release test](tools/publishprobe/r03.py) runs the actual toolbar, keyboard and project panel handlers without an OS picker. It compares both manifests, all five files, Play, source Player and a relocated build. The separate Windows job consumes the ZIP without an SDK. Hardware Vulkan and interactive desktop acceptance remain separate. R04 covers stable asset IDs and migration.
+[Release test](tools/publishprobe/r03.py) runs the actual toolbar, keyboard and project panel handlers without an OS picker. It compares both manifests, all five files, Play, source Player and a relocated build. The separate Windows job consumes the ZIP without an SDK. Hardware Vulkan and interactive desktop acceptance remain separate.
+
+Windows checkout originally added 75 CR bytes to Furnace.akscene. Sounder pins LF for text assets. The fresh Windows job compares the shipped and rebuilt game packages and resumes each build's final checkpoint in the other executable. R04 covers stable asset IDs and migration.
 
 [Windows R02 on 901fbf2](https://github.com/AntonKryzhan/AKENGINE/actions/runs/51960569940) passed after the software Vulkan fix.
 

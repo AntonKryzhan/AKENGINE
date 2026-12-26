@@ -159,7 +159,7 @@ def verify(args, work, report):
         pcm = sound.readframes(sound.getnframes())
         check(any(pcm[:371*3200]) and any(pcm[371*3200:]), "Silent level")
         report["pcm_bytes"] = len(pcm)
-    last = work / "lock.akreplay"
+    last = out / "Lock.akreplay"
     last.write_text("AKREPLAY 1\n" + "\n".join(legs[1][-3:]) + "\n")
     standalone("resume after restart", "--resume-slot", "0", "--ticks", "0", "--render",
                out / "Furnace.bmp", "--renderer", "software", require=f'playing level="{SECOND}"')
