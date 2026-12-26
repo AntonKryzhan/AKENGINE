@@ -1,234 +1,401 @@
-# AK Engine Roadmap
+# AK Engine Roadmap · План разработки
 
-This roadmap is a local planning file for Codex-driven patches. It is not a marketing roadmap. Prefer small, testable, architecture-safe patches that move one layer forward without breaking older scenes/tools.
+[Ближайший патч R01](tasks/NEXT_PATCH.md) · [12 сценариев приёмки](tasks/ACCEPTANCE.md) · [Аудит 48 направлений](docs/roadmap/EDITOR_8.md) · [История изменений](ENGINE_STATE.md)
 
-## Current engine direction
+**Цель AKENGINE 1.0** — автор открывает чужой 3D-проект, меняет его, собирает игру под Windows x64 с Vulkan и передаёт её на ПК без SDK. Обновление сохраняет прогресс игрока. Второй автор повторяет путь без специальных изменений ядра.
 
-AK Engine is being built as a custom Windows-first C++ engine with:
+**English** · Start with a reproducible DLM toolchain, mandatory CI checks and a game built through Publish. R01–R19 cover the Windows x64 single-player release. R20–R25 extend the platform. Each row links to the work, its dependencies and the evidence required for acceptance.
 
-- Unity-like editor ergonomics without copying Unity internals;
-- Vulkan-first renderer and future Slang/HLSL/SPIR-V shader pipeline;
-- explicit RenderGraph/RHI/resource lifetime contracts;
-- Large World Coordinates for planet-scale worlds;
-- world topology policies: planar terrain, spherical planets, toroidal wrap maps;
-- gravity fields instead of hardcoded `-Y` gravity;
-- deterministic fixed-tick simulation foundation;
-- native physics/destruction foundations;
-- asset database/package/VFS/streaming/world-partition foundations;
-- editor runtime models that can later move from GDI shell to Vulkan/ImGui docking.
+## С чего начинаем
 
-## Already established foundations
+Базовая ревизия — [EDITOR 8 · 3b095ea](https://github.com/AntonKryzhan/AKENGINE/commit/3b095ead9b972da2fba35acd4a633e61d6cbe962). В Project уже есть фоновые превью, поиск по GUID и проверка по индексу AKPAK. Целостность содержимого пакета и зависимостей проверим в [R11](#r11).
 
-### Core and project infrastructure
+1. **[R01](tasks/NEXT_PATCH.md)** — проверить комплект SDK до компиляции и собрать Editor, Player и игровую DLL из чистого каталога. Подключить минимальный запуск CI.
+2. **[R02](#r02)** — обязательная проверка должна завершаться ошибкой, если отсутствует её исполняемый файл. Сохранить отчёт для каждого коммита.
+3. **[R03](#r03)** — довести двухуровневый проект до прохождения на другом ПК через стандартный Publish. Сверить Play и Player на одной записи ввода.
 
-- v0.1 bootstrap project layout: `engine/`, `editor/`, `runtime/`, `tools/`, `assets/`, `projects/`, `third_party/`.
-- Core/platform/ECS/scene/assets/render/editor/player/asset compiler targets.
-- CMake presets for Visual Studio 2022 and Ninja/MSVC debug builds.
-- Engine version is currently `10.8.0` in `CMakeLists.txt`.
+**EDITOR 9 / v11.0** можно вести параллельно с R01–R03. [R08](#r08) отвечает за размеры, DPI, фокус и захват указателя. [R14](#r14) отвечает за кадры в обработке, пересоздание swapchain и срок жизни ресурсов. При потере данных или блокирующем сбое исправление получает приоритет.
 
-### Editor shell and workflow foundations
+## Порядок работ
 
-- Editor shell with hierarchy, inspector, viewport, asset browser, console.
-- GDI backbuffer anti-flicker path.
-- Viewport selection, grid, drag, zoom, pan, focus, duplicate, rename, save/load.
-- Undo/redo history.
-- Layout persistence, autosave, backup, session recovery.
-- Preferences, theme/skin, Unicode/DPI/text support.
-- Docking/runtime panel model, virtualized lists, command palette, popups/context workflows.
-- Menu/toolbar runtime, command state, tooltips/modal command state.
-- Activity notification / task center foundation.
-- Transform gizmo runtime with Translate/Rotate/Scale modes and World/Local transform space.
-- Scene View 2D/3D runtime foundation with orthographic/perspective camera contract and GDI preview bridge.
-- Scene View camera navigation, picking hardening, overlay surface, and orientation widget runtime foundation.
-- Inspector component editing expansion for Transform, World Position, Camera, Light, Mesh, Bounds, and Destructible runtime property descriptors.
+В таблице указаны прямые зависимости. Этапы с выполненными условиями можно вести параллельно. На один этап может потребоваться несколько патчей. Ветви EDITOR, GAME и FPS сохраняют собственную нумерацию. Метка 1.0 обозначает первый выпуск для авторов игр, версия CMake остаётся прежней.
 
-### Math, geometry, world, time
+| Этап | Результат | Scope | Зависит от | Статус |
+|---|---|---|---|---|
+| [R01](#r01) | Воспроизводимый SDK | Reproducible SDK | Старт | Следующий |
+| [R02](#r02) | Обязательные проверки DLM | Required DLM checks and CI | [R01](#r01) | В плане |
+| [R03](#r03) | Первая игра через штатный Publish | Publish a complete game | [R01](#r01) [R02](#r02) | В плане |
+| [R04](#r04) | Постоянные ID и миграция | Asset IDs and migration | [R03](#r03) | В плане |
+| [R05](#r05) | Единая схема компонентов и полей | Components and properties | [R03](#r03) | В плане |
+| [R06](#r06) | Отмена без полной копии при каждой правке | Undo, copy and paste | [R04](#r04) [R05](#r05) | В плане |
+| [R07](#r07) | Префабы с явными конфликтами | Prefab overrides and conflicts | [R04](#r04) [R05](#r05) [R06](#r06) | В плане |
+| [R08](#r08) | Фокус, окна, команды и ввод | Windows, input and commands | [R05](#r05) [R06](#r06) | В плане |
+| [R09](#r09) | Общее ядро Play и Player | Play and Player parity | [R03](#r03) [R04](#r04) | В плане |
+| [R10](#r10) | Скрипт как полноценный компонент | DLM script components | [R05](#r05) [R09](#r09) | В плане |
+| [R11](#r11) | Импорт, кэш и готовые данные | Import, cache and cooking | [R04](#r04) [R05](#r05) | В плане |
+| [R12](#r12) | Профили, исполняемые файлы и отчёт | Build profiles | [R09](#r09) [R10](#r10) [R11](#r11) | В плане |
+| [R13](#r13) | Профилирование CPU, GPU и памяти | Long captures and performance budgets | [R02](#r02) [R03](#r03) [R09](#r09) [R12](#r12) | В плане |
+| [R14](#r14) | Предсказуемая картинка и стоимость кадра | Vulkan rendering and diagnostics | [R11](#r11) [R12](#r12) [R13](#r13) | В плане |
+| [R15](#r15) | Физика, персонажи, агенты и разрушения | Physics, AI and destruction | [R09](#r09) [R10](#r10) [R13](#r13) | В плане |
+| [R16](#r16) | Контроллеры, клипы и Timeline | Animator, IK and Timeline | [R05](#r05) [R10](#r10) [R11](#r11) | В плане |
+| [R17](#r17) | Интерфейс, управление и звук | UI, input and audio | [R08](#r08) [R10](#r10) [R11](#r11) | В плане |
+| [R18](#r18) | Два независимых игровых проекта | Two independent games | [R07](#r07) [R14](#r14) [R15](#r15) [R16](#r16) [R17](#r17) | В плане |
+| [R19](#r19) | AKENGINE 1.0 для Win64 | Win64 release | [R18](#r18) | В плане |
+| [R20](#r20) | Расширяемый редактор и пакеты | Extensions and packages | [R19](#r19) | В плане |
+| [R21](#r21) | Совместная работа и крупный контент | Large worlds and collaboration | [R19](#r19) [R20](#r20) | В плане |
+| [R22](#r22) | Отдельная производственная цепочка 2D | 2D production tools | [R19](#r19) [R20](#r20) | В плане |
+| [R23](#r23) | Мультиплеер отдельным модулем | Multiplayer | [R19](#r19) [R20](#r20) | В плане |
+| [R24](#r24) | Новые цели сборки | Additional platforms | [R19](#r19) | В плане |
+| [R25](#r25) | Сравнение с Unity по одинаковым сценариям | Workflow comparisons | [R20](#r20) [R21](#r21) [R22](#r22) [R23](#r23) [R24](#r24) | В плане |
 
-- Math core: vectors, quaternions, matrices, rays, planes, spheres, AABB, frustum.
-- Chernoff experimental math layer.
-- Robust transform foundation: authoritative TRS, sanitized Euler transform, dirty flags, revisions.
-- Bounds/visibility foundation: local/world AABB, scene bounds, frustum visibility.
-- Large World Coordinates: world cell + local double position.
-- Time/tick foundation: fixed tick, double real time, `uint64` frame/tick counters.
-- Engine invariants: generational entity IDs, GUIDs, handles, results, normalized paths, atomic save.
+### Как закрывать этап
 
-### Assets, storage, streaming
+Статус «Принят» ставьте после выполнения проверки. Добавьте к этапу SHA, конфигурацию и ссылку на отчёт с артефактами. В [истории](ENGINE_STATE.md) укажите совместимость, ограничения и следующий шаг. Сценарии A01–A12 проходят через несколько этапов. Отдельная успешная проба подтверждает ровно тот путь, который она выполнила. Пропущенная аппаратная проверка остаётся открытой.
 
-- Asset database with source path -> `AssetGuid` -> cooked target.
-- AKPAK package foundation.
-- Virtual File System over loose files and packages.
-- Budgeted streaming foundation.
-- World Partition foundation.
-- Project settings for units, coordinate conventions, runtime policy.
-- Serialization/schema foundation for versioned formats.
+Сохраняем ядро DLM, фиксированный шаг, идентификаторы с поколением, совместимость сцен и текущие инструменты. Новые форматы требуют миграции и пути возврата. Оптимизации сравниваем с исходным поведением при неизменном качестве.
 
-### Topology, terrain, gravity, surfaces
+## Основа выпуска · R01–R03
 
-- World topology policies: planar terrain, spherical planet, toroidal wrap.
-- Gravity fields: uniform, planet, point, spherical zone, zero gravity.
-- Surface movement policies: planar, planet, toroidal, free space.
-- Terrain modes: heightfield, planet cube-sphere, voxel, mesh, procedural, toroidal.
-- Spline foundation for roads, rivers, rails, cables, camera rails, patrol paths, terrain deformation corridors.
-- Surface material foundation.
+<a name="r01"></a>
 
-### Destruction, CSG, physics-related systems
+### R01. Воспроизводимый SDK
 
-- CSG boolean/destruction foundation with primitive SDF boolean and mesh voxelization path.
-- Destruction bridge: destructible components, materials, fracture settings, CSG request/result, collision proxy sets, events.
-- Remesh foundation for voxel surface extraction from CSG grids.
-- Damage/health/breakage foundation.
-- Explosion/shockwave/blast foundation.
-- Debris/fracture runtime foundation.
-- Debug draw runtime visualization.
-- Physics foundations: collision proxies, broadphase, contacts, fixed-step shell, materials/layers/events, solver/CCD/sleep/constraints, telemetry/determinism/replay, anti-tunneling/leakage guards, convex manifold accuracy.
-- Projectile ballistics/voxel damage and native optimization/fidelity layers.
-- Character controller, vehicle, ragdoll bridge, softbody/cloth XPBD, fluid/buoyancy, force fields.
+Зафиксировать ревизию и контрольные суммы компилятора DLM, его стандартной библиотеки, MinGW-w64 UCRT, Vulkan SDK и кодеков. До компиляции проверять прямые и транзитивные импорты, версию ABI и доступность windres и objdump. Объединить описание зависимостей Python и CMake. Отдельно обозначить пробы и редактор прежней версии на C++.
 
-### Render and Vulkan foundations
+В проверенном архиве DLM 0.152.1 отсутствуют `std.native_os`, `std.native_library` и `std.native_font`. [Порядок воспроизведения и границы патча](tasks/NEXT_PATCH.md).
 
-- Render foundation: reversed-Z, camera-relative render position, RenderGraph plan/pass/resource descriptors.
-- RHI/Vulkan runtime architecture and surface/device/swapchain clear frame.
-- Vulkan frame graph compiler/synchronization and execution/command recording.
-- Vulkan shader toolchain/draw submission.
-- Vulkan GPU upload/draw-indexed foundation.
-- Vulkan graphics pipeline primitive mesh.
-- Render mesh optimization / meshing-main adaptation.
-- Neural Texture Compression policy/foundation for future NVIDIA RTXNTC-style integration.
-- Point-cloud import/cook, runtime streaming, out-of-core foundations.
+- **Проверка** — На чистой Windows x64 в каталоге с пробелами и кириллицей собрать Editor, Player и тестовую DLL. Неполная lib должна перечислить все три отсутствующих модуля. Повторить без сети при заполненном кэше.
+- **Для приёмки** — Манифест SDK, журнал двух чистых сборок и сверка зависимостей PE.
 
-## Near-term patch queue
+По аудиту · [Комплект DLM](docs/roadmap/EDITOR_8.md#s01) · [Профили, AOT и оптимизация](docs/roadmap/EDITOR_8.md#s05)
 
-Pick the highest-value item that is still missing or under-tested in the current working tree.
+<a name="r02"></a>
 
-### v10.6 completed — Scene View camera navigation and picking hardening
+### R02. Обязательные проверки DLM
 
-Goal: make the new 2D/3D Scene View foundation feel like a real editor control layer before deeper renderer work.
+Разделить запуск проверок на быстрый, полный и аппаратный. Собирать все необходимые пробы до запуска тестов. Заменить успешный пропуск обязательного теста на ошибку. Привязать отчёт, кадры, логи и конфигурацию к SHA. Сверять команды из README с теми, которые выполняет CI. Включить --asset-cards и прерывание проверки ассетов сменой проекта.
 
-Possible scope:
+- **Проверка** — Искусственно убрать одну обязательную пробу, сломать тест и передать неверную сцену. Каждый из трёх запусков должен вернуть ненулевой код и назвать причину. Отсутствие GPU оставляет аппаратную приёмку открытой. На исправном комплекте пройти быстрый набор.
+- **Для приёмки** — Итог CI с числом запланированных, исполненных, проваленных и пропущенных проверок.
 
-- precise Scene View camera controller state for pan/orbit/fly/focus/reset;
-- deterministic screen-to-ray and ray-to-plane contracts for both 2D and 3D modes;
-- command entries for Focus Selected, Frame All, Reset View, View Top/Front/Right;
-- probe coverage for projection, focus distance, pitch clamps, near/far, zoom bounds, and selection ray stability;
-- no Vulkan dependency required.
+По аудиту · [Приёмка и CI](docs/roadmap/EDITOR_8.md#s02) · [Профайлер и разбор кадра](docs/roadmap/EDITOR_8.md#s04) · [Форматы и аварийное восстановление](docs/roadmap/EDITOR_8.md#s15)
 
-### v10.7 completed — Scene View overlay and axis/orientation widget foundation
+<a name="r03"></a>
 
-Goal: make 2D/3D mode and transform space visible and controllable in the viewport.
+### R03. Первая игра через штатный Publish
 
-Implemented scope:
+Создать минимальный проект с двумя уровнями, скриптом, префабом, текстурой, звуком, HUD и сохранением. Описать фиксированный ввод. Собрать из UI и командной строки. Выделить обязательные зависимости проекта от движка.
 
-- orientation gizmo model: X/Y/Z axes, top/front/right camera snaps;
-- overlay model for grid mode, camera mode, snap state, selected entity, active tool;
-- hit-test contracts for overlay buttons independent of GDI/Vulkan backend;
-- command integration and probe.
+Включить сохранение между уровнями. Проверить, что Stop возвращает исходный документ, а Apply не записывает другой уровень поверх открытого.
 
-### v10.8 completed — Inspector component editing expansion
+- **Проверка** — Игра запускается на чистом ПК без SDK. Ввод приводит к одинаковой цели в Play и Player. После остановки редактируемая сцена остаётся прежней. Запуск проекта начинается со стартовой карты, Play — с текущей.
+- **Для приёмки** — Исходный проект, два манифеста, ZIP и протокол первого прохождения. Временные ручные действия записаны как дефекты.
 
-Goal: move Inspector closer to useful component editing.
+По аудиту · [Доказательство выпуска игры](docs/roadmap/EDITOR_8.md#s03) · [Проект и настройки](docs/roadmap/EDITOR_8.md#s07) · [Play, Pause, Step, Stop](docs/roadmap/EDITOR_8.md#s14) · [Фиксированный шаг и жизненный цикл](docs/roadmap/EDITOR_8.md#s26)
 
-Implemented scope:
+Сценарии · [A01](tasks/ACCEPTANCE.md#a01) · [A06](tasks/ACCEPTANCE.md#a06)
 
-- typed property model for Transform, WorldPosition, Camera, Light, Mesh, Bounds, and Destructible where already present;
-- min/max/step metadata for numeric fields;
-- property edit validation coverage for camera range clamping;
-- proxy rebuild request coverage for mesh material changes;
-- strengthened `ak_editorpropertyprobe` and panel diagnostics without adding new targets.
+## Работа над проектом · R04–R12
 
-### v10.9 candidate — Asset Browser thumbnails and import status model
+<a name="r04"></a>
 
-Goal: make Asset Browser move beyond a simple file list.
+### R04. Постоянные ID и миграция
 
-Possible scope:
+Хранить ID в версионируемых метаданных исходника. Сопоставлять вложенные меши и клипы по устойчивым ключам. Ввести обратные ссылки, операции Move, Rename, Duplicate, Delete и поиск пропавших ресурсов. Старый хеш пути оставить для чтения.
 
-- asset item view model with icon kind, cook status, GUID, source path, cooked path;
-- filters/search/sort state;
-- thumbnail placeholder descriptors for texture/mesh/material/scene;
-- drag source contract for scene drops;
-- no real GPU thumbnail rendering yet.
+- **Проверка** — Перенести каталог с 1000 ссылок и модель с несколькими клипами. Перезапустить, очистить кэш, собрать игру. Ссылки не потеряны. Копия получает новый ID. Дубликат ID блокирует запись, прерванное обновление откатывается.
+- **Для приёмки** — Отчёт миграции и сравнение ссылок до и после. Версии 6, 35 и 37 входят в корпус.
 
-### v11.0 candidate — Editor/runtime Vulkan viewport bridge hardening
+По аудиту · [Форматы и аварийное восстановление](docs/roadmap/EDITOR_8.md#s15) · [Постоянные ссылки](docs/roadmap/EDITOR_8.md#s17) · [Импорт и окно Project](docs/roadmap/EDITOR_8.md#s18)
 
-Goal: prepare replacement of GDI Scene View preview with Vulkan-backed viewport without destroying editor runtime models.
+Сценарии · [A02](tasks/ACCEPTANCE.md#a02)
 
-Possible scope:
+<a name="r05"></a>
 
-- viewport render target lifecycle contract;
-- editor frame descriptor -> RHI/render bridge;
-- resize, DPI, input capture, focus, frame-in-flight safety;
-- clear/pass debug rendering through RenderGraph where possible;
-- keep GDI fallback if Windows path is not ready.
+### R05. Единая схема компонентов и полей
 
-## Mid-term systems
+Сначала описать Transform, материал, камеру, физику и поведение DLM. Ввести ID типа и поля, версию, диапазоны, единицы, тип ссылки и правила присутствия. Подключить Inspector, CLI и проверку сцены к одним правилам. Сохранить старые числовые ключи как адаптер.
 
-### Editor workflows
+- **Проверка** — Изменение одного поля через UI и --edit даёт одинаковую сцену. Проверить разные значения в группе, запрет невалидной записи и взаимозависимые компоненты. Неизвестный тип сохраняется без потерь либо документ открывается только для чтения.
+- **Для приёмки** — Перечень свойств и тест соответствия чтения, записи и проверки. Новое поле не требует дублирования логики в каждом окне.
 
-- Full Add Component search and component creation pipeline.
-- Drag/drop from Asset Browser into Scene View and Inspector fields.
-- Prefab/scene reference graph and broken-reference repair UX.
-- Multi-select transform and inspector editing.
-- Scene hierarchy search, filters, parent/child relationship graph.
-- Gizmo visual polish after Vulkan/ImGui bridge: proper depth behavior, handles, axis rings, screen-space scale.
+По аудиту · [Hierarchy и выбор](docs/roadmap/EDITOR_8.md#s11) · [Inspector и компоненты](docs/roadmap/EDITOR_8.md#s12) · [Поля игровых компонентов](docs/roadmap/EDITOR_8.md#s24)
 
-### ECS and scene model
+Сценарии · [A01](tasks/ACCEPTANCE.md#a01)
 
-- Relationship graph in ECS: parent/child, prefab/source links, dependencies.
-- Stable scene reference model using persistent GUIDs.
-- Archetype/chunk ECS or typed sparse-set upgrade path after current API is stable.
-- Component events, dirty propagation, deterministic iteration order.
-- Multi-scene/world support for editor + play mode.
+<a name="r06"></a>
 
-### Assets and packages
+### R06. Отмена без полной копии при каждой правке
 
-- Deterministic asset import pipeline with importer versioning.
-- Material and shader asset formats.
-- Asset dependencies, reverse dependency graph, recook invalidation.
-- Streaming entities/prefabs, not just raw assets.
-- Package compression/encryption/signing policy later.
+Поставить таймеры на ветвление документа, копирование физики, сборку дерева и привязку ассетов. Для значений хранить старое и новое, для веток — только изменённые узлы и карту ссылок. Сделать транзакцию на весь жест. Полный снимок сохранить как резерв для сложных операций.
 
-### Renderer/RHI
+- **Проверка** — На сценах 1 тыс. и 10 тыс. объектов выполнить ввод числа, drag, отмену через Esc, вставку одного и ста объектов и 100 циклов Undo/Redo. Сравнить сцены, связи, выделение и память. Для изменения одного скаляра полных копий мира нет.
+- **Для приёмки** — Трассы до и после, число скопированных байтов на команду, тест смешанной истории со старыми снимками.
 
-- RenderGraph execution for real passes, transient resources, barriers, and debug visualization.
-- Shader cache/permutation registry and fallback shader policy.
-- Material system and PBR foundation.
-- Mesh/material draw submission, instancing, culling, sort keys.
-- Shadow/depth prepass, G-buffer or forward+/clustered path decision.
-- Virtual texturing / sparse virtual textures.
-- Nanite-like virtual geometry research path: clusters, hierarchy, culling, streaming, fallback mesh LOD.
+По аудиту · [Scene, Game и манипуляторы](docs/roadmap/EDITOR_8.md#s10) · [Undo, Copy и Paste](docs/roadmap/EDITOR_8.md#s13)
 
-### Physics and simulation
+Сценарии · [A03](tasks/ACCEPTANCE.md#a03) · [A04](tasks/ACCEPTANCE.md#a04)
 
-- Production rigid body components and collider descriptors.
-- Broadphase and narrowphase hardening for stack jitter, pressure/squeeze tunneling, rotational CCD, thin triangle leakage.
-- Persistent manifolds, warm starting, split impulse, friction cone, restitution threshold.
-- Jobified deterministic physics pipeline across broadphase/narrowphase/island solving/event merge.
-- Character controller polish: multi-sweep, slope hysteresis, step validation, ground normal filtering.
-- Vehicle tire curves, suspension contact cache, anti-roll, substepping.
-- XPBD cloth/softbody self-collision and jobified solver batches.
+<a name="r07"></a>
 
-### Worlds and streaming
+### R07. Префабы с явными конфликтами
 
-- Hierarchical LOD / HLOD.
-- Occlusion culling for world-scale scenes.
-- Deterministic save system for huge worlds.
-- Runtime procedural generation pipeline with saved deltas.
-- World Partition editor visualization and cell debugging.
-- Planet terrain clipmaps/cube-sphere streaming.
+Сопоставлять узлы по постоянным ID. Хранить операции над полями, компонентами и дочерними узлами. В окне изменений показать базу, вариант, локальное значение, цель применения и предварительный итог. Сохранить чтение .akrefs.
 
-### Tooling and quality
+- **Проверка** — Проверить вложенность в три уровня, переименование, смену порядка, удаление родителя, правку разных и одинаковых полей. Конфликт не теряет данные. Отмена Apply возвращает и документ, и изменённый ресурс.
+- **Для приёмки** — Набор трёхсторонних сравнений, протокол миграции и проект с вариантами.
 
-- CI profile once repository moves to GitHub.
-- Sanitizer/static analysis profile where toolchain permits.
-- Crash diagnostics and minidumps.
-- Determinism hash baselines for probes.
-- Performance telemetry baselines for hot probes.
+По аудиту · [Префабы, вложенность и варианты](docs/roadmap/EDITOR_8.md#s16)
 
-## Patch selection rules
+Сценарии · [A02](tasks/ACCEPTANCE.md#a02) · [A05](tasks/ACCEPTANCE.md#a05)
 
-When the task says “next patch”:
+<a name="r08"></a>
 
-1. Prefer an item from the near-term queue unless a broken build/test requires a repair patch first.
-2. If a module was just added, harden its tests, commands, state integration, and documentation before jumping to a far subsystem.
-3. Do not add a large renderer/physics feature if the editor/runtime state model needed by that feature is still missing.
-4. Avoid mixing unrelated systems. One patch can touch multiple modules only when they are part of one vertical feature.
-5. The patch should leave the tree in a state where the operator can inspect `git diff`, build, run probes, and continue safely.
+### R08. Фокус, окна, команды и ввод
+
+Объединить регистрацию команд, таблицу контекстов и причины отказов. Разделить захват указателя, ввод текста, модальные окна и глобальные команды. Добавить закрепляемый Inspector и восстановление рабочей области. Сохранить отдельные сценарии Scene, Game, TEXGEN и UI Designer.
+
+Проверить доступность Shader Graph (186), TEXGEN (187), Create prefab variant (201) и Sync linked prefabs (202) в Ctrl+K. Сохранить ID и условия доступности команд.
+
+- **Проверка** — Для каждого контекста проверить Play, Undo, Ctrl+C/V, Delete, Esc и Alt+Tab. Смена раскладки, DPI 100/150/200% и отключение второго монитора не теряют панели. Один ввод выполняет команду ровно один раз. В поле ввода вставляется текст. При сворачивании, разворачивании и повторном изменении размеров окна Vulkan не теряются ввод и состояние рабочей сцены.
+- **Для приёмки** — Журнал адресата команды, интерактивные тесты Win32 и сохранённые раскладки.
+
+По аудиту · [Окна и раскладки](docs/roadmap/EDITOR_8.md#s08) · [Команды, меню и клавиши](docs/roadmap/EDITOR_8.md#s09) · [Scene, Game и манипуляторы](docs/roadmap/EDITOR_8.md#s10) · [Hierarchy и выбор](docs/roadmap/EDITOR_8.md#s11) · [Play, Pause, Step, Stop](docs/roadmap/EDITOR_8.md#s14) · [Игровой интерфейс](docs/roadmap/EDITOR_8.md#s32) · [TEXGEN и предпросмотр](docs/roadmap/EDITOR_8.md#s39)
+
+Сценарии · [A03](tasks/ACCEPTANCE.md#a03) · [A06](tasks/ACCEPTANCE.md#a06) · [A09](tasks/ACCEPTANCE.md#a09)
+
+<a name="r09"></a>
+
+### R09. Общее ядро Play и Player
+
+Изолировать вычисление тайлов, работу с текстом и общие типы от панелей автора. Использовать одинаковый фиксированный шаг, порядок событий и переходы. Для уровня, пользовательского профиля и сохранения определить разные постоянные ID.
+
+В исходной ревизии граф Player достигает [17 модулей редактора](docs/roadmap/EDITOR_8.md#player). Проверить состав EXE по карте линковки до и после изменений.
+
+- **Проверка** — В графе импортов Player нет путей к `ak.editor.*`. Вывод карты линковки соответствует целевому профилю. Воспроизвести 10 тысяч тиков, отмену загрузки, ошибку и повторный переход. Stop и Apply не смешивают уровни.
+- **Для приёмки** — Сравнение графов импорта, карта линковки, первая точка расхождения записи игры или совпадение всех контрольных состояний.
+
+По аудиту · [Play, Pause, Step, Stop](docs/roadmap/EDITOR_8.md#s14) · [Сцены и переходы](docs/roadmap/EDITOR_8.md#s22) · [Граница Editor и Player](docs/roadmap/EDITOR_8.md#s25) · [Фиксированный шаг и жизненный цикл](docs/roadmap/EDITOR_8.md#s26) · [Сохранения и обновление игры](docs/roadmap/EDITOR_8.md#s35) · [Ландшафт и большой мир](docs/roadmap/EDITOR_8.md#s41)
+
+Сценарии · [A06](tasks/ACCEPTANCE.md#a06) · [A11](tasks/ACCEPTANCE.md#a11)
+
+<a name="r10"></a>
+
+### R10. Скрипт как полноценный компонент
+
+Генерировать метаданные обработчиков и полей на этапе компиляции DLM. Связать ошибки с файлом, строкой и объектом. Собирать только затронутые модули. Загружать проверенный кандидат на границе тика. Оставить существующий ABI доступным.
+
+- **Проверка** — Проверить v1/v2, сохранение таймеров, переименование поля с миграцией, ошибочную сборку, несовместимую версию и отмену доверия. После отказа продолжает работать прошлый модуль. Перезапуск не подменяет источник.
+- **Для приёмки** — Регрессионный проект с именованными полями, журнал 100 перезагрузок и сравнение с чистым стартом.
+
+По аудиту · [Скрипты DLM и горячая замена](docs/roadmap/EDITOR_8.md#s23) · [Поля игровых компонентов](docs/roadmap/EDITOR_8.md#s24)
+
+Сценарии · [A07](tasks/ACCEPTANCE.md#a07)
+
+<a name="r11"></a>
+
+### R11. Импорт, кэш и готовые данные
+
+Построить прямые и обратные связи. Ключ кэша включает содержимое источника, настройки, версию импортёра, платформу и входные артефакты. Сначала текстуры и меши, затем звук и графы. Добавить подготовленные блоки в новую версию пакета с чтением прежней. Сохранить фоновые задания EDITOR 8. Добавить проверку байтов пакета независимо от метки Packed.
+
+- **Проверка** — Повторная сборка без правок не запускает конвертацию. Правка одной текстуры затрагивает только нужные результаты. Удаление кэша воспроизводит содержание. Проверить текущие лимиты 256 МиБ и 8192 записей по обе стороны границы, отсутствие файла, откат неудачного импорта.
+- **Для приёмки** — Список причин пересборки, размеры, время, тест пакетов предыдущей версии и запуск без исходных файлов.
+
+По аудиту · [Импорт и окно Project](docs/roadmap/EDITOR_8.md#s18) · [Геометрия, текстуры и материалы](docs/roadmap/EDITOR_8.md#s19) · [Подготовка контента и AKPAK](docs/roadmap/EDITOR_8.md#s20) · [Потоковая загрузка](docs/roadmap/EDITOR_8.md#s21) · [Звук и микшер](docs/roadmap/EDITOR_8.md#s34)
+
+Сценарии · [A02](tasks/ACCEPTANCE.md#a02)
+
+<a name="r12"></a>
+
+### R12. Профили, исполняемые файлы и отчёт
+
+Описать разрешённый набор флагов и данных для Debug, Development, Release, Shipping. Связать его с UI, CLI, DLL, шейдерами, сценами и упаковкой. Сохранять отдельные символы, build ID, фактические команды и причины включения ресурсов. Сверять нативные зависимости.
+
+- **Проверка** — При одинаковом профиле UI и CLI выдают один логический состав и одинаковые контрольные хеши контента. Проверить смену стартовой сцены, ошибку DLL, медленный диск и прерванную публикацию. Предыдущий дистрибутив остаётся рабочим.
+- **Для приёмки** — Отчёт по размеру и времени каждого шага. Сопоставление EXE и модулей с их отладочными символами.
+
+По аудиту · [Профили, AOT и оптимизация](docs/roadmap/EDITOR_8.md#s05) · [Публикация и запуск](docs/roadmap/EDITOR_8.md#s06) · [Проект и настройки](docs/roadmap/EDITOR_8.md#s07) · [Подготовка контента и AKPAK](docs/roadmap/EDITOR_8.md#s20) · [Shader Graph и сборка шейдеров](docs/roadmap/EDITOR_8.md#s40)
+
+Сценарии · [A12](tasks/ACCEPTANCE.md#a12)
+
+## Инструменты и производительность · R13–R17
+
+<a name="r13"></a>
+
+### R13. Профилирование CPU, GPU и памяти
+
+Добавить потоковый экспорт интервалов кадров, маркеров CPU/GPU, ожиданий, памяти и загрузки. Сравнивать чистый и прогретый запуск. По профилю разнести горячие поля, пакетно обрабатывать матрицы и видимость. Отдельно проверить LTO, PGO, SIMD и число воркеров.
+
+Исходные цели для 1080p Raster без RT на i5-10400 и RTX 4060 приведены в [A10](tasks/ACCEPTANCE.md#a10). Аппаратные измерения ещё предстоят.
+
+- **Проверка** — Собрать интервалы кадров за весь маршрут и указать причины пропусков. Сравнить пять повторов Release после прогрева и отдельно холодные загрузки. Не принимать оптимизацию с расхождением логики, ростом зависаний или понижением качества без явного решения.
+- **Для приёмки** — Исходные ряды, P50/P95/P99, профиль памяти, карта горячих функций и таблица выбранных флагов.
+
+По аудиту · [Профайлер и разбор кадра](docs/roadmap/EDITOR_8.md#s04) · [Профили, AOT и оптимизация](docs/roadmap/EDITOR_8.md#s05) · [Потоковая загрузка](docs/roadmap/EDITOR_8.md#s21) · [ECS и параллельные задачи](docs/roadmap/EDITOR_8.md#s27) · [Vulkan и подготовка кадра](docs/roadmap/EDITOR_8.md#s36) · [Видимость, LOD, инстансы и виртуальные текстуры](docs/roadmap/EDITOR_8.md#s37) · [Свет, тени, DDGI, AKARI и RT](docs/roadmap/EDITOR_8.md#s38) · [Ландшафт и большой мир](docs/roadmap/EDITOR_8.md#s41)
+
+Сценарии · [A04](tasks/ACCEPTANCE.md#a04) · [A10](tasks/ACCEPTANCE.md#a10) · [A11](tasks/ACCEPTANCE.md#a11)
+
+<a name="r14"></a>
+
+### R14. Предсказуемая картинка и стоимость кадра
+
+Сначала стабилизировать Raster. Добавить последовательный просмотр проходов, буферов, материалов, ID объектов и причин отбраковки. Проверить тени, DDGI, AKARI, RT, TAA, смену камеры и бюджет виртуальных страниц. Ввести кэш вариантов и прогрев. Развивать граф материалов по данным тестовых сцен.
+
+При пересоздании swapchain отложить освобождение используемых ресурсов до завершения соответствующих кадров. Сверить сцену, ландшафт и камеру в Scene без Gizmos, Game и Player.
+
+- **Проверка** — Сверить Game и Player на одной камере при одинаковой истории. Пройти тесты с RT и без него, на производительном и ограниченном GPU. Удаление шейдера сообщает причину. На смене окна и повторном входе в Play нет ошибок синхронизации Vulkan. Прогнать изменение размера и сворачивание при кадрах в обработке, с включённым контрольным слоем Vulkan.
+- **Для приёмки** — Эталонные кадры с допусками и разницей, профиль стоимости каждого прохода, журнал валидации, перечень допустимых комбинаций.
+
+По аудиту · [Профайлер и разбор кадра](docs/roadmap/EDITOR_8.md#s04) · [Геометрия, текстуры и материалы](docs/roadmap/EDITOR_8.md#s19) · [Vulkan и подготовка кадра](docs/roadmap/EDITOR_8.md#s36) · [Видимость, LOD, инстансы и виртуальные текстуры](docs/roadmap/EDITOR_8.md#s37) · [Свет, тени, DDGI, AKARI и RT](docs/roadmap/EDITOR_8.md#s38) · [TEXGEN и предпросмотр](docs/roadmap/EDITOR_8.md#s39) · [Shader Graph и сборка шейдеров](docs/roadmap/EDITOR_8.md#s40) · [Ландшафт и большой мир](docs/roadmap/EDITOR_8.md#s41) · [Камеры, эффекты и VFX](docs/roadmap/EDITOR_8.md#s42) · [Запекание света и диагностика UV](docs/roadmap/EDITOR_8.md#s43)
+
+Сценарии · [A08](tasks/ACCEPTANCE.md#a08) · [A09](tasks/ACCEPTANCE.md#a09) · [A10](tasks/ACCEPTANCE.md#a10) · [A11](tasks/ACCEPTANCE.md#a11)
+
+<a name="r15"></a>
+
+### R15. Физика, персонажи, агенты и разрушения
+
+Зафиксировать порядок команд, контактов и удаления объектов. Измерить фазы столкновений. Показывать, когда в пуле закончились свободные объекты. Перестраивать только затронутые участки навигации и показывать маршрут агента. Сохранять необходимое состояние при загрузке.
+
+- **Проверка** — Пройти набор из стопки тел, склона, движущейся платформы, быстрого пересечения, толпы и разрушения преграды. Проверить отмену пути, перезагрузку и смену частоты рендера. Очереди ограничены, превышения видимы.
+- **Для приёмки** — Запись одинакового ввода при 1 и нескольких воркерах, показатели контактов и отклонений траекторий.
+
+По аудиту · [Фиксированный шаг и жизненный цикл](docs/roadmap/EDITOR_8.md#s26) · [Физика и разрушения](docs/roadmap/EDITOR_8.md#s28) · [Навигация и поведение](docs/roadmap/EDITOR_8.md#s29)
+
+Сценарии · [A11](tasks/ACCEPTANCE.md#a11)
+
+<a name="r16"></a>
+
+### R16. Контроллеры, клипы и Timeline
+
+Описать граф состояний и параметров. Добавить условия, прерывания, маски, слои, события, корневое движение и просмотр активных переходов. Перенести текущую локомоцию во встроенный шаблон. Связать клипы и камеры с Timeline.
+
+- **Проверка** — Один контроллер управляет двумя моделями. Нижний слой движения работает с верхним слоем действия. Смена клипа и перемотка не дублируют события. Старые сцены сохраняют ожидаемые позы и IK.
+- **Для приёмки** — Набор эталонных поз, тесты переходов, редактор графа и запись ролика с игровым управлением.
+
+По аудиту · [Анимация и Animator](docs/roadmap/EDITOR_8.md#s30) · [Timeline и постановка](docs/roadmap/EDITOR_8.md#s31) · [Камеры, эффекты и VFX](docs/roadmap/EDITOR_8.md#s42)
+
+<a name="r17"></a>
+
+### R17. Интерфейс, управление и звук
+
+Добавить именованные действия, фокус по геймпаду, стили интерфейса, локализацию и проверку переполнения текста. Для микшера добавить управляемые профили громкости, поток длинного аудио и измерение срывов. Объединить меню, настройки и паузу.
+
+- **Проверка** — Пройти игру мышью и геймпадом, отсоединить устройство, изменить разрешение, язык и устройство вывода. Длинный текст остаётся доступен, ввод не уходит в игру за меню, настройки сохраняются.
+- **Для приёмки** — Матрица разрешений и DPI, проверка русского и английского текста, журнал звукового буфера.
+
+По аудиту · [Игровой интерфейс](docs/roadmap/EDITOR_8.md#s32) · [Клавиатура, мышь и геймпад](docs/roadmap/EDITOR_8.md#s33) · [Звук и микшер](docs/roadmap/EDITOR_8.md#s34)
+
+Сценарии · [A09](tasks/ACCEPTANCE.md#a09)
+
+## Выпуск AKENGINE 1.0 · R18–R19
+
+<a name="r18"></a>
+
+### R18. Два независимых игровых проекта
+
+Довести вертикальный срез GATEFALL либо эквивалент до 10–15 минут игры. Только публичный проект, DLM-компоненты и штатный экспорт. Второй разработчик создаёт отличающийся небольшой проект на тех же инструментах. Все обязательные изменения ядра возвращать в соответствующий этап.
+
+Для GATEFALL проверить миссию с противниками, разрушаемым окружением, меню, звуком, сохранением и переходом между уровнями. Игровые правила остаются в проекте.
+
+- **Проверка** — Обе игры можно открыть, изменить, собрать и пройти на чистом ПК. Во время приёмки нет специальных патчей движка, ручной подстановки DLL и правки путей. Проблемный сценарий становится тестом.
+- **Для приёмки** — Два проекта и сборки, независимый журнал шагов, время до первого запуска, дефекты с воспроизведением.
+
+По аудиту · [Доказательство выпуска игры](docs/roadmap/EDITOR_8.md#s03) · [Публикация и запуск](docs/roadmap/EDITOR_8.md#s06)
+
+Сценарии · [A01](tasks/ACCEPTANCE.md#a01) · [A02](tasks/ACCEPTANCE.md#a02) · [A06](tasks/ACCEPTANCE.md#a06) · [A10](tasks/ACCEPTANCE.md#a10) · [A12](tasks/ACCEPTANCE.md#a12)
+
+<a name="r19"></a>
+
+### R19. AKENGINE 1.0 для Win64
+
+Заморозить публичный API первой версии и поддержку форматов. Подготовить установку, обновление, откат, символы, диагностический архив, образцы и короткое руководство. Опубликовать поддерживаемые режимы и ограничения только после приёмки.
+
+Для решения о выпуске приложить итог по [всем 12 сценариям](tasks/ACCEPTANCE.md), включая сбои и исключённые конфигурации.
+
+- **Проверка** — 100 циклов Play/Stop, двухчасовой прогон, перенос проекта на другой ПК, миграция N → N+1, загрузка старых сохранений и откат. Нет открытых дефектов потери данных, блокировки сборки или прохождения. Аппаратные цели выполнены либо профиль исключён из заявленной поддержки.
+- **Для приёмки** — Кандидат в релиз, отчёт с привязкой к SHA и версиям драйверов, перечень ограничений и проверенный путь возврата.
+
+По аудиту · [Публикация и запуск](docs/roadmap/EDITOR_8.md#s06) · [Форматы и аварийное восстановление](docs/roadmap/EDITOR_8.md#s15) · [Сохранения и обновление игры](docs/roadmap/EDITOR_8.md#s35) · [Стабильный SDK и экосистема](docs/roadmap/EDITOR_8.md#s48)
+
+Сценарии · [A11](tasks/ACCEPTANCE.md#a11) · [A12](tasks/ACCEPTANCE.md#a12)
+
+## Расширение платформы · R20–R25
+
+<a name="r20"></a>
+
+### R20. Расширяемый редактор и пакеты
+
+Открыть стабильные API для окна, команды, свойства, импортёра и графического инструмента. Добавить манифест пакета, разрешение зависимостей, lock-файл, офлайн-кэш и диагностику несовместимости. Встроенные модули постепенно подключать тем же способом.
+
+- **Проверка** — Внешняя команда добавляет окно и импортёр без изменения ядра. Новая машина восстанавливает версии. Обновление или удаление пакета не уничтожает неизвестные данные, конфликт версий объяснён.
+- **Для приёмки** — Два внешних пакета, матрица совместимости API, тест переустановки без сети.
+
+По аудиту · [Окна и раскладки](docs/roadmap/EDITOR_8.md#s08) · [Расширения и пакеты](docs/roadmap/EDITOR_8.md#s44)
+
+<a name="r21"></a>
+
+### R21. Совместная работа и крупный контент
+
+Развести загружаемые сцены, постоянный мир и локальные объекты. Добавить каталог наборов контента, общие зависимости, счётчики использования и обновление наборами. Обеспечить сравнение и слияние сцен по ID. Проверить целесообразность запекания освещения и второго UV.
+
+- **Проверка** — Два автора правят разные элементы одной сцены. Изменения объединяются, конфликт одного поля виден. Загрузка и выгрузка дополнительной сцены сохраняют общие ресурсы ровно до последнего пользователя. Срыв обновления восстанавливает прошлый каталог.
+- **Для приёмки** — Многосценовый проект, протокол слияния, отчёт владельцев памяти и повторяемое обновление контента.
+
+По аудиту · [Потоковая загрузка](docs/roadmap/EDITOR_8.md#s21) · [Сцены и переходы](docs/roadmap/EDITOR_8.md#s22) · [Запекание света и диагностика UV](docs/roadmap/EDITOR_8.md#s43)
+
+<a name="r22"></a>
+
+### R22. Отдельная производственная цепочка 2D
+
+Редактор спрайтов, нарезка, атласы, Tilemap, сортировка слоёв, коллизии и анимация 2D. Оценить отдельную 2D-физику по демонстрационной игре. Сохранить общую систему ссылок и инспекторов.
+
+- **Проверка** — Независимый автор собирает 2D-уровень, меняет атлас и размер экрана без потери ссылок и коллизий. Игра проходит тот же тест установки и обновления.
+- **Для приёмки** — Самостоятельная 2D-игра и данные о времени разработки, памяти и производительности.
+
+По аудиту · [Полноценная разработка 2D](docs/roadmap/EDITOR_8.md#s45)
+
+<a name="r23"></a>
+
+### R23. Мультиплеер отдельным модулем
+
+Отделить авторитетную симуляцию от визуального клиента. Ввести сетевые ID, снимки, интерполяцию, согласование ввода, сервер без окна и профилирование трафика. Версионировать схему обмена.
+
+- **Проверка** — Отдельный сервер и два клиента проходят уровень при заданных задержках и потерях. Проверить поздний вход, повторное соединение, исчезновение объектов и отказ при несовместимых версиях.
+- **Для приёмки** — Протоколы подключения и восстановления, сетевые трассы и измеренные границы поддерживаемой нагрузки.
+
+По аудиту · [Сетевые игры](docs/roadmap/EDITOR_8.md#s46)
+
+<a name="r24"></a>
+
+### R24. Новые цели сборки
+
+Сначала довести Linux Desktop с Vulkan. Развести системное окно, пути, ввод, звук и публикацию по платформенным модулям. Мобильные ОС, Web и XR оценивать по отдельности, в том числе по доступному графическому API, AOT и ограничениям нативной загрузки.
+
+- **Проверка** — Для каждой заявленной цели повторить установку, сборку, прохождение и обновление на устройстве. Статусы «прототип», «предпросмотр», «поддерживается» выдаются отдельно по платформам.
+- **Для приёмки** — Таблица поддерживаемых конфигураций с версией SDK, устройством и известными ограничениями.
+
+По аудиту · [Целевые ОС и устройства](docs/roadmap/EDITOR_8.md#s47)
+
+<a name="r25"></a>
+
+### R25. Сравнение с Unity по одинаковым сценариям
+
+Выдать внешним разработчикам задачу без подсказок автора. Сравнить Unity и AKENGINE на одинаковых материалах и критериях качества, включая обновления. Вести версионируемую документацию, совместимость и регрессионные проекты сторонних команд.
+
+- **Проверка** — Повторить измерение минимум на двух последовательных выпусках. Публиковать результат по каждой области, включая неудачи. Отдельно показать размер экосистемы, покрытие устройств и качество поддержки. Для отдельного жанра можно применять эту методику сразу после R19.
+- **Для приёмки** — Публично воспроизводимый протокол сравнения, реальные проекты и история миграций по версиям.
+
+По аудиту · [Стабильный SDK и экосистема](docs/roadmap/EDITOR_8.md#s48)
+
+## Связь с прежним планом
+
+[План до EDITOR 8](https://github.com/AntonKryzhan/AKENGINE/blob/3b095ead9b972da2fba35acd4a633e61d6cbe962/ENGINE_ROADMAP.md) сохраняет описание прежней архитектуры C++ и очередь v10.6–v11.0. Для текущих Editor и Player используем DLM. Описание реализованных систем и результаты прошлых прогонов находятся в [ENGINE_STATE.md](ENGINE_STATE.md).
+
+| Прежнее направление | Продолжение |
+|---|---|
+| Scene View, Inspector, gizmos, docking | [R05](#r05), [R06](#r06), [R08](#r08) |
+| Project, префабы, VFS, AKPAK и потоковая загрузка | [R04](#r04), [R07](#r07), [R11](#r11), [R21](#r21) |
+| ECS, большие координаты, сохранения и миры | [R09](#r09), [R13](#r13), [R21](#r21) |
+| RenderGraph, Vulkan, LOD, видимость и материалы | [R13](#r13), [R14](#r14) |
+| Физика, контакты, персонажи, транспорт и разрушения | [R15](#r15) |
+| Автоматические проверки, диагностика и выпуск | [R01](#r01), [R02](#r02), [R12](#r12), [R19](#r19) |

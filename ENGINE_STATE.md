@@ -1,5 +1,15 @@
 # AK Engine State
 
+## Roadmap · 26 December 2026
+
+[Next patch R01](tasks/NEXT_PATCH.md) starts with a reproducible Windows x64 build of the DLM editor, player and script module. [R02 and R03](ENGINE_ROADMAP.md#r02) cover mandatory tests and the first game through Publish. Viewport work continues alongside these milestones under [R08](ENGINE_ROADMAP.md#r08) and [R14](ENGINE_ROADMAP.md#r14).
+
+The README links to the updated ENGINE_ROADMAP.md, tasks/NEXT_PATCH.md, tasks/ACCEPTANCE.md and docs/roadmap/EDITOR_8.md. This entry records a planning change only. Engine code, downloads, public APIs and serialized formats are unchanged.
+
+Checked the 25 milestones and their dependencies, 12 acceptance cases, 48 audit entries and pinned AKENGINE source locations against EDITOR 8. Reproduced the incomplete SDK failure before compilation. The static import walk reached 243 engine modules from Editor and 179 from Player, including 17 editor modules in the Player graph.
+
+Linux checks passed for the existing Win64 downloads with `build_win64.py --verify-only` and for the three existing CMake/Ninja probes `ak_commandprobe`, `ak_editorcommandstateprobe` and `ak_editormenutoolbarprobe`. The Windows preset `cmake --preset windows-vs-debug` failed because Visual Studio 17 2022 is unavailable on Linux. The command `cmake --build --preset windows-vs-debug` consequently had no configured build/windows-vs-debug directory. Windows desktop and hardware acceptance remain open.
+
 ## EDITOR 8 · Project asset browser
 
 Search by path or full GUID. Use Check all to compare each source and its .akimport settings with the last build index, or Build/game.akpak when available. Info shows the cook target, diagnostics and copy/retry actions. Packed means that the recorded source hashes match. It does not certify the package payload or transitive dependencies.
@@ -10,7 +20,7 @@ Changes cover editor.dlm, assets.dlm and editor modules asset_cards, asset_jobs,
 
 Linux checks cover the workspace suite with BC textures, --asset-cards, studio, gizmos, terrain and TEXGEN on Vulkan with Mesa lavapipe, and nine CMake/Ninja probes. The Visual Studio 17 2022 generator and Windows desktop were unavailable. Cross-build verification used MinGW-w64 UCRT and a PE import check.
 
-Next up is v11.0, Vulkan viewport resizing, DPI, focus and in-flight frames.
+The v11.0 viewport work covers Vulkan resizing, DPI, focus and in-flight frames. See the [current priorities](ENGINE_ROADMAP.md).
 
 ## EDITOR 1–7 · Studio
 
@@ -732,11 +742,11 @@ cmake --build --preset windows-vs-debug
 .\build\windows-vs-debug\bin\Debug\ak_editor.exe
 ```
 
-## Known documentation mismatch
+## Historical documentation mismatch at v10.8
 
 `README.md` still describes an older v5.0/vehicle-stage baseline. Do not rely on it as the current state authority until it is updated. Use this file, `ENGINE_ROADMAP.md`, the CMake project version, and the module docs under `docs/`.
 
-## Recommended next patch
+## Historical patch candidates at v10.8
 
 The strongest next step is likely one of:
 
@@ -744,7 +754,7 @@ The strongest next step is likely one of:
 2. `v11.0 - Editor/runtime Vulkan viewport bridge hardening`.
 3. `v11.1 - Inspector scene bridge for ECS-backed property application`.
 
-Prefer v10.9 unless the build is broken or inspection reveals a higher-priority regression.
+The asset browser work shipped in EDITOR 8. Follow [the current task](tasks/NEXT_PATCH.md) for the DLM engine.
 
 ## State update protocol
 

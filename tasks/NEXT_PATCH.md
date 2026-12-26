@@ -1,87 +1,58 @@
-# NEXT PATCH TASK — AK Engine
+# R01 · Воспроизводимая сборка AKENGINE для Windows x64
 
-You are working in the local AK Engine repository.
+[План](../ENGINE_ROADMAP.md#r01) · [Состояние](../ENGINE_STATE.md) · [Аудит SDK](../docs/roadmap/EDITOR_8.md#s01) · [Приёмка игры](ACCEPTANCE.md)
 
-## Required reading
+**Next patch** · Verify the DLM SDK before compilation, then build Editor, Player and a test script module with one recorded toolchain. Start a minimal CI run. R02 extends this to the required test matrix.
 
-Before editing files, read:
+## Задача
 
-1. `AGENTS.md`
-2. `ENGINE_STATE.md`
-3. `ENGINE_ROADMAP.md`
-4. `QUALITY_GATE.md`
-5. nearby docs and CMake files for the subsystem you choose to modify
+Из чистой копии репозитория получить `ak_editor.exe`, `ak_player.exe` и рабочий игровой модуль с манифестом `.akdlm` и DLL. Другой разработчик должен суметь повторить сборку по сохранённому отчёту. EDITOR 8 уже реализовал миниатюры и проверку источников в Project.
 
-## Task
+### Что воспроизвести до изменений
 
-Find the next logical unclosed development stage and implement one maximally dense but controlled patch.
+В контрольном архиве DLM 0.152.1 для Windows x64 с SHA-256 `f176e2239256fc89b6b70d540394aeaf0be16dc6927a0a68ba56ef674f12acff` нет трёх импортируемых файлов.
 
-Default priority: continue from the current v10.8 editor runtime state unless the build is broken.
+| Файл относительно `lib` | Пример потребителя |
+|---|---|
+| `std/native_os.dlm` | [Editor](../editor/dlm/editor.dlm) |
+| `std/native_library.dlm` | [Загрузчик скриптов](../engine/dlm/ak/script_library.dlm) |
+| `std/native_font.dlm` | [Отрисовка текста](../engine/dlm/ak/painter.dlm) |
 
-Preferred next stage:
+С таким `--lib` текущий [build_win64.py](../scripts/build_win64.py) завершается с кодом 2 и сообщением `Pass --lib pointing to DLM's lib directory`. В [дереве DLM 05cbce9](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0/lib/std) эти файлы есть. Для контрольного теста используйте временную копию библиотеки с исключёнными модулями. Установленный SDK должен остаться неизменным.
 
-```text
-v10.9 — Asset Browser thumbnails and import status model
-```
+## Границы первого патча
 
-Expected direction for v10.9:
+- [ ] Согласовать [сборку Win64](../scripts/build_win64.py), [сборку модулей](../scripts/build_scripts.py) и [CMake](../cmake/AKNativeDLM.cmake). Зафиксировать ревизию компилятора, содержимое `lib`, целевую архитектуру, версии Python, MinGW-w64 UCRT, Vulkan SDK и кодеков. Сохранить проверку хешей [ufbx и stb_image](../scripts/asset_codecs.py).
+- [ ] До запуска компиляции проверить прямые и транзитивные импорты для выбранных целей, архитектуру, доступность GCC, windres и objdump. При неполном комплекте перечислить все отсутствующие пути и источники импортов за один запуск. Явно переданный `--lib` имеет приоритет.
+- [ ] Получить три артефакта одним воспроизводимым путём. Для DLL использовать [скрипты тестового проекта](../tools/scriptprobe/game/logic.dlm), сверить ABI и загрузку в обоих процессах через [интеграционную проверку](../tools/scriptprobe/test_scripts.py).
+- [ ] Выполнить минимальный запуск CI на Windows. Сохранить SHA, команды, версии, состав PE, хеши, коды возврата и журналы. Проверить, что неполный SDK останавливает сборку и сохраняет последний исправный результат.
 
-- extend the Asset Browser item view model with import/cook status, icon kind, GUID, source path, and cooked path where the current contracts support it;
-- add search/filter/sort state without depending on final Vulkan/ImGui rendering;
-- add thumbnail placeholder descriptors for texture, mesh, material, scene, and point cloud assets;
-- preserve stable asset GUID/source path contracts;
-- extend an existing asset/editor probe instead of adding a new probe target unless a new target is explicitly required;
-- update docs and `ENGINE_STATE.md`.
+### Текущие команды для сравнения
 
-If inspection shows a more urgent broken build, regression, missing CMake registration, or unsafe API issue, fix that instead and document why it took priority.
-
-## Hard constraints
-
-- Do not make cosmetic refactors.
-- Do not rename or move unrelated files.
-- Do not touch generated/cache/build output.
-- Do not break existing public APIs, serialized formats, scene compatibility, command IDs, or asset contracts unless the patch explicitly includes a migration.
-- Do not add external dependencies.
-- Do not fake test success.
-- Do not commit or push automatically.
-
-## Required checks
-
-Follow `QUALITY_GATE.md`.
-
-At minimum, attempt:
+В PowerShell из корня репозитория при настроенном PATH, `DLM_HOME` и совместимом наборе инструментов выполните существующие команды.
 
 ```powershell
-cmake --preset windows-vs-debug
-cmake --build --preset windows-vs-debug
+python scripts/build_win64.py --lib "$env:DLM_HOME\lib"
+python scripts/build_win64.py --verify-only
+python scripts/build_scripts.py tools/scriptprobe --lib "$env:DLM_HOME\lib" -o build/Win64/test.akdlm
 ```
 
-Then run the generic probes and the subsystem probe that matches the patch.
+Сейчас `--verify-only` проверяет импорты двух EXE. Для приёмки R01 отдельно нужны проверка DLL, её загрузка и результаты повторной сборки.
 
-For the preferred v10.9 stage, run:
+## Условия приёмки
 
-```powershell
-.\build\windows-vs-debug\bin\Debug\ak_editorpanelprobe.exe
-.\build\windows-vs-debug\bin\Debug\ak_assetdbprobe.exe
-.\build\windows-vs-debug\bin\Debug\ak_editormenutoolbarprobe.exe
-.\build\windows-vs-debug\bin\Debug\ak_editorcommandstateprobe.exe
-.\build\windows-vs-debug\bin\Debug\ak_commandprobe.exe
-```
+| Прогон | Что проверить |
+|---|---|
+| Чистая Windows x64 | В каталоге с пробелами и кириллицей собираются оба EXE и скриптовый модуль. Оба процесса загружают одну версию модуля. |
+| Повтор без сети | Использовать заполненный кэш кодеков через `AK_CODEC_DIR` и новый каталог результата. Сверить манифесты, ABI и состав зависимостей. Для расхождений хешей установить причину. |
+| Неполная библиотека | Отдельно исключить каждый файл и затем все три. Проверить полный список пропусков, ненулевой код и отсутствие перезаписи рабочей сборки. |
+| Ошибка инструментов | Проверить неподходящий целевой CRT, отсутствие windres или objdump и несовместимую версию ABI. Диагностика называет конкретную причину. |
+| CI | По SHA можно найти отчёт двух чистых сборок, проверку PE и журнал загрузки DLL. Указать пропущенные сценарии и причину каждого пропуска. |
 
-Run `ak_editor.exe` if a Windows desktop session is available.
+## Совместимость и следующий шаг
 
-## Required final response
+До правки прочитать [AGENTS.md](../AGENTS.md), [ENGINE_STATE.md](../ENGINE_STATE.md), [план](../ENGINE_ROADMAP.md), [QUALITY_GATE.md](../QUALITY_GATE.md) и документы затронутых модулей. Сохранить действующие параметры запуска, API, ABI, форматы и ID. Исключить посторонние изменения, новые внешние зависимости, кэши и сгенерированные файлы. Не выполнять автоматическую публикацию без указания пользователя.
 
-Use this exact structure:
+Пройти применимые проверки [QUALITY_GATE.md](../QUALITY_GATE.md), включая конфигурацию и сборку `windows-vs-debug` на Windows, общие пробы и запуск редактора при наличии рабочего стола. Зафиксировать отдельно результаты DLM и C++. Указать изменённые файлы, команды, результаты, причины пропусков, совместимость и следующий шаг в [ENGINE_STATE.md](../ENGINE_STATE.md).
 
-```text
-Patch:
-Changed files:
-Checks run:
-Checks passed:
-Checks skipped / failed:
-Public API or format changes:
-Next recommended step:
-```
-
-Also update `ENGINE_STATE.md` with the patch summary, changed files, verification result, and next step before completing.
+После подтверждения R01 перейти к [R02](../ENGINE_ROADMAP.md#r02) и затем [R03](../ENGINE_ROADMAP.md#r03). Проверки окна Vulkan для EDITOR 9 идут параллельно в [R08](../ENGINE_ROADMAP.md#r08) и [R14](../ENGINE_ROADMAP.md#r14).
