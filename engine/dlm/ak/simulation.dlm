@@ -238,11 +238,240 @@ native {
         ak_sim_bind_bodies(scene);
     }
 
+    // An authored simulation anchor takes precedence over the local player.
+    // Neither the render eye nor the asynchronous streaming frontier drives LOD.
+    fn ak_sim_focus(s: &mut AkSimSchedule, center: AkWorldPosition, priority: U32) -> Unit {
+        let f: AkSimFocus = AkSimFocus(center,priority);
+        if s.count == len(&s.sources) { push(&mut s.sources,f); s.changed = true; }
+        else {
+            let old: AkSimFocus = s.sources[s.count];
+            if old.priority != priority || !ak_sim_same_xz(old.center,center) { s.changed = true; }
+            s.sources[s.count] = f;
+        }
+        s.count = s.count+1;
+    }
+
+    fn ak_sim_anchors(s: &mut AkSimSchedule, scene: &AkScene, game: &AkGameState, player: AkEntityId) -> Unit {
+        let w: &AkWorld = &scene.world;
+        let old: USize = s.count;
+        s.count = 0;
+        for i in 0..len(&w.simulation.circles) {
+            let c: AkSimCircle = w.simulation.circles[i];
+            ak_sim_focus(s,c.center,w.entities[cast<USize>(c.id.index)-1].region.priority);
+        }
+        if s.count == 0 {
+            if player.index != 0 { ak_sim_focus(s,ak_game_position(scene,player),0); }
+            for i in 0..len(&game.channels) {
+                let id: AkEntityId = game.channels[i].actor;
+                if id.index == player.index || ak_ecs_row(w,id) == 0 || !ak_life_active(&w.entities[cast<USize>(id.index)-1]) { continue; }
+                ak_sim_focus(s,ak_game_position(scene,id),0);
+            }
+        }
+        if s.count == 0 {
+            if game.camera.index != 0 { s.camera = game.camera; }
+            if !s.scanned || (s.camera.index != 0 && ak_ecs_row(w,s.camera) == 0) {
+                s.scanned = true; s.camera = zero<AkEntityId>();
+                for i in 0..len(&w.order) {
+                    let e: &AkEntity = &w.entities[cast<USize>(w.order[i])-1];
+                    if (e.components & U32(5)) != 5 || !ak_life_active(e) { continue; }
+                    if s.camera.index == 0 || e.camera.primary { s.camera = ak_ecs_id_at(w,i); }
+                    if e.camera.primary { break; }
+                }
+            }
+            let mut center: AkWorldPosition = zero<AkWorldPosition>();
+            if ak_ecs_row(w,s.camera) != 0 { center = ak_game_position(scene,s.camera); }
+            ak_sim_focus(s,center,0);
+        }
+        if old != s.count { s.changed = true; }
+    }
+
+    fn ak_sim_range(s: &mut AkSimSchedule, m: &mut AkSimSlot, previous: U32) -> Unit {
+        let p: AkWorldPosition = m.position;
+        let mut best: F64 = 1.0e60;
+        for j in 0..s.count {
+            let c: AkSimFocus = s.sources[j];
+            let dx: F64 = ak_world_cell_difference(p.cell.x,c.center.cell.x)*1024.0+(p.x-c.center.x);
+            let dz: F64 = ak_world_cell_difference(p.cell.z,c.center.cell.z)*1024.0+(p.z-c.center.z);
+            let d: F64 = dx*dx+dz*dz;
+            if d < best || (d == best && c.priority > m.priority) { best = d; m.priority = c.priority; }
+        }
+        s.stats.tests = s.stats.tests+s.count;
+        let mut a: F64 = cast<F64>(s.policy.near_);
+        let mut b: F64 = cast<F64>(s.policy.mid);
+        let mut c: F64 = cast<F64>(s.policy.far_);
+        let margin: F64 = cast<F64>(s.policy.margin);
+        if previous == 0 { a = a+margin; }
+        if previous <= 1 { b = b+margin; }
+        if previous <= 2 { c = c+margin; }
+        m.tier = 3;
+        if best <= a*a { m.tier = 0; }
+        else if best <= b*b { m.tier = 1; }
+        else if best <= c*c { m.tier = 2; }
+        m.cached = true;
+    }
+
+    // One entry and one deadline per live generation, even for entities owned
+    // by both systems. Reuse dense storage across deactivation and pool reuse.
+    fn ak_sim_enqueue(s: &mut AkSimSchedule, w: &AkWorld, id: AkEntityId, player: AkEntityId,
+        flags: U32, seconds: F64) -> Unit {
+        if ak_ecs_row(w,id) == 0 || !ak_region_awake(w,id) { return; }
+        let at: USize = cast<USize>(id.index)-1;
+        let e: &AkEntity = &w.entities[at];
+        if !ak_life_active(e) { return; }
+        let mut key: USize = s.slots[at];
+        let mut cost: USize = 2;
+        if flags == 1 { cost = 1; if len(&e.tasks) > 1 { cost = cost+(len(&e.tasks)-1)/8; } }
+        if key == 0 {
+            push(&mut s.members,zero<AkSimSlot>());
+            key = len(&s.members); s.slots[at] = key;
+        }
+        let mut m: AkSimSlot = s.members[key-1];
+        if m.stamp == s.tick && m.id.generation == id.generation {
+            // Multiple script instances share the actor clock but each costs work.
+            if flags == 2 || (m.flags & flags) == 0 { m.flags = m.flags | flags; m.weight = m.weight+cost; }
+            s.members[key-1] = m;
+            return;
+        }
+        let known: Bool = m.id.generation == id.generation && wrapping_add(m.stamp,U64(1)) == s.tick;
+        if !known { m = zero<AkSimSlot>(); m.id = id; m.next = s.tick; m.tier = 3; }
+        let previous: U32 = m.tier;
+        let pinned: Bool = ((e.region.mode & U32(6)) != 0 && (e.region.mode & U32(8)) == 0) ||
+            (e.components & U32(4)) != 0 || e.widget.kind != 0 || e.script.kind == 3 ||
+            (e.agent.mode == 0 && (player.index == id.index || ((e.components & U32(65)) == 65 && e.sprite.speed > 0.0)));
+        let pos: AkWorldPosition = ak_ecs_position(e);
+        if pinned { m.tier = 0; m.cached = false; }
+        else if !m.cached || s.changed || m.pinned || !ak_sim_same_xz(m.position,pos) {
+            m.position = pos;
+            ak_sim_range(s,&mut m,previous);
+        }
+        if flags == 2 { m.path_since = 0; }
+        m.pinned = pinned; m.flags = flags; m.weight = cost;
+        m.ran = false; m.urgent = false; m.step = 0.0; m.link = 0;
+        m.stamp = s.tick; m.pending = m.pending+seconds;
+        if (pinned || previous > m.tier || s.tick == 1) && m.next > s.tick { m.next = s.tick; }
+        if pinned { s.stats.pinned = s.stats.pinned+1; }
+        if m.tier == 0 { s.stats.near_ = s.stats.near_+1; }
+        else if m.tier == 1 { s.stats.medium = s.stats.medium+1; }
+        else if m.tier == 2 { s.stats.distant = s.stats.distant+1; }
+        else { s.stats.background = s.stats.background+1; }
+        s.members[key-1] = m;
+        if m.next <= s.tick { push(&mut s.active,key); }
+    }
+
+    // Stable bucket queues. Priority and distance bias the first few ticks,
+    // age dominates thereafter. Deadline work never competes with fresh work.
+    fn ak_sim_dispatch(s: &mut AkSimSchedule) -> Unit {
+        let p: AkSimPolicy = s.policy;
+        let budget: USize = cast<USize>(p.budget);
+        let limit: U64 = cast<U64>(p.delay);
+        if len(&s.active) == 0 { return; }
+        if len(&s.heads) == 0 { resize(&mut s.heads,256); resize(&mut s.tails,256); }
+        let mut first: USize = 256;
+        let mut last: USize = 0;
+        for i in 0..len(&s.active) {
+            let k: USize = s.active[i];
+            let m: AkSimSlot = s.members[k-1];
+            let mut age: U64 = s.tick-m.next;
+            if m.path_since != 0 && s.tick-m.path_since > age { age = s.tick-m.path_since; }
+            if age > cast<U64>(s.stats.oldest) { s.stats.oldest = cast<USize>(age); }
+            let mut bin: USize = 0;
+            if !m.pinned && age < limit {
+                let mut priority: USize = cast<USize>(m.priority)/8;
+                if priority > 31 { priority = 31; }
+                let rank: USize = (3-cast<USize>(m.tier))*12+priority+cast<USize>((age*154)/limit);
+                bin = 255-rank;
+                if m.urgent || m.path_since != 0 { bin = bin-32; }
+            }
+            if s.heads[bin] == 0 { s.heads[bin] = k; }
+            else { s.members[s.tails[bin]-1].link = k; }
+            s.tails[bin] = k;
+            if bin < first { first = bin; }
+            if bin > last { last = bin; }
+            s.stats.due = s.stats.due+1;
+        }
+        let mut b: USize = first;
+        while b <= last {
+            let mut key: USize = s.heads[b];
+            s.heads[b] = 0;
+            while key != 0 {
+                let m: &mut AkSimSlot = &mut s.members[key-1];
+                let fits: Bool = s.stats.spent+m.weight <= budget;
+                if fits || b == 0 {
+                    if !fits { s.stats.forced = s.stats.forced+1; }
+                    s.stats.spent = s.stats.spent+m.weight;
+                    s.stats.ran = s.stats.ran+1;
+                    m.ran = true; m.step = m.pending; m.pending = 0.0;
+                    let mut period: U32 = 1;
+                    if m.tier == 1 { period = p.medium; }
+                    else if m.tier == 2 { period = p.distant; }
+                    else if m.tier == 3 { period = p.background; }
+                    m.next = s.tick+cast<U64>(period);
+                }
+                key = m.link;
+            }
+            b = b+1;
+        }
+        s.stats.deferred = s.stats.due-s.stats.ran;
+        if s.stats.spent > budget { s.stats.over = s.stats.spent-budget; }
+        s.executed = saturating_add(s.executed,cast<U64>(s.stats.ran));
+        s.postponed = saturating_add(s.postponed,cast<U64>(s.stats.deferred));
+        s.overruns = saturating_add(s.overruns,cast<U64>(s.stats.over));
+    }
+
+    fn ak_sim_plan(s: &mut AkSimSchedule, scene: &AkScene, game: &AkGameState, seconds: F64, p: AkSimPolicy) -> Unit {
+        let w: &AkWorld = &scene.world;
+        s.tick = s.tick+1; s.stats = zero<AkSimStats>();
+        resize(&mut s.active,0);
+        if len(&s.slots) < len(&w.slots) { resize(&mut s.slots,len(&w.slots)); }
+        s.changed = p.near_ != s.policy.near_ || p.mid != s.policy.mid || p.far_ != s.policy.far_ || p.margin != s.policy.margin;
+        s.policy = p;
+        if len(&game.ai.minds) == 0 && (p.mode == 1 || len(&game.host.instances) == 0) { return; }
+        let mut player: AkEntityId = zero<AkEntityId>();
+        let index: USize = ak_character_controlled(&scene.characters,&scene.physics);
+        if index < len(&scene.physics.bodies) {
+            let id: AkEntityId = scene.physics.bodies[index].entity;
+            if ak_ecs_row(w,id) != 0 && w.entities[cast<USize>(id.index)-1].agent.mode == 0 { player = id; }
+        }
+        ak_sim_anchors(s,scene,game,player);
+        for i in 0..len(&game.ai.minds) {
+            if game.ai.minds[i].enabled { ak_sim_enqueue(s,w,game.ai.minds[i].id,player,1,seconds); }
+        }
+        if p.mode == 2 {
+            for i in 0..len(&game.host.instances) { ak_sim_enqueue(s,w,game.host.instances[i].id,player,2,seconds); }
+        }
+        for i in 0..len(&w.ai_requests) {
+            let r: AkAiRequest = w.ai_requests[i];
+            if r.agent == 0 || cast<USize>(r.agent) > len(&s.slots) { continue; }
+            let key: USize = s.slots[cast<USize>(r.agent)-1];
+            if key == 0 { continue; }
+            let m: &mut AkSimSlot = &mut s.members[key-1];
+            if m.stamp == s.tick && m.id.generation == r.generation {
+                m.urgent = true;
+                if m.next > s.tick { m.next = s.tick; push(&mut s.active,key); }
+            }
+        }
+        ak_sim_dispatch(s);
+    }
+
+    fn ak_sim_schedule(scene: &mut AkScene, game: &AkGameState, seconds: F64) -> Bool {
+        if scene.world.sim_policy.mode == 0 {
+            if scene.world.schedule.tick != 0 { scene.world.schedule = zero<AkSimSchedule>(); }
+            return true;
+        }
+        let p: AkSimPolicy = ak_sim_policy(scene.world.sim_policy);
+        if !ak_sim_policy_valid(p) || scene.world.schedule.tick >= U64(18446744073709548014) { return false; }
+        let mut s: AkSimSchedule = move scene.world.schedule;
+        scene.world.schedule = zero<AkSimSchedule>();
+        ak_sim_plan(&mut s,&*scene,game,seconds,p);
+        scene.world.schedule = move s;
+        return true;
+    }
+
     fn ak_simulation_jobs(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64,
         workers: &AkFrameWorkers) -> Bool {
         game.jobs = zero<AkJobStats>();
         let linked: Bool = len(&scene.world.tree) != 0;
-        if !scene.world.foliage.active && !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
+        if scene.world.sim_policy.mode == 0 && !scene.world.foliage.active && !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
         for i in 0..len(&scene.world.tree) {
             let at: USize = cast<USize>(scene.world.tree[i])-1;
             scene.world.entities[at].family.moved = false;
@@ -251,6 +480,7 @@ native {
         let dt: F32 = cast<F32>(seconds);
         if dt <= 0.0 { return false; }
         ak_simulation_regions(scene,&*game);
+        if !ak_sim_schedule(scene,&*game,seconds) { return false; }
         if game.trails && game.ticks == 0 { ak_simulation_trails(&mut scene.world,game.elapsed); }
         ak_game_begin(game,&*scene);
         game.arsenal.processed = 0;

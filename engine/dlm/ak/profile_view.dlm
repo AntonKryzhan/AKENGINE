@@ -281,18 +281,32 @@ native {
             if stats.pressure || m.failures != 0 || m.textures.pressure { warning = 0xffffb957; }
             ak_prof_row(h,x,183,w,warning,&line);
         } else {
+            let sim_lod: Bool = p.tab == 0 && s.memory.lod.mode != 0;
+            let mut first: I32 = 117; let mut step: I32 = 22; let mut height: I32 = 20;
+            if sim_lod { first = 113; step = 18; height = 18; }
             for j in 0..4 {
                 let mut top: USize = 0;
                 for i in 1..32 { if times[i] > times[top] { top = i; } }
                 if times[top] == 0 || total == 0 { break; }
-                let y: I32 = 117+cast<I32>(j)*22;
+                let y: I32 = first+cast<I32>(j)*step;
                 let bar: I32 = cast<I32>(floor(cast<F64>(w-227)*cast<F64>(times[top])/cast<F64>(total)));
-                ak_pause_fill(h,AkRect(x+147,y+8,w-227,5),0xff26364a,2);
-                ak_pause_fill(h,AkRect(x+147,y+8,ak_ui_max(1,bar),5),ink,2);
-                ak_pause_text(h,AkRect(x,y,146,20),14,3,0xffe6edf8,utf8_bytes(ak_prof_name(gpu,top)));
+                ak_pause_fill(h,AkRect(x+147,y+height/2-2,w-227,5),0xff26364a,2);
+                ak_pause_fill(h,AkRect(x+147,y+height/2-2,ak_ui_max(1,bar),5),ink,2);
+                ak_pause_text(h,AkRect(x,y,146,height),14,3,0xffe6edf8,utf8_bytes(ak_prof_name(gpu,top)));
                 resize(&mut line,0); ak_prof_label(&mut line,times[top]);
-                ak_pause_text(h,AkRect(x+w-78,y,78,20),14,5,ink,slice(&line,0,len(&line)));
+                ak_pause_text(h,AkRect(x+w-78,y,78,height),14,5,ink,slice(&line,0,len(&line)));
                 times[top] = 0;
+            }
+            if sim_lod {
+                let lod: AkPerfSimLod = s.memory.lod;
+                resize(&mut line,0);
+                ak_prof_value(&mut line,"Sim LOD  ",lod.ran); ak_prof_value(&mut line,"/",lod.due);
+                ak_prof_value(&mut line,"   Work  ",lod.spent);
+                if lod.budget != 0 { ak_prof_value(&mut line,"/",lod.budget); }
+                if w >= 360 { ak_prof_value(&mut line,"   Deferred  ",lod.deferred); }
+                let mut color: U32 = ink;
+                if lod.over != 0 { color = 0xffffb957; }
+                ak_prof_row(h,x,185,w,color,&line);
             }
         }
         resize(&mut line,0);

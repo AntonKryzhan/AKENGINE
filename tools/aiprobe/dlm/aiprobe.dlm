@@ -785,7 +785,196 @@ native {
         return 0;
     }
 
+    fn probe_bad_schedule(a: &mut AkArchive, scene: &mut AkScene, start: USize, at: USize, value: U32) -> Bool {
+        let saved: U32 = read_le<U32>(&a.bytes,start+at);
+        write_le<U32>(&mut a.bytes,start+at,value);
+        a.at = start; a.bad = false;
+        let rejected: Bool = !ak_sync_schedule(a,scene);
+        write_le<U32>(&mut a.bytes,start+at,saved);
+        a.bad = false;
+        return rejected;
+    }
+
+    fn probe_sim_save() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let mut game: AkGameState = zero<AkGameState>();
+        let mut media: AkMediaState = zero<AkMediaState>();
+        let mut view: AkSaveView = zero<AkSaveView>();
+        ai_plane(&mut scene,AkNavSource(1,20.0,12.0,1.0,1.0),zero<AkVec3>(),0.0);
+        for i in 1..4 {
+            ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(-4.0,0.0,cast<F32>(i)),0.0);
+            scene.world.entities[i].agent = ak_agent_default();
+            let mut task: AkTask = ak_task_default(10,0);
+            task.point.x = 8.0;
+            push(&mut scene.world.entities[i].tasks,task);
+        }
+        scene.world.nav_tiles = AkNavTiling(1,16,1,32,1);
+        if !ak_tree_build(&mut scene.world) || ak_ai_open(&mut game.ai,&scene) != 0 { return 222; }
+        let mut old: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_progress(&mut old,&mut scene,&mut game,&mut media,&mut view) || !ak_archive_end(&mut old) { return 223; }
+        let start: USize = old.at;
+        scene.world.sim_policy = ak_sim_policy(zero<AkSimPolicy>());
+        scene.world.sim_policy.mode = 1;
+        let mut first: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_schedule(&mut first,&mut scene) || first.at != 88 || !ak_archive_end(&mut first) { return 224; }
+        first.at = 32; first.reading = true;
+        if !ak_sync_schedule(&mut first,&mut scene) || scene.world.schedule.tick != 0 { return 225; }
+
+        // Sparse lookup order differs from insertion order. Drop the recycled generation.
+        let mut q: AkSimSchedule = zero<AkSimSchedule>();
+        q.tick = 20; q.executed = 9; q.postponed = 8; q.overruns = 7; q.searches = 6; q.stalls = 5;
+        resize(&mut q.slots,4);
+        for i in 1..4 {
+            let mut m: AkSimSlot = zero<AkSimSlot>();
+            m.id = ak_ecs_id_at(&scene.world,4-i); m.flags = 1; m.stamp = q.tick; m.next = 21; m.cached = true;
+            if i == 1 { m.pinned = true; }
+            if i == 2 { m.id.generation = m.id.generation+1; }
+            if i == 3 { m.next = 17; m.tier = 3; m.pending = 0.125; m.path_since = 16; }
+            q.slots[4-i] = i;
+            push(&mut q.members,m);
+        }
+        scene.world.schedule = move q;
+        game.ai.minds[0].route.status = 7; game.ai.minds[2].route.status = 1;
+        let mut a: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_progress(&mut a,&mut scene,&mut game,&mut media,&mut view) ||
+            a.at != start+144 || !ak_archive_end(&mut a) || !ak_archive_check(&a.bytes,"AKSAVE01",0) { return 226; }
+        scene.world.schedule = zero<AkSimSchedule>();
+        a.at = 32; a.reading = true;
+        if !ak_sync_progress(&mut a,&mut scene,&mut game,&mut media,&mut view) || a.at != len(&a.bytes) ||
+            game.ai.minds[0].route.status != 7 || game.ai.minds[2].route.status != 0 { return 227; }
+        {
+            let r: &AkSimSchedule = &scene.world.schedule;
+            if r.tick != 20 || r.executed != 9 || r.postponed != 8 || r.overruns != 7 || r.searches != 6 || r.stalls != 5 ||
+                len(&r.members) != 2 || len(&r.slots) != 4 || r.slots[1] != 1 || r.slots[2] != 0 || r.slots[3] != 2 ||
+                r.members[0].stamp != 20 || r.members[0].tier != 3 || r.members[0].flags != 1 || r.members[0].cached ||
+                r.members[0].next != 17 || r.members[0].pending != 0.125 || r.members[0].path_since != 16 ||
+                r.members[0].pinned || !r.members[1].pinned { return 228; }
+        }
+
+        // SLD1 starts with tag, six counters and count. Each slot is 44 little-endian bytes.
+        if !probe_bad_schedule(&mut a,&mut scene,start,0,0) || !probe_bad_schedule(&mut a,&mut scene,start,52,4294967295) ||
+            !probe_bad_schedule(&mut a,&mut scene,start,56,1) || !probe_bad_schedule(&mut a,&mut scene,start,60,2) ||
+            !probe_bad_schedule(&mut a,&mut scene,start,100,2) { return 229; }
+        if !probe_bad_schedule(&mut a,&mut scene,start,64,4) || !probe_bad_schedule(&mut a,&mut scene,start,68,1) ||
+            !probe_bad_schedule(&mut a,&mut scene,start,68,2) ||
+            !probe_bad_schedule(&mut a,&mut scene,start,72,0) || !probe_bad_schedule(&mut a,&mut scene,start,72,2) { return 230; }
+        if !probe_bad_schedule(&mut a,&mut scene,start,76,0) || !probe_bad_schedule(&mut a,&mut scene,start,76,3621) ||
+            !probe_bad_schedule(&mut a,&mut scene,start,88,0x7ff80000) || !probe_bad_schedule(&mut a,&mut scene,start,92,21) { return 231; }
+        for i in 1..144 {
+            resize(&mut a.bytes,start+144-i);
+            a.at = start; a.bad = false;
+            if ak_sync_schedule(&mut a,&mut scene) || scene.world.schedule.tick != 20 { return 232; }
+        }
+        // RGN1 may precede SLD1. An old save has neither and discards any live scheduler state.
+        scene.world.entities[0].region = AkRegionSource(2,1,2,4,10.0,5.0,100);
+        if !ak_tree_build(&mut scene.world) { return 233; }
+        ak_simulation_regions(&mut scene,&game);
+        let mut both: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_progress(&mut both,&mut scene,&mut game,&mut media,&mut view) || !ak_archive_end(&mut both) { return 234; }
+        both.at = 32; both.reading = true;
+        if !ak_sync_progress(&mut both,&mut scene,&mut game,&mut media,&mut view) || both.at != len(&both.bytes) ||
+            scene.world.simulation.stats.sources != 1 || scene.world.schedule.tick != 20 { return 235; }
+        old.at = 32; old.reading = true;
+        if !ak_sync_progress(&mut old,&mut scene,&mut game,&mut media,&mut view) || old.at != start ||
+            scene.world.simulation.stats.sources != 0 || scene.world.schedule.tick != 0 ||
+            len(&scene.world.schedule.members) != 0 { return 236; }
+        return 0;
+    }
+
+    fn probe_sim_lod() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let mut game: AkGameState = zero<AkGameState>();
+        let dt: F64 = 0.125;
+        let cell: I64 = 9007199254740992;
+        scene.world.sim_policy = AkSimPolicy(2,10.0,20.0,50.0,2.0,2,4,8,64,1,3);
+        for i in 0..7 {
+            let id: AkEntityId = ak_ecs_create(&mut scene.world,buffer<U8>(0));
+            let e: &mut AkEntity = &mut scene.world.entities[i];
+            ak_ecs_set_transform(e,AkEulerTransform(zero<AkVec3>(),zero<AkVec3>(),AkVec3(1.0,1.0,1.0)));
+            let mut x: I64 = cell+1;
+            let mut z: F64 = 0.0;
+            if i < 2 {
+                x = cell+cast<I64>(i);
+                e.region = AkRegionSource(2,1,2,4,100.0,2.0,cast<U32>(i*64));
+            } else {
+                z = 10.0*cast<F64>(i-1);
+                if i == 5 { z = 60.0; }
+                if i == 6 { z = 500.0; e.region = AkRegionSource(4,1,2,4,2.0,1.0,0); }
+                let mut m: AkMind = zero<AkMind>();
+                m.id = id; m.enabled = true;
+                push(&mut game.ai.minds,move m);
+                let mut instance: AkScriptInstance = zero<AkScriptInstance>();
+                instance.id = id;
+                push(&mut game.host.instances,instance);
+            }
+            ak_ecs_set_position(e,AkWorldPosition(AkWorldCell(x,0,0),0.0,0.0,z),true);
+        }
+        let actor: AkEntityId = game.ai.minds[0].id;
+        let far_: AkEntityId = game.ai.minds[3].id;
+        if !ak_tree_build(&mut scene.world) { return 237; }
+        for tick in 0..9 {
+            ak_simulation_regions(&mut scene,&game);
+            if !ak_sim_schedule(&mut scene,&game,dt) { return 238; }
+            let stats: AkSimStats = scene.world.schedule.stats;
+            if stats.near_ != 2 || stats.medium != 1 || stats.distant != 1 || stats.background != 1 || stats.pinned != 1 ||
+                stats.spent != stats.ran*3 || stats.deferred != 0 || stats.ran != stats.due { return 239; }
+            if tick == 0 && (stats.tests != 8 || stats.ran != 5) { return 240; }
+            if tick != 0 && stats.tests != 0 { return 241; }
+            let step: F32 = ak_sim_script_dt(&scene.world,far_,0.125);
+            if (tick == 8 && (step != 1.0 || stats.ran != 5)) || (tick > 0 && tick < 8 && step != 0.0) { return 242; }
+        }
+        if scene.world.schedule.executed != 28 || ak_sim_slot(&scene.world,AkEntityId(actor.index,actor.generation+1)) != 0 { return 243; }
+        scene.world.entities[2].position.value.z = 12.0;
+        if !ak_sim_schedule(&mut scene,&game,dt) || scene.world.schedule.stats.near_ != 2 ||
+            scene.world.schedule.stats.tests != 2 { return 244; }
+        scene.world.entities[2].position.value.z = 12.125;
+        if !ak_sim_schedule(&mut scene,&game,dt) || scene.world.schedule.stats.medium != 2 { return 245; }
+        scene.world.entities[5].position.value.z = 9.0;
+        if !ak_sim_schedule(&mut scene,&game,dt) || ak_sim_script_dt(&scene.world,far_,0.125) != 0.375 { return 246; }
+        scene.world.entities[5].position.value.z = 104.0;
+        ak_simulation_regions(&mut scene,&game);
+        if !ak_sim_schedule(&mut scene,&game,dt) || ak_sim_slot(&scene.world,far_) != 0 { return 247; }
+        scene.world.entities[5].position.value.z = 60.0;
+        ak_simulation_regions(&mut scene,&game);
+        if !ak_sim_schedule(&mut scene,&game,dt) || ak_sim_script_dt(&scene.world,far_,0.125) != 0.125 { return 248; }
+        scene.world.sim_policy.mode = 0;
+        if !ak_sim_schedule(&mut scene,&game,dt) || scene.world.schedule.tick != 0 || len(&scene.world.schedule.members) != 0 { return 249; }
+        return 0;
+    }
+
+    fn probe_sim_debt() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let mut game: AkGameState = zero<AkGameState>();
+        scene.world.sim_policy = AkSimPolicy(1,1.0,2.0,4.0,0.0,1,1,1,32,1,4);
+        for i in 0..257 {
+            ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(100.0,0.0,cast<F32>(i)),0.0);
+            let mut m: AkMind = zero<AkMind>();
+            m.id = ak_ecs_id_at(&scene.world,i); m.enabled = true;
+            push(&mut game.ai.minds,move m);
+        }
+        let mut ran: Array<USize,257> = zero<Array<USize,257>>();
+        for i in 0..20 {
+            if !ak_sim_schedule(&mut scene,&game,0.125) { return 250; }
+            let t: AkSimStats = scene.world.schedule.stats;
+            if t.due != 257 || t.ran < 32 || t.oldest > 4 || (i == 0 && t.ran != 32) ||
+                t.over != t.forced || (i == 4 && t.forced != 97) { return 251; }
+            for j in 0..257 {
+                if scene.world.schedule.members[j].ran { ran[j] = ran[j]+1; }
+            }
+        }
+        for i in 0..257 { if ran[i] < 4 { return 252; } }
+        if scene.world.schedule.executed+scene.world.schedule.postponed != 5140 || scene.world.schedule.overruns == 0 { return 253; }
+        return 0;
+    }
+
     fn main() -> I32 {
+        let schedule: I32 = probe_sim_lod();
+        if schedule != 0 { return schedule; }
+        let debt: I32 = probe_sim_debt();
+        if debt != 0 { return debt; }
+        let saved: I32 = probe_sim_save();
+        if saved != 0 { return saved; }
+        os_console(utf8_bytes("Simulation LOD, active time, tier hysteresis, deadlines and SLD1 passed\n"),false);
         let runtime4: I32 = probe_route_runtime4();
         if runtime4 != 0 { return runtime4; }
         let hpa: I32 = probe_hpa4();

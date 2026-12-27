@@ -14,6 +14,7 @@ native {
         nodes: Buffer<AkSearchNode>; heap: Buffer<USize>; corridor: Buffer<USize>; stamp: U64;
         queries: U64; expanded: U64; failed: U64; flat: U64; fallback: U64; samples: U64; bridges: U64;
         hpa: AkHpaCache; flow: AkFlowCache; front: AkNavFront;
+        quota: USize; issued: USize; bypass: Bool; held: Bool;
     }
 
     fn ak_nav_ground(m: &AkNavMesh, pos: AkVec3) -> AkNavHit {

@@ -218,7 +218,9 @@ native {
             for j in 0..n { ak_sync_vec(a,&mut m.route.points[j]); }
             if a.reading && (ai.mesh.side != 0 || ai.mesh.routing.mode == 3) {
                 // A save carries the task and its destination, never cache-local versions.
-                m.route.status = 0; m.route.method = 0; m.route.cursor = 0; m.route.length = 0.0;
+                // A budget wait is a pending request, independent of the tile / flow cache.
+                if m.route.status != 7 || w.sim_policy.mode == 0 { m.route.status = 0; }
+                m.route.method = 0; m.route.cursor = 0; m.route.length = 0.0;
                 m.blocked = 0; m.field_epoch = 0; resize(&mut m.detour,0);
                 resize(&mut m.route.points,0); resize(&mut m.route.tiles,0);
             }
@@ -298,7 +300,8 @@ native {
         if len(&g.pools.queue) != 0 { return false; }
         if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 && len(&g.arsenal.members) == 0 && len(&g.arsenal.surfaces) == 0 {
             if a.reading && a.at == len(&a.bytes) { return true; }
-            if a.reading && (ak_sync_region_tag(&*a) || (a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31524756)) { return true; }
+            if a.reading && (ak_sync_region_tag(&*a) || ak_sync_schedule_tag(&*a) ||
+                (a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31524756)) { return true; }
             if !a.reading {
                 let mut changed: Bool = false;
                 for i in 0..len(&s.world.order) {
@@ -555,7 +558,7 @@ native {
     fn ak_sync_forest(a: &mut AkArchive, world: &mut AkWorld) -> Bool {
         if a.reading {
             world.foliage = zero<AkFoliage>();
-            if a.at == len(&a.bytes) || ak_sync_region_tag(&*a) { return !a.bad; }
+            if a.at == len(&a.bytes) || ak_sync_region_tag(&*a) || ak_sync_schedule_tag(&*a) { return !a.bad; }
         } else if len(&world.foliage.scars) == 0 { return true; }
         let mut marker: U32 = 0x31524756;
         let mut size: USize = len(&world.foliage.scars);
@@ -634,7 +637,7 @@ native {
 
     fn ak_sync_regions(a: &mut AkArchive, s: &mut AkScene) -> Bool {
         if !a.reading { return ak_save_regions(a,&s.world); }
-        if a.at == len(&a.bytes) {
+        if a.at == len(&a.bytes) || ak_sync_schedule_tag(&*a) {
             if s.world.simulation.stats.sources != 0 { s.world.simulation = zero<AkSimRegions>(); ak_sim_bind_bodies(s); }
             return !a.bad;
         }
@@ -677,6 +680,82 @@ native {
         return !a.bad;
     }
 
+    // SLD1 persists scheduling decisions only. Rebuild spatial caches, queues
+    // and work lists from the current scene on the first tick after restore.
+    fn ak_sync_schedule_tag(a: &AkArchive) -> Bool {
+        return a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31444c53;
+    }
+
+    fn ak_sync_schedule_header(a: &mut AkArchive, q: &mut AkSimSchedule) -> Bool {
+        let mut tag: U32 = 0x31444c53;
+        ak_sync_u(a,&mut tag);
+        ak_sync_n(a,&mut q.tick); ak_sync_n(a,&mut q.executed); ak_sync_n(a,&mut q.postponed);
+        ak_sync_n(a,&mut q.overruns); ak_sync_n(a,&mut q.searches); ak_sync_n(a,&mut q.stalls);
+        return !a.bad && tag == 0x31444c53 && q.tick <= U64(18446744073709548014);
+    }
+
+    fn ak_sync_schedule(a: &mut AkArchive, s: &mut AkScene) -> Bool {
+        if a.reading && a.at == len(&a.bytes) {
+            s.world.schedule = zero<AkSimSchedule>();
+            return !a.bad;
+        }
+        let mode: U32 = s.world.sim_policy.mode;
+        if mode == 0 { return !a.reading && !a.bad; }
+        if mode > 2 { return false; }
+        let mut q: AkSimSchedule = zero<AkSimSchedule>();
+        if a.reading {
+            if !ak_sync_schedule_header(a,&mut q) { return false; }
+            q.policy = ak_sim_policy(s.world.sim_policy);
+        } else {
+            if !ak_sync_schedule_header(a,&mut s.world.schedule) { return false; }
+            q.tick = s.world.schedule.tick;
+        }
+        let offset: USize = a.at;
+        let mut count: USize = 0;
+        ak_sync_size(a,&mut count);
+        if a.bad { return false; }
+        let mut n: USize = len(&s.world.schedule.slots);
+        if a.reading {
+            if count > len(&s.world.order) || (q.tick == 0 && count != 0) || len(&a.bytes)-a.at != count*44 { return false; }
+            if count != 0 { resize(&mut q.slots,len(&s.world.slots)); resize(&mut q.members,count); }
+            n = count;
+        }
+        let mut last: U32 = 0;
+        for i in 0..n {
+            let mut m: AkSimSlot = zero<AkSimSlot>();
+            if !a.reading {
+                let slot: USize = s.world.schedule.slots[i];
+                if slot == 0 { continue; }
+                if slot > len(&s.world.schedule.members) { return false; }
+                m = s.world.schedule.members[slot-1];
+                if m.stamp != q.tick || ak_ecs_row(&s.world,m.id) == 0 { continue; }
+                if cast<USize>(m.id.index) != i+1 { return false; }
+                if !ak_life_active(&s.world.entities[i]) { continue; }
+                count = count+1;
+            }
+            ak_sync_id(a,&mut m.id); ak_sync_u(a,&mut m.tier); ak_sync_b(a,&mut m.pinned); ak_sync_u(a,&mut m.flags);
+            ak_sync_n(a,&mut m.next); ak_sync_d(a,&mut m.pending); ak_sync_n(a,&mut m.path_since);
+            if a.bad || m.id.index <= last || m.tier > 3 || (m.pinned && m.tier != 0) ||
+                m.flags == 0 || m.flags > 3 || (mode == 1 && m.flags != 1) || q.tick == 0 ||
+                m.next == 0 || m.next > q.tick+3600 || m.pending < 0.0 || m.pending > 1.0e12 ||
+                m.path_since > q.tick || (m.flags == 2 && m.path_since != 0) { return false; }
+            last = m.id.index;
+            if a.reading {
+                if ak_ecs_row(&s.world,m.id) == 0 { return false; }
+                let at: USize = cast<USize>(m.id.index)-1;
+                let e: &AkEntity = &s.world.entities[at];
+                if !ak_life_active(e) || ((m.flags & 1) != 0 && e.agent.mode == 0) ||
+                    ((m.flags & 2) != 0 && !ak_ecs_has_behaviour(e)) { return false; }
+                m.stamp = q.tick;
+                q.slots[at] = i+1;
+                q.members[i] = m;
+            }
+        }
+        if a.reading { s.world.schedule = move q; }
+        else { write_le<U32>(&mut a.bytes,offset,cast<U32>(count)); }
+        return true;
+    }
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -694,7 +773,7 @@ native {
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
             ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
             ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal) && ak_sync_breakage(a,s,g) &&
-            ak_sync_forest(a,&mut s.world) && ak_sync_regions(a,s);
+            ak_sync_forest(a,&mut s.world) && ak_sync_regions(a,s) && ak_sync_schedule(a,s);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

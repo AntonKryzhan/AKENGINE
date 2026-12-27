@@ -8,6 +8,13 @@ native {
             let key: USize = ak_ai_find(&*ai,AkEntityId(r.agent,r.generation));
             if key == 0 { continue; }
             let m: &mut AkMind = &mut ai.minds[key-1];
+            if world.sim_policy.mode != 0 {
+                // Script orders may arrive after this tick's admission pass.
+                let k: USize = ak_sim_slot(&*world,m.id);
+                if k != 0 && !world.schedule.members[k-1].ran && world.schedule.members[k-1].next > world.schedule.tick {
+                    world.schedule.members[k-1].next = world.schedule.tick+1;
+                }
+            }
             if r.op == 300 { m.board[cast<USize>(r.key)] = r.value; }
             if r.op == 301 && m.enabled != (r.key != 0) {
                 m.enabled = r.key != 0; m.moving = 0; m.status = 0; m.active = 0;
@@ -38,7 +45,7 @@ native {
         let size: F32 = ak_pc_max(ai.mesh.profile.radius*5.0,ai.mesh.profile.cell);
         for i in 0..len(&ai.minds) {
             let m: &mut AkMind = &mut ai.minds[i];
-            m.moved = false;
+            m.moved = false; m.grounded = false;
             if ak_ecs_row(&scene.world,m.id) == 0 { m.enabled = false; continue; }
             if regional {
                 if !ak_region_awake(&scene.world,m.id) { continue; }
@@ -72,9 +79,12 @@ native {
             while j != 0 && neighbors < 32 {
                 let k: USize = j-1; let other: &AkMind = &ai.minds[k]; j = other.neighbor;
                 if k == index || other.bin_x != x || other.bin_z != z || abs(other.position.y-m.position.y) >= profile.height { continue; }
-                let delta: AkVec3 = ak_ai_flat(ak_geo_subtract(other.position,m.position));
-                let d: F32 = ak_geo_length(delta);
-                if d >= range_ || ak_geo_dot(delta,m.direction) < 0.0 { continue; }
+                let dx: F32 = other.position.x-m.position.x;
+                let dz: F32 = other.position.z-m.position.z;
+                if abs(dx) > range_ || abs(dz) > range_ || dx*m.direction.x+dz*m.direction.z < 0.0 { continue; }
+                let delta: AkVec3 = AkVec3(dx,0.0,dz);
+                let d: F32 = sqrt(dx*dx+dz*dz);
+                if d >= range_ { continue; }
                 neighbors = neighbors+1;
                 let weight: F32 = 1.0-d/range_;
                 let mut sign: F32 = 1.0;
@@ -129,7 +139,7 @@ native {
                 if hit.hit { travel = ak_geo_scale(travel,ak_pc_max(0.0,hit.time-0.01)); }
             }
             let mut point: AkVec3 = ak_ai_step_point(mesh,m.position,travel);
-            if ak_nav_ground(mesh,m.position).poly == 0 && m.route.cursor == 0 && len(&m.route.points) != 0 {
+            if !m.grounded && m.route.cursor == 0 && len(&m.route.points) != 0 && ak_nav_ground(mesh,m.position).poly == 0 {
                 point = m.route.points[0];
             }
             if ak_nav_equal(point,m.position) && !ak_nav_equal(direction,m.direction) {
@@ -150,12 +160,14 @@ native {
         if physics {
             let body: AkPhysicsBody = scene.physics.bodies[b];
             if body.driven {
-                for j in 0..len(&scene.characters.controllers) {
-                    if scene.characters.controllers[j].body == b {
-                        scene.characters.controllers[j].desired = ak_ai_flat(velocity);
-                        break;
+                if m.controller == 0 || m.controller > len(&scene.characters.controllers) ||
+                    scene.characters.controllers[m.controller-1].body != b {
+                    m.controller = 0;
+                    for j in 0..len(&scene.characters.controllers) {
+                        if scene.characters.controllers[j].body == b { m.controller = j+1; break; }
                     }
                 }
+                if m.controller != 0 { scene.characters.controllers[m.controller-1].desired = ak_ai_flat(velocity); }
             } else if ak_physics_enabled(body) && !ak_game_drive(scene,m.id,velocity,dt,body.kind == 2) { return false; }
         }
         m.velocity = velocity;
@@ -188,11 +200,39 @@ native {
         let workers: AkFrameWorkers = zero<AkFrameWorkers>();
         return ak_ai_frame_jobs(scene,game,seconds,&workers);
     }
+    // Between decisions keep progressing on the validated route. Advance
+    // absolute BT wait/cooldown clocks once per awake tick, never in bursts.
+    fn ak_ai_continue(m: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch, seconds: F64) -> Bool {
+        m.time = m.time+seconds;
+        if m.moving == 0 { return false; }
+        if m.route.status != 1 { return true; }
+        let tasks: &Buffer<AkTask> = &scene.world.entities[cast<USize>(m.id.index)-1].tasks;
+        if m.moving > len(tasks) { return true; }
+        let task: AkTask = tasks[m.moving-1];
+        let mut stop: F32 = m.agent.stop;
+        if task.value > 0.0 && task.kind != 20 { stop = cast<F32>(task.value); }
+        let status: U32 = ak_ai_follow(m,mesh,search,stop,false);
+        return status != 1 || m.route.status != 1 || m.stalled > 0.4;
+    }
+
+    fn ak_ai_plan_result(s: &mut AkSimSchedule, key: USize, search: &AkSearch, wake: Bool) -> Unit {
+        if search.held { s.stats.waiting = s.stats.waiting+1; }
+        if key == 0 { return; }
+        let slot: &mut AkSimSlot = &mut s.members[key-1];
+        if search.held {
+            if slot.path_since == 0 { slot.path_since = s.tick; }
+        } else if slot.ran { slot.path_since = 0; }
+        if (wake || search.held) && slot.next > s.tick+1 { slot.next = s.tick+1; }
+    }
+
     fn ak_ai_frame_jobs(scene: &mut AkScene, game: &mut AkGameState, seconds: F64, workers: &AkFrameWorkers) -> Bool {
         let ai: &mut AkAiWorld = &mut game.ai;
         ak_ai_orders(&mut scene.world,ai);
         if !ak_ai_refresh_jobs(ai,&*scene,game.elapsed,workers) { game.host.fault = -80; return false; }
         ak_ai_index(ai,&*scene);
+        let scheduled: Bool = scene.world.sim_policy.mode != 0 && scene.world.schedule.tick != 0;
+        ai.search.quota = 0; ai.search.issued = 0;
+        if scheduled { ai.search.quota = cast<USize>(scene.world.schedule.policy.paths); }
         let regional: Bool = scene.world.simulation.stats.sources != 0;
         let mut count: USize = len(&ai.minds);
         if regional { count = len(&ai.running); }
@@ -204,13 +244,45 @@ native {
             let target: USize = cast<USize>(m.target.index);
             m.shared = target != 0 && target <= len(&ai.groups) && ai.groups[target-1].tick == ai.tick &&
                 ai.groups[target-1].count >= ai.mesh.routing.group;
-            if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,&mut game.host,seconds) { game.host.fault = -83; return false; }
+            let mut key: USize = 0;
+            let mut decide: Bool = true;
+            if scheduled {
+                // An enable issued by an update hook joins the next admission
+                // pass. It must not bypass either budget on the current tick.
+                decide = false;
+                key = ak_sim_slot(&scene.world,m.id);
+                ai.search.bypass = false; ai.search.held = false;
+                if key != 0 {
+                    let slot: &AkSimSlot = &scene.world.schedule.members[key-1];
+                    decide = slot.ran && (slot.flags & U32(1)) != 0;
+                    ai.search.bypass = slot.pinned || (slot.path_since != 0 &&
+                        scene.world.schedule.tick-slot.path_since >= cast<U64>(scene.world.schedule.policy.delay));
+                }
+            }
+            let mut wake: Bool = false;
+            if decide {
+                if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,&mut game.host,seconds) { game.host.fault = -83; return false; }
+                wake = m.moving != 0 && (m.route.status == 6 || m.route.status == 0);
+            } else { wake = ak_ai_continue(m,&*scene,&ai.mesh,&mut ai.search,seconds); }
+            if scheduled { ak_ai_plan_result(&mut scene.world.schedule,key,&ai.search,wake); }
             if m.route.status == 6 { ai.mesh.tile_stats.waits = ai.mesh.tile_stats.waits+1; }
+        }
+        if scheduled {
+            let s: &mut AkSimSchedule = &mut scene.world.schedule;
+            s.stats.paths = ai.search.issued;
+            s.searches = saturating_add(s.searches,cast<U64>(s.stats.paths));
+            s.stalls = saturating_add(s.stalls,cast<U64>(s.stats.waiting));
+            ai.search.quota = 0;
         }
         for j in 0..count {
             let mut i: USize = j;
             if regional { i = ai.running[j]; }
             else if ak_ecs_row(&scene.world,ai.minds[i].id) == 0 { continue; }
+            if scheduled && len(&scene.physics.bodies) == 0 && ai.minds[i].stride == 0.0 &&
+                ak_geo_length_squared(ai.minds[i].facing) == 0.0 {
+                ai.minds[i].speed = 0.0; ai.minds[i].velocity = zero<AkVec3>();
+                continue;
+            }
             let direction: AkVec3 = ak_ai_steer(&*ai,i);
             if !ak_ai_drive(scene,&ai.mesh,&mut ai.minds[i],direction,cast<F32>(seconds)) { game.host.fault = -83; return false; }
             if ai.minds[i].moved { game.changed = true; ai.changes = ai.changes+1; }

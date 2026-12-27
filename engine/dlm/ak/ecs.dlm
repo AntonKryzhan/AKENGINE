@@ -191,6 +191,28 @@ native {
         stats: AkSimRegionStats; circles: Buffer<AkSimCircle>; slots: Buffer<USize>;
         members: Buffer<AkSimMember>; stamp: U64; remapped: Bool; moved: Buffer<USize>;
     }
+    record AkSimPolicy repr(C) {
+        mode: U32; near_: F32; mid: F32; far_: F32; margin: F32;
+        medium: U32; distant: U32; background: U32; budget: U32; paths: U32; delay: U32;
+    }
+    record AkSimStats repr(C) {
+        near_: USize; medium: USize; distant: USize; background: USize; pinned: USize;
+        due: USize; ran: USize; deferred: USize; forced: USize; spent: USize; over: USize;
+        paths: USize; waiting: USize; tests: USize; oldest: USize;
+    }
+    record AkSimSlot repr(C) {
+        id: AkEntityId; stamp: U64; tier: U32; pinned: Bool; flags: U32;
+        next: U64; pending: F64; path_since: U64;
+        position: AkWorldPosition; cached: Bool; priority: U32; weight: USize;
+        ran: Bool; urgent: Bool; step: F64; link: USize;
+    }
+    record AkSimFocus repr(C) { center: AkWorldPosition; priority: U32; }
+    record AkSimSchedule repr(C) {
+        stats: AkSimStats; tick: U64; executed: U64; postponed: U64; overruns: U64; searches: U64; stalls: U64;
+        slots: Buffer<USize>; members: Buffer<AkSimSlot>; active: Buffer<USize>;
+        heads: Buffer<USize>; tails: Buffer<USize>; camera: AkEntityId; scanned: Bool;
+        sources: Buffer<AkSimFocus>; count: USize; changed: Bool; policy: AkSimPolicy;
+    }
     record AkWorld repr(C) {
         foliage: AkFoliage;
         cut_map: Buffer<USize>; broken: Buffer<AkBreakView>; pieces: Buffer<AkPiece>;
@@ -201,6 +223,7 @@ native {
         order: Buffer<U32>;
         regions: Buffer<U32>;
         simulation: AkSimRegions;
+        sim_policy: AkSimPolicy; schedule: AkSimSchedule;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
         navigation: AkNavProfile; nav_tiles: AkNavTiling; routing: AkNavRouting; nav_agents: Buffer<U32>; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
@@ -262,6 +285,39 @@ native {
 
     fn ak_nav_tiled(w: &AkWorld) -> Bool {
         return w.nav_tiles.mode == 1 || (w.nav_tiles.mode == 0 && (w.routing.mode == 2 || len(&w.regions) != 0));
+    }
+
+    fn ak_sim_policy(raw: AkSimPolicy) -> AkSimPolicy {
+        if raw.near_ == 0.0 && raw.mid == 0.0 && raw.far_ == 0.0 && raw.margin == 0.0 && raw.medium == 0 &&
+            raw.distant == 0 && raw.background == 0 && raw.budget == 0 && raw.paths == 0 && raw.delay == 0 {
+            return AkSimPolicy(raw.mode,32.0,96.0,256.0,4.0,2,6,20,256,16,12);
+        }
+        return raw;
+    }
+
+    fn ak_sim_policy_valid(t: AkSimPolicy) -> Bool {
+        return t.mode <= 2 && t.near_ >= 1.0 && t.near_ < t.mid && t.mid < t.far_ && t.far_ <= 1000000.0
+            && t.margin >= 0.0 && t.margin < t.near_ && t.medium >= 1 && t.medium <= t.distant
+            && t.distant <= t.background && t.background <= 3600 && t.budget >= 1 && t.budget <= 1048576
+            && t.paths >= 1 && t.paths <= 65536 && t.delay >= 1 && t.delay <= 3600;
+    }
+
+    fn ak_sim_policy_custom(raw: AkSimPolicy) -> Bool {
+        let t: AkSimPolicy = ak_sim_policy(raw);
+        let d: AkSimPolicy = ak_sim_policy(zero<AkSimPolicy>());
+        return t.mode != 0 || t.near_ != d.near_ || t.mid != d.mid || t.far_ != d.far_ || t.margin != d.margin
+            || t.medium != d.medium || t.distant != d.distant || t.background != d.background
+            || t.budget != d.budget || t.paths != d.paths || t.delay != d.delay;
+    }
+
+    fn ak_sim_slot(w: &AkWorld, id: AkEntityId) -> USize {
+        let s: &AkSimSchedule = &w.schedule;
+        if w.sim_policy.mode == 0 || id.index == 0 || cast<USize>(id.index) > len(&s.slots) { return 0; }
+        let slot: USize = s.slots[cast<USize>(id.index)-1];
+        if slot == 0 || slot > len(&s.members) { return 0; }
+        let m: &AkSimSlot = &s.members[slot-1];
+        if m.stamp != s.tick || m.id.generation != id.generation { return 0; }
+        return slot;
     }
 
     // Dormancy never changes component flags, render visibility or pool lifetime state.

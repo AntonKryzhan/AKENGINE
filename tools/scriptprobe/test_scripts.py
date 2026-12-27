@@ -110,6 +110,28 @@ def verify(args, work):
                     "--save", player, "--stream-stats")
         require("components=2" in stats and "delivered=33" in stats and "traces=120" in stats and
                 player.read_bytes() == editor.read_bytes(), "Player, editor and export diverged")
+    # Motor.fixed and Watch.after share one entity. The 57th tick ends an
+    # eight-tick update interval, so both modes must cover the same distance.
+    lod, checkpoint = work / "lod.akscene", work / "lod.aksave"
+    for mode, traces, executed in (("ai", 114, 0), ("all", 16, 8)):
+        edit(scene, f"sim.lod {mode} 1 2 3 0.25 2 4 8 64 1 4", save=lod)
+        edit(lod, "simulate 57", save=editor)
+        stats = run(args.player, lod, "--headless", "--scripts", module, "--ticks", "57",
+                    "--save", player, "--stream-stats")
+        box = next(line.split() for line in player.read_text(encoding="utf-8").splitlines() if '"Box"' in line)
+        require(f"traces={traces} " in stats and f"simLodExecuted={executed} " in stats and "delivered=32 " in stats
+                and abs(float(box[4]) - 5.7) < 0.0001 and float(box[5]) == 1 and player.read_bytes() == editor.read_bytes(),
+                f"SIM1 {mode} changed script delta, fixed-clock events or editor parity: {stats}")
+    # Save four ticks into the pending delta. The broadcast, reply and two
+    # timer firings have already been delivered before the next update.
+    stats = run(args.player, lod, "--headless", "--scripts", module, "--ticks", "5",
+                "--save-game", checkpoint, "--stream-stats")
+    require("traces=2 " in stats and "delivered=6 " in stats, "SIM1 delayed script messages or timers")
+    stats = run(args.player, lod, "--headless", "--scripts", module, "--ticks", "52",
+                "--load-game", checkpoint, "--save", player, "--stream-stats")
+    require("traces=14 " in stats and "delivered=26 " in stats and "simLodTick=57 " in stats
+            and "simLodExecuted=8 " in stats and player.read_bytes() == editor.read_bytes(),
+            "SIM1 lost script delta, deadline or timer phase across a checkpoint")
     hud = work / "hud.akscene"
     build_hud = work / "hud.akpak"
     edit(base, "ui.canvas Game", "ui.text State", "ui.button Start", "ui.set code 47", "ui.set receiver Box",

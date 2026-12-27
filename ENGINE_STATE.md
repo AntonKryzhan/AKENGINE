@@ -1,5 +1,11 @@
 # AK Engine State
 
+## SIM1 · Simulation LOD and tick budgets
+
+Nav → Sim LOD offers Off, AI and AI + scripts. Use `sim.lod ai 32 96 256 4 2 6 20 256 16 12` to set the three horizontal distances and exit margin in metres, three update periods in ticks, work units, path admissions and maximum extra delay. Near actors are eligible every tick. Defaults restores the old scene encoding. Only custom policies require AKSCENE 42. The optional AKSAVE01 section SLD1 persists deadlines, active time and outstanding path waits.
+
+WORLD2 dormancy applies first. Simulation anchors take precedence over controlled actors, the primary scene camera and finally the world origin. Pinned actors and expired deadlines may exceed the budgets. Each eight BT nodes cost one unit rounded up, each script instance costs two. Script update pairs share accumulated active time in All mode. Timers, messages, physics and following validated routes retain their fixed clock. Work units are deterministic estimates independent of CPU speed. Check work, overspend, path waits and tier counts in Play, CPU HUD, `--stream-stats` and profile JSON.
+
 ## WORLD4 · HPA* and shared flow fields
 
 Nav → Auto route uses the portal hierarchy on tiled maps. When four or more enabled, awake agents share a MoveTo target it uses a flow field. Untiled Auto retains polygon A*. Use `nav.routing auto|astar|hpa|flow [2..256]` or the Nav controls and Flow group threshold. HPA* enables automatic tiling and conflicts with explicit Single. Flow Fields also works in Single. Overlay shows stitched entrances or the selected goal's vector field. Only non-default settings write AKSCENE 41 with `navrouting mode threshold`. The mode IDs follow the command order starting at zero. Existing saves carry task state, while graph references are rebuilt.

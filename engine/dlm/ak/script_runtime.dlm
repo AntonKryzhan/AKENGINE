@@ -454,6 +454,15 @@ native {
         return true;
     }
 
+    // Start, contacts, messages and timers still run on the fixed clock.
+    // The paired update hooks see the same accumulated active interval.
+    fn ak_sim_script_dt(w: &AkWorld, id: AkEntityId, dt: F32) -> F32 {
+        if w.sim_policy.mode != 2 { return dt; }
+        let key: USize = ak_sim_slot(w,id);
+        if key == 0 { return dt; }
+        return cast<F32>(w.schedule.members[key-1].step);
+    }
+
     fn ak_script_before(game: &mut AkGameState, scene: &mut AkScene, input: AkCharacterInput, dt: F32) -> Bool {
         if game.host.stopped || game.host.fault != 0 || len(&game.host.images) == 0 { return false; }
         let tick: U64 = game.ticks;
@@ -495,7 +504,8 @@ native {
                 msg.source = ak_script_ref(game.host.instances[i].id);
                 if !ak_script_invoke(game,scene,i,4,input,dt,msg) { return false; }
             }
-            if !ak_script_invoke(game,scene,i,2,input,dt,zero<AkMessage>()) { return false; }
+            let step: F32 = ak_sim_script_dt(&scene.world,game.host.instances[i].id,dt);
+            if step > 0.0 && !ak_script_invoke(game,scene,i,2,input,step,zero<AkMessage>()) { return false; }
         }
         return true;
     }
@@ -571,7 +581,8 @@ native {
         if !ak_script_deliver(game,scene,input,dt) { return false; }
         for i in 0..len(&game.host.instances) {
             if !ak_region_awake(&scene.world,game.host.instances[i].id) { continue; }
-            if !ak_script_invoke(game,scene,i,3,input,dt,zero<AkMessage>()) { return false; }
+            let step: F32 = ak_sim_script_dt(&scene.world,game.host.instances[i].id,dt);
+            if step > 0.0 && !ak_script_invoke(game,scene,i,3,input,step,zero<AkMessage>()) { return false; }
         }
         if game.host.break_tick != 0 && game.host.break_tick == game.ticks+1 { game.host.pause = true; }
         game.host.pressed = 0;

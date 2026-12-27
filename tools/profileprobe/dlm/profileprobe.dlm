@@ -1,4 +1,5 @@
 module ak.profileprobe
+import ak.vk_render
 import ak.vk_transparency
 import ak.text
 import ak.vk_profile
@@ -149,6 +150,40 @@ native {
         return 0;
     }
 
+    fn simulation_lod() -> Bool {
+        let mut world: AkWorld = zero<AkWorld>();
+        let mut p: AkProfile = zero<AkProfile>();
+        ak_prof_open(&mut p,0); p.visible = true;
+        // Scheduling does not require any WORLD2 streaming or simulation sources.
+        world.sim_policy.mode = 1;
+        world.schedule.tick = 123;
+        world.schedule.executed = U64(4294967301);
+        world.schedule.stats.near_ = 2; world.schedule.stats.background = 3;
+        world.schedule.stats.due = 5; world.schedule.stats.ran = 4;
+        world.schedule.stats.deferred = 1; world.schedule.stats.waiting = 2;
+        ak_prof_regions(&mut p,&world);
+        ak_prof_commit(&mut p,0);
+        let s: AkPerfSimLod = p.last_memory.lod;
+        let cfg: AkSimPolicy = ak_sim_policy(world.sim_policy);
+        if s.mode != 1 || s.budget != cast<U64>(cfg.budget) || s.path_budget != cast<U64>(cfg.paths) ||
+            s.tick != 123 || s.near_ != 2 || s.background != 3 || s.ran+s.deferred != s.due ||
+            s.ran != 4 || s.waiting != 2 || s.executed != world.schedule.executed { return false; }
+        let mut hud: AkHud = zero<AkHud>();
+        ak_prof_overlay(&mut hud,&p,324,270);
+        if hud.layer.bounds.w == 0 { return false; }
+        p.current.prep.play = true;
+        ak_prof_commit(&mut p,2);
+        ak_prof_commit(&mut p,2);
+        if p.samples[1].memory.lod.tick != 123 || p.last_memory.lod.mode != 0 { return false; }
+        ak_prof_regions(&mut p,&world);
+        world.sim_policy.mode = 0;
+        ak_prof_regions(&mut p,&world);
+        let mut out: Buffer<U8> = buffer<U8>(0);
+        ak_prof_lod_metrics(&mut out,p.current.memory.lod,true);
+        ak_prof_lod_metrics(&mut out,p.current.memory.lod,false);
+        return len(&out) == 0 && p.samples[0].memory.lod.tick == 123;
+    }
+
     fn presentation() -> Bool {
         let mut p: AkProfile = zero<AkProfile>();
         ak_prof_open(&mut p,0);
@@ -236,6 +271,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !simulation_lod() { return 41; }
         if !preparation() { return 40; }
         if !presentation() { return 39; }
         let clock: I32 = timing(); if clock != 0 { return clock; }

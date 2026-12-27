@@ -14,7 +14,7 @@ native {
             (f >= 850 && f <= 911) || (f >= 282 && f <= 295) || (f >= 302 && f <= 326) || f == 328 || f == 332 || f == 333 || f == 402 ||
             (f >= 406 && f <= 416) || (f >= 420 && f <= 426) || f == 430 || f == 433 || f == 434 ||
             (f >= 500 && f <= 505) || (f >= 507 && f <= 514) || (f >= 523 && f <= 530) ||
-            (f >= 543 && f <= 548) || (f >= 603 && f <= 622) || (f >= 631 && f <= 639) ||
+            (f >= 543 && f <= 548) || (f >= 550 && f <= 559) || (f >= 603 && f <= 622) || (f >= 631 && f <= 639) ||
             (f >= 651 && f <= 662) || (f >= 710 && f < 762) || (f >= 800 && f <= 816) || (f >= 830 && f < 850);
     }
 
@@ -69,6 +69,7 @@ native {
 
     fn ak_number_integer(f: USize) -> Bool {
         if f >= 511 && f <= 514 { return true; }
+        if f >= 554 && f <= 559 { return true; }
         if (f >= 821 && f <= 823) || f == 826 { return true; }
         return f == 953 || (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
@@ -82,6 +83,9 @@ native {
     }
 
     fn ak_number_step(f: USize) -> F64 {
+        if f == 557 { return 1.0; }
+        if f >= 550 && f <= 552 { return 0.25; }
+        if f == 553 { return 0.05; }
         if f == 512 { return 1.0; }
         if f == 511 || f == 513 || f == 514 { return 0.125; }
         if f >= 821 && f <= 823 { return 0.125; }
@@ -238,6 +242,30 @@ native {
         if f == 527 { return ak_math_clamp(n,0.0,360.0); }
         if f == 529 { return ak_math_clamp(n,0.01,60.0); }
         if f == 530 { return ak_math_clamp(n,-100.0,100.0); }
+        if f >= 550 && f <= 559 {
+            let p: AkSimPolicy = ak_sim_policy(doc.live.scene.world.sim_policy);
+            if f < 554 {
+                let distances: Array<F32,4> = array<Array<F32,4>>(p.margin,p.near_,p.mid,p.far_);
+                let i: USize = (f-549)%4;
+                let mut low: F32 = 0.0;
+                let mut high: F32 = 1000000.0;
+                if i > 0 {
+                    let a: F32 = distances[i-1];
+                    low = ak_geo_min_scalar(distances[i],ak_geo_max_scalar(1.0,a+ak_geo_max_scalar(0.001,a*0.000001)));
+                }
+                if i < 3 {
+                    let b: F32 = distances[i+1];
+                    high = ak_geo_max_scalar(distances[i],b-ak_geo_max_scalar(0.001,b*0.000001));
+                }
+                return ak_math_clamp(n,low,high);
+            }
+            if f == 554 { return ak_math_clamp(n,1.0,cast<F32>(p.distant)); }
+            if f == 555 { return ak_math_clamp(n,cast<F32>(p.medium),cast<F32>(p.background)); }
+            if f == 556 { return ak_math_clamp(n,cast<F32>(p.distant),3600.0); }
+            if f == 557 { return ak_math_clamp(n,1.0,1048576.0); }
+            if f == 558 { return ak_math_clamp(n,1.0,65536.0); }
+            return ak_math_clamp(n,1.0,3600.0);
+        }
         if f == 609 || f == 657 || f == 658 { return ak_math_clamp(n,0.0,1000.0); }
         if f == 659 { return ak_math_clamp(n,0.001,3600.0); }
         if ak_ecs_row(&doc.live.scene.world,doc.live.selected) != 0 {

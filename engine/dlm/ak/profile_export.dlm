@@ -21,12 +21,24 @@ native {
         if staging.peak > p.peak.staging { p.peak.staging = staging.peak; }
     }
 
+    fn ak_prof_lod_snapshot(world: &AkWorld) -> AkPerfSimLod {
+        if world.sim_policy.mode == 0 { return zero<AkPerfSimLod>(); }
+        let policy: AkSimPolicy = ak_sim_policy(world.sim_policy);
+        let s: &AkSimStats = &world.schedule.stats;
+        return AkPerfSimLod(cast<U64>(policy.mode),cast<U64>(policy.budget),cast<U64>(policy.delay),cast<U64>(policy.paths),world.schedule.tick,
+            cast<U64>(s.near_),cast<U64>(s.medium),cast<U64>(s.distant),cast<U64>(s.background),cast<U64>(s.pinned),
+            cast<U64>(s.due),cast<U64>(s.ran),cast<U64>(s.deferred),cast<U64>(s.forced),cast<U64>(s.spent),cast<U64>(s.over),
+            cast<U64>(s.paths),cast<U64>(s.waiting),cast<U64>(s.tests),cast<U64>(s.oldest),
+            world.schedule.executed,world.schedule.postponed,world.schedule.overruns,world.schedule.searches,world.schedule.stalls);
+    }
+
     fn ak_prof_regions(p: &mut AkProfile, world: &AkWorld) -> Unit {
         if ak_prof_serial(&*p) == 0 { return; }
         let m: &mut AkPerfMemory = &mut p.current.memory;
         let stats: AkSimRegionStats = world.simulation.stats;
         m.sim_sources = stats.sources; m.awake = stats.active; m.dormant = stats.dormant;
         m.resumed = stats.woken; m.suspended = stats.suspended; m.region_tests = stats.tests;
+        m.lod = ak_prof_lod_snapshot(world);
     }
 
     fn ak_prof_nav_snapshot(mesh: &AkNavMesh, q: &AkSearch) -> AkPerfNav {
@@ -53,6 +65,34 @@ native {
     fn ak_prof_nav_metric(out: &mut Buffer<U8>, json: Bool, name: Utf8, value: U64) -> Unit {
         if json { ak_prof_field(out,name,value); return; }
         push(out,U8(32)); ak_text_append(out,utf8_bytes(name)); push(out,U8(61)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_lod_metrics(out: &mut Buffer<U8>, s: AkPerfSimLod, json: Bool) -> Unit {
+        if s.mode == 0 { return; }
+        ak_prof_nav_metric(out,json,"simLodMode",s.mode);
+        ak_prof_nav_metric(out,json,"simLodBudget",s.budget);
+        ak_prof_nav_metric(out,json,"simLodDelay",s.delay);
+        ak_prof_nav_metric(out,json,"simLodPathBudget",s.path_budget);
+        ak_prof_nav_metric(out,json,"simLodTick",s.tick);
+        ak_prof_nav_metric(out,json,"simLodNear",s.near_);
+        ak_prof_nav_metric(out,json,"simLodMedium",s.medium);
+        ak_prof_nav_metric(out,json,"simLodDistant",s.distant);
+        ak_prof_nav_metric(out,json,"simLodBackground",s.background);
+        ak_prof_nav_metric(out,json,"simLodPinned",s.pinned);
+        ak_prof_nav_metric(out,json,"simLodDue",s.due);
+        ak_prof_nav_metric(out,json,"simLodRan",s.ran);
+        ak_prof_nav_metric(out,json,"simLodDeferred",s.deferred);
+        ak_prof_nav_metric(out,json,"simLodForced",s.forced);
+        ak_prof_nav_metric(out,json,"simLodSpent",s.spent);
+        ak_prof_nav_metric(out,json,"simLodOver",s.over);
+        ak_prof_nav_metric(out,json,"simLodPaths",s.paths);
+        ak_prof_nav_metric(out,json,"simLodWaiting",s.waiting);
+        ak_prof_nav_metric(out,json,"simLodTests",s.tests);
+        ak_prof_nav_metric(out,json,"simLodOldest",s.oldest);
+        ak_prof_nav_metric(out,json,"simLodExecuted",s.executed);
+        ak_prof_nav_metric(out,json,"simLodPostponed",s.postponed);
+        ak_prof_nav_metric(out,json,"simLodOverruns",s.overruns);
+        ak_prof_nav_metric(out,json,"simLodSearches",s.searches);
+        ak_prof_nav_metric(out,json,"simLodStalls",s.stalls);
     }
     fn ak_prof_nav_metrics(out: &mut Buffer<U8>, n: AkPerfNav, json: Bool) -> Unit {
         if n.side == 0 && n.routing == 0 { return; }
@@ -118,6 +158,7 @@ native {
             ak_prof_field(out,"suspended",cast<U64>(m.suspended));
             ak_prof_field(out,"regionTests",cast<U64>(m.region_tests));
         }
+        ak_prof_lod_metrics(out,m.lod,true);
         ak_prof_nav_metrics(out,m.navigation,true);
         ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);

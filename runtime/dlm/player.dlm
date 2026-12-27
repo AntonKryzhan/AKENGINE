@@ -696,6 +696,11 @@ native {
     }
 
     fn ak_player_region_info(scene: &AkScene) -> Unit {
+        if scene.world.sim_policy.mode != 0 {
+            let mut lod: Buffer<U8> = ak_text_copy(utf8_bytes("SimulationLOD"));
+            ak_prof_lod_metrics(&mut lod,ak_prof_lod_snapshot(&scene.world),false);
+            push(&mut lod,U8(10)); os_console(slice(&lod,0,len(&lod)),false);
+        }
         if len(&scene.world.regions) == 0 { return; }
         let a: AkSimRegionStats = scene.world.simulation.stats;
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("SimulationRegions"));
@@ -1121,7 +1126,8 @@ native {
                         redraw = true;
                     }
                 }
-                if len(&scene.physics.bodies) != 0 || len(&scene.world.tree) != 0 || scene.world.foliage.active || ak_game_active(&*game) {
+                if len(&scene.physics.bodies) != 0 || len(&scene.world.tree) != 0 || scene.world.foliage.active ||
+                    scene.world.sim_policy.mode != 0 || ak_game_active(&*game) {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following { before = scene.physics.bodies[controlled].position; }
@@ -1437,7 +1443,7 @@ native {
         let mut bind_ground: Bool = living;
         if living && !args.stream_stats && !profile.active { state = ak_residency_create(&scene.world,&config.value); }
         if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (profile.active || len(&args.orders) != 0 ||
-            living || len(&scene.world.regions) != 0 || args.replay.ticks != 0 || len(&args.held) != 0 ||
+            living || len(&scene.world.regions) != 0 || scene.world.sim_policy.mode != 0 || args.replay.ticks != 0 || len(&args.held) != 0 ||
             len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running ||
             media.mixer.record_ || len(&media.mixer.emitters) != 0)) {
             let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);

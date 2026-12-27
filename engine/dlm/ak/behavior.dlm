@@ -42,6 +42,20 @@ native {
         return ak_ai_navigate_mode(mind,mesh,search,key,goal,stop,false);
     }
 
+    // Distinguish a CPU-budget wait from a WORLD3 residency wait. A deferred
+    // request must not count as a failed route or start the blocked-door timer.
+    fn ak_ai_admit(mind: &mut AkMind, search: &mut AkSearch) -> Bool {
+        if search.quota == 0 { return true; }
+        if search.issued >= search.quota && !search.bypass {
+            search.held = true;
+            mind.route.status = 7; mind.route.length = 0.0; mind.route.cursor = 0;
+            resize(&mut mind.route.points,0); resize(&mut mind.route.tiles,0);
+            return false;
+        }
+        search.issued = search.issued+1;
+        return true;
+    }
+
     fn ak_ai_navigate_mode(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, key: USize,
         goal: AkVec3, stop: F32, share: Bool) -> U32 {
         let direct: AkVec3 = ak_geo_subtract(goal,mind.position);
@@ -50,7 +64,7 @@ native {
         }
         let delta: AkVec3 = ak_geo_subtract(goal,mind.destination);
         let moved: Bool = ak_geo_length_squared(delta) > 0.0001;
-        let waiting: Bool = mind.route.status == 6;
+        let waiting: Bool = mind.route.status == 6 || mind.route.status == 7;
         if mesh.side != 0 && mind.route.status == 4 && mind.blocked != 0 {
             // A permanently separated floor must not trigger speculative
             // streaming every repath interval. An opened door wakes it now.
@@ -69,13 +83,14 @@ native {
                 let limit: F32 = mesh.profile.cell*4000000.0;
                 if abs(goal.x) > limit || abs(goal.z) > limit || abs(position.x) > limit || abs(position.z) > limit { return 3; }
                 if !ak_nav_loaded(mesh,position) || !ak_nav_loaded(mesh,leg) {
-                    if !waiting {
+                    if mind.route.status != 6 {
                         mind.route.status = 6; mind.route.length = 0.0; mind.route.cursor = 0;
                         resize(&mut mind.route.points,0); resize(&mut mind.route.tiles,0);
                     }
                     return 1;
                 }
             }
+            if !ak_ai_admit(mind,search) { return 1; }
             if mesh.side != 0 && mesh.routing.mode != 1 && (leg.x != goal.x || leg.z != goal.z) {
                 leg = ak_nav_checkpoint(mesh,position,leg,goal);
             }
@@ -98,6 +113,10 @@ native {
                 mind.field_goal = ak_nav_project(mesh,leg,mesh.profile.snap); mind.field_epoch = mesh.epoch;
             }
         }
+        return ak_ai_follow(mind,mesh,search,stop,moved);
+    }
+
+    fn ak_ai_follow(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, stop: F32, moved: Bool) -> U32 {
         if mind.route.status != 1 { return 3; }
         let count: USize = len(&mind.route.points);
         if mind.route.method == 3 && count != 0 {
@@ -106,9 +125,14 @@ native {
             let end: AkVec3 = mind.route.points[count-1];
             if mind.field_epoch != mesh.epoch {
                 mind.field_goal = ak_nav_project(mesh,end,mesh.profile.snap); mind.field_epoch = mesh.epoch;
-                if mind.field_goal.poly != 0 { ak_flow_field_prepare(mesh,&mut search.flow,mind.field_goal); }
+                if mind.field_goal.poly != 0 {
+                    if search.quota != 0 && ak_flow_lookup(mesh,&search.flow,mind.field_goal.poly) == 0 &&
+                        !ak_ai_admit(mind,search) { return 1; }
+                    ak_flow_field_prepare(mesh,&mut search.flow,mind.field_goal);
+                }
             }
             let at: AkNavHit = ak_nav_ground(mesh,mind.position);
+            mind.grounded = at.poly != 0;
             let dir: AkVec3 = ak_flow_vector(mesh,&search.flow,at.poly,mind.position,mind.field_goal);
             if at.poly != 0 && at.poly == mind.field_goal.poly {
                 mind.route.cursor = count-1;
@@ -121,6 +145,7 @@ native {
                 // A bounded LRU can retire a field mid-route. Reattach from
                 // the current position once without displacing another field.
                 let position: AkVec3 = mind.position; let partial: Bool = mind.route.partial;
+                if !ak_ai_admit(mind,search) { return 1; }
                 if !ak_nav_path_mode(mesh,search,position,end,&mut mind.route,0) { return 3; }
                 mind.route.partial = partial; search.fallback = search.fallback+1;
             }

@@ -25,18 +25,20 @@ native {
         return AkRect(x,r.y,w-4,27);
     }
     fn ak_ai_routing_tool(r: AkRect, i: USize) -> AkRect {
-        let w: I32 = ak_ui_min(r.w/5,96);
+        let w: I32 = ak_ui_min(r.w/6,80);
         return AkRect(r.x+cast<I32>(i)*w,ak_ai_tile_tool(r,7).y+31,w-4,27);
     }
     fn ak_ai_routing_enabled(app: &AkEditor, i: USize) -> Bool {
+        if i == 5 { return true; }
         if i == 4 { return app.doc.live.scene.world.routing.mode != 1; }
         return !app.play.active && (i != 2 || app.doc.live.scene.world.nav_tiles.mode != 2);
     }
     fn ak_ai_routing_controls(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect) -> Unit {
-        let mut labels: Array<Utf8,5> = array<Array<Utf8,5>>("Auto route","A*","HPA*","Flow Fields","Overlay");
-        if r.w < 455 { labels[0] = "Auto"; labels[3] = "Flow"; labels[4] = "View"; }
+        let mut labels: Array<Utf8,6> = array<Array<Utf8,6>>("Auto route","A*","HPA*","Flow Fields","Overlay","Sim LOD");
+        if r.w < 480 { labels[0] = "Auto"; labels[3] = "Flow"; labels[4] = "View"; }
+        if r.w < 432 { labels[5] = "LOD"; }
         let mode: U32 = app.doc.live.scene.world.routing.mode;
-        for i in 0..5 {
+        for i in 0..6 {
             let b: AkRect = ak_ai_routing_tool(r,i);
             let enabled: Bool = ak_ai_routing_enabled(app,i);
             let active: Bool = mode == cast<U32>(i) || (i == 4 && enabled && !app.ai.hide_routing);
@@ -45,8 +47,9 @@ native {
         }
     }
     fn ak_ai_routing_press(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
-        for i in 0..5 {
+        for i in 0..6 {
             if !ak_rect_hit(ak_ai_routing_tool(r,i),x,y) || !ak_ai_routing_enabled(&*app,i) { continue; }
+            if i == 5 { app.ai.simulation = true; app.inspector = 0; return; }
             if i == 4 { app.ai.hide_routing = !app.ai.hide_routing; return; }
             let mut routing: AkNavRouting = ak_nav_routing(app.doc.live.scene.world.routing);
             if routing.mode == cast<U32>(i) { return; }
@@ -66,6 +69,149 @@ native {
                 if ak_ecs_row(&app.doc.live.scene.world,goal) != 0 { ak_ai_preview_path(&mut app.doc,&mut app.ai,utf8_bytes("")); }
             }
             return;
+        }
+    }
+    fn ak_ai_sim_zone(vp: AkRect) -> AkRect {
+        let width: I32 = ak_ui_min(vp.w-12,904);
+        return AkRect(vp.x+(vp.w-width)/2,vp.y+6,width,vp.h-12);
+    }
+    fn ak_ai_sim_tool(r: AkRect, i: USize) -> AkRect {
+        let w: I32 = ak_ui_min(r.w/5,114);
+        let mut x: I32 = r.x+cast<I32>(i)*w;
+        if i == 4 { x = r.x+r.w-w; }
+        return AkRect(x,r.y,w-4,27);
+    }
+    fn ak_ai_sim_press(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
+        for i in 0..5 {
+            if !ak_rect_hit(ak_ai_sim_tool(r,i),x,y) { continue; }
+            if i == 0 { app.ai.simulation = false; app.inspector = 0; return; }
+            if app.play.active { return; }
+            let mut p: AkSimPolicy = ak_sim_policy(app.doc.live.scene.world.sim_policy);
+            if i == 4 { p = ak_sim_policy(zero<AkSimPolicy>()); }
+            else { p.mode = cast<U32>(i-1); }
+            ak_ai_sim_apply(&mut app.doc,&mut app.ai,p);
+            return;
+        }
+    }
+    fn ak_ai_sim_selected(world: &AkWorld, id: AkEntityId, text: &mut Buffer<U8>) -> Unit {
+        let slot: USize = ak_sim_slot(world,id);
+        if slot == 0 || ak_ecs_row(world,id) == 0 { return; }
+        let m: &AkSimSlot = &world.schedule.members[slot-1];
+        if m.id.index != id.index || m.tier > 3 { return; }
+        let names: Array<Utf8,4> = array<Array<Utf8,4>>("Near","Mid","Far","Background");
+        ak_text_append(text,utf8_bytes("Selected #")); ak_text_unsigned(text,cast<U64>(id.index));
+        ak_text_append(text,utf8_bytes("    /    ")); ak_text_append(text,utf8_bytes(names[cast<USize>(m.tier)]));
+        if m.pinned { ak_text_append(text,utf8_bytes("    /    Pinned")); }
+    }
+    fn ak_ai_sim_draw(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect) -> Unit {
+        let world: &AkWorld = &app.doc.live.scene.world;
+        let p: AkSimPolicy = ak_sim_policy(world.sim_policy);
+        let mut labels: Array<Utf8,5> = array<Array<Utf8,5>>("< Nav map","Off","AI","AI + scripts","Defaults");
+        if r.w < 440 { labels[0] = "Nav"; labels[3] = "All"; labels[4] = "Reset"; }
+        for i in 0..5 {
+            let b: AkRect = ak_ai_sim_tool(r,i);
+            let active: Bool = i == cast<USize>(p.mode)+1;
+            ak_ui_button(canvas,b,labels[i],active,i == 0 || !app.play.active);
+            if active && app.play.active { ak_designer_outline(&mut canvas.frame,b,r,0xff558bc4); }
+        }
+        let live: Bool = app.play.active && p.mode != 0 && world.schedule.tick != 0;
+        let mut s: AkSimStats = zero<AkSimStats>();
+        let mut text: Buffer<U8> = ak_text_copy(utf8_bytes("Simulation LOD    /    "));
+        if p.mode == 0 { ak_text_append(&mut text,utf8_bytes("Off")); }
+        else if live {
+            s = world.schedule.stats;
+            ak_text_append(&mut text,utf8_bytes("Tick ")); ak_text_unsigned(&mut text,world.schedule.tick);
+        } else { ak_text_append(&mut text,utf8_bytes("Preview")); }
+        ak_ui_text(canvas,AkRect(r.x+5,r.y+31,r.w-10,28),slice(&text,0,len(&text)),16,0xff89e4d7);
+        let mut cols: I32 = 4;
+        if r.w < 520 { cols = 3; }
+        if r.w < 390 { cols = 2; }
+        let h: I32 = ak_ui_min(38,ak_ui_max(18,(r.h-71)/(6+12/cols)));
+        let wide: Bool = r.w >= 440;
+        let mut w: I32 = r.w/4;
+        if wide { w = ak_ui_min(144,r.w/5); }
+        let mut y: I32 = r.y+61;
+        if y+h > r.y+r.h { return; }
+        let mut headers: Array<Utf8,4> = array<Array<Utf8,4>>("Tier","Edge (m)","Ticks","Count");
+        let mut legend: Utf8 = "Population share";
+        if !live { headers[3] = "Rate"; legend = "Relative rate"; }
+        if w < 118 && live { legend = "Share"; }
+        for i in 0..4 {
+            ak_ui_text(canvas,AkRect(r.x+5+cast<I32>(i)*w,y,w-6,h),utf8_bytes(headers[i]),14,0xff93adbf);
+        }
+        if wide { ak_ui_text(canvas,AkRect(r.x+4*w,y,r.w-4*w,h),utf8_bytes(legend),14,0xff93adbf); }
+        let mut tiers: Array<Utf8,4> = array<Array<Utf8,4>>("Near","Mid","Far","Background");
+        if w < 100 { tiers[3] = "BG"; }
+        let colors: Array<U32,4> = array<Array<U32,4>>(0xff82e2c6,0xff8acbff,0xffbaa2f1,0xffb3bdcc);
+        let edges: Array<F32,3> = array<Array<F32,3>>(p.near_,p.mid,p.far_);
+        let intervals: Array<U32,4> = array<Array<U32,4>>(1,p.medium,p.distant,p.background);
+        let counts: Array<USize,4> = array<Array<USize,4>>(s.near_,s.medium,s.distant,s.background);
+        let total: USize = s.near_+s.medium+s.distant+s.background;
+        for i in 0..4 {
+            y = y+h;
+            if y+h > r.y+r.h { return; }
+            ak_rect(&mut canvas.frame,AkRect(r.x,y,r.w,h-2),0xff192e41);
+            ak_ui_text(canvas,AkRect(r.x+5,y,w-6,h),utf8_bytes(tiers[i]),14,colors[i]);
+            if i < 3 { text = ak_property_decimal(cast<F64>(edges[i]),true); }
+            else { text = ak_text_copy(utf8_bytes("-")); }
+            ak_ui_text(canvas,AkRect(r.x+w+5,y,w-6,h),slice(&text,0,len(&text)),14,0xffd5e7ee);
+            resize(&mut text,0); ak_text_unsigned(&mut text,cast<U64>(intervals[i]));
+            ak_ui_text(canvas,AkRect(r.x+w*2+5,y,w-6,h),slice(&text,0,len(&text)),14,0xffd5e7ee);
+            resize(&mut text,0);
+            if live { ak_text_unsigned(&mut text,cast<U64>(counts[i])); }
+            else {
+                text = ak_property_decimal(floor(10000.0/cast<F64>(intervals[i])+0.5)/100.0,true);
+                push(&mut text,U8(37));
+            }
+            ak_ui_text(canvas,AkRect(r.x+w*3+5,y,w-6,h),slice(&text,0,len(&text)),14,colors[i]);
+            if wide {
+                let bar: AkRect = AkRect(r.x+4*w,y+h/2-4,r.w-4*w-10,7);
+                ak_rect(&mut canvas.frame,bar,0xff101f2c);
+                if !live || (total != 0 && counts[i] != 0) {
+                    let mut fill: I32 = ak_ui_max(1,bar.w/cast<I32>(intervals[i]));
+                    if live { fill = ak_ui_max(1,cast<I32>(cast<USize>(bar.w)*counts[i]/total)); }
+                    ak_rect(&mut canvas.frame,AkRect(bar.x,bar.y,fill,bar.h),colors[i]);
+                }
+            }
+        }
+        y = y+h+10;
+        if !live {
+            let mut hints: Array<Utf8,4> = array<Array<Utf8,4>>("AI schedules agent updates.","All includes scripts.",
+                "Edit scene settings in Inspector.","Press Play to see live counts.");
+            if p.mode == 0 { hints[3] = "Select AI or All to enable LOD."; }
+            if r.w >= 440 {
+                hints[1] = "AI + scripts also schedules script updates.";
+                if p.mode == 0 { hints[3] = "Select AI or AI + scripts to enable LOD."; }
+            }
+            for i in 0..4 {
+                if y+h > r.y+r.h { return; }
+                ak_ui_text(canvas,AkRect(r.x+5,y,r.w-10,h),utf8_bytes(hints[i]),14,0xffbed3e3);
+                y = y+h;
+            }
+            return;
+        }
+        let metrics: Array<Utf8,12> = array<Array<Utf8,12>>("Due","Ran","Deferred","Forced","Work","Over","Paths","Waiting","Oldest","Pinned","Tests","Total");
+        let values: Array<USize,12> = array<Array<USize,12>>(s.due,s.ran,s.deferred,s.forced,s.spent,s.over,s.paths,s.waiting,s.oldest,s.pinned,s.tests,total);
+        let cell: I32 = r.w/cols;
+        for i in 0..12 {
+            if y+h > r.y+r.h { return; }
+            let x: I32 = r.x+cast<I32>(i)%cols*cell;
+            let mut tint: U32 = 0xffc7dae3;
+            if (i == 2 || i == 3 || i == 5 || i == 7) && values[i] != 0 { tint = 0xffffc38e; }
+            ak_ui_text(canvas,AkRect(x+5,y,64,h),utf8_bytes(metrics[i]),14,0xff93adbf);
+            resize(&mut text,0); ak_text_unsigned(&mut text,cast<U64>(values[i]));
+            if cell >= 210 && (i == 4 || i == 6 || i == 8) {
+                let mut cap: U32 = p.budget;
+                if i == 6 { cap = p.paths; }
+                if i == 8 { cap = p.delay; }
+                ak_text_append(&mut text,utf8_bytes(" / ")); ak_text_unsigned(&mut text,cast<U64>(cap));
+            }
+            ak_ui_text(canvas,AkRect(x+70,y,cell-71,h),slice(&text,0,len(&text)),14,tint);
+            if cast<I32>(i)%cols == cols-1 { y = y+h; }
+        }
+        if y+h <= r.y+r.h {
+            resize(&mut text,0); ak_ai_sim_selected(world,app.doc.live.selected,&mut text);
+            ak_ui_text(canvas,AkRect(r.x+5,y,r.w-10,h),slice(&text,0,len(&text)),14,0xff89e4d7);
         }
     }
     fn ak_ai_tile_enabled(app: &AkEditor, tiled: Bool, i: USize) -> Bool {
@@ -542,6 +688,7 @@ native {
             ak_label(canvas,vp,"Enlarge the viewport",0xffd5e7ee); return;
         }
         let nav: Bool = app.media.panel == 3;
+        if nav && app.ai.simulation { ak_ai_sim_draw(canvas,&*app,ak_ai_sim_zone(vp)); return; }
         let selected: USize = ak_ai_selected(&app.doc,&app.ai);
         let has: Bool = ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0;
         let mut labels: Array<Utf8,9> = array<Array<Utf8,9>>("Surface","Block","Area","Terrain","Ignore","Auto","Bake","Path","Behavior");
@@ -587,6 +734,7 @@ native {
         let r: AkRect = ak_ai_zone(vp);
         if r.h < 55 || r.w < 260 { return; }
         ak_editor_reset_message(app);
+        if app.media.panel == 3 && app.ai.simulation { ak_ai_sim_press(app,ak_ai_sim_zone(vp),x,y); return; }
         if app.ai.palette {
             app.ai.palette = false;
             if !app.play.active {

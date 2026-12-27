@@ -435,6 +435,7 @@ native {
         let before: I32 = session.game.host.fault;
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
         doc.live.scene.world.foliage = zero<AkFoliage>();
+        doc.live.scene.world.schedule = zero<AkSimSchedule>();
         if doc.live.scene.world.simulation.stats.sources != 0 {
             doc.live.scene.world.simulation = zero<AkSimRegions>();
             ak_sim_bind_bodies(&mut doc.live.scene);

@@ -354,6 +354,8 @@ native {
                 if ak_ecs_row(world,app.doc.live.selected) != 0 {
                     ak_fx_fields(&mut rows.fields,&world.entities[cast<USize>(app.doc.live.selected.index)-1],app.fx.tab);
                 }
+            } else if app.media.panel == 3 && app.ai.simulation {
+                for f in 550..560 { push(&mut rows.fields,f); }
             } else if app.media.panel == 3 {
                 for f in 500..506 { push(&mut rows.fields,f); }
                 for f in 511..515 { push(&mut rows.fields,f); }
@@ -605,7 +607,8 @@ native {
         ak_rect(&mut canvas.frame,AkRect(r.x-7,64,92,2),0xff609fff);
         if app.media.panel == 0 && !app.ui.open {
             ak_search_box(canvas,app,layout.inspect,701,&app.desk.properties,"Filter properties");
-        } else { ak_ink(canvas,layout.inspect,"Component properties",0xff92aac4); }
+        } else if app.media.panel == 3 && app.ai.simulation { ak_ink(canvas,layout.inspect,"Scene   /   Simulation LOD",0xff92aac4); }
+        else { ak_ink(canvas,layout.inspect,"Component properties",0xff92aac4); }
         if app.media.panel == 0 && !app.ui.open && ak_command_enabled(&app.doc,17) {
             ak_chrome_box(canvas,layout.add,0xff373e49);
             ak_ink_center(canvas,layout.add,utf8_bytes("+    Add Component"),15,0xffe1e9f5);
@@ -816,6 +819,9 @@ native {
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.desk.game { ak_label(canvas,status,"Game camera preview     Ctrl+P   Play     Ctrl+1   Scene",0xffaebed0); }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
+        else if app.media.panel == 3 && app.ai.simulation {
+            ak_label(canvas,status,"Inspector   Set distances, tick intervals and budgets     /     Play   Monitor simulation",0xffaebed0);
+        }
         else if app.media.panel == 3 {
             let mode: U32 = app.doc.live.scene.world.routing.mode;
             if mode == 3 {

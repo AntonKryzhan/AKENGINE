@@ -58,6 +58,13 @@ native {
         flow_uses: U64; flow_evicted: U64; flow_samples: U64;
         flat: U64; fallback: U64; bridges: U64; routing: U64;
     }
+    record AkPerfSimLod repr(C) {
+        mode: U64; budget: U64; delay: U64; path_budget: U64; tick: U64;
+        near_: U64; medium: U64; distant: U64; background: U64; pinned: U64;
+        due: U64; ran: U64; deferred: U64; forced: U64; spent: U64; over: U64;
+        paths: U64; waiting: U64; tests: U64; oldest: U64;
+        executed: U64; postponed: U64; overruns: U64; searches: U64; stalls: U64;
+    }
     record AkPerfMemory repr(C) {
         shadows: AkPerfShadows;
         textures: AkPerfTextures;
@@ -70,6 +77,7 @@ native {
         navigation: AkPerfNav;
         sim_sources: USize; awake: USize; dormant: USize; resumed: USize; suspended: USize; region_tests: USize;
         jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
+        lod: AkPerfSimLod;
     }
     record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }
     record AkPerfGpu repr(C) {
@@ -376,6 +384,8 @@ native {
             p.rss = ak_prof_process(); p.next_rss = now+250000000;
         }
         p.current.stamp = now; p.current.serial = p.total+1; p.current.kind = kind;
+        // Between ticks renders reuse the last snapshot. Stop must retire it even when the editor no longer ticks.
+        if kind == 2 && !p.current.prep.play && p.current.memory.lod.mode != 0 { p.current.memory.lod = zero<AkPerfSimLod>(); }
         p.current.memory.process = p.rss;
         p.current.fps10 = p.rate.fps10;
         p.current.present_ns = p.rate.interval; p.current.present95 = p.rate.p95;

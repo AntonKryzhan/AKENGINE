@@ -7,7 +7,7 @@ native {
         mesh: AkNavMesh; search: AkSearch; route: AkRoute; route_agent: AkEntityId; revision: U64; baked: Bool;
         focus: AkEntityId; preview_goal: AkEntityId; preview_hit: AkNavHit; agents: Buffer<AkEntityId>; failed: Bool; hide_grid: Bool; local_view: Bool; hide_routing: Bool;
         selected: USize; choice: U32; palette: Bool; drag: U32; start_x: I32; start_y: I32; x: I32; y: I32;
-        pan_x: F32; pan_y: F32; zoom: F32; primary: AkEntityId; drag_revision: U64; link: USize;
+        pan_x: F32; pan_y: F32; zoom: F32; primary: AkEntityId; drag_revision: U64; link: USize; simulation: Bool;
     }
 
     fn ak_ai_label(f: USize) -> Utf8 {
@@ -18,6 +18,11 @@ native {
         if f == 512 { return "Tile cap"; }
         if f == 513 { return "Bake / tick"; }
         if f == 514 { return "Flow group"; }
+        if f >= 550 && f <= 559 {
+            let sim: Array<Utf8,10> = array<Array<Utf8,10>>("Near (m)","Mid (m)","Far (m)","Margin (m)","Mid ticks",
+                "Far ticks","BG ticks","Work / tick","Paths / tick","Max delay");
+            return sim[f-550];
+        }
         if f < 520 { return nav[f-500]; }
         if f < 540 { return agent[f-520]; }
         return node[f-540];
@@ -53,6 +58,15 @@ native {
         if f == 514 {
             let routing: AkNavRouting = ak_nav_routing(world.routing);
             return ak_ai_number(cast<USize>(routing.group));
+        }
+        if f >= 550 && f <= 559 {
+            let p: AkSimPolicy = ak_sim_policy(world.sim_policy);
+            if f < 554 {
+                let distances: Array<F32,4> = array<Array<F32,4>>(p.near_,p.mid,p.far_,p.margin);
+                return ak_property_decimal(cast<F64>(distances[f-550]),compact);
+            }
+            let counts: Array<U32,6> = array<Array<U32,6>>(p.medium,p.distant,p.background,p.budget,p.paths,p.delay);
+            return ak_ai_number(cast<USize>(counts[f-554]));
         }
         if ak_ecs_row(world,doc.live.selected) == 0 { return buffer<U8>(0); }
         let e: &AkEntity = &world.entities[cast<USize>(doc.live.selected.index)-1];
@@ -107,6 +121,70 @@ native {
         }
         return ak_task_valid(*t);
     }
+    fn ak_ai_sim_apply(doc: &mut AkDocument, view: &mut AkAiEditor, p: AkSimPolicy) -> Bool {
+        if !ak_sim_policy_valid(p) {
+            return ak_edit_fail(doc,"Check ascending LOD distances, margin, tick intervals and budgets",utf8_bytes(""),0);
+        }
+        let old: AkSimPolicy = ak_sim_policy(doc.live.scene.world.sim_policy);
+        if p.mode == old.mode && p.near_ == old.near_ && p.mid == old.mid && p.far_ == old.far_ && p.margin == old.margin &&
+            p.medium == old.medium && p.distant == old.distant && p.background == old.background &&
+            p.budget == old.budget && p.paths == old.paths && p.delay == old.delay { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if ak_sim_policy_custom(p) { next.scene.world.sim_policy = p; }
+        else { next.scene.world.sim_policy = zero<AkSimPolicy>(); }
+        // A scheduler edit does not alter navigation inputs. Retain the current
+        // bake and selected corridor, but never refresh a stale preview.
+        let current: Bool = view.revision == doc.live.revision;
+        if !ak_edit_apply(doc,move next,false,false) { return false; }
+        if current { view.revision = doc.live.revision; }
+        return true;
+    }
+
+    fn ak_ai_sim_value(p: &mut AkSimPolicy, f: USize, value: Slice<U8>) -> Bool {
+        if f < 554 {
+            let n: F32 = parse_decimal_f32(value);
+            if !is_finite(n) { return false; }
+            if f == 550 { p.near_ = n; }
+            if f == 551 { p.mid = n; }
+            if f == 552 { p.far_ = n; }
+            if f == 553 { p.margin = n; }
+        } else {
+            let count: AkTextNumber = ak_text_number(value,10);
+            if !count.valid || count.value > 1048576 { return false; }
+            let n: U32 = cast<U32>(count.value);
+            if f == 554 { p.medium = n; }
+            if f == 555 { p.distant = n; }
+            if f == 556 { p.background = n; }
+            if f == 557 { p.budget = n; }
+            if f == 558 { p.paths = n; }
+            if f == 559 { p.delay = n; }
+        }
+        return true;
+    }
+
+    fn ak_ai_sim_command(doc: &mut AkDocument, view: &mut AkAiEditor, arg: Slice<U8>) -> Bool {
+        let mut p: AkSimPolicy = ak_sim_policy(doc.live.scene.world.sim_policy);
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let word: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+        let mode: Slice<U8> = slice(&arg,word.start,word.count);
+        if ak_widget_match(mode,"off") { p.mode = 0; }
+        else if ak_widget_match(mode,"ai") { p.mode = 1; }
+        else if ak_widget_match(mode,"all") { p.mode = 2; }
+        else { return ak_edit_fail(doc,"Use sim.lod off, ai or all",arg,0); }
+        ak_scene_skip_space(arg,&mut cursor);
+        if cursor.next != len(arg) {
+            for f in 550..560 {
+                let field_: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+                if !cursor.valid || !ak_ai_sim_value(&mut p,f,slice(&arg,field_.start,field_.count)) {
+                    return ak_edit_fail(doc,"Expected near mid far margin midTicks farTicks bgTicks work paths delay",arg,0);
+                }
+            }
+            ak_scene_skip_space(arg,&mut cursor);
+            if cursor.next != len(arg) { return ak_edit_fail(doc,"Unexpected simulation setting",arg,0); }
+        }
+        return ak_ai_sim_apply(doc,view,p);
+    }
+
     fn ak_ai_routing_apply(doc: &mut AkDocument, t: AkNavRouting) -> Bool {
         if !ak_nav_routing_valid(t) { return ak_edit_fail(doc,"Choose a Flow group size from 2 to 256",utf8_bytes(""),0); }
         if t.mode == 2 && doc.live.scene.world.nav_tiles.mode == 2 {

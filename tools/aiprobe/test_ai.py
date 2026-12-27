@@ -1,4 +1,5 @@
 """Cross-check navigation, behavior and scene persistence through both DLM hosts."""
+import json
 import math
 from pathlib import Path
 import re
@@ -95,6 +96,102 @@ def routing(work, tiled):
                 "navrouting 1 16\nnavrouting 1 16"):
         bad.write_text(route.read_text(encoding="utf-8").replace("navrouting 3 4", row), encoding="utf-8")
         edit(bad, "nav.bake", reject=True)
+
+
+def test_sim_lod(work):
+    base, scene, bundle = work / "lanes.akscene", work / "sim.akscene", work / "sim.akpak"
+    game, copy, checkpoint = work / "sim-end.akscene", work / "sim-copy.akscene", work / "sim.aksave"
+    entities = ['AKSCENE 25', 'name "Simulation"', 'entity 1 1 "Floor" 0 0 0 0 0 0 1 1 1',
+                'entity 2 1 "Eye" 0 1 -10 0 0 0 1 1 1']
+    records = ["navsource 1 1 1 20 12 1 1", "camera 2 1 60 0.05 500 1"]
+    lanes = (-3, -1, 1, 3)
+    for k, z in enumerate(lanes, 3):
+        entities.append(f'entity {k} 1 "Lane{k}" -8 0 {z} 0 0 0 1 1 1')
+        records.extend((f"agent {k} 1 1 0 0 0 3.5 15 0.15 20 120 360 0.25 0",
+                        f"task {k} 1 1 0 0 0 0 0 0 0 0", f"task {k} 1 10 1 0 0 16 0 0 0 0",
+                        f"task {k} 1 19 1 0 1 0 0 0 0 0", f"task {k} 1 8 1 0 30 0 0 0 0 0"))
+    base.write_text("\n".join(entities + records) + "\n", encoding="utf-8")
+
+    def sample(src, ticks, *options):
+        output = run(PLAYER, src, "--ticks", str(ticks), "--stream-stats", "--save", game, *options)
+        return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", output)}
+
+    def arrived(stats):
+        assert stats["simLodTick"] == stats["ticks"] == 420 and stats["unreachable"] == 0
+        assert stats["btEvents"] == stats["simLodBackground"] == len(lanes)
+        actors = {r[3]: tuple(map(float, r[4:7])) for r in rows(game, "entity")}
+        for k, z in enumerate(lanes, 3):
+            assert math.dist(actors[f"Lane{k}"], (8, 0, z)) <= 0.151
+
+    edit(base, save=copy)
+    edit(base, "sim.lod ai", "sim.lod off", save=scene)
+    assert scene.read_bytes() == copy.read_bytes() and rows(scene, "AKSCENE") == [["AKSCENE", "25"]]
+    legacy = sample(scene, 420, "--save-game", checkpoint)
+    assert legacy["btEvents"] == 4 and "simLodMode" not in legacy and b"SLD1" not in checkpoint.read_bytes()
+    copy.write_text(SCENE, encoding="utf-8")
+    edit(copy, "sim.lod ai", save=scene)
+    idle = sample(scene, 5)
+    assert idle["simLodTick"] == 5 and idle["simLodExecuted"] == idle["simLodDue"] == 0
+    edit(base, "sim.lod all 1 2 3 0.25 1 1 1 1 1 2", save=scene)
+    trace = work / "sim.json"
+    debt = sample(scene, 40, "--profile", trace)
+    assert debt["simLodMode"] == 2 and debt["simLodBudget"] == 1 and debt["simLodDelay"] == 2
+    assert debt["simLodPostponed"] > 0 and debt["simLodOverruns"] > 0 and debt["simLodExecuted"] >= 40
+    samples = [r for r in json.loads(trace.read_bytes())["akProfile"]["samples"] if r["kind"] == "tick"]
+    assert [r["simLodTick"] for r in samples] == list(range(1, 41))
+    metrics = {k: v for k, v in debt.items() if k.startswith("simLod")}
+    assert len(metrics) == 25 and metrics == {k: v for k, v in samples[-1].items() if k.startswith("simLod")}
+
+    # All four actors need routes at once. Path pressure must not cause a failed
+    # search, and steering must continue between eight-tick decisions.
+    params = "1 2 3 0.25 2 4 8 64 1 4"
+    record = "simlod 1 " + params
+    edit(base, "sim.lod ai " + params, save=scene)
+    full, split = work / "sim-full.aksave", work / "sim-split.aksave"
+    first = sample(scene, 1, "--workers", "0", "--save-game", checkpoint)
+    assert first["simLodPaths"] == 1 and first["simLodWaiting"] == 3 and not first["unreachable"]
+    arrived(sample(scene, 420, "--workers", "0", "--save-game", full))
+    arrived(sample(scene, 419, "--workers", "4", "--load-game", checkpoint, "--save-game", split))
+    assert full.read_bytes() == split.read_bytes()
+
+    for method, code in (("hpa", 2), ("flow", 3)):
+        edit(base, "sim.lod ai " + params, "nav.tiles on 16 2 64 4", f"nav.routing {method} 4",
+             save=scene, export=bundle)
+        assert rows(scene, "AKSCENE") == [["AKSCENE", "42"]] and rows(scene, "simlod") == [record.split()]
+        edit(scene, save=copy)
+        assert copy.read_bytes() == scene.read_bytes()
+        expected = None
+        for src, workers in ((scene, "0"), (bundle, "4")):
+            stats = sample(src, 420, "--workers", workers)
+            arrived(stats)
+            assert stats["navSide"] == 16 and stats["navRouting"] == code and stats["navWaits"] > 0
+            assert stats["hpaSearches" if method == "hpa" else "flowSamples"] > 0
+            assert stats["simLodMode"] == 1 and stats["simLodPathBudget"] == 1
+            assert stats["simLodStalls"] > 0 and stats["simLodSearches"] >= len(lanes)
+            assert stats["btVisits"] < legacy["btVisits"] // 2 and (stats["navParallel"] > 0) == (workers == "4")
+            result = game.read_bytes(), {k: v for k, v in stats.items() if k.startswith("simLod")}
+            if expected is not None:
+                assert result == expected
+            expected = result
+        saved = sample(scene, 95, "--save-game", checkpoint)
+        assert b"SLD1" in checkpoint.read_bytes() and saved["simLodTick"] == 95 and not saved["btEvents"]
+        resumed = sample(scene, 325, "--load-game", checkpoint)
+        arrived(resumed)
+        assert resumed["simLodExecuted"] > saved["simLodExecuted"] and resumed["simLodStalls"] >= saved["simLodStalls"]
+
+    data = scene.read_text(encoding="utf-8")
+    copy.write_text(data.replace("AKSCENE 42", "AKSCENE 41"), encoding="utf-8")
+    edit(copy, reject=True)
+    assert "simLodMode" not in sample(copy, 1)
+    for bad in ("sim.lod invalid", "sim.lod ai 1", "sim.lod all " + params + " 1", "sim.lod ai 1 2 3 0 2 4 8 0 1 4"):
+        edit(base, bad, reject=True)
+    for bad in (record + "\n" + record, "simlod 3 " + params, "simlod 1 2",
+                "simlod 1 1 1 3 0 2 4 8 64 1 4", "simlod 1 1 2 3 1 2 4 8 64 1 4",
+                "simlod 1 1 2 3 0 4 2 8 64 1 4", "simlod 1 1 2 3 0 2 4 3601 64 1 4",
+                "simlod 1 1 2 3 0 2 4 8 64 65537 4", "simlod 1 1 2 3 0 2 4 8 64 1 0"):
+        copy.write_text(data.replace(record, bad), encoding="utf-8")
+        edit(copy, reject=True)
+        run(PLAYER, copy, "--ticks", "1", reject=True)
 
 
 def test(work):
@@ -237,5 +334,6 @@ def test_crowd(work):
 
 with tempfile.TemporaryDirectory() as folder:
     test(Path(folder))
+    test_sim_lod(Path(folder))
     test_crowd(Path(folder))
 print("S63-S66 editor, Behavior Tree, NavMesh, player and AKPAK passed")

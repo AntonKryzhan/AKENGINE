@@ -3315,7 +3315,104 @@ native {
         return 0;
     }
 
+    fn probe_sim_button(app: &mut AkEditor, vp: AkRect, i: USize) -> Unit {
+        let b: AkRect = ak_ai_sim_tool(ak_ai_sim_zone(vp),i);
+        ak_ai_press(app,vp,b.x+b.w/2,b.y+b.h/2);
+    }
+
+    fn probe_sim_lod() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
+        let wide: AkRect = AkRect(12,8,1056,570);
+        let compact: AkRect = AkRect(12,8,312,532);
+        let mut original: Buffer<U8> = buffer<U8>(0);
+        if !ak_edit_new(&mut app.doc,false) || !probe_region_command(&mut app,"view.nav") ||
+            ak_scene_encode(&app.doc.live.scene,&mut original) != 0 { return 150; }
+        let base: U64 = app.doc.live.revision;
+        if !probe_region_command(&mut app,"sim.lod off") || !probe_region_command(&mut app,"sim.lod off 32 96 256 4 2 6 20 256 16 12") ||
+            app.doc.live.revision != base { return 151; }
+        let invalid: Array<Utf8,17> = array<Array<Utf8,17>>("sim.lod","sim.lod on","sim.lod ai 32 96",
+            "sim.lod all 32 96 256 4 2 6 20 256 16 12 x","sim.lod ai 1x 96 256 0 2 6 20 256 16 12",
+            "sim.lod ai 32 96 256 NaN 2 6 20 256 16 12","sim.lod ai 32 32 256 4 2 6 20 256 16 12",
+            "sim.lod ai 32 96 256 32 2 6 20 256 16 12","sim.lod ai 32 96 256 -1 2 6 20 256 16 12",
+            "sim.lod ai 32 96 256 4 7 6 20 256 16 12","sim.lod ai 32 96 256 4 2 6 3601 256 16 12",
+            "sim.lod ai 32 96 256 4 2 6 20 0 16 12","sim.lod ai 32 96 256 4 2 6 20 1048577 16 12",
+            "sim.lod ai 32 96 256 4 2 6 20 256 65537 12","sim.lod ai 32 96 256 4 2 6 20 256 16 0",
+            "sim.lod ai 32 96 256 4 2 6 20 256 16 2.5","sim.lod ai 32 96 256 4 2 6 20 256 16 4294967297");
+        for i in 0..len(&invalid) {
+            if probe_region_command(&mut app,invalid[i]) || app.doc.live.revision != base { return 152; }
+        }
+        if !probe_region_command(&mut app,"sim.lod all 12.5 42 100 1 4 6 9 128 3 12") ||
+            !ak_edit_history(&mut app.doc,false) || app.doc.live.scene.world.sim_policy.mode != 0 ||
+            !ak_edit_history(&mut app.doc,true) || app.doc.live.scene.world.sim_policy.mode != 2 ||
+            !probe_region_command(&mut app,"sim.lod off") || app.doc.live.scene.world.sim_policy.near_ != 12.5 { return 153; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut bytes) != 0 || len(&bytes) < 11 ||
+            bytes[8] != U8(52) || bytes[9] != U8(50) { return 154; }
+        let restored: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        let p: AkSimPolicy = restored.scene.world.sim_policy;
+        if restored.status != 0 || p.mode != 0 || p.near_ != 12.5 || p.mid != 42.0 || p.far_ != 100.0 || p.margin != 1.0 ||
+            p.medium != 4 || p.distant != 6 || p.background != 9 || p.budget != 128 || p.paths != 3 || p.delay != 12 { return 155; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,1080,600) { return 156; }
+        ak_rect(&mut canvas.frame,AkRect(0,0,1080,600),0xff182536);
+        probe_route_mode(&mut app,compact,5);
+        let rows: AkPanelRows = ak_panel_rows(&app);
+        if !app.ai.simulation || len(&rows.fields) != 10 { return 157; }
+        for i in 0..10 {
+            if rows.fields[i] != i+550 || !ak_number_field(i+550) || !ak_editor_begin_text(&mut app,i+550) ||
+                len(&app.text) == 0 || !ak_editor_commit_text(&mut app) { return 158; }
+        }
+        probe_sim_button(&mut app,compact,2);
+        if app.doc.live.scene.world.sim_policy.mode != 1 || !ak_editor_begin_text(&mut app,550) { return 159; }
+        ak_number_begin(&mut app,100); ak_number_slide(&mut app,108,true);
+        if app.doc.live.scene.world.sim_policy.near_ != 14.5 || !probe_number(&mut app,553,"2,5") ||
+            !probe_number(&mut app,554,"25") || !probe_number(&mut app,556,"1") || !probe_number(&mut app,557,"0") ||
+            !probe_number(&mut app,558,"70000") || !probe_number(&mut app,559,"3601") { return 160; }
+        let changed: AkSimPolicy = app.doc.live.scene.world.sim_policy;
+        if changed.margin != 2.5 || changed.medium != 6 || changed.background != 6 || changed.budget != 1 ||
+            changed.paths != 65536 || changed.delay != 3600 { return 161; }
+        ak_ai_draw(&mut canvas,&mut app,compact);
+        for y in 0..600 {
+            if canvas.frame.pixels[y*1080+11] != 0xff182536 || canvas.frame.pixels[y*1080+324] != 0xff182536 { return 162; }
+        }
+        probe_sim_button(&mut app,wide,4);
+        let mut reset: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut reset) != 0 || !ak_edit_equal(&original,slice(&reset,0,len(&reset))) { return 163; }
+        probe_sim_button(&mut app,wide,3);
+        if !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"nav.surface 64 16") || !probe_region_command(&mut app,"nav.routing auto 5") ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(-10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"ai.add 4") || app.doc.live.scene.world.sim_policy.mode != 2 ||
+            !probe_region_command(&mut app,"nav.path") || !probe_region_command(&mut app,"sim.lod ai") ||
+            !probe_number(&mut app,557,"128") { return 164; }
+        probe_sim_button(&mut app,wide,3);
+        if app.ai.revision != app.doc.live.revision || !ak_ai_preview(&mut app.doc,&mut app.ai,false) ||
+            app.ai.route.status != 1 || !ak_play_start(&mut app.play,&mut app.doc) { return 168; }
+        for i in 0..8 {
+            if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return 165; }
+        }
+        probe_sim_button(&mut app,compact,1);
+        probe_sim_button(&mut app,wide,4);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        let mut selected: Buffer<U8> = buffer<U8>(0);
+        ak_ai_sim_selected(&app.doc.live.scene.world,app.doc.live.selected,&mut selected);
+        let stats: AkSimStats = app.doc.live.scene.world.schedule.stats;
+        if app.doc.live.scene.world.sim_policy.mode != 2 || app.doc.live.scene.world.schedule.tick == 0 ||
+            stats.near_+stats.medium+stats.distant+stats.background != 1 || stats.ran+stats.deferred != stats.due ||
+            len(&selected) == 0 || ak_editor_begin_text(&mut app,557) || probe_region_command(&mut app,"sim.lod off") ||
+            !ak_play_stop(&mut app.play,&mut app.doc,false) { return 166; }
+        probe_sim_button(&mut app,compact,0);
+        if app.ai.simulation || app.doc.live.scene.world.schedule.tick != 0 || app.doc.live.scene.world.sim_policy.mode != 2 ||
+            app.doc.live.scene.world.routing.group != 5 { return 167; }
+        os_console(utf8_bytes("Simulation LOD commands, inspector, history, legacy reset, live counts and Play isolation passed\n"),false);
+        return 0;
+    }
+
     fn probe_studio_modules() -> I32 {
+        let lod: I32 = probe_sim_lod();
+        if lod != 0 { return lod; }
         let regions: I32 = probe_world_regions();
         if regions != 0 { return regions; }
         let tiles: I32 = probe_nav_tiles();

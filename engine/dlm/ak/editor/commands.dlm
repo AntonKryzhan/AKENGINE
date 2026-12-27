@@ -1732,7 +1732,7 @@ native {
         else if field_ == 701 { app.text = ak_edit_copy(&app.desk.properties); }
         else if field_ >= 600 && field_ <= 662 {
             app.text = ak_fx_field(&app.doc,field_,false);
-        } else if field_ >= 500 && field_ <= 548 {
+        } else if (field_ >= 500 && field_ <= 548) || (field_ >= 550 && field_ <= 559) {
             app.text = ak_ai_field(&app.doc,&app.ai,field_,false);
         } else if field_ >= 400 && field_ <= 435 {
             app.text = ak_media_text(&app.doc,&app.media,field_,false);
@@ -1959,6 +1959,13 @@ native {
             if !ak_fx_set(&mut app.doc,app.field_,slice(&app.text,0,len(&app.text))) {
                 return ak_edit_fail(&mut app.doc,"Invalid effect value",slice(&app.text,0,len(&app.text)),0);
             }
+        } else if app.field_ >= 550 && app.field_ <= 559 {
+            if app.play.active { return false; }
+            let mut p: AkSimPolicy = ak_sim_policy(app.doc.live.scene.world.sim_policy);
+            if !ak_ai_sim_value(&mut p,app.field_,slice(&app.text,0,len(&app.text))) {
+                return ak_edit_fail(&mut app.doc,"Invalid simulation setting",slice(&app.text,0,len(&app.text)),0);
+            }
+            if !ak_ai_sim_apply(&mut app.doc,&mut app.ai,p) { return false; }
         } else if app.field_ >= 500 {
             if !ak_ai_set_field(&mut app.doc,&app.ai,app.field_,slice(&app.text,0,len(&app.text))) {
                 return ak_edit_fail(&mut app.doc,"Invalid navigation or tree value",slice(&app.text,0,len(&app.text)),0);
@@ -2978,6 +2985,7 @@ native {
             return len(arg) == 0;
         }
         if app.play.active { return ak_edit_fail(&mut app.doc,"Stop or apply Play before editing",arg,0); }
+        if ak_widget_match(word,"sim.lod") { return ak_ai_sim_command(&mut app.doc,&mut app.ai,arg); }
         if (len(word) >= 4 && ak_widget_match(slice(&word,0,4),"vfx.")) ||
             (len(word) >= 6 && (ak_widget_match(slice(&word,0,6),"decal.") || ak_widget_match(slice(&word,0,6),"trail."))) {
             return ak_fx_command(&mut app.doc,&mut app.fx,word,arg);

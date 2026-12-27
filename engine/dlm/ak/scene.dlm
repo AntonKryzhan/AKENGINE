@@ -175,6 +175,7 @@ native {
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("rotor")) { return 53; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("fracture")) { return 54; }
+        if version >= 42 && ak_scene_equals(input,command,utf8_bytes("simlod")) { return 62; }
         if version >= 41 && ak_scene_equals(input,command,utf8_bytes("navrouting")) { return 61; }
         if version >= 40 && ak_scene_equals(input,command,utf8_bytes("navtiles")) { return 60; }
         if version >= 39 && ak_scene_equals(input,command,utf8_bytes("region")) { return 59; }
@@ -249,7 +250,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 41 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 42 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -260,7 +261,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 41 { return result; }
+        if start > count || version < 1 || version > 42 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -1029,7 +1030,24 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 61 {
+                if kind == 62 {
+                    let mut t: AkSimPolicy = zero<AkSimPolicy>();
+                    t.mode = ak_region_number(input,&mut cursor);
+                    t.near_ = ak_scene_f32(input,&mut cursor);
+                    t.mid = ak_scene_f32(input,&mut cursor);
+                    t.far_ = ak_scene_f32(input,&mut cursor);
+                    t.margin = ak_scene_f32(input,&mut cursor);
+                    t.medium = ak_region_number(input,&mut cursor);
+                    t.distant = ak_region_number(input,&mut cursor);
+                    t.background = ak_region_number(input,&mut cursor);
+                    t.budget = ak_region_number(input,&mut cursor);
+                    t.paths = ak_region_number(input,&mut cursor);
+                    t.delay = ak_region_number(input,&mut cursor);
+                    if !cursor.valid || !ak_sim_policy_valid(t) || scene.world.sim_policy.medium != 0 {
+                        return AkSceneLoad(zero<AkScene>(),-3,offset);
+                    }
+                    scene.world.sim_policy = t;
+                } else if kind == 61 {
                     let mut r: AkNavRouting = zero<AkNavRouting>();
                     r.mode = ak_region_number(input,&mut cursor);
                     r.group = ak_region_number(input,&mut cursor);
@@ -2044,6 +2062,11 @@ native {
             if !ak_nav_routing_valid(routing) || (routing.mode == 2 && cfg.mode == 2) { return -5; }
             version = 41;
         }
+        let policy: AkSimPolicy = ak_sim_policy(scene.world.sim_policy);
+        if ak_sim_policy_custom(policy) {
+            if !ak_sim_policy_valid(policy) { return -5; }
+            version = 42;
+        }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
         if version >= 35 && !ak_break_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
@@ -2053,7 +2076,17 @@ native {
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
-        if version == 41 {
+        if version == 42 {
+            ak_text_append(output,utf8_bytes("simlod"));
+            ak_scene_emit_signed(output,cast<I64>(policy.mode));
+            if !ak_scene_emit_real(output,cast<F64>(policy.near_)) || !ak_scene_emit_real(output,cast<F64>(policy.mid)) ||
+                !ak_scene_emit_real(output,cast<F64>(policy.far_)) || !ak_scene_emit_real(output,cast<F64>(policy.margin)) { return -5; }
+            ak_scene_emit_signed(output,cast<I64>(policy.medium)); ak_scene_emit_signed(output,cast<I64>(policy.distant));
+            ak_scene_emit_signed(output,cast<I64>(policy.background)); ak_scene_emit_signed(output,cast<I64>(policy.budget));
+            ak_scene_emit_signed(output,cast<I64>(policy.paths)); ak_scene_emit_signed(output,cast<I64>(policy.delay));
+            push(output,U8(10));
+        }
+        if ak_nav_routing_custom(routing) {
             ak_text_append(output,utf8_bytes("navrouting"));
             ak_scene_emit_signed(output,cast<I64>(routing.mode)); ak_scene_emit_signed(output,cast<I64>(routing.group));
             push(output,U8(10));

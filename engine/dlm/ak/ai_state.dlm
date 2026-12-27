@@ -14,7 +14,7 @@ native {
         time: F64; retry: F64; stalled: F32; speed: F32; stride: F32; destination: AkVec3;
         detour: Buffer<AkNavKey>; blocked: U64; blocked_until: F64; blocked_at: AkNavKey;
         shared: Bool; field_goal: AkNavHit; field_epoch: U64;
-        bin_x: I32; bin_z: I32; neighbor: USize;
+        bin_x: I32; bin_z: I32; neighbor: USize; controller: USize; grounded: Bool;
         position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool;
     }
     record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; source: AkNavSource; }
@@ -68,6 +68,14 @@ native {
             if e.surface_nav.kind != 0 || e.terrain.cells != 0 || (b < len(&scene.physics.bodies) && scene.physics.bodies[b].kind == 0) {
                 push(&mut ai.watched,AkNavWatch(id,e.transform.value,ak_ecs_position(e),e.surface_nav));
             }
+        }
+        // Resolve controllers in one pass. Validate the cached index at use
+        // time as pools may subsequently replace or reorder physics bodies.
+        for j in 0..len(&scene.characters.controllers) {
+            let b: USize = scene.characters.controllers[j].body;
+            if b >= len(&scene.physics.bodies) { continue; }
+            let key: USize = ak_ai_find(&*ai,scene.physics.bodies[b].entity);
+            if key != 0 { ai.minds[key-1].controller = j+1; }
         }
         if ak_nav_tiled(world) {
             if !ak_tile_open(&mut ai.stream,&mut ai.mesh,scene) { return -80; }
