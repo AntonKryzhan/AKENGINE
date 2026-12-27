@@ -758,6 +758,39 @@ native {
         }
     }
 
+    // Splinters share the fracture pool, lifetime management and parallel update.
+    fn ak_timber_chips(world: &mut AkWorld) -> Unit {
+        let wood: AkSolidProfile = ak_solid_profile(2);
+        for j in 0..len(&world.foliage.grid.cuts) {
+            if len(&world.pieces) >= 1536 { break; }
+            let s: &AkLivingStem = &world.foliage.grid.plants[world.foliage.grid.cuts[j]];
+            let scar: AkStemScar = world.foliage.scars[s.scar-1];
+            let h: F32 = ak_stump_height(s);
+            let scale: F32 = ak_math_clamp(s.width,0.038,0.37);
+            let base: U32 = cast<U32>(ak_stem_hash(scar.key,4294967295));
+            let amount: USize = 5+cast<USize>(floor(scale*24.0));
+            for i in 0..amount {
+                if len(&world.pieces) >= 1536 { break; }
+                let seed: U32 = wrapping_add(base,wrapping_mul(cast<U32>(i),U32(0x9e3779b9)));
+                let phi: F32 = ak_cut_random(seed)*6.28318531;
+                let ray: AkVec3 = AkVec3(cos(phi),0.0,sin(phi));
+                let mut chip: AkPiece = zero<AkPiece>();
+                chip.source = AkEntityId(scar.key.owner,scar.key.generation);
+                chip.origin = ak_world_add_offset(s.rest.position,ak_geo_add(ak_geo_scale(ray,s.width*0.86),AkVec3(0.0,h,0.0)),1024.0);
+                chip.velocity = ak_geo_add(ak_geo_scale(ray,1.2+ak_cut_random(seed ^ 26)*3.1),ak_geo_scale(scar.direction,1.7));
+                chip.velocity.y = 1.3+ak_cut_random(seed ^ 51)*3.3;
+                chip.rotation = ak_geo_axis_angle(ray,phi);
+                chip.spin = ak_geo_scale(ray,6.0+ak_cut_random(seed ^ 77)*13.0);
+                chip.half = ak_geo_scale(AkVec3(0.07,0.22+ak_cut_random(seed ^ 65)*0.43,0.09),scale);
+                chip.color = ak_geo_scale(AkVec3(0.51,0.28,0.11),0.58+ak_cut_random(seed ^ 36)*0.62);
+                chip.bounce = wood.restitution; chip.friction = wood.friction;
+                chip.life = 0.43+0.12*chip.velocity.y; chip.style = 2;
+                push(&mut world.pieces,chip);
+            }
+        }
+        resize(&mut world.foliage.grid.cuts,0);
+    }
+
     fn ak_cut_tick(s: &mut AkScene, g: &mut AkGameState, dt: F32, workers: &AkFrameWorkers) -> Unit {
         let count: USize = len(&s.world.pieces);
         if count != 0 {

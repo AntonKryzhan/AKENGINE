@@ -107,6 +107,7 @@ native {
         let n: AkLandNode = nodes[id-1];
         let k: USize = n.kind; let count: USize = side*side; let out: USize = id*count;
         let a: USize = n.a*count; let b: USize = n.b*count;
+        if k >= 132 { return; }
         if ak_world_source(k) || (k >= 99 && k <= 116) || k == 93 || k == 125 || k == 126 {
             for i in 0..count { (*m)[out+i] = 1.0; }
             return;

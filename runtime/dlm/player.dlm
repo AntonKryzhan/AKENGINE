@@ -662,6 +662,25 @@ native {
         os_console(slice(&line,0,len(&line)),false);
     }
 
+    fn ak_player_forest_info(f: &AkFoliage) -> Unit {
+        if !f.active { return; }
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Forest"));
+        ak_player_metric(&mut line,utf8_bytes(" plants="),cast<U64>(len(&f.grid.plants)));
+        ak_player_metric(&mut line,utf8_bytes(" cells="),cast<U64>(f.stats.cells));
+        ak_player_metric(&mut line,utf8_bytes(" builds="),f.stats.builds);
+        ak_player_metric(&mut line,utf8_bytes(" wind="),cast<U64>(f.stats.wind));
+        ak_player_metric(&mut line,utf8_bytes(" awake="),cast<U64>(f.stats.awake));
+        ak_player_metric(&mut line,utf8_bytes(" sweeps="),f.stats.tests);
+        ak_player_metric(&mut line,utf8_bytes(" contacts="),f.stats.touches);
+        ak_player_metric(&mut line,utf8_bytes(" impacts="),f.stats.shots);
+        ak_player_metric(&mut line,utf8_bytes(" blasts="),f.stats.blasts);
+        ak_player_metric(&mut line,utf8_bytes(" felled="),f.stats.breaks);
+        ak_player_metric(&mut line,utf8_bytes(" falling="),cast<U64>(len(&f.falling)));
+        ak_player_metric(&mut line,utf8_bytes(" logs="),cast<U64>(len(&f.grid.logs)));
+        ak_player_metric(&mut line,utf8_bytes(" overflow="),f.stats.overflow);
+        push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+    }
+
     fn ak_player_stream_info(state: &AkResidency) -> Unit {
         let grid: AkPartitionStats = state.grid.stats;
         let io: AkStreamingStats = state.stream.stats;
@@ -846,6 +865,7 @@ native {
                 scene.world.weather = ak_graphics_weather(&settings.graphics,weather);
                 scene.world.post = ak_user_post(&u.preferences,ak_graphics_post(&settings.graphics,scene_post));
                 let moved_ground: Bool = ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
+                ak_forest_sync(&mut scene.world,&state.library,camera.position);
                 ak_ground_support(&state.library,&scene.world,&mut scene.characters);
                 if gpu {
                     if moved_ground {
@@ -885,7 +905,9 @@ native {
                 if !redraw {
                     next_draw = frame_start+ak_user_interval(&u.preferences);
                     ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
-                    if report && state.costs.total%120 == 0 { ak_player_stream_info(state); }
+                    if report && state.costs.total%120 == 0 {
+                        ak_player_stream_info(state); ak_player_forest_info(&scene.world.foliage);
+                    }
                 }
             }
             let mut timeout: USize = 8;
@@ -1044,7 +1066,7 @@ native {
                         redraw = true;
                     }
                 }
-                if len(&scene.physics.bodies) != 0 || len(&scene.world.tree) != 0 || ak_game_active(&*game) {
+                if len(&scene.physics.bodies) != 0 || len(&scene.world.tree) != 0 || scene.world.foliage.active || ak_game_active(&*game) {
                     let mut before: AkWorldPosition = zero<AkWorldPosition>();
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following { before = scene.physics.bodies[controlled].position; }
@@ -1056,6 +1078,7 @@ native {
                     }
                     game.host.pressed = actions.pressed; game.host.held = actions.active;
                     if !ak_player_physics_step(scene,game,command,clock.fixed_delta,&state.library.workers) { return 1; }
+                    if scene.world.foliage.active { redraw = true; }
                     if report && len(&game.events) != 0 { ak_player_game_info(&*game,len(&scene.world.pieces)); }
                     if game.camera.index != 0 {
                         let eye: AkRasterCamera = ak_raster_camera(&scene.world,1,1,settings.reversed_z);
@@ -1350,8 +1373,11 @@ native {
         let mut captured: Bool = false;
         let mut next: USize = 0;
         let mut replay_at: AkReplayCursor = zero<AkReplayCursor>();
+        let mut living: Bool = ak_forest_pending(&scene.world);
+        let mut bind_ground: Bool = living;
+        if living && !args.stream_stats && !profile.active { state = ak_residency_create(&scene.world,&config.value); }
         if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (profile.active || len(&args.orders) != 0 ||
-            args.replay.ticks != 0 || len(&args.held) != 0 ||
+            living || args.replay.ticks != 0 || len(&args.held) != 0 ||
             len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running ||
             media.mixer.record_ || len(&media.mixer.emitters) != 0)) {
             let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
@@ -1381,6 +1407,7 @@ native {
                         if !ak_level_commit(&mut flow,&mut stage,&mut scene,&mut game,&mut media,&mut state,&mut previews,&mut user,dt) {
                             ak_player_script_error(&game); return 1;
                         }
+                        living = ak_forest_pending(&scene.world); bind_ground = living;
                         start_tick = tick; base_tick = 0.0;
                         players = ak_simulation_players(&scene.world);
                         controls = zero<AkControlState>();
@@ -1421,6 +1448,13 @@ native {
                     command = ak_simulation_controls(camera,c);
                     ak_control_finish(&mut controls,&mut input,c.buttons.active);
                 }
+                if living {
+                    let eye: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time-dt);
+                    if bind_ground { ak_residency_drain(&mut state,&source,&scene.world,eye.position); bind_ground = false; }
+                    ak_ground_tick(&mut state.library,&scene.world,eye.position,!eye.canvas);
+                    ak_forest_sync(&mut scene.world,&state.library,eye.position);
+                    ak_ground_support(&state.library,&scene.world,&mut scene.characters);
+                }
                 ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
                 if !ak_player_physics_step(&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 ak_prof_end(profile,2,sim_start);
@@ -1441,7 +1475,8 @@ native {
                     if op > 7 {
                         ak_flow_cancel(&mut flow); flow.mode = 0; flow.rate = 1.0;
                         start_tick = tick+1; base_tick = floor(user.view.time/dt+0.5);
-                        if args.stream_stats || profile.active { state = ak_residency_create(&scene.world,&config.value); }
+                        living = ak_forest_pending(&scene.world); bind_ground = living;
+                        if living || args.stream_stats || profile.active { state = ak_residency_create(&scene.world,&config.value); }
                     }
                 }
                 if args.stream_stats || profile.active {
@@ -1492,6 +1527,7 @@ native {
         if media.mixer.record_ && (samples != cast<U64>(expected) || os_commit_writer(&mut writers[0]) != 0) { return 1; }
         if args.stream_stats {
             ak_player_game_info(&game,len(&scene.world.pieces));
+            ak_player_forest_info(&scene.world.foliage);
             if media.frames != 0 { ak_player_media_info(&media); }
         }
         if len(&args.save_settings) != 0 {
@@ -1517,7 +1553,7 @@ native {
         }
         let save_only: Bool = len(&args.image) == 0 && (len(&args.save) != 0 || len(&args.save_settings) != 0);
         if save_only && !args.stream_stats && !profile.active { return 0; }
-        if ((!args.stream_stats && !profile.active) || boot) && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
+        if ((!args.stream_stats && !profile.active) || boot) && !living && flow.activated == 0 { state = ak_residency_create(&scene.world,&config.value); }
         ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
         state.library.policy = args.gpu;
         state.library.canvas_time = user.view.time;
@@ -1552,6 +1588,7 @@ native {
             let mut camera: AkRasterCamera = ak_shot_camera(&scene.world,frame.width,frame.height,config.value.reversed_z,state.library.canvas_time);
             ak_player_camera(&mut camera,user.view);
             ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
+            ak_forest_sync(&mut scene.world,&state.library,camera.position);
             let frame_start: U64 = os_monotonic_ns();
             frame.perf.serial = ak_prof_serial(&*profile);
             if renderer >= 3 || (renderer == 2 && (state.library.ground.active || camera.canvas || state.library.particles || len(&scene.world.decals) != 0 || len(&scene.world.trails) != 0 || ak_akari_enabled(scene.world.post))) {

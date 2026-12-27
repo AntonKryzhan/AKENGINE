@@ -12,6 +12,13 @@ native {
 
     fn ak_forest_step(s: &AkLandStudio, r: AkForestSelection, row: USize, col: USize) -> AkForestControl {
         let b: Bool = col == 1;
+        if s.forest.tab == 5 && r.sway[4] != 0 {
+            if row == 3 { return AkForestControl(r.sway[0],b,0.05); }
+            if row == 4 { if b { return AkForestControl(r.sway[1],true,0.1); } return AkForestControl(r.sway[1],false,5.0); }
+            if row == 5 { if b { return AkForestControl(r.sway[2],true,1.0); } return AkForestControl(r.sway[2],false,0.05); }
+            if row == 6 { if b { return AkForestControl(r.sway[3],true,0.05); } return AkForestControl(r.sway[3],false,0.5); }
+            if row == 7 && !b { return AkForestControl(r.sway[4],true,2.0); }
+        }
         if r.output != 0 && s.forest.tab == 0 {
             if row == 3 { return AkForestControl(r.band,b,1.0); }
             if row == 4 { return AkForestControl(r.slope,b,1.0); }
@@ -51,6 +58,11 @@ native {
         if n.kind == 124 { label = "Per ha"; }
         if n.kind == 125 && !v.detail { label = "Gap m"; }
         if n.kind == 128 { label = "Per ha"; }
+        if n.kind == 132 { label = "Reach"; if v.detail { label = "Back s"; } }
+        if n.kind == 133 { label = "Yaw"; if v.detail { label = "Wind x"; } }
+        if n.kind == 134 { label = "Gust"; if v.detail { label = "Wave m"; } }
+        if n.kind == 135 { label = "Cut kJ"; if v.detail { label = "Impact"; } }
+        if n.kind == 136 { label = "Range"; }
         if n.kind == 129 { label = "Min"; if v.detail { label = "Max"; } }
         if n.kind == 130 { label = "Shade"; if v.detail { label = "Gap m"; } }
         if n.kind == 131 { label = "Wet"; if v.detail { label = "Patch"; } }
@@ -246,8 +258,8 @@ native {
             if s.nodes[r.output-1].detail != 0.0 { toggle = "On"; }
             ak_ui_button(c,ak_forest_box(vp,0,6,8),toggle,s.nodes[r.output-1].detail != 0.0,true);
             ak_ui_button(c,ak_forest_box(vp,0,7,8),"X",false,true);
-            let tabs: Array<Utf8,5> = array<Array<Utf8,5>>("Habitat","Species","Pattern","Clearings","Cover");
-            for i in 0..5 { ak_ui_button(c,ak_forest_box(vp,1,i,5),tabs[i],tab == i,true); }
+            let tabs: Array<Utf8,6> = array<Array<Utf8,6>>("Habitat","Trees","Pattern","Gaps","Cover","Motion");
+            for i in 0..6 { ak_ui_button(c,ak_forest_box(vp,1,i,6),tabs[i],tab == i,true); }
             if tab == 0 {
                 ak_forest_caption(c,vp,2,"Height above water / slope / moisture");
                 ak_ui_button(c,ak_forest_box(vp,7,1,2),"Reset habitat",false,r.band != 0);
@@ -290,6 +302,29 @@ native {
                 ak_ui_button(c,ak_forest_box(vp,8,0,2),"New seed",false,r.grid != 0);
                 ak_ui_button(c,ak_forest_box(vp,8,1,2),"Reset pattern",false,true);
             } else if tab == 4 { ak_cover_panel(c,s,vp,r); }
+            else if tab == 5 {
+                if r.sway[4] == 0 {
+                    ak_forest_caption(c,vp,3,"Wind, contact and tree damage in Play");
+                    ak_ui_button(c,ak_forest_box(vp,4,0,1),"+ Enable on terrain",true,len(&s.nodes) <= 187);
+                    ak_forest_caption(c,vp,6,"Works across all biomes on this terrain");
+                } else {
+                    let active: Bool = s.nodes[r.sway[4]-1].amount != 0.0;
+                    let mut status: Utf8 = "Motion off";
+                    if active { status = "Motion on"; }
+                    ak_ui_button(c,ak_forest_box(vp,2,0,3),status,active,true);
+                    ak_ui_button(c,ak_forest_box(vp,2,1,3),"Reset",false,true);
+                    ak_ui_button(c,ak_forest_box(vp,2,2,3),"Remove",false,true);
+                    ak_ink_center(c,ak_forest_box(vp,7,1,2),utf8_bytes("Wind radius in m"),12,0xff94d8c0);
+                    if app.play.active && app.doc.live.scene.world.foliage.active {
+                        let f: &AkFoliage = &app.doc.live.scene.world.foliage;
+                        let mut info: Buffer<U8> = ak_text_copy(utf8_bytes("Wind "));
+                        ak_text_unsigned(&mut info,cast<U64>(f.stats.wind));
+                        ak_text_append(&mut info,utf8_bytes("    Awake ")); ak_text_unsigned(&mut info,cast<U64>(f.stats.awake));
+                        ak_text_append(&mut info,utf8_bytes("    Logs ")); ak_text_unsigned(&mut info,cast<U64>(len(&f.grid.logs)));
+                        ak_ink_center(c,ak_forest_box(vp,8,0,1),slice(&info,0,len(&info)),12,0xff94d8c0);
+                    } else { ak_forest_caption(c,vp,8,"Sky wind x gain    |    Cut 0 = unbreakable"); }
+                }
+            }
             else {
                 if r.hole != 0 {
                     ak_ui_button(c,ak_forest_box(vp,2,0,4),"<",false,r.holes > 1);
@@ -427,8 +462,8 @@ native {
             return true;
         }
         if r.output == 0 { return true; }
-        for i in 0..5 {
-            if ak_rect_hit(ak_forest_box(vp,1,i,5),x,y) { app.terrain.forest.tab = i; return true; }
+        for i in 0..6 {
+            if ak_rect_hit(ak_forest_box(vp,1,i,6),x,y) { app.terrain.forest.tab = i; return true; }
         }
         for j in 0..2 {
             if ak_rect_hit(ak_forest_box(vp,0,2+j*3,8),x,y) {
@@ -438,7 +473,7 @@ native {
                 let options: USize = ak_forest_sources(&app.terrain,0);
                 app.terrain.forest.preset = (app.terrain.forest.preset+options-1+2*j)%options; return true;
             }
-            if ak_rect_hit(ak_forest_box(vp,2,j*3,4),x,y) {
+            if tab != 5 && ak_rect_hit(ak_forest_box(vp,2,j*3,4),x,y) {
                 if tab == 1 && r.entries > 0 { app.terrain.forest.species = (r.entry+r.entries+2*j-1)%r.entries; }
                 if tab == 4 && r.covers > 0 { app.terrain.forest.cover = (r.layer_at+r.covers+2*j-1)%r.covers; }
                 if tab == 3 && r.holes > 0 { app.terrain.forest.hole = (app.terrain.forest.hole+r.holes+2*j-1)%r.holes; }
@@ -450,6 +485,18 @@ native {
             ak_land_select_node(&mut app.terrain,r.output); ak_land_preview(&mut app.terrain); return true;
         }
         if ak_rect_hit(ak_forest_box(vp,0,7,8),x,y) { ak_forest_remove(&mut app.terrain,0); return true; }
+        if tab == 5 {
+            let mut op: USize = 3;
+            if r.sway[4] == 0 {
+                if ak_rect_hit(ak_forest_box(vp,4,0,1),x,y) { op = 1; }
+            } else {
+                for j in 0..3 { if ak_rect_hit(ak_forest_box(vp,2,j,3),x,y) { op = (j+1)%3; } }
+            }
+            if op < 3 && !ak_forest_motion_edit(&mut app.terrain,r,op) {
+                app.notice = ak_text_copy(utf8_bytes("Motion needs five linked graph nodes"));
+            }
+            return true;
+        }
         if tab == 4 {
             for j in 0..6 {
                 if ak_rect_hit(ak_forest_box(vp,7,j,6),x,y) {

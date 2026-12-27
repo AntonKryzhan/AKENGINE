@@ -103,7 +103,7 @@ native {
         workers: &AkFrameWorkers) -> Bool {
         game.jobs = zero<AkJobStats>();
         let linked: Bool = len(&scene.world.tree) != 0;
-        if !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
+        if !scene.world.foliage.active && !linked && !ak_game_active(&*game) { return ak_simulation_tick(scene,command,seconds); }
         for i in 0..len(&scene.world.tree) {
             let at: USize = cast<USize>(scene.world.tree[i])-1;
             scene.world.entities[at].family.moved = false;
@@ -126,9 +126,12 @@ native {
             let input: AkCharacterInput = ak_ai_input(&*scene,&game.ai,command);
             if !ak_simulation_tick(scene,input,seconds) { return false; }
             if ak_physics_write_jobs(&scene.physics,&mut scene.world,workers,&mut game.jobs) { game.changed = true; }
+        } else if scene.world.foliage.active {
+            ak_forest_tick(&mut scene.world,&mut scene.physics,seconds);
         }
         if linked && len(&scene.physics.bodies) != 0 && !ak_simulation_family_jobs(scene,game,workers) { return false; }
-        if game.arsenal.cutting { ak_cut_tick(scene,game,dt,workers); }
+        if len(&scene.world.foliage.grid.cuts) != 0 { ak_timber_chips(&mut scene.world); }
+        if game.arsenal.cutting || (scene.world.foliage.active && len(&scene.world.pieces) != 0) { ak_cut_tick(scene,game,dt,workers); }
         if len(&game.nodes) != 0 && !ak_scripts_after(game,scene,dt) { return false; }
         if len(&game.damage.members) != 0 {
             ak_damage_step(scene,game,dt);
@@ -173,6 +176,7 @@ native {
             let dt: F32 = cast<F32>(seconds);
             if ak_character_advance_scene(&mut scene.characters,&mut scene.physics,command,dt,&scene.world) &&
                 ak_physics_step(&mut scene.physics,dt) && ak_character_carry(&mut scene.characters,&mut scene.physics) {
+                if scene.world.foliage.active { ak_forest_tick(&mut scene.world,&mut scene.physics,seconds); }
                 ak_simulation_poses(scene,seconds);
                 return true;
             }

@@ -1,5 +1,6 @@
 module ak.raster
 import ak.ecs
+import ak.foliage
 import ak.profile
 import ak.film
 import ak.vfx_render
@@ -2092,10 +2093,10 @@ native {
             let tile: &AkGroundTile = &library.ground.tiles[i];
             pass_.entity = cast<U32>(library.ground.owner);
             if tile.static_owner != 0 { pass_.entity = cast<U32>(tile.static_owner); }
-            for j in 0..len(&tile.objects)+1 {
+            for j in 0..len(&tile.objects)+1+ak_stem_extras(&world.foliage,i) {
                 if j == 0 && tile.static_owner != 0 { continue; }
                 let mut item: AkGroundItem = tile.shape;
-                if j != 0 { item = tile.objects[j-1]; }
+                if j != 0 { item = ak_stem_item(&world.foliage,i,j-1,tile); }
                 let instance: AkRasterInstance = ak_raster_ground(item,camera,library,frustum,view);
                 if !instance.visible { continue; }
                 ak_raster_mesh_pass(frame,camera,&library.meshes[item.binding.mesh],instance.object,library,

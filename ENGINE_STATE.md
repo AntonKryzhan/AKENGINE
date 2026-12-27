@@ -1,12 +1,18 @@
 # AK Engine State
 
+## VEG6 · Interactive forests
+
+Landscape / Forests / Motion → Enable on terrain → Apply. The terrain shares one response across its biomes. Sky wind drives local gusts during Play. Reach and recovery control contact with moving physics shapes. Cut sets the fracture energy in kJ for a 14 cm radius trunk, zero keeps trees intact. Impact sets the fraction of body energy transferred. Player --stream-stats reports the grid, active bends, contacts and fallen trees.
+
+Optional nodes 132–136 keep existing scene versions and native mesh, LOD and impostor bindings. Damage uses terrain-local keys and an optional save-game tail. Forestprobe checks the controls, swept contact, recovery, timber impacts, save restoration and streamed return.
+
 ## VEG5 · Forest ground cover
 
 Landscape / Forests / Cover adds fern, grass, shrub, rock, reed and bloom layers to a biome. Auto mix inserts only missing families in one undo step. Drag a static mesh from Project onto Cover to replace the selected model. Apply, then save the scene. Per ha is the requested density before filtering. Shade and Wet range from −1 (open or dry) to +1 (shaded or wet). Gap is the trunk clearance in metres. Patch at zero disables patch noise.
 
 Optional graph nodes 128–131 store the layer, size, canopy response and moisture mask. Scene and graph versions are unchanged. Existing graphs keep their original tree sequence and streaming footprint. Cover shares the 8192-site tile budget, runs after the trees and uses a 90×90 maximum candidate grid. Canopy influence uses scaled crown estimates from the biome trees. Streaming samples 5×5 tiles for a 3×3 visible area. Finite terrains each use their own forest. The six built-in meshes have three LODs, mipmapped colour and normal maps. Native tree impostors are unchanged.
 
-[Forest probe](tools/forestprobe/dlm/forestprobe.dlm) with an Oak.treegen path checks layer editing, shared references, clearings, cross-tile shade and trunk clearance, mesh LODs, save/load, preview parity and return after a teleport. Add --capture to write the five panels and two Vulkan renders.
+[Forest probe](tools/forestprobe/dlm/forestprobe.dlm) with an Oak.treegen path checks layer editing, shared references, clearings, cross-tile shade and trunk clearance, mesh LODs, save/load, preview parity and return after a teleport. Add --capture to write the six panels and two Vulkan renders.
 
 ## VEG4 · Mixed forests on terrain
 

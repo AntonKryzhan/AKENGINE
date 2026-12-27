@@ -51,11 +51,16 @@ native {
     }
     record AkCoverSite repr(C) { point: AkGrovePoint; roll: F32; }
     record AkGroundSeed repr(C) { cover: Buffer<AkCoverSite>; main_count: USize; x: I32; z: I32; valid: Bool; data: AkTerrain; plants: Buffer<AkVec3>; points: Buffer<AkGrovePoint>; }
+    record AkGroundStem repr(C) {
+        item: USize; family: USize; x: U32; z: U32; source: U32; trunk: USize; radius: F32;
+    }
     record AkGroundTile repr(C) {
+        motion: AkForestDynamics; responsive: Buffer<AkGroundStem>;
         static_owner: USize; local_assets: Buffer<AkMeshBinding>; local_stems: Buffer<AkVec3>;
         x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
     }
     record AkGroundField repr(C) {
+        interactive: Bool; stump: AkMeshBinding;
         ring: I32; cover_assets: Array<AkMeshBinding,6>;
         streamed: Bool;
         checked: Bool; active: Bool; owner: USize; generation: U64; x: I32; z: I32; foliage: USize;
@@ -63,6 +68,51 @@ native {
         assets: Array<AkMeshBinding,193>; stems: Array<AkVec3,193>; grass: USize; blades: Array<USize,4>; explicit: Bool;
         seeds: Buffer<AkGroundSeed>; tiles: Buffer<AkGroundTile>;
     }
+    // Identifiers use terrain-local samples, not draw indices or recycled ring slots.
+    record AkStemKey repr(C) {
+        owner: U32; generation: U32; seed: U32; x: I32; z: I32; u: U32; v: U32; source: U32;
+    }
+    record AkStemScar repr(C) {
+        key: AkStemKey; link: USize; bound: USize; damage: F32; direction: AkVec3; length: F32;
+        angle: F32; speed: F32; stop: F32; settled: Bool;
+    }
+    record AkStemSpring repr(C) {
+        tilt: AkVec3; velocity: AkVec3; contact: AkVec3; active: Bool;
+    }
+    record AkLivingStem repr(C) {
+        rest: AkGroundItem; pose: AkGroundItem; base: AkQuat; axis: AkVec3;
+        tile: USize; tag: AkGroundStem; height: F32; width: F32; compliance: F32;
+        wind: AkVec3; scar: USize; spring: AkStemSpring; next: USize; woody: USize;
+        first: USize; count: USize; phase: F32; wave: F32;
+    }
+    record AkStemTile repr(C) {
+        surface: AkTerrain; shape: AkGroundItem; rotation: AkQuat;
+        config: AkForestDynamics; key: AkStemKey; slots: Buffer<USize>; obstacles: Buffer<Bool>;
+        stumps: Buffer<AkGroundItem>; wave: F32;
+    }
+    record AkGustCell repr(C) {
+        x: I32; z: I32; next: USize; first: USize; woody: USize; windy: Bool;
+    }
+    record AkStemGrid repr(C) {
+        anchor: AkWorldPosition; slots: Buffer<USize>; cells: Buffer<AkGustCell>;
+        tiles: Buffer<AkStemTile>; plants: Buffer<AkLivingStem>; segments: Buffer<AkPlantCapsule>;
+        awake: Buffer<USize>; logs: Buffer<USize>; cuts: Buffer<USize>; reach: F32; radius: F32; crowns: F32; timber: F32;
+    }
+    record AkForestStats repr(C) {
+        builds: U64; tests: U64; touches: U64; breaks: U64; shots: U64; blasts: U64; overflow: U64;
+        awake: USize; wind: USize; cells: USize;
+    }
+    record AkStemTrace repr(C) { body: USize; index: U32; generation: U32; p: AkWorldPosition; valid: Bool; }
+    record AkFoliage repr(C) {
+        active: Bool; generation: U64; owner: USize; x: I32; z: I32; eye: AkWorldPosition;
+        seconds: F64; next_wind: F64; grid: AkStemGrid; stats: AkForestStats;
+        scars: Buffer<AkStemScar>; slots: Buffer<USize>; falling: Buffer<USize>;
+        traces: Buffer<AkStemTrace>; stump: AkMeshBinding;
+    }
+    record AkStemScan repr(C) {
+        x: I32; z: I32; lo: I32; hi: I32; end_: I32; slot: USize; linear: Bool; wood: Bool; first: USize;
+    }
+
     record AkMeshLibrary repr(C) {
         ground: AkGroundField;
         soil_maps: Buffer<USize>;

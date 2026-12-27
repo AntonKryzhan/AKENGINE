@@ -3,6 +3,7 @@ import ak.editor.land_recipes
 
 native {
     record AkForestSelection repr(C) {
+        sway: Array<USize,5>;
         grid: USize; count: USize; at: USize; output: USize; mix: USize; entries: USize; entry: USize;
         covers: USize; floor_id: USize; layer_at: USize; sizes: USize; light: USize; niche: USize; custom: USize;
         holes: USize; hole: USize; pin: USize; scale: USize; cluster: USize; layer: USize; wet: USize; slope: USize; band: USize;
@@ -13,6 +14,13 @@ native {
         for i in 0..len(&s.nodes) {
             let k: USize = s.nodes[i].kind;
             if k == 125 { r.grid = i+1; }
+            if k == 136 {
+                let mut id: USize = i+1;
+                for j in 0..5 {
+                    if id == 0 || id > len(&s.nodes) || s.nodes[id-1].kind != 136-j { break; }
+                    r.sway[4-j] = id; id = s.nodes[id-1].a;
+                }
+            }
             if k == 124 {
                 if r.count == 0 || s.forest.biome == r.count { r.at = r.count; r.output = i+1; }
                 r.count = r.count+1;
@@ -84,6 +92,35 @@ native {
         let output: USize = ak_recipe_node(s,124,scale,mix,220.0,1.0,6,y);
         s.forest.biome = r.count; s.forest.species = 0; s.forest.tab = 0;
         ak_land_select_node(s,output); ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_forest_motion_edit(s: &mut AkLandStudio, r: AkForestSelection, op: USize) -> Bool {
+        let mut id: USize = r.sway[4];
+        if op == 0 {
+            if id == 0 { return false; }
+            let mut remove: Array<Bool,193> = zero<Array<Bool,193>>();
+            for j in 0..5 {
+                let k: USize = r.sway[4-j];
+                if k == 0 || (j != 0 && ak_forest_users(&*s,k) > 1) { break; }
+                remove[k] = true;
+            }
+            let n: USize = len(&s.nodes);
+            for j in 0..n { if remove[n-j] { s.selected = n-j; ak_land_remove_node(s); } }
+            id = ak_forest_selection(&*s).output;
+        } else if id == 0 {
+            if len(&s.nodes)+5 > 192 { return false; }
+            let y: I32 = ak_forest_row(&*s);
+            for k in 132..137 { id = ak_recipe_node(s,k,id,0,ak_world_amount_default(k),ak_world_detail_default(k),cast<I32>(k-132),y); }
+        } else if op == 1 { s.nodes[id-1].amount = 1.0-s.nodes[id-1].amount; }
+        else {
+            for j in 0..5 {
+                let k: USize = r.sway[j];
+                if k == 0 { return false; }
+                s.nodes[k-1].amount = ak_world_amount_default(j+132); s.nodes[k-1].detail = ak_world_detail_default(j+132);
+            }
+        }
+        ak_land_select_node(s,id); ak_land_preview(s);
         return true;
     }
 
@@ -340,6 +377,7 @@ native {
                     ak_land_find(&s.nodes,n.a,119) == 0 { return false; }
             }
             let mut ref_: USize = n.a;
+            if n.kind >= 133 && n.kind <= 136 && n.a == 0 { return false; }
             if n.kind == 129 {
                 if n.a == 0 || n.amount > n.detail { return false; }
                 ref_ = n.b;

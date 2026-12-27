@@ -930,7 +930,10 @@ native {
         }
         let orbit: Bool = !app.desk.game && !app.play.active && !app.view.ortho && !ak_view_matched(app.view);
         let changed: Bool = ak_ground_update(&mut app.doc.library,&app.doc.live.scene.world,eye,enabled,app.view.focus,orbit);
-        if app.play.active { ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters); }
+        if app.play.active {
+            ak_forest_sync(&mut app.doc.live.scene.world,&app.doc.library,eye);
+            ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters);
+        }
         return changed;
     }
 

@@ -1008,10 +1008,10 @@ native {
             let mut part: AkEntity = zero<AkEntity>();
             for i in 0..len(&library.ground.tiles) {
                 let tile: &AkGroundTile = &library.ground.tiles[i];
-                for j in 0..len(&tile.objects)+1 {
+                for j in 0..len(&tile.objects)+1+ak_stem_extras(&world.foliage,i) {
                     if j == 0 && tile.static_owner != 0 { continue; }
                     let mut item: AkGroundItem = tile.shape;
-                    if j != 0 { item = tile.objects[j-1]; }
+                    if j != 0 { item = ak_stem_item(&world.foliage,i,j-1,tile); }
                     part.transform.value.scale = item.scale; part.transform.value.rotation = item.rotation;
                     ak_ecs_set_position(&mut part,item.position,true);
                     let mut slot: USize = library.ground.owner-1;

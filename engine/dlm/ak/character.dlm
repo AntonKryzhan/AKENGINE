@@ -1,5 +1,6 @@
 module ak.character
 import ak.physics
+import ak.foliage
 
 native {
     record AkCharacterConfig repr(C) {
@@ -417,6 +418,11 @@ native {
                     let approach: F32 = ak_geo_dot(normal,moved.velocity);
                     if approach < 0.0 { moved.velocity = ak_geo_subtract(moved.velocity,ak_geo_scale(normal,approach)); }
                 }
+            }
+            if entities.foliage.active {
+                let ctx: AkCharacterContext = ak_character_context(&*world,c);
+                let center: AkVec3 = ak_geo_rotate(world.bodies[c.body].rotation,ctx.collider.center);
+                ak_stem_character(&entities.foliage,center,ctx.collider.half_height,ctx.collider.radius,&mut moved.position,&mut moved.velocity);
             }
             if !ak_world_is_finite(moved.position) || !ak_geo_vec_finite(moved.velocity) { return false; }
             world.bodies[c.body].position = moved.position;

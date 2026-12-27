@@ -112,6 +112,16 @@ native {
     fn ak_ground_sites(lib: &mut AkMeshLibrary, world: &AkWorld, row: USize, seed: USize, t: &AkTerrain) -> Unit {
         let shape: AkGroundItem = lib.ground.tiles[row].shape;
         resize(&mut lib.ground.tiles[row].trunks,0);
+        let motion: AkForestDynamics = ak_forest_dynamics(&t.nodes);
+        lib.ground.tiles[row].motion = motion;
+        resize(&mut lib.ground.tiles[row].responsive,0);
+        if motion.enabled && !lib.ground.interactive {
+            lib.ground.interactive = true;
+            let mut stump: AkMeshMaterial = ak_mesh_material(AkVec3(0.31,0.158,0.057));
+            stump.surface.roughness = 0.89;
+            lib.ground.stump = AkMeshBinding(5,len(&lib.materials));
+            push(&mut lib.materials,stump);
+        }
         for i in 0..len(&lib.ground.seeds[seed].points) {
             let pt: AkGrovePoint = lib.ground.seeds[seed].points[i];
             let mut size: AkVec3 = pt.scale;
@@ -184,6 +194,24 @@ native {
             }
             if trunk.x > 0.0 {
                 push(&mut lib.ground.tiles[row].trunks,AkTrunkObstacle(pos,trunk.x*abs(size.x),trunk.y*abs(size.y)));
+            }
+            if motion.enabled {
+                let mut type_: USize = 0;
+                if pt.asset == 205 { type_ = 7; }
+                else if pt.asset >= 201 { type_ = 2; }
+                else if pt.asset != 0 && pt.asset <= len(&t.nodes) {
+                    let node: AkLandNode = t.nodes[pt.asset-1];
+                    if node.kind == 126 || node.kind == 109 { type_ = 7; }
+                    if node.kind == 128 { type_ = cast<USize>(node.amount); }
+                    if node.kind == 96 && b.mesh == 9 { type_ = 7; }
+                }
+                if type_ != 0 && type_ != 4 {
+                    let mut obstacle: USize = 0;
+                    if trunk.x > 0.0 { obstacle = len(&lib.ground.tiles[row].trunks); }
+                    let n: USize = len(&lib.ground.tiles[row].objects);
+                    push(&mut lib.ground.tiles[row].responsive,AkGroundStem(n,type_,bits(pt.p.x),bits(pt.p.z),
+                        cast<U32>(pt.asset),obstacle,trunk.x*abs(size.x)));
+                }
             }
             push(&mut lib.ground.tiles[row].objects,AkGroundItem(b,pos,rot,size));
         }
@@ -292,11 +320,16 @@ native {
         } else { dst.height = zero<AkTerrain>(); }
         for i in 0..len(&f.tiles) {
             let tile: &AkGroundTile = &f.tiles[i];
-            for j in 0..len(&tile.trunks) { push(&mut dst.trunks,tile.trunks[j]); }
+            let live: Bool = world.foliage.active && i < len(&world.foliage.grid.tiles);
+            for j in 0..len(&tile.trunks) {
+                if live && j < len(&world.foliage.grid.tiles[i].obstacles) && world.foliage.grid.tiles[i].obstacles[j] { continue; }
+                push(&mut dst.trunks,tile.trunks[j]);
+            }
             if !tile.valid || tile.shape.binding.mesh >= len(&lib.meshes) { return; }
             if tile.static_owner == 0 && (tile.x < f.x-1 || tile.x > f.x+1 || tile.z < f.z-1 || tile.z > f.z+1) { return; }
             // Share the local-space capsules once per species across the active ring.
             for j in 0..len(&tile.objects) {
+                if live && j < len(&world.foliage.grid.tiles[i].slots) && world.foliage.grid.tiles[i].slots[j] != 0 { continue; }
                 let item: AkGroundItem = tile.objects[j];
                 let idx: USize = item.binding.mesh;
                 if idx >= len(&lib.meshes) { continue; }

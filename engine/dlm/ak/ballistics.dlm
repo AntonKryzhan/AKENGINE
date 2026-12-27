@@ -622,10 +622,87 @@ native {
     }
 
     // Weapon blasts use a surface distance and material cover. Scripted GAME4 radial damage keeps its contract.
+    // Real colliders keep precedence on a tie. High indices are transient
+    // vegetation links, translated into stable keys only for pierced surfaces.
+    fn ak_timber_token(live: &AkFoliage, id: USize) -> USize {
+        let s: &AkLivingStem = &live.grid.plants[id];
+        let k: AkStemKey = ak_stem_key(&live.grid.tiles[s.tile],s.tag);
+        return 2147483648+ak_stem_hash(k,2147483648);
+    }
+
+    fn ak_timber_cast(live: &AkFoliage, f: &AkFlight, delta: AkVec3, radius: F32, limit: AkFlightHit) -> AkFlightHit {
+        let mut result: AkFlightHit = limit;
+        if live.grid.timber == 0.0 { return result; }
+        let pad: F32 = live.grid.crowns+live.grid.timber+radius;
+        let ray: AkVec3 = ak_geo_scale(delta,limit.time);
+        let mut q: AkStemScan = ak_stem_scan(&live.grid,f.position,ray,pad,true);
+        let axis: AkVec3 = ak_geo_normalize(delta,AkVec3(0.0,0.0,1.0));
+        while true {
+            let link: USize = ak_stem_next(&live.grid,&mut q);
+            if link == 0 { break; }
+            let id: USize = link-1;
+            let s: &AkLivingStem = &live.grid.plants[id];
+            let base: AkVec3 = ak_world_relative(s.rest.position,f.position,1024.0);
+            let near: AkVec3 = ak_pc_segment_point(base,zero<AkVec3>(),ray);
+            let reach: F32 = s.height+pad;
+            if ak_geo_length_squared(ak_geo_subtract(base,near)) > reach*reach { continue; }
+            let key: AkStemKey = live.grid.tiles[s.tile].key;
+            let broken: Bool = ak_stem_broken(live,id);
+            let mut count: USize = s.count;
+            if count == 0 { count = 1; }
+            if broken { count = 2; }
+            let mut paid: Bool = false;
+            if f.count != 0 {
+                let token: USize = ak_timber_token(live,id);
+                for i in 0..f.count {
+                    if f.inside[i] == token && f.generation[i] == key.generation { paid = true; break; }
+                }
+            }
+            for k in 0..count {
+                let mut shape: AkPhysicsShape = zero<AkPhysicsShape>();
+                if s.count == 0 || broken { shape = ak_timber_shape(s,f.position,broken,k); }
+                else { shape = ak_stem_branch(&live.grid,id,f.position,k); }
+                shape.radius = shape.radius+radius;
+                let hit: AkPhysicsShapeHit = ak_pc_cast_round(shape,zero<AkVec3>(),delta,0.0,result.time);
+                if !hit.hit || (result.hit && hit.time >= result.time) || (paid && hit.time <= 0.000001) { continue; }
+                let path: F32 = ak_flight_chord(shape,ak_geo_scale(delta,hit.time),axis);
+                result = AkFlightHit(true,2147483648+id,AkEntityId(key.owner,key.generation),hit.time,hit.normal,ak_pc_max(0.00001,path-2.0*radius));
+            }
+        }
+        return result;
+    }
+
+    fn ak_timber_blast(live: &mut AkFoliage, w: &AkPhysicsWorld, a: &AkArsenal, origin: AkWorldPosition, p: AkWeaponProfile) -> Unit {
+        let mut q: AkStemScan = ak_stem_scan(&live.grid,origin,zero<AkVec3>(),p.blast+live.grid.radius,false);
+        live.stats.blasts = wrapping_add(live.stats.blasts,U64(1));
+        while true {
+            let link: USize = ak_stem_next(&live.grid,&mut q);
+            if link == 0 { break; }
+            let id: USize = link-1;
+            let wood: Bool = live.grid.plants[id].tag.family == 7;
+            if wood && ak_stem_broken(&*live,id) { continue; }
+            let root: AkVec3 = ak_world_relative(live.grid.plants[id].rest.position,origin,1024.0);
+            let ray: AkVec3 = AkVec3(root.x,ak_math_clamp(0.0,root.y,root.y+live.grid.plants[id].height),root.z);
+            let d: F32 = ak_pc_max(0.0,ak_geo_length(ray)-live.grid.plants[id].width);
+            if d >= p.blast { continue; }
+            let fade: F32 = 1.0-d/p.blast;
+            let dir: AkVec3 = ak_stem_unit(ray,live.grid.tiles[live.grid.plants[id].tile].config.axis);
+            let weight: F32 = fade*fade*ak_blast_cover(w,a,origin,ray,len(&w.bodies),p.layers);
+            if weight <= 0.0 { continue; }
+            if wood {
+                ak_stem_damage(live,id,600.0*p.blast*weight,dir);
+            } else {
+                let strength: F32 = weight*live.grid.plants[id].compliance;
+                ak_stem_wake(&mut live.grid,id,ak_geo_scale(dir,1.4*strength),ak_geo_scale(dir,15.0*strength));
+            }
+        }
+    }
+
     fn ak_weapon_blast(s: &mut AkScene, g: &mut AkGameState, owner: AkEntityId, p: AkWeaponProfile,
         point: AkWorldPosition, normal: AkVec3, direct: USize) -> Unit {
         if p.blast <= 0.0 { return; }
         let origin: AkWorldPosition = ak_world_add_offset(point,ak_geo_scale(normal,ak_pc_min(0.012,p.blast*0.01)),1024.0);
+        if s.world.foliage.active && (p.layers & 1) != 0 { ak_timber_blast(&mut s.world.foliage,&s.physics,&g.arsenal,origin,p); }
         ak_blast_collect(&s.physics,&mut g.arsenal,owner,origin,p.blast,normal,p.layers);
         g.arsenal.impacts.blasts = wrapping_add(g.arsenal.impacts.blasts,U64(1));
         for i in 0..len(&g.arsenal.receivers) {
@@ -685,12 +762,18 @@ native {
 
     fn ak_flight_impact(s: &mut AkScene, g: &mut AkGameState, f: &mut AkFlight, p: AkWeaponProfile,
         hit: AkFlightHit) -> U32 {
-        let mut c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        let timber: Bool = hit.collider >= 2147483648;
+        let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        if timber {
+            let wood: AkSolidProfile = ak_solid_profile(2);
+            c.barrier = AkBarrier(2,wood.sound,wood.strength,wood.modulus,wood.loss,wood.deformation,0.3,0.0,0.0);
+            c.material.density = wood.density; c.material.friction = wood.friction; c.material.restitution = wood.restitution;
+        } else { c = s.physics.colliders[hit.collider]; }
         if c.cut != 0 { c.barrier.strength = c.barrier.strength*(1.0-0.85*ak_cut_softness(&s.physics,c,f.position)); }
         let r: AkImpactResult = ak_flight_response(c,p,&*f,hit);
         let next: AkVec3 = ak_geo_scale(r.direction,sqrt(2.0*r.retained/p.mass));
         let impulse: AkVec3 = ak_geo_scale(ak_geo_subtract(f.velocity,next),p.mass);
-        ak_body_vector(&mut s.physics,c.body,2,impulse);
+        if !timber { ak_body_vector(&mut s.physics,c.body,2,impulse); }
         let mut transfer: F32 = r.spent;
         if p.rotor.length != 0.0 {
             let heat: F32 = 0.08*transfer;
@@ -698,7 +781,10 @@ native {
             transfer = transfer-heat;
             f.momentum = ak_geo_subtract(f.momentum,ak_geo_scale(ak_geo_cross(f.axis,impulse),0.5*p.rotor.length));
         }
-        if c.fracture.cells != 0 {
+        if timber {
+            s.world.foliage.stats.shots = wrapping_add(s.world.foliage.stats.shots,U64(1));
+            ak_stem_damage(&mut s.world.foliage,hit.collider-2147483648,transfer,f.velocity);
+        } else if c.fracture.cells != 0 {
             let incoming: AkVec3 = ak_geo_normalize(f.velocity,AkVec3(0.0,0.0,1.0));
             ak_cut_queue(&mut g.arsenal,AkStrike(hit.collider,f.position,incoming,hit.normal,transfer,r.code));
         }
@@ -706,6 +792,7 @@ native {
         if r.code == 2 {
             g.arsenal.pierced = wrapping_add(g.arsenal.pierced,U64(1));
             f.inside[f.count] = hit.collider; f.generation[f.count] = hit.id.generation;
+            if timber { f.inside[f.count] = ak_timber_token(&s.world.foliage,hit.collider-2147483648); }
             f.count = f.count+1; f.passes = f.passes+1;
         }
         if r.code == 3 {
@@ -713,7 +800,7 @@ native {
             f.bounces = f.bounces+1;
             f.position = ak_world_add_offset(f.position,ak_geo_scale(hit.normal,0.00005),1024.0);
         }
-        if c.barrier.preset != 0 {
+        if !timber && c.barrier.preset != 0 {
             s.physics.colliders[hit.collider].barrier.wear = ak_math_saturate(c.barrier.wear+r.wear);
         }
         g.arsenal.hits = wrapping_add(g.arsenal.hits,U64(1));
@@ -724,7 +811,7 @@ native {
             ak_weapon_note(g,f.owner,hit.id,r.code,c.barrier.preset,r.spent,f.position,hit.normal);
         }
         let amount: F32 = p.power*ak_math_saturate(r.spent/(0.5*p.mass*p.speed*p.speed));
-        if amount > 0.0 && s.world.entities[cast<USize>(hit.id.index)-1].health.maximum > 0.0 &&
+        if !timber && amount > 0.0 && s.world.entities[cast<USize>(hit.id.index)-1].health.maximum > 0.0 &&
             !ak_damage_queue(&mut g.damage,ak_damage_direct(f.owner,hit.id,p.kind,amount)) {
             g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
         }
@@ -787,7 +874,10 @@ native {
                 if !is_finite(length) { return false; }
                 if length >= room { reaches_limit = true; interval = left*(room/length); move_ = ak_geo_scale(move_,room/length); }
             }
-            let hit: AkFlightHit = ak_flight_cast(&s.physics,&mut g.arsenal,&*f,move_,offset,interval,p.layers);
+            let mut hit: AkFlightHit = ak_flight_cast(&s.physics,&mut g.arsenal,&*f,move_,offset,interval,p.layers);
+            if s.world.foliage.active && (p.layers & 1) != 0 {
+                hit = ak_timber_cast(&s.world.foliage,&*f,move_,0.5*p.diameter,hit);
+            }
             let step: F32 = interval*hit.time;
             let before: AkWorldPosition = f.position;
             let travel: AkVec3 = ak_geo_scale(move_,hit.time);
@@ -864,12 +954,15 @@ native {
 
     // Only candidates with a real time of impact incur a scene cast. A wall
     // takes priority and clips subsequent tests for this trajectory.
-    fn ak_round_clear(w: &AkPhysicsWorld, a: &mut AkArsenal, i: USize, time: F32) -> Bool {
+    fn ak_round_clear(w: &AkPhysicsWorld, live: &AkFoliage, a: &mut AkArsenal, i: USize, time: F32) -> Bool {
         let q: AkRoundSweep = a.sweeps[i];
         if !q.checked {
             let f: AkFlight = a.flights[i];
             let span: F32 = q.end_-f.delay;
-            let hit: AkFlightHit = ak_flight_cast(w,a,&f,ak_geo_scale(q.speed,span),f.delay,span,q.layers);
+            let mut hit: AkFlightHit = ak_flight_cast(w,a,&f,ak_geo_scale(q.speed,span),f.delay,span,q.layers);
+            if live.active && (q.layers & 1) != 0 {
+                hit = ak_timber_cast(live,&f,ak_geo_scale(q.speed,span),q.radius,hit);
+            }
             if hit.hit { a.sweeps[i].end_ = f.delay+span*hit.time; }
             a.sweeps[i].checked = true;
         }
@@ -949,7 +1042,7 @@ native {
                     let a: USize = x.collider; let b: USize = y.collider;
                     let t: F32 = ak_round_time(g.arsenal.flights[a],g.arsenal.flights[b],g.arsenal.sweeps[a],g.arsenal.sweeps[b]);
                     if t < 0.0 || t >= first { continue; }
-                    if !ak_round_clear(&s.physics,&mut g.arsenal,a,t) || !ak_round_clear(&s.physics,&mut g.arsenal,b,t) { continue; }
+                    if !ak_round_clear(&s.physics,&s.world.foliage,&mut g.arsenal,a,t) || !ak_round_clear(&s.physics,&s.world.foliage,&mut g.arsenal,b,t) { continue; }
                     first = t; i = a; j = b;
                 }
             }

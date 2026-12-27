@@ -292,6 +292,7 @@ native {
         if len(&g.pools.queue) != 0 { return false; }
         if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 && len(&g.arsenal.members) == 0 && len(&g.arsenal.surfaces) == 0 {
             if a.reading && a.at == len(&a.bytes) { return true; }
+            if a.reading && a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31524756 { return true; }
             if !a.reading {
                 let mut changed: Bool = false;
                 for i in 0..len(&s.world.order) {
@@ -440,7 +441,9 @@ native {
                 f.distance < 0.0 || f.distance >= p.range || f.owner.generation > s.world.slots[at].generation { return false; }
             for j in 0..f.count {
                 ak_sync_size(a,&mut f.inside[j]); ak_sync_u(a,&mut f.generation[j]);
-                if a.bad || f.inside[j] >= len(&s.physics.colliders) || f.generation[j] == 0 { return false; }
+                if a.bad || f.generation[j] == 0 { return false; }
+                if f.inside[j] >= len(&s.physics.colliders) &&
+                    (f.inside[j] < 2147483648 || !ak_forest_pending(&s.world)) { return false; }
             }
         }
         return !a.bad;
@@ -542,6 +545,54 @@ native {
         return live <= 96 && !a.bad;
     }
 
+    // Optional tail. A pristine forest has no payload and older saves end here.
+    fn ak_sync_forest(a: &mut AkArchive, world: &mut AkWorld) -> Bool {
+        if a.reading {
+            world.foliage = zero<AkFoliage>();
+            if a.at == len(&a.bytes) { return !a.bad; }
+        } else if len(&world.foliage.scars) == 0 { return true; }
+        let mut marker: U32 = 0x31524756;
+        let mut size: USize = len(&world.foliage.scars);
+        ak_sync_u(a,&mut marker); ak_sync_size(a,&mut size); ak_sync_d(a,&mut world.foliage.seconds);
+        if a.bad || marker != 0x31524756 || size == 0 || size > 65536 ||
+            world.foliage.seconds < 0.0 || world.foliage.seconds > 1.0e12 { return false; }
+        let mut last: U32 = 0;
+        for i in 0..size {
+            let mut s: AkStemScar = zero<AkStemScar>();
+            if !a.reading { s = world.foliage.scars[i]; }
+            let mut x: U32 = cast<U32>(cast<I64>(s.key.x)+2147483648);
+            let mut z: U32 = cast<U32>(cast<I64>(s.key.z)+2147483648);
+            ak_sync_u(a,&mut s.key.owner); ak_sync_u(a,&mut s.key.generation); ak_sync_u(a,&mut s.key.seed);
+            ak_sync_u(a,&mut x); ak_sync_u(a,&mut z);
+            s.key.x = cast<I32>(cast<I64>(x)-2147483648); s.key.z = cast<I32>(cast<I64>(z)-2147483648);
+            ak_sync_u(a,&mut s.key.u); ak_sync_u(a,&mut s.key.v); ak_sync_u(a,&mut s.key.source);
+            ak_sync_f(a,&mut s.damage); ak_sync_vec(a,&mut s.direction);
+            ak_sync_f(a,&mut s.length); ak_sync_f(a,&mut s.angle); ak_sync_f(a,&mut s.speed);
+            ak_sync_f(a,&mut s.stop); ak_sync_b(a,&mut s.settled);
+            if a.bad || s.key.owner == 0 || cast<USize>(s.key.owner) > len(&world.entities) ||
+                s.key.source == 0 || s.key.source > 205 || !is_finite(from_bits<F32>(s.key.u)) || !is_finite(from_bits<F32>(s.key.v)) ||
+                s.damage <= 0.0 || s.damage > 1.0 { return false; }
+            let at: USize = cast<USize>(s.key.owner)-1;
+            if world.slots[at].row == 0 || world.slots[at].generation != s.key.generation ||
+                s.key.seed != world.entities[at].terrain.seed { return false; }
+            if last != s.key.owner {
+                if !ak_forest_dynamics(&world.entities[at].terrain.nodes).enabled { return false; }
+                last = s.key.owner;
+            }
+            if s.damage == 1.0 {
+                if s.length < 0.05 || s.length > 100000.0 || s.stop < 0.25 || s.stop > 2.45 ||
+                    s.angle < 0.0 || s.angle > s.stop || abs(s.speed) > 1024.0 ||
+                    abs(ak_geo_length_squared(s.direction)-1.0) > 0.001 || abs(s.direction.y) > 0.0001 ||
+                    (s.settled && (s.speed != 0.0 || s.angle != s.stop)) { return false; }
+            } else if s.settled || s.length != 0.0 || s.stop != 0.0 || s.angle != 0.0 || s.speed != 0.0 { return false; }
+            if a.reading {
+                if ak_stem_find(&world.foliage,s.key) != 0 || ak_stem_insert(&mut world.foliage,s) == 0 { return false; }
+                if s.damage == 1.0 && !s.settled { push(&mut world.foliage.falling,i); }
+            }
+        }
+        return !a.bad;
+    }
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -558,7 +609,8 @@ native {
         return ak_sync_world(a,&mut s.world) && ak_sync_physics(a,&mut s.physics,&mut s.characters) &&
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
             ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
-            ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal) && ak_sync_breakage(a,s,g);
+            ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal) && ak_sync_breakage(a,s,g) &&
+            ak_sync_forest(a,&mut s.world);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

@@ -416,6 +416,7 @@ native {
         }
         let before: I32 = session.game.host.fault;
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
+        doc.live.scene.world.foliage = zero<AkFoliage>();
         ak_pool_strip(&mut doc.live.scene);
         let n: USize = len(&session.original.scene.world.entities);
         if len(&doc.library.bindings) > n { resize(&mut doc.library.bindings,n); }
@@ -500,6 +501,10 @@ native {
     fn ak_play_profile(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput, p: &mut AkProfile) -> Bool {
         if !session.active || session.invalid || session.flow.mode != 0 { return false; }
         let simulation: U64 = ak_prof_start(&*p);
+        if doc.library.ground.active && doc.library.ground.interactive && !doc.live.scene.world.foliage.active {
+            let view: AkRasterCamera = ak_raster_camera(&doc.live.scene.world,1,1,session.camera.reversed_z);
+            ak_forest_sync(&mut doc.live.scene.world,&doc.library,view.position);
+        }
         if !ak_simulation_jobs(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta,&doc.library.workers) {
             session.invalid = true; session.paused = true;
             if session.game.host.fault != 0 {

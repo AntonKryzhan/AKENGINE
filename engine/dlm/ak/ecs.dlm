@@ -159,6 +159,7 @@ native {
         owner: USize; mesh: AkMesh; parts: Buffer<AkMesh>;
     }
     record AkWorld repr(C) {
+        foliage: AkFoliage;
         cut_map: Buffer<USize>; broken: Buffer<AkBreakView>; pieces: Buffer<AkPiece>;
         hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
