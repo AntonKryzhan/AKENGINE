@@ -158,6 +158,7 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
         akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
             rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
     } else {
+        m=akRtMaterial(m,primitive);
         uvec3 tri=akRtTriangle(m,primitive);
         vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
         local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);

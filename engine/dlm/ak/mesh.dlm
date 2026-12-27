@@ -55,11 +55,23 @@ native {
         item: USize; family: USize; x: U32; z: U32; source: U32; trunk: USize; radius: F32;
     }
     record AkGroundTile repr(C) {
+        rotations: Buffer<AkQuat>;
         motion: AkForestDynamics; responsive: Buffer<AkGroundStem>;
         static_owner: USize; local_assets: Buffer<AkMeshBinding>; local_stems: Buffer<AkVec3>;
         x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
     }
+    record AkGroundFlight repr(C) { samples: Receiver<AkGroundSeed>; task: Task<Bool>; }
+    record AkGroundWindow repr(C) {
+        flight: Buffer<AkGroundFlight>; ready: Buffer<AkGroundSeed>; cursor: USize;
+        sampled: U64; parallel_: U64; prepared: U64; reused: U64; rebuilt: U64;
+    }
+    fn ak_ground_rotations(tile: &mut AkGroundTile) -> Unit {
+        resize(&mut tile.rotations,len(&tile.objects));
+        for i in 0..len(&tile.objects) { tile.rotations[i] = ak_transform_quat_from_euler(tile.objects[i].rotation); }
+    }
+
     record AkGroundField repr(C) {
+        window: AkGroundWindow;
         interactive: Bool; stump: AkMeshBinding;
         ring: I32; cover_assets: Array<AkMeshBinding,6>;
         streamed: Bool;
@@ -203,9 +215,16 @@ native {
     }
 
     fn ak_mesh_land_bake(lib: &mut AkMeshLibrary, t: &AkTerrain, base: AkVec3, reuse: USize) -> USize {
-        if t.cells == 0 || (len(&t.paint) == 0 && len(&t.layers) == 0) { return 0; }
+        let maps: AkGroundImages = ak_mesh_land_images(t,base,&lib.linear);
+        return ak_mesh_land_publish(lib,move maps,reuse);
+    }
+
+    record AkGroundImages repr(C) { tex: AkTexture; n: AkTexture; mr: AkTexture; em: AkTexture; pbr: Bool; }
+
+    fn ak_mesh_land_images(t: &AkTerrain, base: AkVec3, linear: &Array<F32,256>) -> AkGroundImages {
+        if t.cells == 0 || (len(&t.paint) == 0 && len(&t.layers) == 0) { return zero<AkGroundImages>(); }
         let grid: USize = t.cells+1;
-        if len(&t.paint) != 0 && len(&t.paint) != grid*grid { return 0; }
+        if len(&t.paint) != 0 && len(&t.paint) != grid*grid { return zero<AkGroundImages>(); }
         let mut side: USize = grid;
         if len(&t.layers) != 0 { side = 513; }
         let pbr: Bool = ak_land_has_pbr(t);
@@ -256,12 +275,12 @@ native {
                 if mix_ <= 0.0 { continue; }
                 let at: USize = ((z*l.repeats/4)%128)*128+(x*l.repeats/4)%128;
                 let tex: U32 = l.pixels[at] | U32(0xff000000);
-                c = ak_geo_add(c,ak_geo_scale(ak_texture_unpack(tex,&lib.linear).color,mix_));
+                c = ak_geo_add(c,ak_geo_scale(ak_texture_unpack(tex,linear).color,mix_));
                 if len(&l.pbr) != 49152 { continue; }
                 filled = filled+mix_;
                 norm = ak_geo_add(norm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at] | U32(0xff000000)).color,mix_));
                 orm = ak_geo_add(orm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at+16384] | U32(0xff000000)).color,mix_));
-                emit = ak_geo_add(emit,ak_geo_scale(ak_texture_unpack(l.pbr[at+32768] | U32(0xff000000),&lib.linear).color,mix_));
+                emit = ak_geo_add(emit,ak_geo_scale(ak_texture_unpack(l.pbr[at+32768] | U32(0xff000000),linear).color,mix_));
             }
             for j in 0..4 { c = ak_geo_add(c,ak_geo_scale(colors[j],weights[j]*remain)); }
             if pbr {
@@ -273,20 +292,30 @@ native {
             }
             pixels[i] = U32(0xff000000) | ak_texture_srgb(c.x) | (ak_texture_srgb(c.y) << 8) | (ak_texture_srgb(c.z) << 16);
         }
-        let tex: AkTexture = ak_texture_build(AkImage(side,side,move pixels,true),&lib.linear);
+        let tex: AkTexture = ak_texture_build(AkImage(side,side,move pixels,true),linear);
+        if pbr {
+            let n: AkTexture = ak_texture_build_mode(AkImage(side,side,move normals,true),linear,true);
+            let mr: AkTexture = ak_texture_build_mode(AkImage(side,side,move packed,true),linear,true);
+            let em: AkTexture = ak_texture_build(AkImage(side,side,move glow,true),linear);
+            return AkGroundImages(move tex,move n,move mr,move em,true);
+        }
+        let mut maps: AkGroundImages = zero<AkGroundImages>();
+        maps.tex = move tex;
+        return move maps;
+    }
+
+    fn ak_mesh_land_publish(lib: &mut AkMeshLibrary, maps: AkGroundImages, reuse: USize) -> USize {
+        if len(&maps.tex.levels) == 0 { return 0; }
         let mut index: USize = reuse;
         if index == 0 {
-            index = len(&lib.textures); push(&mut lib.textures,move tex);
-        } else { lib.textures[index] = move tex; }
-        if pbr {
-            let n: AkTexture = ak_texture_build_mode(AkImage(side,side,move normals,true),&lib.linear,true);
-            let mr: AkTexture = ak_texture_build_mode(AkImage(side,side,move packed,true),&lib.linear,true);
-            let em: AkTexture = ak_texture_build(AkImage(side,side,move glow,true),&lib.linear);
+            index = len(&lib.textures); push(&mut lib.textures,move maps.tex);
+        } else { lib.textures[index] = move maps.tex; }
+        if maps.pbr {
             if reuse == 0 {
-                push(&mut lib.textures,move n); push(&mut lib.textures,move mr); push(&mut lib.textures,move em);
+                push(&mut lib.textures,move maps.n); push(&mut lib.textures,move maps.mr); push(&mut lib.textures,move maps.em);
                 push(&mut lib.soil_maps,index);
             } else {
-                lib.textures[index+1] = move n; lib.textures[index+2] = move mr; lib.textures[index+3] = move em;
+                lib.textures[index+1] = move maps.n; lib.textures[index+2] = move maps.mr; lib.textures[index+3] = move maps.em;
             }
         }
         return index;

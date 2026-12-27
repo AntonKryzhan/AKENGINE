@@ -9,6 +9,8 @@ layout(push_constant) uniform Work { uint phase; uint first; uint width; uint he
 shared uint masks[64];
 shared uint prefix[64];
 shared uint tested;
+shared vec4 plantBounds[64];
+shared uint plantReject[8];
 
 uint word(uint p) { return data[data[1]+p]; }
 float scalar(uint p) { return uintBitsToFloat(word(p)); }
@@ -159,27 +161,67 @@ uint classify(uint at, uint meta, vec2 tangent) {
     return scalar(meta+4)>0.0 && scalar(meta+4)*px<=budget ? 1u : 0u;
 }
 
+// Reduce live Morton runs into eight view-space boxes after bends and
+// impacts. This needs no subgroup extensions, readback or extra dispatch.
+uint liveCluster(uint lane,uint meta,uint n,vec2 tangent) {
+    if (lane<n) {
+        uint at=word(meta)+lane*16u;
+        float radius=scalar(at+7u)+0.22*length(vector3(at+8u));
+        plantBounds[lane]=vec4(vector3(at+12u),radius);
+    }
+    barrier();
+    if (lane<8u && lane*8u<n) {
+        uint first=lane*8u;
+        vec4 a=plantBounds[first];
+        vec3 lo=a.xyz-a.w, hi=a.xyz+a.w;
+        for (uint j=first+1u;j<min(first+8u,n);++j) {
+            vec4 b=plantBounds[j];
+            lo=min(lo,b.xyz-b.w);
+            hi=max(hi,b.xyz+b.w);
+        }
+        vec3 c=(lo+hi)*0.5;
+        plantReject[lane]=rejectBox(c,max(hi-c,c-lo)+vec3(0.0001),tangent);
+    }
+    barrier();
+    return lane<n ? plantReject[lane>>3u] : 0u;
+}
+
 void selectLod(uint lane, uint group, vec2 tangent) {
     uint meta = word(3)+group*16;
-    // All lanes take the same branch. Still write every choice and the
-    // original rejection counters, including for the final partial group.
-    if (word(meta+7)!=0u) {
-        uint rejected=rejectBox(vector3(meta+11),vec3(scalar(meta+14)),tangent);
+    uint stride = word(meta+15u);
+    uint levels = word(meta+2u);
+    uint dst = data[1]+word(meta+3u);
+    uint n = word(meta+1u);
+    // Each group owns both words, even in a short last block. Never leave a
+    // stale mask in an indirect job when the whole cluster was rejected.
+    if (word(meta+7u)==1u) {
+        uint rejected=rejectBox(vector3(meta+11u),vec3(scalar(meta+14u)),tangent);
         if (rejected!=0u) {
-            if (lane<word(meta+1)) data[data[1]+word(meta+3)+lane]=rejected;
-            if (lane==0u) atomicAdd(data[data[1]+24+rejected],word(meta+1));
+            if (stride!=0u) {
+                if (lane<2u*levels) data[dst+(lane>>1u)*stride+(lane&1u)]=0u;
+            } else if (lane<n) data[dst+lane]=rejected;
+            if (lane==0u) atomicAdd(data[data[1]+24u+rejected],n);
             return;
         }
     }
+    uint skip=0u;
+    if (word(meta+7u)==2u) skip=liveCluster(lane,meta,n,tangent);
     if (lane<5u) masks[lane]=0u;
+    if (stride!=0u && lane<2u*levels) prefix[lane]=0u;
     barrier();
-    if (lane<word(meta+1)) {
-        uint lod = classify(word(meta)+lane*16,meta,tangent);
-        data[data[1]+word(meta+3)+lane]=lod;
+    if (lane<n) {
+        uint lod = skip;
+        if (lod==0u) lod=classify(word(meta)+lane*16u,meta,tangent);
+        if (stride==0u) data[dst+lane]=lod;
+        else if (lod!=3u && lod!=4u) {
+            uint level=lod>4u ? lod-2u : lod;
+            atomicOr(prefix[2u*level+(lane>>5u)],1u<<(lane&31u));
+        }
         atomicAdd(masks[lod>4u ? 2u : lod],1u);
     }
     barrier();
-    if (lane<5u && masks[lane]!=0u) atomicAdd(data[data[1]+24+lane],masks[lane]);
+    if (stride!=0u && lane<2u*levels) data[dst+(lane>>1u)*stride+(lane&1u)]=prefix[lane];
+    if (lane<5u && masks[lane]!=0u) atomicAdd(data[data[1]+24u+lane],masks[lane]);
 }
 
 bool visibleCluster(uint at, uint job, vec2 tangent) {
@@ -217,7 +259,8 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
     uint list = data[1]+word(job+4);
     uint lod = word(job+9);
     bool cluster = word(job+10)!=0u;
-    if (n==1u) {
+    bool planes = word(job+11u)!=0u;
+    if (n==1u && !planes) {
         if (lane!=0u) return;
         bool selected = word(choices)==lod;
         bool keep = selected && (!cluster || visibleCluster(objects,job,tangent));
@@ -225,22 +268,28 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
         command(job,keep ? 1u : 0u,cluster && selected ? 1u : 0u);
         return;
     }
-    masks[lane]=0u;
-    if (lane==0u) tested=0u;
-    barrier();
-    uint checks = 0u;
-    for (uint i=lane;i<n;i+=64u) {
-        if (word(choices+i)!=lod) continue;
-        if (cluster) {
-            ++checks;
-            if (!visibleCluster(objects+i*16u,job,tangent)) continue;
-        }
-        atomicOr(masks[i>>5u],1u<<(i&31u));
-    }
-    if (checks!=0u) atomicAdd(tested,checks);
-    barrier();
     uint blocks = (n+31u)/32u;
-    uint bits = masks[lane];
+    uint bits = 0u;
+    if (planes) {
+        // No per-instance re-test or repeated atomic gather per material.
+        if (lane<blocks) bits=word(choices+lane);
+    } else {
+        masks[lane]=0u;
+        if (lane==0u) tested=0u;
+        barrier();
+        uint checks = 0u;
+        for (uint i=lane;i<n;i+=64u) {
+            if (word(choices+i)!=lod) continue;
+            if (cluster) {
+                ++checks;
+                if (!visibleCluster(objects+i*16u,job,tangent)) continue;
+            }
+            atomicOr(masks[i>>5u],1u<<(i&31u));
+        }
+        if (checks!=0u) atomicAdd(tested,checks);
+        barrier();
+        bits=masks[lane];
+    }
     uint total = bitCount(bits);
     prefix[lane]=total;
     barrier();
@@ -251,7 +300,7 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
         prefix[lane]=total;
         barrier();
     }
-    if (lane==0u) command(job,prefix[blocks-1u],tested);
+    if (lane==0u) command(job,prefix[blocks-1u],planes ? 0u : tested);
     if (lane<blocks) {
         uint outAt = list+total-bitCount(bits);
         while (bits!=0u) {

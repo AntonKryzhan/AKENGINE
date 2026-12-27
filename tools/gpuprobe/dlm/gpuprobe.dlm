@@ -321,6 +321,8 @@ native {
                 scene.gpu.emits != 3 || scene.gpu.groups != 65 || scene.draws[0].gpu.commands != 3 ||
                 len(&scene.gpu.words) != len(&fresh.gpu.words) || len(&cache.history.rows) != 4097 { return false; }
             let table: USize = cast<USize>(scene.gpu.words[3114]);
+            if scene.gpu.mask_groups != 65 || scene.gpu.mask_words != 130 || scene.gpu.words[table+51] != 1 ||
+                scene.gpu.words[table+42] != scene.gpu.words[table+2]+128 { return false; }
             if scene.gpu.words[table+41] != 1 || scene.gpu.words[table+45] != 4096 ||
                 scene.gpu.words[table+43] != scene.gpu.words[table+3]+10 ||
                 scene.gpu.words[table+44] != scene.gpu.words[table+4]+4096 { return false; }
@@ -359,6 +361,49 @@ native {
         return true;
     }
 
+    fn gpu_forest_update(batch: &mut AkGpuCollector, lib: &AkMeshLibrary, eye: AkWorldPosition) -> I32 {
+        if len(&batch.buckets[0].ray_order) != 8000 { return 61; }
+        let index: USize = batch.buckets[0].ray_order[171];
+        let bounds: AkAabb = lib.meshes[8].bounds;
+        let mut order: AkGrassOrder = zero<AkGrassOrder>();
+        batch.buckets[0].objects[index].site = 7;
+        ak_grass_order(&mut order,&batch.buckets[0],bounds,eye);
+        let fits: U64 = order.fits;
+        let mut old: AkRayPacket = zero<AkRayPacket>();
+        if ak_ray_pack(&mut old,&*batch,lib,134217728,true).result != 0 { return 62; }
+        let mut before: U64 = 1;
+        let signature: U64 = ak_ray_keys(&*batch,lib,&mut before);
+        {
+            let item: &mut AkGpuObject = &mut batch.buckets[0].objects[index];
+            let tilt: AkQuat = ak_transform_quat_from_euler(AkVec3(24.0,12.0,0.0));
+            item.caster.orientation = ak_geo_quat_multiply(item.caster.orientation,tilt);
+            item.rotation = ak_geo_quat_multiply(item.rotation,tilt);
+            item.stamp = item.stamp ^ U64(0x711);
+            item.bent = true;
+        }
+        let mut after: U64 = 1;
+        if signature == 0 || ak_ray_keys(&*batch,lib,&mut after) != signature || before == after { return 63; }
+        ak_grass_order(&mut order,&batch.buckets[0],bounds,eye);
+        if order.sorts != 1 || order.fits != fits+1 || !order.tiles[171/64].live { return 64; }
+        let mut delta: AkRayPacket = zero<AkRayPacket>();
+        for i in 0..len(&old.shapes) { push(&mut delta.shapes,old.shapes[i]); }
+        let mut copies: Buffer<VkBufferCopy> = buffer<VkBufferCopy>(0);
+        if !ak_ray_refit_forest(&mut delta,&mut copies,&old.sections,&*batch) || len(&copies) != 1 ||
+            copies[0].size != 128*72 || copies[0].dstOffset != cast<U64>(old.shapes[1].vertex)*4 { return 65; }
+        let mut fresh: AkRayPacket = zero<AkRayPacket>();
+        if ak_ray_pack(&mut fresh,&*batch,lib,134217728,true).result != 0 || len(&delta.words) != 128*18 { return 66; }
+        for i in 0..len(&delta.words) {
+            if delta.words[i] != fresh.words[old.shapes[1].vertex+i] { return 67; }
+        }
+        for i in 0..len(&old.shapes) {
+            if delta.shapes[i].points != fresh.shapes[i].points || (old.shapes[i].points != fresh.shapes[i].points) != (i == 1) { return 68; }
+        }
+        resize(&mut copies,0);
+        if !ak_ray_refit_forest(&mut delta,&mut copies,&old.sections,&*batch) || len(&copies) != 0 { return 69; }
+        os_console(utf8_bytes("One bend: one raster bound, one BLAS block, 9216 bytes, identical to full repack\n"),false);
+        return 0;
+    }
+
     fn gpu_forest() -> I32 {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         lib.policy.rays = 7; lib.generation = 1;
@@ -381,11 +426,15 @@ native {
         for j in 0..22 {
             lib.canvas_time = cast<F64>(j)*0.016;
             let start: U64 = os_monotonic_ns();
-            let scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
+            let mut scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
             let elapsed: U64 = os_monotonic_ns()-start;
             if scene.status.result != 0 || len(&scene.draws) != 2 || scene.gpu.emits != 7 { return 10; }
             cache.ready = scene.keep_meshes;
-            if j == 1 { continue; }
+            if j == 1 {
+                let check: I32 = gpu_forest_update(&mut scene.ray_objects,&lib,cam.position);
+                if check != 0 { return check; }
+                continue;
+            }
             let mut line: Buffer<U8> = buffer<U8>(0);
             if j == 0 {
                 let mut packet: AkRayPacket = zero<AkRayPacket>();

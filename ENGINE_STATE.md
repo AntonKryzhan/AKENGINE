@@ -1,5 +1,11 @@
 # AK Engine State
 
+## VEG7 · Forest visibility, streaming and ray tracing
+
+Dense foliage shares GPU visibility masks across material draws. Moving groups reduce bounds in sets of eight on the GPU. Terrain windows prefetch the approaching strip and build incoming tiles on workers. Player --stream-stats reports samples, prefetch hits, reused tiles and pending work. --no-meshlets keeps the direct path available.
+
+RT shares TreeGen geometry across sections with per-triangle materials and updates changed procedural blocks in place. Dense native ground cover shares topology and rounds only the RT wind input to 1/128. Scene versions, saved damage and native impostor bindings are unchanged. Forestprobe checks streamed revisits and RT packing. Gpuprobe checks visibility and partial updates against full builds.
+
 ## VEG6 · Interactive forests
 
 Landscape / Forests / Motion → Enable on terrain → Apply. The terrain shares one response across its biomes. Sky wind drives local gusts during Play. Reach and recovery control contact with moving physics shapes. Cut sets the fracture energy in kJ for a 14 cm radius trunk, zero keeps trees intact. Impact sets the fraction of body energy transferred. Player --stream-stats reports the grid, active bends, contacts and fallen trees.

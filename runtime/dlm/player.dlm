@@ -705,6 +705,15 @@ native {
         ak_player_metric(&mut line,utf8_bytes(" peakBytes="),resources.peak);
         ak_player_metric(&mut line,utf8_bytes(" stagingPeakBytes="),state.stream.manager.memory.stats.peak);
         ak_player_metric(&mut line,utf8_bytes(" arenaPeakBytes="),cast<U64>(state.scratch.peak));
+        if state.library.ground.active && state.library.ground.streamed {
+            let w: &AkGroundWindow = &state.library.ground.window;
+            ak_player_metric(&mut line,utf8_bytes("\nTerrain sampled="),w.sampled);
+            ak_player_metric(&mut line,utf8_bytes(" parallel="),w.parallel_);
+            ak_player_metric(&mut line,utf8_bytes(" prefetched="),w.prepared);
+            ak_player_metric(&mut line,utf8_bytes(" reused="),w.reused);
+            ak_player_metric(&mut line,utf8_bytes(" rebuilt="),w.rebuilt);
+            ak_player_metric(&mut line,utf8_bytes(" pending="),cast<U64>(len(&w.flight)));
+        }
         ak_player_metric(&mut line,utf8_bytes("\nAFE frames="),state.costs.total);
         ak_player_metric(&mut line,utf8_bytes(" p95ns="),ak_frame_percentile(&state.costs,95));
         ak_player_metric(&mut line,utf8_bytes(" p99ns="),ak_frame_percentile(&state.costs,99));

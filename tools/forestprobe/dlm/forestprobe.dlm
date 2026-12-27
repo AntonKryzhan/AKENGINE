@@ -291,8 +291,105 @@ native {
         if !ak_frame_resize(&mut frame,512,288) { return 127; }
         let mut view: AkView = ak_view_default();
         view.distance = 100.0; view.pitch = 22.0; view.aspect = 512.0/288.0;
+        let live: AkVkScene = ak_vk_scene(&s.world,ak_view_camera(view),&state.library,true);
+        if live.status.result != 0 || live.gpu.live_groups == 0 { return 147; }
+        forest_number("GPU dynamic groups ",live.gpu.live_groups);
         if ak_vk_render_deferred(&mut frame,&s.world,ak_view_camera(view),&state.library,false).result != 0 ||
             frame.gpu_stats[0]+frame.gpu_stats[1]+frame.gpu_stats[2] == 0 { return 128; }
+        return 0;
+    }
+
+    fn forest_layout(lib: &AkMeshLibrary) -> U64 {
+        let mut h: U64 = 1;
+        for i in 0..len(&lib.ground.tiles) {
+            let tile: &AkGroundTile = &lib.ground.tiles[i];
+            if len(&tile.objects) != len(&tile.rotations) { return 0; }
+            let mesh: &AkMesh = &lib.meshes[tile.shape.binding.mesh];
+            for v in 0..len(&mesh.vertices) {
+                h = ak_sun_vec(ak_sun_vec(h,mesh.vertices[v].position),mesh.vertices[v].normal);
+            }
+            h = ak_sun_mix(h,cast<U64>(len(&tile.trunks)));
+            for k in 0..len(&tile.objects) {
+                let item: AkGroundItem = tile.objects[k];
+                let t: AkEulerTransform = AkEulerTransform(zero<AkVec3>(),item.rotation,item.scale);
+                h = ak_sun_mix(h,ak_sun_stamp(item.position,t,zero<AkWorldCell>(),item.binding));
+            }
+        }
+        return h;
+    }
+
+    fn forest_window(w: &AkWorld, lib: &mut AkMeshLibrary) -> I32 {
+        let original: U64 = forest_layout(&*lib);
+        if original == 0 || lib.ground.window.parallel_ == 0 { return 131; }
+        let width: U64 = cast<U64>(lib.ground.ring);
+        let mut centre: AkWorldPosition = zero<AkWorldPosition>();
+        for step in 0..2 {
+            let mut dir: AkVec3 = AkVec3(-64.0,0.0,0.0);
+            let mut samples: U64 = width;
+            let mut tiles: U64 = 3;
+            if step == 1 { dir = AkVec3(64.0,0.0,-64.0); samples = 2*width-1; tiles = 5; }
+            let near: AkWorldPosition = ak_world_add_offset(centre,ak_geo_scale(dir,0.36),1024.0);
+            let next: AkWorldPosition = ak_world_add_offset(centre,dir,1024.0);
+            let built: U64 = lib.ground.window.rebuilt;
+            let reused: U64 = lib.ground.window.reused;
+            let sampled: U64 = lib.ground.window.sampled;
+            let epoch: U64 = lib.generation;
+            if ak_ground_tick(lib,w,near,true) || len(&lib.ground.window.flight) != 1 { return 132; }
+            if task_wait(&lib.ground.window.flight[0].task,30000) != 2 { return 133; }
+            if ak_ground_tick(lib,w,near,true) || lib.generation != epoch || len(&lib.ground.window.flight) != 0 { return 134; }
+            if !ak_ground_tick(lib,w,next,true) || lib.ground.window.sampled != sampled ||
+                lib.ground.window.reused != reused+samples || lib.ground.window.rebuilt != built+tiles { return 135; }
+            let warm: U64 = forest_layout(&*lib);
+            lib.workers.serial = true;
+            if !ak_ground_tick(lib,w,centre,true) || !ak_ground_tick(lib,w,next,true) || forest_layout(&*lib) != warm { return 136; }
+            lib.workers.serial = false;
+            centre = next;
+        }
+        forest_number("Prefetched samples used ",cast<USize>(lib.ground.window.reused));
+        if !ak_ground_tick(lib,w,zero<AkWorldPosition>(),true) || forest_layout(&*lib) != original { return 137; }
+        return 0;
+    }
+
+    fn forest_packet(w: &AkWorld, lib: &mut AkMeshLibrary, camera: AkRasterCamera) -> I32 {
+        lib.policy.rays = 7;
+        let scene: AkVkScene = ak_vk_scene(w,camera,&*lib,true);
+        if scene.status.result != 0 || scene.gpu.mask_groups == 0 || scene.gpu.mask_words >= cast<USize>(scene.gpu.words[3110]) { return 140; }
+        let mut packet: AkRayPacket = zero<AkRayPacket>();
+        if ak_ray_pack(&mut packet,&scene.ray_objects,&*lib,134217728,true).result != 0 ||
+            packet.tree_sections < 2 || packet.wind_instances <= packet.wind_variants || packet.wind_variants == 0 { return 141; }
+        forest_number("Masked workgroups ",scene.gpu.mask_groups);
+        forest_number("LOD mask words ",scene.gpu.mask_words);
+        forest_number("RT wind instances ",packet.wind_instances);
+        forest_number("RT wind variants ",packet.wind_variants);
+        forest_number("RT shapes ",len(&packet.shapes));
+        forest_number("RT hit bytes ",len(&packet.words)*4);
+        let mut verified: USize = 0;
+        for i in 0..len(&packet.sections) {
+            let part: AkRaySection = packet.sections[i];
+            let slot: USize = scene.ray_objects.buckets[part.bucket].binding.mesh;
+            let m: &AkMesh = &lib.meshes[slot];
+            if m.canopy.key == 0 { continue; }
+            let shape: AkRayShape = packet.shapes[part.shape];
+            let table: USize = cast<USize>(packet.words[part.material+19]);
+            if table == 0 || shape.primitives*3 != len(&m.indices) || shape.vertices > len(&m.vertices) { return 142; }
+            for j in 0..len(&m.ranges) {
+                let r: AkMeshRange = m.ranges[j];
+                if r.count == 0 { continue; }
+                let image: USize = lib.materials[r.material].texture.index;
+                for k in 0..(r.count/3) {
+                    let desc: USize = cast<USize>(packet.words[table+r.first/3+k]);
+                    if cast<USize>(packet.words[desc+1]) != shape.index || cast<USize>(packet.words[desc+2]) != packet.images[image] { return 143; }
+                }
+                verified = verified+1;
+            }
+        }
+        if verified != packet.tree_sections { return 144; }
+        lib.workers.serial = true;
+        let other: AkVkScene = ak_vk_scene(w,camera,&*lib,true);
+        lib.workers.serial = false;
+        lib.policy.rays = 0;
+        if other.status.result != 0 || len(&scene.gpu.words) != len(&other.gpu.words) { return 145; }
+        for i in 0..len(&scene.gpu.words) { if scene.gpu.words[i] != other.gpu.words[i] { return 146; } }
         return 0;
     }
 
@@ -422,6 +519,13 @@ native {
             let mut file: Utf8 = "floor.bmp";
             if infinite { file = "stream.bmp"; }
             if ak_raster_save(&frame,utf8_bytes(file)) != 0 { return 68; }
+        }
+        if infinite {
+            if cover {
+                let status: I32 = forest_packet(w,&mut state.library,ak_view_camera(view));
+                if status != 0 { return status; }
+            }
+            return forest_window(w,&mut state.library);
         }
         return 0;
     }

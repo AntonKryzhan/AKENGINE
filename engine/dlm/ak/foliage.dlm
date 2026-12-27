@@ -240,7 +240,8 @@ native {
                 let m: &AkMesh = &lib.meshes[mesh];
                 let mut s: AkLivingStem = zero<AkLivingStem>();
                 s.tile = row; s.tag = tag; s.rest = item; s.pose = item;
-                s.base = ak_transform_quat_from_euler(item.rotation);
+                if tag.item < len(&t.rotations) { s.base = t.rotations[tag.item]; }
+                else { s.base = ak_transform_quat_from_euler(item.rotation); }
                 s.axis = ak_geo_rotate(s.base,AkVec3(0.0,1.0,0.0));
                 s.height = ak_math_clamp(abs(item.scale.y)*(m.bounds.maximum.y-m.bounds.minimum.y),0.05,512.0);
                 let radius: F32 = ak_pc_max(abs(item.scale.x),abs(item.scale.z));

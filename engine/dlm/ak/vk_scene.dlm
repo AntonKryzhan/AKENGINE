@@ -28,7 +28,7 @@ native {
         plants: Buffer<AkPlantAtlas>;
         ray_shadows: Bool;
         history: AkGpuHistory; grass: Buffer<AkGrassOrder>;
-        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; atlas: Buffer<U32>;
+        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; atlas: Buffer<U32>; pine_key: U64;
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
     }
@@ -421,7 +421,13 @@ native {
                 // Place the shared table immediately after visibility metadata.
                 let at: USize = len(&scene.gpu.words);
                 if len(&cache.atlas) == 0 || cache.generation != library.generation || cache.epoch != library.geometry_epoch {
-                    cache.atlas = ak_oct_atlas(&library.meshes[9]);
+                    // A ring shift changes the terrain epoch, not the pine.
+                    let data_: Buffer<U32> = ak_oct_input(&library.meshes[9]);
+                    let key: U64 = ak_oct_key(&data_);
+                    if len(&cache.atlas) == 0 || cache.pine_key != key {
+                        cache.atlas = ak_oct_atlas(&library.meshes[9]);
+                        cache.pine_key = key;
+                    }
                 }
                 resize(&mut scene.gpu.words,at+1+len(&cache.atlas));
                 scene.gpu.words[at] = cast<U32>(len(&cache.atlas));
@@ -442,7 +448,7 @@ native {
         let mut stream: AkGpuStream = zero<AkGpuStream>();
         let mut depth_draw: USize = 0;
         for i in 0..len(&collector.buckets) {
-            let bucket: &AkGpuBucket = &collector.buckets[i];
+            let bucket: &mut AkGpuBucket = &mut collector.buckets[i];
             let index: USize = bucket.binding.mesh;
             let material: USize = bucket.binding.material;
             let mesh: &AkMesh = &library.meshes[index];
@@ -537,7 +543,11 @@ native {
                 !ak_material_blends(library.materials[material].surface);
             if grass || forest {
                 if i >= len(&cache.grass) { resize(&mut cache.grass,i+1); }
-                ak_grass_order(&mut cache.grass[i],bucket,mesh.bounds,camera.position);
+                ak_grass_order(&mut cache.grass[i],&*bucket,mesh.bounds,camera.position);
+                if library.policy.rays != 0 && (index == 8 || index == 9) && len(&bucket.objects) >= 96 {
+                    resize(&mut bucket.ray_order,len(&bucket.objects));
+                    for k in 0..len(&bucket.ray_order) { bucket.ray_order[k] = cache.grass[i].order[k]; }
+                }
                 ak_grass_bounds(&mut scene.gpu,&cache.grass[i],group,camera);
             }
             let seed: Bool = !library.policy.no_hiz && mode == 1 && parts == 1 && (geometry.levels == 1 || index >= 10);
@@ -581,8 +591,18 @@ native {
                     }
                 }
                 let choices: USize = len(&scene.gpu.words);
-                resize(&mut scene.gpu.words,choices+count);
-                group = ak_gpu_tiles(&mut scene.gpu,group,objects,count,choices,mesh,index,geometry.levels,mode);
+                // Two U32 masks per 64 plants and real LOD. All sections consume
+                // the same ordered lanes, including the final partial group.
+                let mut stride: USize = 0;
+                let mut scratch: USize = count;
+                if (grass || forest) && mode >= 2 && geometry.levels <= 9 {
+                    stride = ((count+63)/64)*2;
+                    scratch = stride*geometry.levels;
+                    scene.gpu.mask_groups = scene.gpu.mask_groups+stride/2;
+                    scene.gpu.mask_words = scene.gpu.mask_words+scratch;
+                }
+                resize(&mut scene.gpu.words,choices+scratch);
+                group = ak_gpu_tiles(&mut scene.gpu,group,objects,count,choices,mesh,index,geometry.levels,mode,stride);
                 let mut cursor: USize = 0;
                 for j in 0..parts {
                     let begin: USize = cursor;
@@ -594,7 +614,7 @@ native {
                     } else { cursor = len(&mesh.meshlets); }
                     let range: AkGpuRange = ak_gpu_section(geometry,mesh,section,0);
                     let split: Bool = mode == 1 && !library.policy.no_clusters;
-                    let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices);
+                    let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices,stride);
                     if gpu.command == 0 { return AkVkStatus(-1003,"Vulkan indirect storage"); }
                     if mode != 0 && geometry.levels > 1 && !library.policy.no_shadows {
                         let id: USize = caster+j;
@@ -1005,21 +1025,7 @@ native {
             }
         }
         if deferred && library.ground.active {
-            let mut part: AkEntity = zero<AkEntity>();
-            for i in 0..len(&library.ground.tiles) {
-                let tile: &AkGroundTile = &library.ground.tiles[i];
-                for j in 0..len(&tile.objects)+1+ak_stem_extras(&world.foliage,i) {
-                    if j == 0 && tile.static_owner != 0 { continue; }
-                    let mut item: AkGroundItem = tile.shape;
-                    if j != 0 { item = ak_stem_item(&world.foliage,i,j-1,tile); }
-                    part.transform.value.scale = item.scale; part.transform.value.rotation = item.rotation;
-                    ak_ecs_set_position(&mut part,item.position,true);
-                    let mut slot: USize = library.ground.owner-1;
-                    if tile.static_owner != 0 { slot = tile.static_owner-1; }
-                    let obj: AkGpuReady = ak_gpu_object(&part,slot,item.binding,library.meshes[item.binding.mesh].bounds,camera,0);
-                    ak_gpu_commit(&mut collector,&part,slot,library,camera,obj);
-                }
-            }
+            ak_gpu_ground(&mut collector,&world.foliage,library,camera,&mut scene.jobs);
         }
         scene.status = ak_vk_ok();
         let mut route: AkVkEmitterRoute = zero<AkVkEmitterRoute>();

@@ -6,11 +6,11 @@ native {
     record AkCasterPose repr(C) { orientation: AkQuat; origin: AkVec3; }
     record AkGpuObject repr(C) {
         caster: AkCasterPose;
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64; moving: Bool;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64; moving: Bool; bent: Bool; site: U64;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,9>; canopy: USize; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
-    record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; }
+    record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; ray_order: Buffer<USize>; }
     record AkGpuCollector repr(C) {
         lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
         palettes: Buffer<U32>; resident: Bool;
@@ -21,7 +21,7 @@ native {
     record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
     record AkGpuPacket repr(C) {
         words: Buffer<U32>; groups: USize; shadow: U32; quality: U32;
-        seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
+        live_groups: USize; mask_groups: USize; mask_words: USize; seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
     }
 
     // Keep insertion order in buckets. The table stores one-based indices, never pointers.
@@ -60,7 +60,7 @@ native {
             at = ak_gpu_lookup(&*c,binding);
             if c.lookup[at] != 0 { return c.lookup[at]; }
         }
-        push(&mut c.buckets,AkGpuBucket(binding,previous,buffer<AkGpuObject>(0)));
+        push(&mut c.buckets,AkGpuBucket(binding,previous,buffer<AkGpuObject>(0),buffer<USize>(0)));
         c.geometry[binding.mesh].bucket = count+1;
         if len(&c.lookup) != 0 { c.lookup[at] = count+1; }
         return count+1;
@@ -121,6 +121,11 @@ native {
         pose: USize, orientation: AkQuat) -> AkGpuReady {
         let t: AkEulerTransform = entity.transform.value;
         let origin: AkWorldPosition = ak_ecs_position(entity);
+        return ak_gpu_transform(slot,binding,bounds,camera,pose,orientation,t,origin,ak_ecs_driven(entity),0);
+    }
+
+    fn ak_gpu_transform(slot: USize, binding: AkMeshBinding, bounds: AkAabb, camera: AkRasterCamera,
+        pose: USize, orientation: AkQuat, t: AkEulerTransform, origin: AkWorldPosition, moving: Bool, site: U64) -> AkGpuReady {
         let caster: AkCasterPose = AkCasterPose(orientation,ak_world_relative(origin,camera.position,1024.0));
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,caster.orientation));
         let position: AkVec3 = ak_geo_rotate(camera.view,caster.origin);
@@ -132,7 +137,7 @@ native {
         // 2048 exact FP16 keys, but the editor can identify the full 24-bit range.
         if slot < 16777214 { key = cast<U32>(slot+2); }
         return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,
-            ak_sun_stamp(origin,t,camera.position.cell,binding),ak_ecs_driven(entity)),1);
+            ak_sun_stamp(origin,t,camera.position.cell,binding),moving,false,site),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
@@ -232,10 +237,84 @@ native {
             object = ready.object;
             push(&mut collector.poses,move skin);
         }
+        ak_gpu_append(collector,binding,object);
+        return true;
+    }
+
+    fn ak_gpu_append(collector: &mut AkGpuCollector, binding: AkMeshBinding, object: AkGpuObject) -> Unit {
         let bucket: USize = ak_gpu_bucket(collector,binding);
         if len(&collector.buckets[bucket-1].objects)%64 == 0 { collector.groups = collector.groups+1; }
         push(&mut collector.buckets[bucket-1].objects,object);
-        return true;
+    }
+
+    // One contiguous dispatch for all tiles. Publish buckets on the owner thread
+    // in the original order, including tile surfaces, scars and extra stumps.
+    record AkGroundRange repr(C) { row: USize; first: USize; slot: USize; }
+    fn ak_gpu_ground_row(tile: &AkGroundTile, foliage: &AkFoliage, meshes: &Buffer<AkMesh>,
+        camera: AkRasterCamera, range: AkGroundRange, row: USize) -> AkGpuReady {
+        let mut j: USize = row-range.first;
+        if tile.static_owner != 0 { j = j+1; }
+        let mut item: AkGroundItem = tile.shape;
+        if j != 0 { item = ak_stem_item(foliage,range.row,j-1,tile); }
+        let mut orientation: AkQuat = zero<AkQuat>();
+        let bent: Bool = j != 0 && j <= len(&tile.objects) && !ak_gpu_same_vec(tile.objects[j-1].rotation,item.rotation);
+        if j != 0 && j <= len(&tile.rotations) && !bent {
+            orientation = tile.rotations[j-1];
+        } else { orientation = ak_transform_quat_from_euler(item.rotation); }
+        // Wind, contacts and a falling trunk do not change XZ membership.
+        let p: AkWorldPosition = item.position;
+        let site: U64 = ak_sun_mix(ak_sun_mix(ak_sun_vec(1,ak_world_cell_delta(camera.position.cell,p.cell,1024.0)),bits(p.x)),bits(p.z)) | U64(1);
+        let t: AkEulerTransform = AkEulerTransform(zero<AkVec3>(),item.rotation,item.scale);
+        let mut ready: AkGpuReady = ak_gpu_transform(range.slot,item.binding,meshes[item.binding.mesh].bounds,camera,0,orientation,t,p,false,site);
+        ready.object.bent = bent;
+        return ready;
+    }
+
+    fn ak_gpu_ground_job(row: USize, tiles: &Buffer<AkGroundTile>, foliage: &AkFoliage, meshes: &Buffer<AkMesh>,
+        camera: AkRasterCamera, spans: &Buffer<AkGroundRange>) -> AkGpuReady guarantees(ThreadSafe) {
+        let mut low: USize = 0;
+        let mut high: USize = len(spans);
+        while low+1 < high {
+            let mid: USize = (low+high)/2;
+            if spans[mid].first <= row { low = mid; }
+            else { high = mid; }
+        }
+        let range: AkGroundRange = spans[low];
+        return ak_gpu_ground_row(&(*tiles)[range.row],foliage,meshes,camera,range,row);
+    }
+
+    fn ak_gpu_ground(collector: &mut AkGpuCollector, f: &AkFoliage, lib: &AkMeshLibrary,
+        camera: AkRasterCamera, jobs: &mut AkJobStats) -> Unit {
+        let mut spans: Buffer<AkGroundRange> = buffer<AkGroundRange>(0);
+        let mut count: USize = 0;
+        for i in 0..len(&lib.ground.tiles) {
+            let t: &AkGroundTile = &lib.ground.tiles[i];
+            let mut owner: USize = t.static_owner;
+            let mut n: USize = len(&t.objects)+ak_stem_extras(f,i);
+            if owner == 0 { owner = lib.ground.owner; n = n+1; }
+            if n == 0 { continue; }
+            push(&mut spans,AkGroundRange(i,count,owner-1));
+            count = count+n;
+        }
+        let grain: USize = ak_jobs_grain(&lib.workers,count,128);
+        if count >= 1024 && ak_jobs_parallel(&lib.workers,count,grain) {
+            ak_jobs_record(jobs,&lib.workers,count,grain);
+            let rows: Buffer<AkGpuReady> = parallel_map(&lib.workers.pool[0],0,count,grain,ak_gpu_ground_job,
+                &lib.ground.tiles,f,&lib.meshes,camera,&spans);
+            for j in 0..count {
+                if rows[j].mode != 0 { ak_gpu_append(collector,rows[j].binding,rows[j].object); }
+            }
+        } else {
+            for i in 0..len(&spans) {
+                let b: AkGroundRange = spans[i];
+                let mut end: USize = count;
+                if i+1 < len(&spans) { end = spans[i+1].first; }
+                for j in b.first..end {
+                    let item: AkGpuReady = ak_gpu_ground_row(&lib.ground.tiles[b.row],f,&lib.meshes,camera,b,j);
+                    if item.mode != 0 { ak_gpu_append(collector,item.binding,item.object); }
+                }
+            }
+        }
     }
 
     fn ak_gpu_collect(collector: &mut AkGpuCollector, entity: &AkEntity, slot: USize,

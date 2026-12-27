@@ -5,6 +5,7 @@ native {
     record AkRayShape repr(C) {
         vertex: USize; index: USize; vertices: USize; primitives: USize;
         topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool;
+        source: USize; revision: U64;
     }
     // VkAccelerationStructureInstanceKHR, row-major object-to-view transform.
     record AkRayInstance repr(C) { matrix: Array<F32,12>; custom: U32; flags: U32; reference: U64; }
@@ -14,6 +15,7 @@ native {
     }
     record AkRayPoseJob repr(C) { source: U32; time: U32; palette: U32; count: U32; dest: U32; }
     record AkRayPacket repr(C) {
+        tree_sections: USize; wind_instances: USize; wind_variants: USize;
         sections: Buffer<AkRaySection>;
         words: Buffer<U32>; shapes: Buffer<AkRayShape>; objects: Buffer<AkRayInstance>;
         images: Buffer<USize>; shared: Buffer<USize>; transforms: U64; content: U64;
@@ -66,6 +68,7 @@ native {
             let k: AkMeshBinding = group.binding;
             let mesh: &AkMesh = &lib.meshes[k.mesh];
             key = ak_sun_mix(ak_sun_mix(key,cast<U64>(k.mesh)),cast<U64>(k.material));
+            if mesh.canopy.key != 0 { key = ak_sun_mix(key,mesh.canopy.key); }
             let mut count: USize = 1;
             if k.material == 0 && len(&mesh.ranges) != 0 { count = len(&mesh.ranges); }
             key = ak_sun_mix(key,cast<U64>(count));
@@ -95,6 +98,10 @@ native {
             if len(&batch.poses) != 0 || wind || k.mesh == 8 || k.mesh == 9 || len(&group.objects) == 0 {
                 key = ak_sun_mix(key,cast<U64>(len(&group.objects)));
             }
+            let mapped: Bool = !lib.policy.no_clusters && (k.mesh == 8 || k.mesh == 9) &&
+                len(&group.objects) >= 96 && len(&group.ray_order) == len(&group.objects) &&
+                (k.material != 0 || len(&mesh.ranges) == 0) && ak_ray_stand(group,mesh,lib.materials[k.material]);
+            if mapped { key = ak_sun_mix(key,U64(0x56454737)); }
             let mut h: U64 = ak_sun_mix(*placement,cast<U64>(len(&group.objects)));
             for j in 0..len(&group.objects) {
                 let obj: AkGpuObject = group.objects[j];
@@ -108,9 +115,16 @@ native {
                     // actual deformed vertices have their own dirty ranges.
                     key = ak_sun_mix(key,cast<U64>(obj.pose));
                 }
-                if wind { key = ak_sun_mix(key,cast<U64>(bits(s.y))); }
-                if !lib.policy.no_clusters && (k.mesh == 8 || k.mesh == 9) && len(&group.objects) >= 96 {
-                    key = ak_sun_mix(key,obj.stamp);
+                if mapped {
+                    // Stable membership owns the BLAS layout. Changes to the
+                    // local pose belong to the per-cluster dirty test.
+                    key = ak_sun_mix(key,cast<U64>(group.ray_order[j]));
+                    h = ak_sun_mix(h,obj.stamp);
+                } else {
+                    if wind { key = ak_sun_mix(key,cast<U64>(bits(s.y))); }
+                    if !lib.policy.no_clusters && (k.mesh == 8 || k.mesh == 9) && len(&group.objects) >= 96 {
+                        key = ak_sun_mix(key,obj.stamp);
+                    }
                 }
             }
             *placement = h;
@@ -185,12 +199,18 @@ native {
         packet.words[at+14] = bits(map.offset_u); packet.words[at+15] = bits(map.offset_v);
         if map.clamp_ { packet.words[at+16] = 1; }
         packet.words[at+17] = m.maps.clamp_mask;
+        packet.words[at+19] = 0;
         return at;
     }
 
     fn ak_ray_vertices(words: &mut Buffer<U32>, vertex: USize, mesh: &AkMesh, effect: U32, size: F32, time: F64) -> U64 {
+        return ak_ray_vertex_range(words,vertex,mesh,effect,size,time,len(&mesh.vertices));
+    }
+
+    fn ak_ray_vertex_range(words: &mut Buffer<U32>, vertex: USize, mesh: &AkMesh,
+        effect: U32, size: F32, time: F64, n: USize) -> U64 {
         let mut positions: U64 = 1;
-        for j in 0..len(&mesh.vertices) {
+        for j in 0..n {
             let v: AkMeshVertex = ak_plant_wind(mesh.vertices[j],effect,size,time);
             let at: USize = vertex+8*j;
             ak_ray_vec(words,at,v.position);
@@ -203,18 +223,22 @@ native {
 
     fn ak_ray_shape(packet: &mut AkRayPacket, mesh: &AkMesh, first: USize, count: USize,
         effect: U32, size: F32, time: F64, dynamic_: Bool) -> USize {
+        return ak_ray_shape_range(packet,mesh,first,count,effect,size,time,dynamic_,len(&mesh.vertices));
+    }
+
+    fn ak_ray_shape_range(packet: &mut AkRayPacket, mesh: &AkMesh, first: USize, count: USize,
+        effect: U32, size: F32, time: F64, dynamic_: Bool, n: USize) -> USize {
         let vertex: USize = len(&packet.words);
-        let n: USize = len(&mesh.vertices);
         let index: USize = vertex+n*8;
         ak_ray_extend(packet,index+count);
-        let positions: U64 = ak_ray_vertices(&mut packet.words,vertex,mesh,effect,size,time);
+        let positions: U64 = ak_ray_vertex_range(&mut packet.words,vertex,mesh,effect,size,time,n);
         let mut topology: U64 = cast<U64>(n);
         for j in 0..count {
             let k: U32 = mesh.indices[first+j];
             packet.words[index+j] = k;
             topology = ak_sun_mix(topology,cast<U64>(k));
         }
-        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false));
+        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false,0,0));
         return len(&packet.shapes)-1;
     }
 
@@ -305,7 +329,8 @@ native {
         } else { return false; }
         for i in 0..len(&bucket.objects) {
             let obj: AkGpuObject = bucket.objects[i];
-            if obj.pose != 0 || !(obj.scale.y >= 0.125 && obj.scale.y <= 4.0) { return false; }
+            if obj.pose != 0 || !(obj.scale.y >= 0.125 && obj.scale.y <= 4.0) ||
+                abs(obj.scale.x) < 0.00001 || abs(obj.scale.z) < 0.00001 { return false; }
         }
         return true;
     }
@@ -319,18 +344,21 @@ native {
         return item;
     }
 
-    fn ak_ray_cluster(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize, order: &AkGrassOrder,
-        first: USize, n: USize, lib: &AkMeshLibrary, material: AkMeshMaterial) -> Bool {
-        let index: USize = order.order[first];
-        let anchor: AkGpuObject = group.objects[index];
-        let start: USize = (len(&packet.words)+1)/2*2;
+    fn ak_ray_revision(group: &AkGpuBucket, order: &Buffer<USize>, first: USize, n: USize) -> U64 {
+        let mut h: U64 = 1;
+        for i in 0..n { h = ak_sun_mix(h,group.objects[(*order)[first+i]].stamp); }
+        return h;
+    }
+
+    fn ak_ray_boxes(packet: &mut AkRayPacket, group: &AkGpuBucket, order: &Buffer<USize>,
+        first: USize, n: USize, start: USize, effect: U32, points: &mut U64) -> Bool {
+        let anchor: AkGpuObject = group.objects[(*order)[first]];
         let data_: USize = start+6*n;
-        ak_ray_extend(packet,data_+12*n);
         let mut bounds: AkAabb = AkAabb(AkVec3(-0.85,-0.1,-0.85),AkVec3(0.85,1.15,0.85));
-        if material.effect == 2 { bounds = AkAabb(AkVec3(-1.55,-0.3,-1.55),AkVec3(1.55,5.35,1.55)); }
-        let mut points: U64 = 1;
+        if effect == 2 { bounds = AkAabb(AkVec3(-1.55,-0.3,-1.55),AkVec3(1.55,5.35,1.55)); }
+        *points = 1;
         for i in 0..n {
-            let obj: AkGpuObject = group.objects[order.order[first+i]];
+            let obj: AkGpuObject = group.objects[(*order)[first+i]];
             let pos: AkVec3 = ak_geo_subtract(obj.caster.origin,anchor.caster.origin);
             let q: AkQuat = ak_geo_quat_normalize(obj.caster.orientation);
             let m: AkMat4 = ak_transform_trs(pos,q,obj.scale);
@@ -338,38 +366,79 @@ native {
             if !ak_geo_valid_aabb(box_) { return false; }
             ak_ray_vec(&mut packet.words,start+6*i,box_.minimum);
             ak_ray_vec(&mut packet.words,start+6*i+3,box_.maximum);
-            points = ak_sun_vec(ak_sun_vec(points,box_.minimum),box_.maximum);
+            *points = ak_sun_vec(ak_sun_vec(*points,box_.minimum),box_.maximum);
             let at: USize = data_+i*12;
             ak_ray_vec(&mut packet.words,at,pos);
             ak_ray_vec(&mut packet.words,at+4,obj.scale);
             ak_ray_vec(&mut packet.words,at+8,AkVec3(q.x,q.y,q.z));
             packet.words[at+11] = bits(q.w);
         }
-        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true);
+        return true;
+    }
+
+    // Runs after the palette copies. A dirty group contributes one contiguous
+    // AABB + local TRS upload to the same staging stream as deformed vertices.
+    fn ak_ray_refit_forest(packet: &mut AkRayPacket, copies: &mut Buffer<VkBufferCopy>, sections: &Buffer<AkRaySection>,
+        batch: &AkGpuCollector) -> Bool {
+        for j in 0..len(sections) {
+            let part: AkRaySection = sections[j];
+            let shape: AkRayShape = packet.shapes[part.shape];
+            if !shape.procedural { continue; }
+            let group: &AkGpuBucket = &batch.buckets[part.bucket];
+            if len(&group.ray_order) == 0 { continue; }
+            if shape.source+part.count > len(&group.ray_order) || group.ray_order[shape.source] != part.first { return false; }
+            let revision: U64 = ak_ray_revision(group,&group.ray_order,shape.source,part.count);
+            if revision == shape.revision { continue; }
+            let start: USize = len(&packet.words);
+            ak_ray_extend(packet,start+18*part.count);
+            let mut points: U64 = 1;
+            if !ak_ray_boxes(packet,group,&group.ray_order,shape.source,part.count,start,part.effect,&mut points) { return false; }
+            packet.shapes[part.shape].points = points;
+            packet.shapes[part.shape].revision = revision;
+            let at: U64 = cast<U64>(shape.vertex)*4;
+            push(copies,VkBufferCopy(at,at,cast<U64>(part.count)*72));
+        }
+        return true;
+    }
+
+    fn ak_ray_cluster(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize, order: &Buffer<USize>,
+        first: USize, n: USize, lib: &AkMeshLibrary, material: AkMeshMaterial) -> Bool {
+        let index: USize = (*order)[first];
+        let anchor: AkGpuObject = group.objects[index];
+        let start: USize = (len(&packet.words)+1)/2*2;
+        let data_: USize = start+6*n;
+        ak_ray_extend(packet,data_+12*n);
+        let mut points: U64 = 1;
+        if !ak_ray_boxes(packet,group,order,first,n,start,material.effect,&mut points) { return false; }
+        let revision: U64 = ak_ray_revision(group,order,first,n);
+        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true,first,revision);
         let id: USize = len(&packet.shapes);
         push(&mut packet.shapes,shape);
         let desc: USize = ak_ray_material(packet,shape,lib,material);
         if desc/4 > 0xffffff { return false; }
         packet.words[desc+18] = material.effect;
-        let part: AkRaySection = AkRaySection(bucket,id,desc,false,index,n,0,0);
+        let part: AkRaySection = AkRaySection(bucket,id,desc,false,index,n,material.effect,0);
         push(&mut packet.sections,part);
         ak_ray_instance(packet,ak_ray_cluster_root(anchor),part);
         packet.clusters = packet.clusters+1;
         return true;
     }
 
-    fn ak_ray_forest(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize, mesh: &AkMesh,
+    fn ak_ray_forest(packet: &mut AkRayPacket, group: &AkGpuBucket, bucket: USize,
         lib: &AkMeshLibrary, material: AkMeshMaterial, limit: U64) -> Bool {
         let mut order: AkGrassOrder = zero<AkGrassOrder>();
         let root: AkVec3 = group.objects[0].caster.origin;
         let origin: AkWorldPosition = ak_world_make(-cast<F64>(root.x),-cast<F64>(root.y),-cast<F64>(root.z),1024.0);
-        ak_grass_order(&mut order,group,mesh.bounds,origin);
+        let sorted: Bool = len(&group.ray_order) == len(&group.objects);
+        if !sorted { ak_grass_sort(&mut order,group,origin); }
         let mut first: USize = 0;
         while first < len(&group.objects) {
             let mut n: USize = len(&group.objects)-first;
             if n > 128 { n = 128; }
-            if !ak_ray_cluster(packet,group,bucket,&order,first,n,lib,material) ||
-                cast<U64>(len(&packet.words))*4 > limit { return false; }
+            let mut ok: Bool = false;
+            if sorted { ok = ak_ray_cluster(packet,group,bucket,&group.ray_order,first,n,lib,material); }
+            else { ok = ak_ray_cluster(packet,group,bucket,&order.order,first,n,lib,material); }
+            if !ok || cast<U64>(len(&packet.words))*4 > limit { return false; }
             first = first+n;
         }
         return true;
@@ -419,6 +488,83 @@ native {
         return words;
     }
 
+    // TreeGen stores other LODs in the same vertex buffer after LOD0. Keep
+    // all LOD0 triangles, one BLAS per recipe and one TLAS instance per tree.
+    fn ak_ray_tree_size(group: &AkGpuBucket, mesh: &AkMesh, lib: &AkMeshLibrary) -> USize {
+        if mesh.canopy.key == 0 || len(&mesh.rig.weights) != 0 || len(&group.objects) == 0 { return 0; }
+        let mut count: USize = 0;
+        for i in 0..len(&mesh.ranges) {
+            let r: AkMeshRange = mesh.ranges[i];
+            if r.count == 0 { continue; }
+            if r.first != count || r.count%3 != 0 || r.material >= len(&lib.materials) { return 0; }
+            let m: AkMeshMaterial = lib.materials[r.material];
+            if m.effect != 0 || m.shader != 0 || m.surface.particle || ak_material_blends(m.surface) { return 0; }
+            count = count+r.count;
+        }
+        if count == 0 || count != len(&mesh.indices) { return 0; }
+        for i in 0..len(&group.objects) {
+            let s: AkVec3 = group.objects[i].scale;
+            if group.objects[i].pose != 0 || abs(s.x) < 0.0000001 || abs(s.y) < 0.0000001 || abs(s.z) < 0.0000001 { return 0; }
+        }
+        let mut n: USize = 0;
+        for i in 0..count {
+            let end: USize = cast<USize>(mesh.indices[i])+1;
+            if end > n { n = end; }
+        }
+        if n > len(&mesh.vertices) { return 0; }
+        return n;
+    }
+
+    fn ak_ray_tree(packet: &mut AkRayPacket, group: &AkGpuBucket, b: USize, mesh: &AkMesh,
+        lib: &AkMeshLibrary, n: USize, limit: U64) -> Bool {
+        let count: USize = len(&mesh.indices);
+        let bytes: U64 = cast<U64>(len(&packet.words)+n*8+count+count/3)*4;
+        if bytes > limit { return false; }
+        let shape: USize = ak_ray_shape_range(packet,mesh,0,count,0,1.0,0.0,false,n);
+        let table: USize = len(&packet.words);
+        ak_ray_extend(packet,table+count/3);
+        let mut descriptor: USize = 0;
+        let mut opaque: Bool = true;
+        for i in 0..len(&mesh.ranges) {
+            let r: AkMeshRange = mesh.ranges[i];
+            if r.count == 0 { continue; }
+            let geometry: AkRayShape = packet.shapes[shape];
+            let material: USize = ak_ray_material(packet,geometry,lib,lib.materials[r.material]);
+            if material/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit { return false; }
+            if descriptor == 0 { descriptor = material; }
+            if packet.words[material+2] != 0 { opaque = false; }
+            let at: USize = table+r.first/3;
+            for k in 0..(r.count/3) { packet.words[at+k] = cast<U32>(material); }
+            packet.tree_sections = packet.tree_sections+1;
+        }
+        packet.words[descriptor+19] = cast<U32>(table);
+        let part: AkRaySection = AkRaySection(b,shape,descriptor,opaque,0,0,0,0);
+        push(&mut packet.sections,part);
+        for i in 0..len(&group.objects) { ak_ray_instance(packet,group.objects[i],part); }
+        return true;
+    }
+
+    // Only the engine's own dense cover and meadow bindings are eligible.
+    // Preserve all triangles, UVs, alpha textures and full precision TLAS scales.
+    fn ak_ray_cover(group: &AkGpuBucket, mesh: &AkMesh, lib: &AkMeshLibrary, m: AkMeshMaterial) -> Bool {
+        if m.effect != 1 || m.shader != 0 || len(&group.objects) < 32 || len(&mesh.rig.weights) != 0 { return false; }
+        let k: AkMeshBinding = group.binding;
+        let mut known: Bool = false;
+        for i in 0..6 {
+            let b: AkMeshBinding = lib.ground.cover_assets[i];
+            if b.mesh == k.mesh && b.material == k.material { known = true; break; }
+        }
+        for i in 0..4 {
+            if k.mesh == lib.ground.blades[i] && k.material == lib.ground.grass+i { known = true; break; }
+        }
+        if !known { return false; }
+        for i in 0..len(&group.objects) {
+            let item: AkGpuObject = group.objects[i];
+            if item.pose != 0 || !(item.scale.y > 0.0 && item.scale.y <= 4.0) { return false; }
+        }
+        return true;
+    }
+
     fn ak_ray_pack(packet: &mut AkRayPacket, batch: &AkGpuCollector, lib: &AkMeshLibrary,
         limit: U64, gpu_wind: Bool) -> AkVkStatus {
         let header: Array<U32,4> = ak_ray_header(lib.policy);
@@ -444,6 +590,13 @@ native {
             let sections: Bool = key.material == 0 && len(&mesh.ranges) != 0;
             let mut parts: USize = 1;
             if sections { parts = len(&mesh.ranges); }
+            if sections && !lib.policy.no_clusters {
+                let n: USize = ak_ray_tree_size(bucket,mesh,lib);
+                if n != 0 {
+                    if !ak_ray_tree(packet,bucket,b,mesh,lib,n,limit) { return AkVkStatus(-1003,"Vulkan tree hit buffer range"); }
+                    continue;
+                }
+            }
             for j in 0..parts {
                 let mut range: AkMeshRange = AkMeshRange(0,len(&mesh.indices),key.material);
                 if sections { range = mesh.ranges[j]; }
@@ -454,18 +607,14 @@ native {
                 let dense: Bool = (key.mesh == 8 && grass >= 32) || (key.mesh == 9 && pine >= 32);
                 let stand: Bool = dense && wind && !sections && ak_ray_stand(bucket,mesh,m);
                 if gpu_wind && stand && !lib.policy.no_clusters && len(&bucket.objects) >= 96 {
-                    let mut valid: Bool = true;
-                    for k in 0..len(&bucket.objects) {
-                        let scale: AkVec3 = bucket.objects[k].scale;
-                        if abs(scale.x) < 0.00001 || abs(scale.z) < 0.00001 { valid = false; break; }
-                    }
-                    if valid {
-                        if !ak_ray_forest(packet,bucket,b,mesh,lib,m,limit) { return AkVkStatus(-1003,"Vulkan forest range"); }
-                        continue;
-                    }
+                    if !ak_ray_forest(packet,bucket,b,lib,m,limit) { return AkVkStatus(-1003,"Vulkan forest range"); }
+                    continue;
                 }
                 let mut lane: USize = 0;
-                let mut materials: Array<USize,257> = zero<Array<USize,257>>();
+                let cover: Bool = !sections && !stand && !lib.policy.no_clusters && ak_ray_cover(bucket,mesh,lib,m);
+                let mut materials: Array<USize,513> = zero<Array<USize,513>>();
+                let mut shapes: Array<USize,513> = zero<Array<USize,513>>();
+                let mut first_shape: USize = 0;
                 if stand {
                     lane = cast<USize>(m.effect)-1;
                     if len(&proxies[lane].vertices) == 0 { proxies[lane] = ak_ray_proxy(mesh,m.effect); }
@@ -479,6 +628,11 @@ native {
                     // Quantize only the wind phase driver, by at most 1/128.
                     let mut size: F32 = obj.scale.y;
                     if stand { size = floor(size*64.0+0.5)/64.0; }
+                    if cover {
+                        // Only the wind driver is rounded, by at most 1/256.
+                        size = floor(size*128.0+0.5)/128.0;
+                        packet.wind_instances = packet.wind_instances+1;
+                    }
                     if desc == 0 || obj.pose != 0 || (i != 0 && bucket.objects[i-1].pose != 0) || (wind && height != size) {
                         height = size;
                         let mut phase: USize = 0;
@@ -496,6 +650,28 @@ native {
                                 variants[slot] = shape+1;
                             }
                             shape = variants[slot]-1;
+                        } else if cover {
+                            phase = cast<USize>(size*128.0);
+                            if shapes[phase] == 0 {
+                                let mut effect: U32 = m.effect;
+                                if gpu_wind { effect = 0; }
+                                if first_shape == 0 {
+                                    shape = ak_ray_shape(packet,mesh,range.first,range.count,effect,size,lib.canvas_time,true);
+                                    first_shape = shape+1;
+                                } else {
+                                    // Share topology across phases, only positions and normals bend.
+                                    let mut variant: AkRayShape = packet.shapes[first_shape-1];
+                                    variant.vertex = len(&packet.words);
+                                    ak_ray_extend(packet,variant.vertex+8*variant.vertices);
+                                    variant.points = ak_ray_vertices(&mut packet.words,variant.vertex,mesh,effect,size,lib.canvas_time);
+                                    shape = len(&packet.shapes);
+                                    push(&mut packet.shapes,variant);
+                                }
+                                if gpu_wind { ak_ray_wind(packet,mesh,key.mesh,shape,m.effect,size); }
+                                shapes[phase] = shape+1;
+                                packet.wind_variants = packet.wind_variants+1;
+                            }
+                            shape = shapes[phase]-1;
                         } else if obj.pose != 0 && !wind && gpu_wind && obj.pose <= len(&batch.palettes) &&
                             batch.palettes[obj.pose-1] != 0 && len(&mesh.vertices) <= 4194240 {
                             shape = ak_ray_shape(packet,mesh,range.first,range.count,0,height,0.0,true);
@@ -512,11 +688,11 @@ native {
                             shape = ak_ray_shape(packet,mesh,range.first,range.count,m.effect,height,lib.canvas_time,wind);
                             if shared { packet.shared[key.mesh] = shape+1; }
                         }
-                        if stand && materials[phase] != 0 { desc = materials[phase]; }
+                        if (stand || cover) && materials[phase] != 0 { desc = materials[phase]; }
                         else {
                             let geometry: AkRayShape = packet.shapes[shape];
                             desc = ak_ray_material(packet,geometry,lib,m);
-                            if stand { materials[phase] = desc; }
+                            if stand || cover { materials[phase] = desc; }
                         }
                         if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit {
                             return AkVkStatus(-1003,"Vulkan ray hit buffer range");

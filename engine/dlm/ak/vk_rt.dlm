@@ -258,6 +258,9 @@ native {
                 ak_ray_skin(&mut packet,&mut frame.skin,&frame.sections,batch,lib);
                 ak_ray_pose_jobs(&mut packet.shapes,&frame.sections,batch,&mut frame.jobs,false);
             }
+            if !stationary && !ak_ray_refit_forest(&mut packet,&mut frame.skin,&frame.sections,batch) {
+                return AkVkStatus(-1003,"Vulkan forest refit range");
+            }
         }
         if !cached {
             let limit: U64 = cast<U64>(device.adapter.storage_range);
@@ -301,7 +304,7 @@ native {
             if old.vertices != shape.vertices || old.primitives != shape.primitives || old.dynamic_ != shape.dynamic_ || old.procedural != shape.procedural { reset = true; }
         }
         let time: U32 = bits(cast<F32>(lib.canvas_time-floor(lib.canvas_time/65536.0)*65536.0));
-        frame.bend = frame.groups != 0 && (reset || packet.content != frame.content || time != frame.time || split != frame.split);
+        frame.bend = frame.groups != 0 && (reset || (!cached && frame.content == 0) || packet.content != frame.content || time != frame.time || split != frame.split);
         frame.time = time;
         frame.valid = false;
         if reset {
@@ -325,7 +328,7 @@ native {
             frame.builds[n].shape.primitives = count;
             frame.builds[n].mode = stats.tlas;
         }
-        let geometry: Bool = reset || packet.content != frame.content || split != frame.split;
+        let geometry: Bool = reset || (!cached && frame.content == 0) || packet.content != frame.content || split != frame.split;
         // Ray range and mode occupy the first 16 bytes, independent of geometry.
         frame.prefix = false;
         for k in 0..4 {
@@ -339,6 +342,9 @@ native {
         let rebind: Bool = reset || frame.bound != set_ || split != frame.split || allocation > frame.input_.capacity;
         frame.split = split; frame.instances = count;
         frame.transforms = packet.transforms; frame.content = packet.content;
+        // After sparse uploads the original cold hash no longer describes the
+        // whole device buffer. A future cold pack must replace it in full.
+        if len(&frame.skin) != 0 { frame.content = 0; }
         let stage: AkVkStatus = ak_ray_reserve(api,device,&mut frame.stage,allocation,1,true);
         if stage.result != 0 { return stage; }
         let input_: AkVkStatus = ak_ray_reserve(api,device,&mut frame.input_,allocation,0xa0022,false);

@@ -89,7 +89,16 @@ float akForestHit(uint m,uint id,vec3 origin,vec3 direction,float nearT,float fa
     return best;
 }
 
+// A multi-material TreeGen BLAS shares vertices and indices. The optional
+// primitive table selects the exact same material for alpha tests and shading.
+uint akRtMaterial(uint m,uint tri) {
+    uint table=rt[m+19u];
+    if (table==0u) return m;
+    return rt[table+tri];
+}
+
 bool akCandidate(uint m,uint tri,vec2 xy) {
+    m=akRtMaterial(m,tri);
     vec2 uv=akRtUV(m,akRtTriangle(m,tri),akBary(xy));
     return akRtSample(rt[m+2],uv,rt[m+16]!=0u).a>=.5;
 }
@@ -226,6 +235,7 @@ vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao
         akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
             rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
     } else {
+        m=akRtMaterial(m,primitive);
         uvec3 tri=akRtTriangle(m,primitive);
         vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
         local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
