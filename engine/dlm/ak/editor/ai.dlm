@@ -5,6 +5,7 @@ import ak.agents
 native {
     record AkAiEditor repr(C) {
         mesh: AkNavMesh; search: AkSearch; route: AkRoute; route_agent: AkEntityId; revision: U64; baked: Bool;
+        focus: AkEntityId; preview_goal: AkEntityId; agents: Buffer<AkEntityId>; failed: Bool; hide_grid: Bool; local_view: Bool;
         selected: USize; choice: U32; palette: Bool; drag: U32; start_x: I32; start_y: I32; x: I32; y: I32;
         pan_x: F32; pan_y: F32; zoom: F32; primary: AkEntityId; drag_revision: U64; link: USize;
     }
@@ -13,6 +14,9 @@ native {
         let nav: Array<Utf8,11> = array<Array<Utf8,11>>("Cell","Radius","Height","Step","Slope","Snap","Source","Width","Depth","Volume","Cost");
         let agent: Array<Utf8,11> = array<Array<Utf8,11>>("Enabled","Target","Channel","Speed","Accel","Stop","Range","FOV","Turn","Repath","Offset");
         let node: Array<Utf8,9> = array<Array<Utf8,9>>("Type","Parent","Slot","Value","X","Y","Z","Graph X","Graph Y");
+        if f == 511 { return "Tile rings"; }
+        if f == 512 { return "Tile cap"; }
+        if f == 513 { return "Bake / tick"; }
         if f < 520 { return nav[f-500]; }
         if f < 540 { return agent[f-520]; }
         return node[f-540];
@@ -38,6 +42,12 @@ native {
             let p: AkNavProfile = ak_nav_profile(world.navigation);
             let v: Array<F32,6> = array<Array<F32,6>>(p.cell,p.radius,p.height,p.step,p.slope,p.snap);
             return ak_property_decimal(cast<F64>(v[f-500]),compact);
+        }
+        if f >= 511 && f <= 513 {
+            let t: AkNavTiling = ak_nav_tiling(world.nav_tiles);
+            if f == 511 { return ak_ai_number(cast<USize>(t.radius)); }
+            if f == 512 { return ak_ai_number(cast<USize>(t.capacity)); }
+            return ak_ai_number(cast<USize>(t.builds));
         }
         if ak_ecs_row(world,doc.live.selected) == 0 { return buffer<U8>(0); }
         let e: &AkEntity = &world.entities[cast<USize>(doc.live.selected.index)-1];
@@ -92,7 +102,54 @@ native {
         }
         return ak_task_valid(*t);
     }
+    fn ak_ai_tile_apply(doc: &mut AkDocument, t: AkNavTiling) -> Bool {
+        if !ak_nav_tiling_valid(t) {
+            return ak_edit_fail(doc,"Choose 16/32/64 cells, 0-8 rings, 9-256 tiles and 1-16 builds within capacity",utf8_bytes(""),0);
+        }
+        let old: AkNavTiling = ak_nav_tiling(doc.live.scene.world.nav_tiles);
+        if t.mode == old.mode && t.side == old.side && t.radius == old.radius &&
+            t.capacity == old.capacity && t.builds == old.builds { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if ak_nav_tiling_custom(t) { next.scene.world.nav_tiles = t; }
+        else { next.scene.world.nav_tiles = zero<AkNavTiling>(); }
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_ai_tile_command(doc: &mut AkDocument, arg: Slice<U8>) -> Bool {
+        let mut t: AkNavTiling = ak_nav_tiling(doc.live.scene.world.nav_tiles);
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let word: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+        let mode: Slice<U8> = slice(&arg,word.start,word.count);
+        if ak_widget_match(mode,"auto") { t.mode = 0; }
+        else if ak_widget_match(mode,"on") { t.mode = 1; }
+        else if ak_widget_match(mode,"off") { t.mode = 2; }
+        else { return ak_edit_fail(doc,"Use nav.tiles auto, on or off",arg,0); }
+        ak_scene_skip_space(arg,&mut cursor);
+        if cursor.next != len(arg) {
+            let mut values: Array<U32,4> = zero<Array<U32,4>>();
+            for i in 0..4 {
+                let field_: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+                let n: AkTextNumber = ak_text_number(slice(&arg,field_.start,field_.count),10);
+                if !n.valid || n.value > 256 { return ak_edit_fail(doc,"Expected cells, rings, capacity and builds per tick",arg,0); }
+                values[i] = cast<U32>(n.value);
+            }
+            ak_scene_skip_space(arg,&mut cursor);
+            if !cursor.valid || cursor.next != len(arg) { return ak_edit_fail(doc,"Invalid tile settings",arg,0); }
+            t.side = values[0]; t.radius = values[1]; t.capacity = values[2]; t.builds = values[3];
+        }
+        return ak_ai_tile_apply(doc,t);
+    }
+
     fn ak_ai_set_field(doc: &mut AkDocument, view: &AkAiEditor, f: USize, value: Slice<U8>) -> Bool {
+        if f >= 511 && f <= 513 {
+            let count: AkTextNumber = ak_text_number(value,10);
+            if !count.valid || count.value > 256 { return false; }
+            let mut t: AkNavTiling = ak_nav_tiling(doc.live.scene.world.nav_tiles);
+            if f == 511 { t.radius = cast<U32>(count.value); }
+            if f == 512 { t.capacity = cast<U32>(count.value); }
+            if f == 513 { t.builds = cast<U32>(count.value); }
+            return ak_ai_tile_apply(doc,t);
+        }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut n: F32 = 0.0;
         if (f < 520 && f != 506) || (f >= 523 && f <= 530) {
@@ -280,24 +337,55 @@ native {
         return true;
     }
 
-    fn ak_ai_preview(doc: &mut AkDocument, view: &mut AkAiEditor, force: Bool) -> Bool {
-        if !force && view.baked && view.revision == doc.live.revision { return true; }
-        view.baked = false; view.route = zero<AkRoute>();
-        if !ak_nav_bake(&mut view.mesh,&doc.live.scene) {
+    fn ak_ai_preview_build(doc: &mut AkDocument, view: &mut AkAiEditor, force: Bool, goal: AkEntityId) -> Bool {
+        let tiled: Bool = ak_nav_tiled(&doc.live.scene.world);
+        let focus: AkEntityId = doc.live.selected;
+        // A path request can extend the preview. Keep its corridor on redraw,
+        // but never reuse it after a change of focus or entity generation.
+        if !force && view.revision == doc.live.revision &&
+            (!tiled || (view.focus.index == focus.index && view.focus.generation == focus.generation &&
+            (goal.index == 0 || (view.preview_goal.index == goal.index && view.preview_goal.generation == goal.generation)))) {
+            if view.baked || view.failed { return view.baked; }
+        }
+        let scan: Bool = !view.baked || view.revision != doc.live.revision;
+        view.baked = false; view.failed = false; view.route = zero<AkRoute>();
+        view.revision = doc.live.revision; view.focus = focus; view.preview_goal = goal;
+        let mut ok: Bool = false;
+        if tiled { ok = ak_nav_preview_tiles(&mut view.mesh,&doc.live.scene,focus,goal); }
+        else { ok = ak_nav_bake(&mut view.mesh,&doc.live.scene); }
+        if !ok {
+            view.failed = true;
+            view.mesh = zero<AkNavMesh>();
             return ak_edit_fail(doc,ak_script_reason(-80),utf8_bytes(""),-80);
         }
-        view.baked = true; view.revision = doc.live.revision;
+        // Preview redraws only need the agents. Play has its own live list.
+        if scan {
+            resize(&mut view.agents,0);
+            let world: &AkWorld = &doc.live.scene.world;
+            for row in 0..len(&world.order) {
+                let id: AkEntityId = ak_ecs_id_at(world,row);
+                if world.entities[cast<USize>(id.index)-1].agent.mode != 0 { push(&mut view.agents,id); }
+            }
+        }
+        view.baked = true;
         return true;
     }
+    fn ak_ai_preview(doc: &mut AkDocument, view: &mut AkAiEditor, force: Bool) -> Bool {
+        return ak_ai_preview_build(doc,view,force,zero<AkEntityId>());
+    }
     fn ak_ai_preview_path(doc: &mut AkDocument, view: &mut AkAiEditor, name: Slice<U8>) -> Bool {
-        if !ak_ai_preview(doc,view,false) || ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
+        if ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
         let mut goal: AkEntityId = doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1].goal;
         if len(name) != 0 { goal = ak_family_find(&doc.live.scene.world,name,ak_text_number(name,10).valid); }
         if ak_ecs_row(&doc.live.scene.world,goal) == 0 { return ak_edit_fail(doc,"Choose a target",name,0); }
-        view.route_agent = doc.live.selected;
+        if !ak_ai_preview_build(doc,view,false,goal) { return false; }
+        view.route_agent = doc.live.selected; view.preview_goal = goal;
         let a: AkVec3 = ak_ai_foot(&doc.live.scene,&view.mesh,doc.live.selected);
         let b: AkVec3 = ak_ai_foot(&doc.live.scene,&view.mesh,goal);
         if !ak_nav_path(&view.mesh,&mut view.search,a,b,&mut view.route) {
+            if view.mesh.side != 0 && view.mesh.tile_stats.clipped != 0 {
+                return ak_edit_fail(doc,"No path in the resident tiles. Increase Tile cap or tile size",name,cast<I32>(view.route.status));
+            }
             return ak_edit_fail(doc,"No traversable path",name,cast<I32>(view.route.status));
         }
         return true;
@@ -327,6 +415,7 @@ native {
         return ak_edit_apply(doc,move next,false,false);
     }
     fn ak_ai_command(doc: &mut AkDocument, view: &mut AkAiEditor, cmd: Slice<U8>, arg: Slice<U8>) -> Bool {
+        if ak_widget_match(cmd,"nav.tiles") { return ak_ai_tile_command(doc,arg); }
         if ak_widget_match(cmd,"nav.bake") { return len(arg) == 0 && ak_ai_preview(doc,view,true); }
         if ak_widget_match(cmd,"nav.path") { return ak_ai_preview_path(doc,view,arg); }
         if ak_widget_match(cmd,"ai.add") { return ak_ai_attach(doc,view,arg,false); }

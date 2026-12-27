@@ -3121,9 +3121,115 @@ native {
         return 0;
     }
 
+    fn probe_nav_button(app: &mut AkEditor, vp: AkRect, i: USize) -> Unit {
+        let b: AkRect = ak_ai_tile_tool(ak_ai_zone(vp),i);
+        ak_ai_press(app,vp,b.x+b.w/2,b.y+b.h/2);
+    }
+
+    fn probe_nav_tiles() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
+        let wide: AkRect = AkRect(12,8,1056,570);
+        let compact: AkRect = AkRect(12,8,312,532);
+        if !ak_edit_new(&mut app.doc,false) || !probe_region_command(&mut app,"view.nav") || app.media.panel != 3 { return 107; }
+        let mut original: Buffer<U8> = buffer<U8>(0);
+        let base: U64 = app.doc.live.revision;
+        if ak_scene_encode(&app.doc.live.scene,&mut original) != 0 || ak_nav_tiled(&app.doc.live.scene.world) ||
+            !probe_region_command(&mut app,"nav.tiles auto") || app.doc.live.revision != base { return 108; }
+        let invalid: Array<Utf8,12> = array<Array<Utf8,12>>("nav.tiles","nav.tiles other","nav.tiles on 32 2 96",
+            "nav.tiles on 32 2 96 4 more","nav.tiles on 8 2 96 4","nav.tiles on 32 9 96 4","nav.tiles on 32 -1 96 4",
+            "nav.tiles auto 32 2 8 4","nav.tiles on 32 2 257 4","nav.tiles on 32 2 96 0","nav.tiles on 32 2 9 10","nav.tiles off 16 0 96 17");
+        for i in 0..len(&invalid) {
+            if probe_region_command(&mut app,invalid[i]) || app.doc.live.revision != base { return 109; }
+        }
+        let rows: AkPanelRows = ak_panel_rows(&app);
+        if len(&rows.fields) < 9 || rows.fields[6] != 511 || rows.fields[7] != 512 || rows.fields[8] != 513 { return 110; }
+        probe_nav_button(&mut app,wide,1); probe_nav_button(&mut app,compact,3);
+        if !ak_nav_tiled(&app.doc.live.scene.world) || app.doc.live.scene.world.nav_tiles.side != 16 ||
+            !ak_edit_history(&mut app.doc,false) || app.doc.live.scene.world.nav_tiles.side != 32 ||
+            !ak_edit_history(&mut app.doc,true) || app.doc.live.scene.world.nav_tiles.side != 16 ||
+            !ak_editor_begin_text(&mut app,511) { return 111; }
+        ak_number_begin(&mut app,50); ak_number_slide(&mut app,58,true);
+        if app.doc.live.scene.world.nav_tiles.radius != 3 || !probe_number(&mut app,512,"9") || !probe_number(&mut app,513,"16") ||
+            app.doc.live.scene.world.nav_tiles.builds != 9 || !probe_number(&mut app,513,"3") || !probe_number(&mut app,512,"32") ||
+            !probe_region_command(&mut app,"nav.tiles off") || ak_nav_tiled(&app.doc.live.scene.world) { return 112; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut bytes) != 0 || len(&bytes) < 11 || bytes[8] != U8(52) || bytes[9] != U8(48) { return 113; }
+        let loaded: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        let t: AkNavTiling = loaded.scene.world.nav_tiles;
+        if loaded.status != 0 || t.mode != 2 || t.side != 16 || t.radius != 3 || t.capacity != 32 || t.builds != 3 { return 114; }
+        let mut restored: Buffer<U8> = buffer<U8>(0);
+        if !probe_region_command(&mut app,"nav.tiles auto 32 2 96 4") || ak_scene_encode(&app.doc.live.scene,&mut restored) != 0 ||
+            !ak_edit_equal(&original,slice(&restored,0,len(&restored))) { return 115; }
+
+        if !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"nav.surface 64 16") || !probe_region_command(&mut app,"nav.tiles on 16 1 32 3") ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(-10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"ai.add 4") || !probe_region_command(&mut app,"nav.bake") ||
+            app.ai.mesh.side != 16 || app.ai.mesh.tile_stats.resident < 2 || app.ai.mesh.tile_stats.seams == 0 { return 116; }
+        if !probe_region_command(&mut app,"nav.path") || app.ai.route.status != 1 || app.ai.route.length < 19.9 ||
+            !ak_ai_preview(&mut app.doc,&mut app.ai,false) || app.ai.route.status != 1 { return 117; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,1080,600) { return 118; }
+        let revision: U64 = app.doc.live.revision;
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        let mut seams: USize = 0; let mut path: USize = 0;
+        for y in 120..520 {
+            for x in 12..1068 {
+                let color: U32 = canvas.frame.pixels[y*1080+x];
+                if color == 0xff57effa { seams = seams+1; }
+                if color == 0xffffc366 { path = path+1; }
+            }
+        }
+        if seams == 0 || path == 0 { return 119; }
+        probe_nav_button(&mut app,compact,6); probe_nav_button(&mut app,wide,7);
+        ak_rect(&mut canvas.frame,AkRect(0,0,1080,600),0xff182536);
+        ak_ai_draw(&mut canvas,&mut app,compact);
+        for y in 0..600 {
+            if canvas.frame.pixels[y*1080+11] != 0xff182536 || canvas.frame.pixels[y*1080+324] != 0xff182536 { return 125; }
+        }
+        if !app.ai.hide_grid || !app.ai.local_view || app.doc.live.revision != revision ||
+            !probe_region_command(&mut app,"select.id 4") || !ak_ai_preview(&mut app.doc,&mut app.ai,false) ||
+            app.ai.focus.index != 4 || app.ai.route.status != 0 { return 120; }
+        probe_nav_button(&mut app,wide,6);
+        let spot: AkVec3 = ak_ai_foot(&app.doc.live.scene,&app.ai.mesh,app.doc.live.selected);
+        if !ak_tile_invalidate(&mut app.ai.mesh,AkAabb(spot,spot)) { return 126; }
+        ak_tile_publish(&mut app.ai.mesh);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        let mut dirty: USize = 0;
+        for y in 120..520 {
+            for x in 12..1068 { if canvas.frame.pixels[y*1080+x] == 0xff402735 { dirty = dirty+1; } }
+        }
+        if dirty == 0 || !probe_region_command(&mut app,"nav.bake") || app.ai.mesh.tile_stats.dirty != 0 { return 127; }
+        if !ak_play_start(&mut app.play,&mut app.doc) { return 121; }
+        for i in 0..8 {
+            if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return 122; }
+        }
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        probe_nav_button(&mut app,wide,2);
+        if app.play.game.ai.mesh.side != 16 || app.play.game.ai.mesh.tile_stats.resident == 0 ||
+            probe_region_command(&mut app,"nav.tiles off") || ak_editor_begin_text(&mut app,512) ||
+            !ak_nav_tiled(&app.doc.live.scene.world) || !ak_play_stop(&mut app.play,&mut app.doc,false) { return 123; }
+        probe_nav_button(&mut app,compact,2);
+        if !probe_region_command(&mut app,"nav.bake") || app.ai.mesh.side != 0 || len(&app.ai.mesh.tiles) != 0 ||
+            len(&app.ai.mesh.polys) == 0 { return 124; }
+        if !ak_edit_create(&mut app.doc,1,ak_world_make(29.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"nav.tiles on 16 0 9 2") || probe_region_command(&mut app,"nav.path 4") ||
+            app.ai.mesh.tile_stats.clipped == 0 || app.ai.mesh.tile_stats.resident > 9 { return 128; }
+        if !probe_region_command(&mut app,"nav.tiles auto") || ak_nav_tiled(&app.doc.live.scene.world) ||
+            !probe_region_command(&mut app,"region stream") || !ak_nav_tiled(&app.doc.live.scene.world) ||
+            !probe_region_command(&mut app,"nav.bake") || app.ai.mesh.side != 16 ||
+            !probe_region_command(&mut app,"region remove") || ak_nav_tiled(&app.doc.live.scene.world) { return 129; }
+        os_console(utf8_bytes("Nav tiles controls, scene round trip, cross-tile route, grid, focus and Play passed\n"),false);
+        return 0;
+    }
+
     fn probe_studio_modules() -> I32 {
         let regions: I32 = probe_world_regions();
         if regions != 0 { return regions; }
+        let tiles: I32 = probe_nav_tiles();
+        if tiles != 0 { return tiles; }
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
         if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) { return 1; }
@@ -3779,6 +3885,7 @@ native {
             if ak_edit_equal(&mode,utf8_bytes("--gizmos-vulkan")) { return probe_gizmos(2); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-modules")) { return probe_studio_modules(); }
             if ak_edit_equal(&mode,utf8_bytes("--regions")) { return probe_world_regions(); }
+            if ak_edit_equal(&mode,utf8_bytes("--nav-tiles")) { return probe_nav_tiles(); }
             if ak_edit_equal(&mode,utf8_bytes("--weapons")) { return probe_weapons(); }
             if ak_edit_equal(&mode,utf8_bytes("--health")) { return probe_health(); }
             if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }

@@ -3,6 +3,19 @@ import ak.geometry
 
 native {
     record AkNavProfile repr(C) { cell: F32; radius: F32; height: F32; step: F32; slope: F32; snap: F32; }
+    record AkNavTiling repr(C) { mode: U32; side: U32; radius: U32; capacity: U32; builds: U32; }
+
+    fn ak_nav_tiling(raw: AkNavTiling) -> AkNavTiling {
+        if raw.side == 0 { return AkNavTiling(0,32,2,96,4); }
+        return raw;
+    }
+    fn ak_nav_tiling_valid(t: AkNavTiling) -> Bool {
+        return t.mode <= 2 && (t.side == 16 || t.side == 32 || t.side == 64) &&
+            t.radius <= 8 && t.capacity >= 9 && t.capacity <= 256 && t.builds >= 1 && t.builds <= 16 && t.builds <= t.capacity;
+    }
+    fn ak_nav_tiling_custom(t: AkNavTiling) -> Bool {
+        return t.mode != 0 || (t.side != 0 && (t.side != 32 || t.radius != 2 || t.capacity != 96 || t.builds != 4));
+    }
     record AkNavSource repr(C) { kind: U32; width: F32; depth: F32; height: F32; cost: F32; }
     record AkAgent repr(C) {
         mode: U32; channel: U32; speed: F32; acceleration: F32; stop: F32; range_: F32; fov: F32;

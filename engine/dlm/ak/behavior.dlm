@@ -45,16 +45,36 @@ native {
         }
         let delta: AkVec3 = ak_geo_subtract(goal,mind.destination);
         let moved: Bool = ak_geo_length_squared(delta) > 0.0001;
-        if mind.moving != key || mind.route.status == 0 || (mind.time >= mind.retry && (moved || mind.route.status > 1 || mind.stalled > 0.4)) {
+        let waiting: Bool = mind.route.status == 6;
+        if mind.moving != key || waiting || mind.route.status == 0 || (mind.time >= mind.retry && (moved || mind.route.status > 1 || mind.stalled > 0.4)) {
+            let request: Bool = mind.moving != key || moved;
             mind.moving = key; mind.destination = goal; mind.retry = mind.time+cast<F64>(mind.agent.repath);
             mind.stalled = 0.0;
             let position: AkVec3 = mind.position;
-            if !ak_nav_path(mesh,search,position,goal,&mut mind.route) { return 3; }
+            let leg: AkVec3 = ak_nav_leg(mesh,position,goal);
+            if mesh.side != 0 {
+                let limit: F32 = mesh.profile.cell*4000000.0;
+                if abs(goal.x) > limit || abs(goal.z) > limit || abs(position.x) > limit || abs(position.z) > limit { return 3; }
+                if !ak_nav_loaded(mesh,position) || !ak_nav_loaded(mesh,leg) {
+                    if !waiting {
+                        mind.route.status = 6; mind.route.length = 0.0; mind.route.cursor = 0;
+                        resize(&mut mind.route.points,0); resize(&mut mind.route.tiles,0);
+                    }
+                    return 1;
+                }
+            }
+            if !ak_nav_path(mesh,search,position,leg,&mut mind.route) {
+                if mesh.side != 0 && (request || mesh.tile_stats.queued != 0) {
+                    search.failed = search.failed-1; mind.route.status = 6; return 1;
+                }
+                return 3;
+            }
+            mind.route.partial = leg.x != goal.x || leg.z != goal.z;
         }
         if mind.route.status != 1 { return 3; }
         let count: USize = len(&mind.route.points);
         while mind.route.cursor < count {
-            let final_: Bool = mind.route.cursor+1 == count;
+            let final_: Bool = mind.route.cursor+1 == count && !mind.route.partial;
             let to: AkVec3 = ak_geo_subtract(mind.route.points[mind.route.cursor],mind.position);
             let d: F32 = ak_geo_length(ak_ai_flat(to));
             let mut tolerance: F32 = 0.001;
@@ -68,6 +88,7 @@ native {
             if final_ { mind.stride = d-stop; }
             return 1;
         }
+        if mind.route.partial { mind.route.status = 0; return 1; }
         mind.moving = 0;
         return 2;
     }

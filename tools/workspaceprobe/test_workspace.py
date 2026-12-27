@@ -461,7 +461,7 @@ with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
         plants.mkdir()
         for i in range(1, 22):
             (plants / f"Plant{i}.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="ascii")
-        for mode in ("--palette", "--asset-cards", "--editor-seven", "--scene-volume", "--studio-next", "--studio-modules", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
+        for mode in ("--palette", "--asset-cards", "--editor-seven", "--scene-volume", "--studio-next", "--studio-modules", "--nav-tiles", "--live", "--graphs", "--land", "--texgen", "--node-ui", "--weapons"):
             subprocess.run([Path(sys.argv[3]).resolve(), mode], cwd=directory, check=True)
     asset_cards(Path(directory))
     safe_start(Path(directory) / "Safe")

@@ -89,6 +89,27 @@ def test(work):
         assert stats["agents"] == stats["bakes"] == stats["paths"] == stats["navRegions"] == stats["btEvents"] == 1
         assert stats["navPolys"] > 1 and stats["expanded"] > 0 and stats["unreachable"] == 0
         assert game.read_bytes() == edited.read_bytes()
+    tiled, bundle = work / "tiles.akscene", work / "tiles.akpak"
+    edit(scene, "select Walker", "nav.tiles on 16 2 64 4", "nav.bake", "nav.path", save=tiled, export=bundle)
+    assert rows(tiled, "AKSCENE") == [["AKSCENE", "40"]]
+    assert rows(tiled, "navtiles") == [["navtiles", "1", "16", "2", "64", "4"]]
+    edit(tiled, "simulate 360", save=edited)
+    for src, workers in ((tiled, "0"), (bundle, "4")):
+        stats = play(src, 1, game)
+        assert stats["navBuilt"] == 4 and stats["navQueued"] > 0 and stats["navWaits"] == 1
+        output = run(PLAYER, src, "--ticks", "360", "--workers", workers, "--stream-stats", "--save", game)
+        stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", output)}
+        assert stats["navSide"] == 16 and 0 < stats["navResident"] <= 64
+        assert stats["navSeams"] > 0 and stats["navQueued"] == stats["unreachable"] == 0
+        assert stats["navEvicted"] > 0 and stats["navReused"] > stats["navBuilt"] > 0
+        assert (stats["navParallel"] > 0) == (workers == "4")
+        assert stats["btEvents"] == 1 and math.dist(walker(game), (8, 0, 0)) <= 0.151
+        assert game.read_bytes() == edited.read_bytes()
+    record = "navtiles 1 16 2 64 4"
+    for invalid in ("navtiles 1 17 2 64 4", "navtiles 1 16 2 64 0", "navtiles 1 16 2 257 4",
+                    record + "\n" + record, "navtiles 1 16 2 -1 4", "navtiles 1 16 2 64"):
+        temp.write_text(tiled.read_text(encoding="utf-8").replace(record, invalid), encoding="utf-8")
+        edit(temp, "nav.bake", reject=True)
     edit(scene, "select Wall", "nav.block 2 14 3", "select Walker", "bt.root Selector", save=temp)
     stats = play(temp, 3, game)
     assert stats["unreachable"] == 1 and stats["btEvents"] == 3 and walker(game) == (-8, 0, 0)

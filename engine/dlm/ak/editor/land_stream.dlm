@@ -503,7 +503,8 @@ native {
     // changed ring, outside the fixed-step loop. No collider per grass instance.
     fn ak_ground_support(lib: &AkMeshLibrary, world: &AkWorld, system: &mut AkCharacterSystem) -> Unit {
         let f: &AkGroundField = &lib.ground;
-        if !f.active || f.owner == 0 || f.owner > len(&world.entities) || len(&system.controllers) == 0 {
+        let nav: Bool = f.streamed && ak_nav_tiled(world) && len(&world.nav_agents) != 0;
+        if !f.active || f.owner == 0 || f.owner > len(&world.entities) || (!nav && len(&system.controllers) == 0) {
             if system.field.owner.index != 0 { system.field = zero<AkCharacterField>(); }
             return;
         }
@@ -570,28 +571,70 @@ native {
 
     fn ak_ground_patch_take(patch: &mut AkCharacterPatch) -> AkCharacterPatch { return move *patch; }
 
-    fn ak_ground_controller(world: &AkWorld, physics: &AkPhysicsWorld, body: AkPhysicsBody) -> Bool {
-        if !ak_physics_enabled(body) { return false; }
-        if !body.dormant { return true; }
-        // Support is prepared before the first fixed tick. A sleeping member
-        // inside a newly teleported region wakes on that tick.
-        let mut sources: Bool = false;
+    // Support runs before region classification. Read each live centre once
+    // so a teleport can wake a dormant agent on the very next fixed tick.
+    record AkGroundWake repr(C) { fields: Array<AkSimCircle,32>; count: USize; unchanged: Bool; }
+
+    fn ak_ground_wake(world: &AkWorld, physics: &AkPhysicsWorld) -> AkGroundWake {
+        let mut wake: AkGroundWake = zero<AkGroundWake>();
+        wake.unchanged = true;
         for i in 0..len(&world.regions) {
             let at: USize = cast<USize>(world.regions[i])-1;
             let e: &AkEntity = &world.entities[at];
             if (e.region.mode & U32(10)) != 2 || !ak_life_active(e) { continue; }
-            sources = true;
+            let id: AkEntityId = AkEntityId(world.regions[i],world.slots[at].generation);
             let mut center: AkWorldPosition = ak_ecs_position(e);
-            let slot: USize = ak_physics_body_slot(physics,AkEntityId(world.regions[i],world.slots[at].generation));
+            let slot: USize = ak_physics_body_slot(physics,id);
             if slot < len(&physics.bodies) && physics.bodies[slot].kind != 0 && ak_physics_enabled(physics.bodies[slot]) {
                 center = physics.bodies[slot].position;
             }
-            let dx: F64 = ak_world_cell_difference(body.position.cell.x,center.cell.x)*1024.0+(body.position.x-center.x);
-            let dz: F64 = ak_world_cell_difference(body.position.cell.z,center.cell.z)*1024.0+(body.position.z-center.z);
-            let r: F64 = cast<F64>(e.region.radius)+cast<F64>(e.region.margin);
-            if dx*dx+dz*dz <= r*r { return true; }
+            let r: F64 = cast<F64>(e.region.radius);
+            let outer: F64 = r+cast<F64>(e.region.margin);
+            let mut c: AkSimCircle = AkSimCircle(id,center,r*r,outer*outer,0);
+            for j in 0..len(&world.simulation.circles) {
+                let previous: AkSimCircle = world.simulation.circles[j];
+                if previous.id.index != id.index || previous.id.generation != id.generation { continue; }
+                c.previous = U32(1) << cast<U32>(j);
+                if previous.inner != c.inner || previous.outer != c.outer || !ak_sim_same_xz(previous.center,center) { wake.unchanged = false; }
+                break;
+            }
+            if c.previous == 0 { wake.unchanged = false; }
+            wake.fields[wake.count] = c; wake.count = wake.count+1;
+            if wake.count == 32 { break; }
         }
-        return !sources;
+        if wake.count != len(&world.simulation.circles) { wake.unchanged = false; }
+        return wake;
+    }
+
+    fn ak_ground_near(wake: &AkGroundWake, pos: AkWorldPosition, mask: U32, controller: Bool) -> Bool {
+        if wake.count == 0 { return true; }
+        for i in 0..wake.count {
+            let c: AkSimCircle = wake.fields[i];
+            let dx: F64 = ak_world_cell_difference(pos.cell.x,c.center.cell.x)*1024.0+(pos.x-c.center.x);
+            let dz: F64 = ak_world_cell_difference(pos.cell.z,c.center.cell.z)*1024.0+(pos.z-c.center.z);
+            let mut limit: F64 = c.inner;
+            if controller || (mask & c.previous) != 0 { limit = c.outer; }
+            if dx*dx+dz*dz <= limit { return true; }
+        }
+        return false;
+    }
+
+    fn ak_ground_agent(world: &AkWorld, id: AkEntityId, pos: AkWorldPosition, wake: &AkGroundWake) -> Bool {
+        if wake.count == 0 { return true; }
+        let at: USize = cast<USize>(id.index)-1;
+        let e: &AkEntity = &world.entities[at];
+        if ((e.region.mode & U32(6)) != 0 && (e.region.mode & U32(8)) == 0) ||
+            (e.components & U32(4)) != 0 || e.widget.kind != 0 || e.script.kind == 3 { return true; }
+        let sim: &AkSimRegions = &world.simulation;
+        let mut mask: U32 = 0;
+        if at < len(&sim.slots) && sim.slots[at] != 0 {
+            let m: AkSimMember = sim.members[sim.slots[at]-1];
+            if m.id.generation == id.generation && m.stamp == sim.stamp && !m.pinned {
+                mask = m.mask;
+                if wake.unchanged && m.cached && ak_sim_same_xz(m.position,pos) { return mask != 0; }
+            }
+        }
+        return ak_ground_near(wake,pos,mask,false);
     }
 
     fn ak_ground_visible(f: &AkGroundField, dst: &AkCharacterField, x: I32, z: I32) -> Bool {
@@ -615,30 +658,59 @@ native {
         let mut cells: Array<AkGroundCenter,64> = zero<Array<AkGroundCenter,64>>();
         let mut count: USize = 0;
         dst.overflow = 0;
-        // Current feet precede edge anticipation. A stable camera and stable
-        // sources still need a new request when a controller crosses a tile.
-        if len(&world.regions) != 0 {
-            for pass in 0..2 {
-                for i in 0..len(&system.controllers) {
+        // Controller feet, agent feet and only then edge anticipation.
+        // Tiled agents need the same heightfield even without a physics body.
+        let mut agents: USize = 0;
+        if ak_nav_tiled(world) { agents = len(&world.nav_agents); }
+        if len(&world.regions) != 0 || agents != 0 {
+            let wake: AkGroundWake = ak_ground_wake(world,physics);
+            let controllers: USize = len(&system.controllers);
+            // Keep a separate bounded list so every actor is tested once,
+            // even if the primary slots are eventually filled by other feet.
+            let mut ahead: Array<AkGroundCenter,64> = zero<Array<AkGroundCenter,64>>();
+            let mut ahead_count: USize = 0;
+            for i in 0..controllers+agents {
+                let mut pos: AkWorldPosition = zero<AkWorldPosition>();
+                if i < controllers {
                     let c: AkCharacterController = system.controllers[i];
                     if (c.flags & U32(1)) == 0 || c.body >= len(&physics.bodies) { continue; }
                     let body: AkPhysicsBody = physics.bodies[c.body];
-                    if !ak_ground_controller(world,physics,body) { continue; }
-                    let d: AkVec3 = ak_ground_local(f,t.span,body.position);
-                    let x: I32 = cast<I32>(floor(d.x+0.5)); let z: I32 = cast<I32>(floor(d.z+0.5));
-                    let mut dx: I32 = 0; let mut dz: I32 = 0;
-                    if pass == 1 {
-                        dx = ak_ground_step(d.x-cast<F32>(x)); dz = ak_ground_step(d.z-cast<F32>(z));
-                        if dx == 0 && dz == 0 { continue; }
+                    if !ak_physics_enabled(body) || (body.dormant && !ak_ground_near(&wake,body.position,0,true)) { continue; }
+                    pos = body.position;
+                } else {
+                    let key: U32 = world.nav_agents[i-controllers];
+                    let at: USize = cast<USize>(key)-1;
+                    let e: &AkEntity = &world.entities[at];
+                    if e.agent.mode == 0 || !ak_life_active(e) { continue; }
+                    let id: AkEntityId = AkEntityId(key,world.slots[at].generation);
+                    pos = ak_ecs_position(e);
+                    let slot: USize = ak_physics_body_slot(physics,id);
+                    if slot < len(&physics.bodies) && ak_physics_enabled(physics.bodies[slot]) {
+                        if physics.bodies[slot].driven { continue; }
+                        pos = physics.bodies[slot].position;
                     }
-                    for j in 0..4 {
-                        if (j == 0) != (pass == 0) || (j%2 == 1 && dx == 0) || (j/2 == 1 && dz == 0) { continue; }
-                        let a: I32 = x+cast<I32>(j%2)*dx; let b: I32 = z+cast<I32>(j/2)*dz;
-                        if !ak_ground_want(f,&*dst,&cells,count,a,b) { continue; }
-                        if count >= limit { dst.overflow = dst.overflow+1; continue; }
-                        cells[count] = AkGroundCenter(a,b,0); count = count+1;
-                    }
+                    if !ak_ground_agent(world,id,pos,&wake) { continue; }
                 }
+                let d: AkVec3 = ak_ground_local(f,t.span,pos);
+                let x: I32 = cast<I32>(floor(d.x+0.5)); let z: I32 = cast<I32>(floor(d.z+0.5));
+                if ak_ground_want(f,&*dst,&cells,count,x,z) {
+                    if count < limit { cells[count] = AkGroundCenter(x,z,0); count = count+1; }
+                    else { dst.overflow = dst.overflow+1; }
+                }
+                let dx: I32 = ak_ground_step(d.x-cast<F32>(x)); let dz: I32 = ak_ground_step(d.z-cast<F32>(z));
+                if dx == 0 && dz == 0 { continue; }
+                for j in 1..4 {
+                    if (j%2 == 1 && dx == 0) || (j/2 == 1 && dz == 0) { continue; }
+                    let a: I32 = x+cast<I32>(j%2)*dx; let b: I32 = z+cast<I32>(j/2)*dz;
+                    if !ak_ground_want(f,&*dst,&ahead,ahead_count,a,b) { continue; }
+                    if ahead_count >= limit { dst.overflow = dst.overflow+1; continue; }
+                    ahead[ahead_count] = AkGroundCenter(a,b,0); ahead_count = ahead_count+1;
+                }
+            }
+            for i in 0..ahead_count {
+                if !ak_ground_want(f,&*dst,&cells,count,ahead[i].x,ahead[i].z) { continue; }
+                if count >= limit { dst.overflow = dst.overflow+1; continue; }
+                cells[count] = ahead[i]; count = count+1;
             }
         }
         let mut same: Bool = dst.visible+count == len(&dst.patches);
@@ -711,7 +783,8 @@ native {
     fn ak_ground_support_scene(lib: &AkMeshLibrary, scene: &mut AkScene) -> Unit {
         ak_ground_support(lib,&scene.world,&mut scene.characters);
         if !lib.ground.streamed || scene.characters.field.owner.index == 0 { return; }
-        if len(&scene.world.regions) == 0 && len(&scene.characters.field.patches) == scene.characters.field.visible { return; }
+        if len(&scene.world.regions) == 0 && !(ak_nav_tiled(&scene.world) && len(&scene.world.nav_agents) != 0) &&
+            len(&scene.characters.field.patches) == scene.characters.field.visible { return; }
         ak_ground_remote_support(lib,&scene.world,&scene.physics,&mut scene.characters);
     }
 

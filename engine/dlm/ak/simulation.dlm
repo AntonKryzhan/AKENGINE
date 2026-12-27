@@ -259,7 +259,7 @@ native {
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
-        if len(&game.ai.minds) != 0 && !ak_ai_frame(scene,game,seconds) { return false; }
+        if (len(&game.ai.minds) != 0 || game.ai.mesh.side != 0) && !ak_ai_frame_jobs(scene,game,seconds,workers) { return false; }
         if len(&game.arsenal.members) != 0 { ak_ballistics(scene,game,seconds); }
         if game.arsenal.cutting { ak_cut_flush(scene,game,workers); }
         if len(&scene.physics.bodies) != 0 {

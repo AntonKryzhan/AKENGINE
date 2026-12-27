@@ -13,6 +13,50 @@ native {
         let y: I32 = ak_ai_tool(vp,8).y+34;
         return AkRect(vp.x+6,y,vp.w-12,ak_ui_max(0,vp.y+vp.h-38-y));
     }
+    fn ak_ai_tile_tool(r: AkRect, i: USize) -> AkRect {
+        if r.w < 736 {
+            if i < 3 { return AkRect(r.x+cast<I32>(i)*(r.w/3),r.y,r.w/3-4,27); }
+            return AkRect(r.x+cast<I32>(i-3)*(r.w/5),r.y+31,r.w/5-4,27);
+        }
+        let w: I32 = (r.w-16)/8;
+        let mut x: I32 = r.x+cast<I32>(i)*w;
+        if i >= 3 { x = x+8; }
+        if i >= 6 { x = x+8; }
+        return AkRect(x,r.y,w-4,27);
+    }
+    fn ak_ai_tile_enabled(app: &AkEditor, tiled: Bool, i: USize) -> Bool {
+        if i < 6 { return !app.play.active; }
+        return tiled && (i == 6 || ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0);
+    }
+    fn ak_ai_tile_controls(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect) -> AkRect {
+        let t: AkNavTiling = ak_nav_tiling(app.doc.live.scene.world.nav_tiles);
+        let tiled: Bool = ak_nav_tiled(&app.doc.live.scene.world);
+        let mut labels: Array<Utf8,8> = array<Array<Utf8,8>>("Auto tiles","Streaming","Single","16 cells","32 cells","64 cells","Grid","Focus");
+        if r.w < 350 { labels[3] = "16"; labels[4] = "32"; labels[5] = "64"; }
+        let active: Array<Bool,8> = array<Array<Bool,8>>(t.mode == 0,t.mode == 1,t.mode == 2,t.side == 16,t.side == 32,t.side == 64,
+            tiled && !app.ai.hide_grid,tiled && app.ai.local_view);
+        for i in 0..8 {
+            let b: AkRect = ak_ai_tile_tool(r,i);
+            let enabled: Bool = ak_ai_tile_enabled(app,tiled,i);
+            ak_ui_button(canvas,b,labels[i],active[i],enabled);
+            if i < 6 && active[i] && !enabled { ak_designer_outline(&mut canvas.frame,b,r,0xff558bc4); }
+        }
+        let y: I32 = ak_ai_tile_tool(r,7).y+32;
+        return AkRect(r.x,y,r.w,r.y+r.h-y);
+    }
+    fn ak_ai_tile_press(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
+        let tiled: Bool = ak_nav_tiled(&app.doc.live.scene.world);
+        for i in 0..8 {
+            if !ak_rect_hit(ak_ai_tile_tool(r,i),x,y) || !ak_ai_tile_enabled(&*app,tiled,i) { continue; }
+            if i == 6 { app.ai.hide_grid = !app.ai.hide_grid; return; }
+            if i == 7 { app.ai.local_view = !app.ai.local_view; return; }
+            let mut t: AkNavTiling = ak_nav_tiling(app.doc.live.scene.world.nav_tiles);
+            if i < 3 { t.mode = cast<U32>(i); }
+            else { t.side = U32(16) << cast<U32>(i-3); }
+            ak_ai_tile_apply(&mut app.doc,t);
+            return;
+        }
+    }
     fn ak_ai_footer(canvas: &mut AkCanvas, r: AkRect, info: &Buffer<U8>) -> Unit {
         ak_ui_text(canvas,AkRect(r.x+5,r.y+r.h+3,r.w-10,32),slice(info,0,len(info)),14,0xffa7d6e5);
     }
@@ -108,33 +152,64 @@ native {
     fn ak_ai_map_mark(canvas: &mut AkCanvas, r: AkRect, p: AkRect, size: I32, color: U32) -> Unit {
         ak_rect(&mut canvas.frame,ak_ui_clip(AkRect(p.x-size,p.y-size,2*size+1,2*size+1),r),color);
     }
+    // Focus can leave either end of a route segment outside the panel.
+    fn ak_ai_clip_axis(a: F32, delta: F32, low: F32, high: F32, start: &mut F32, end: &mut F32) -> Bool {
+        if delta == 0.0 { return a >= low && a <= high; }
+        let t0: F32 = (low-a)/delta; let t1: F32 = (high-a)/delta;
+        *start = ak_pc_max(*start,ak_pc_min(t0,t1));
+        *end = ak_pc_min(*end,ak_pc_max(t0,t1));
+        return *start <= *end;
+    }
+    fn ak_ai_route_segment(canvas: &mut AkCanvas, r: AkRect, a: AkRect, b: AkRect) -> Unit {
+        let x: F32 = cast<F32>(a.x); let y: F32 = cast<F32>(a.y);
+        let dx: F32 = cast<F32>(b.x-a.x); let dy: F32 = cast<F32>(b.y-a.y);
+        let mut start: F32 = 0.0; let mut end: F32 = 1.0;
+        let left: F32 = cast<F32>(r.x); let right: F32 = cast<F32>(r.x+r.w-1);
+        let top: F32 = cast<F32>(r.y); let bottom: F32 = cast<F32>(r.y+r.h-2);
+        if !ak_ai_clip_axis(x,dx,left,right,&mut start,&mut end) || !ak_ai_clip_axis(y,dy,top,bottom,&mut start,&mut end) { return; }
+        let x0: F32 = ak_math_clamp(x+dx*start,left,right); let y0: F32 = ak_math_clamp(y+dy*start,top,bottom);
+        let x1: F32 = ak_math_clamp(x+dx*end,left,right); let y1: F32 = ak_math_clamp(y+dy*end,top,bottom);
+        ak_line(&mut canvas.frame,x0,y0,x1,y1,0xffffc366);
+        ak_line(&mut canvas.frame,x0,y0+1.0,x1,y1+1.0,0xffffc366);
+    }
     fn ak_ai_route_draw(canvas: &mut AkCanvas, map: AkNavMap, r: AkRect, path: &AkRoute) -> Unit {
         for i in 0..len(&path.points) {
             let p: AkRect = ak_ai_map_point(map,path.points[i]);
             if i != 0 {
                 let a: AkRect = ak_ai_map_point(map,path.points[i-1]);
-                for j in 0..2 {
-                    ak_line(&mut canvas.frame,cast<F32>(a.x),cast<F32>(a.y)+cast<F32>(j),cast<F32>(p.x),cast<F32>(p.y)+cast<F32>(j),0xffffc366);
-                }
+                ak_ai_route_segment(canvas,r,a,p);
             }
             ak_ai_map_mark(canvas,r,p,3,0xffffedaa);
         }
     }
-    fn ak_ai_map(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect, m: &AkNavMesh) -> Unit {
-        if len(&m.polys) == 0 {
-            ak_label(canvas,AkRect(r.x+18,r.y+12,r.w-36,36),"No walkable surface. Select a floor or add a surface.",0xffc7dae3);
-            return;
+    fn ak_ai_tile_stats(canvas: &mut AkCanvas, r: AkRect, m: &AkNavMesh, capacity: U32) -> AkRect {
+        let stats: AkNavTileStats = m.tile_stats;
+        let names: Array<Utf8,8> = array<Array<Utf8,8>>("Ready ","Queued ","Dirty ","Clipped ","Built ","Reused ","Evicted ","Seams ");
+        let counts: Array<U64,8> = array<Array<U64,8>>(cast<U64>(stats.resident),cast<U64>(stats.queued),cast<U64>(stats.dirty),
+            cast<U64>(stats.clipped),stats.built,stats.reused,stats.evicted,cast<U64>(stats.seams));
+        let mut cols: USize = 4;
+        if r.w < 456 { cols = 2; }
+        if r.w >= 928 { cols = 8; }
+        let w: I32 = r.w/cast<I32>(cols);
+        let h: I32 = cast<I32>(8/cols)*22;
+        if r.h < h+40 { return r; }
+        ak_rect(&mut canvas.frame,AkRect(r.x,r.y,r.w,h),0xff192c3c);
+        let mut text: Buffer<U8> = buffer<U8>(0);
+        for i in 0..8 {
+            let at: AkRect = AkRect(r.x+5+w*cast<I32>(i%cols),r.y+22*cast<I32>(i/cols),w-6,22);
+            let mut color: U32 = 0xffc7dae3;
+            if i == 0 { color = 0xff8ce6c1; }
+            if i == 7 { color = 0xff57effa; }
+            if i == 2 && stats.dirty != 0 { color = 0xffff8890; }
+            if i == 3 && stats.clipped != 0 { color = 0xffffc366; }
+            resize(&mut text,0); ak_text_append(&mut text,utf8_bytes(names[i])); ak_text_unsigned(&mut text,counts[i]);
+            if i == 0 { push(&mut text,U8(47)); ak_text_unsigned(&mut text,cast<U64>(capacity)); }
+            ak_ui_text(canvas,at,slice(&text,0,len(&text)),14,color);
         }
-        let mut left: F32 = m.polys[0].center.x; let mut right: F32 = left;
-        let mut low: F32 = m.polys[0].center.z; let mut high: F32 = low;
-        for i in 0..len(&m.polys) {
-            let p: AkNavPoly = m.polys[i];
-            left = ak_pc_min(left,p.center.x-p.half_x); right = ak_pc_max(right,p.center.x+p.half_x);
-            low = ak_pc_min(low,p.center.z-p.half_z); high = ak_pc_max(high,p.center.z+p.half_z);
-        }
-        let scale: F32 = ak_pc_min(cast<F32>(r.w-32)/(right-left),cast<F32>(r.h-32)/(high-low));
-        let map: AkNavMap = AkNavMap(cast<F32>(r.x+r.w/2)-(left+right)*0.5*scale,cast<F32>(r.y+r.h/2)+(low+high)*0.5*scale,scale);
-        for i in 0..len(&m.polys) {
+        return AkRect(r.x,r.y+h,r.w,r.h-h);
+    }
+    fn ak_ai_map_polys(canvas: &mut AkCanvas, r: AkRect, map: AkNavMap, m: &AkNavMesh, start: USize, end: USize) -> Unit {
+        for i in start..end {
             let p: AkNavPoly = m.polys[i];
             let a: AkRect = ak_ai_map_point(map,AkVec3(p.center.x-p.half_x,0.0,p.center.z+p.half_z));
             let b: AkRect = ak_ai_map_point(map,AkVec3(p.center.x+p.half_x,0.0,p.center.z-p.half_z));
@@ -145,42 +220,146 @@ native {
             ak_rect(&mut canvas.frame,ak_ui_clip(box_,r),fill);
             if box_.w >= 4 && box_.h >= 4 { ak_designer_outline(&mut canvas.frame,box_,r,0xff3d8d91); }
         }
+    }
+    fn ak_ai_map_tiles(canvas: &mut AkCanvas, r: AkRect, map: AkNavMap, m: &AkNavMesh, size: F32, grid: Bool) -> Unit {
+        for i in 0..len(&m.tiles) {
+            let t: &AkNavTile = &m.tiles[i];
+            let x: F32 = cast<F32>(t.x)*size; let z: F32 = cast<F32>(t.z)*size;
+            let a: AkRect = ak_ai_map_point(map,AkVec3(x,0.0,z+size));
+            let b: AkRect = ak_ai_map_point(map,AkVec3(x+size,0.0,z));
+            let box_: AkRect = AkRect(a.x,a.y,b.x-a.x+1,b.y-a.y+1);
+            let clipped: AkRect = ak_ui_clip(box_,r);
+            if clipped.w == 0 || clipped.h == 0 { continue; }
+            if t.dirty {
+                ak_rect(&mut canvas.frame,clipped,0xff402735);
+                if box_.w > 3 && box_.h > 3 { ak_designer_outline(&mut canvas.frame,ak_ui_inset(box_,1),r,0xffff8890); }
+                continue;
+            }
+            if t.base <= len(&m.polys) && len(&t.polys) <= len(&m.polys)-t.base {
+                ak_ai_map_polys(canvas,r,map,m,t.base,t.base+len(&t.polys));
+            }
+            if grid { ak_designer_outline(&mut canvas.frame,box_,r,0xff6887ab); }
+        }
+        // Each opening appends a reciprocal pair after all internal portals.
+        if !grid || m.tile_stats.seams > len(&m.edges)/2 { return; }
+        let first: USize = len(&m.edges)-m.tile_stats.seams*2;
+        for i in 0..m.tile_stats.seams {
+            let edge: AkNavPortal = m.edges[first+i*2];
+            let a: AkRect = ak_ai_map_point(map,edge.left); let b: AkRect = ak_ai_map_point(map,edge.right);
+            let seam: AkRect = AkRect(ak_ui_min(a.x,b.x)-1,ak_ui_min(a.y,b.y)-1,ak_ui_max(a.x-b.x,b.x-a.x)+2,ak_ui_max(a.y-b.y,b.y-a.y)+2);
+            ak_rect(&mut canvas.frame,ak_ui_clip(seam,r),0xff57effa);
+        }
+    }
+    fn ak_ai_map(canvas: &mut AkCanvas, app: &AkEditor, area: AkRect, m: &AkNavMesh) -> Unit {
         let id: AkEntityId = app.doc.live.selected;
-        let brain: USize = ak_ai_find(&app.play.game.ai,id);
+        let scene: &AkScene = &app.doc.live.scene;
+        let t: AkNavTiling = ak_nav_tiling(scene.world.nav_tiles);
+        let mut r: AkRect = area;
+        let size: F32 = cast<F32>(m.side)*m.profile.cell;
+        if size > 0.0 { r = ak_ai_tile_stats(canvas,area,m,t.capacity); }
+        let mut left: F32 = 0.0; let mut right: F32 = 0.0;
+        let mut low: F32 = 0.0; let mut high: F32 = 0.0;
+        if size > 0.0 && len(&m.tiles) != 0 {
+            if app.ai.local_view && ak_ecs_row(&scene.world,id) != 0 {
+                let p: AkVec3 = ak_ai_foot(scene,m,id);
+                let reach: F32 = 1.5*size;
+                left = p.x-reach; right = p.x+reach; low = p.z-reach; high = p.z+reach;
+            } else {
+                for i in 0..len(&m.tiles) {
+                    let x: F32 = cast<F32>(m.tiles[i].x)*size; let z: F32 = cast<F32>(m.tiles[i].z)*size;
+                    if i == 0 { left = x; right = x+size; low = z; high = z+size; }
+                    left = ak_pc_min(left,x); right = ak_pc_max(right,x+size);
+                    low = ak_pc_min(low,z); high = ak_pc_max(high,z+size);
+                }
+            }
+        } else if len(&m.polys) != 0 {
+            left = m.polys[0].center.x; right = left; low = m.polys[0].center.z; high = low;
+            for i in 0..len(&m.polys) {
+                let p: AkNavPoly = m.polys[i];
+                left = ak_pc_min(left,p.center.x-p.half_x); right = ak_pc_max(right,p.center.x+p.half_x);
+                low = ak_pc_min(low,p.center.z-p.half_z); high = ak_pc_max(high,p.center.z+p.half_z);
+            }
+        }
+        if right <= left || high <= low {
+            if m.tile_stats.queued > 0 { ak_label(canvas,r,"Building navigation tiles",0xffa7d6e5); }
+            else { ak_label(canvas,AkRect(r.x+18,r.y+12,r.w-36,36),"No walkable surface. Select a floor or add a surface.",0xffc7dae3); }
+            return;
+        }
+        let scale: F32 = ak_pc_min(cast<F32>(r.w-32)/(right-left),cast<F32>(r.h-32)/(high-low));
+        let map: AkNavMap = AkNavMap(cast<F32>(r.x+r.w/2)-(left+right)*0.5*scale,cast<F32>(r.y+r.h/2)+(low+high)*0.5*scale,scale);
+        if size > 0.0 { ak_ai_map_tiles(canvas,r,map,m,size,!app.ai.hide_grid); }
+        else { ak_ai_map_polys(canvas,r,map,m,0,len(&m.polys)); }
+        let mut brain: USize = 0;
+        if app.play.active { brain = ak_ai_find(&app.play.game.ai,id); }
         let mut goal: AkEntityId = zero<AkEntityId>();
         let mut distance: F32 = 0.0;
-        let scene: &AkScene = &app.doc.live.scene;
+        let mut partial: Bool = false;
         if ak_ecs_row(&scene.world,id) != 0 {
-            goal = scene.world.entities[cast<USize>(id.index)-1].goal;
+            let selected: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
+            goal = selected.goal;
+            if size > 0.0 && selected.agent.mode == 0 {
+                let p: AkRect = ak_ai_map_point(map,ak_ai_foot(scene,m,id));
+                ak_designer_outline(&mut canvas.frame,AkRect(p.x-5,p.y-5,11,11),r,0xff61ffbf);
+            }
             if app.play.active && brain != 0 {
                 let mind: &AkMind = &app.play.game.ai.minds[brain-1];
-                goal = mind.target; distance = mind.route.length;
-                ak_ai_route_draw(canvas,map,r,&mind.route);
-            } else if !app.play.active && app.ai.route_agent.index == id.index && app.ai.route_agent.generation == id.generation {
-                distance = app.ai.route.length;
+                goal = mind.target;
+                if mind.route.status == 1 && ak_route_valid(m,&mind.route) {
+                    distance = mind.route.length; partial = mind.route.partial;
+                    ak_ai_route_draw(canvas,map,r,&mind.route);
+                }
+            } else if !app.play.active && app.ai.route_agent.index == id.index && app.ai.route_agent.generation == id.generation &&
+                app.ai.route.status == 1 && ak_route_valid(m,&app.ai.route) {
+                goal = app.ai.preview_goal; distance = app.ai.route.length;
                 ak_ai_route_draw(canvas,map,r,&app.ai.route);
             }
             if ak_ecs_row(&scene.world,goal) != 0 {
                 ak_ai_map_mark(canvas,r,ak_ai_map_point(map,ak_ai_foot(scene,m,goal)),5,0xffff8890);
             }
         }
-        for row in 0..len(&scene.world.order) {
-            let agent: AkEntityId = ak_ecs_id_at(&scene.world,row);
-            if scene.world.entities[cast<USize>(agent.index)-1].agent.mode == 0 { continue; }
+        let mut count: USize = len(&app.ai.agents);
+        if app.play.active { count = len(&app.play.game.ai.minds); }
+        for row in 0..count {
+            let mut agent: AkEntityId = zero<AkEntityId>();
+            if app.play.active { agent = app.play.game.ai.minds[row].id; }
+            else { agent = app.ai.agents[row]; }
+            if ak_ecs_row(&scene.world,agent) == 0 { continue; }
             let p: AkRect = ak_ai_map_point(map,ak_ai_foot(scene,m,agent));
             ak_ai_map_mark(canvas,r,p,5,0xff112231);
             let mut tint: U32 = 0xff85c4ff;
             if id.index == agent.index { tint = 0xff61ffbf; }
             ak_ai_map_mark(canvas,r,p,4,tint);
         }
-        let mut info: Buffer<U8> = ak_text_copy(utf8_bytes("Polygons  ")); ak_text_unsigned(&mut info,cast<U64>(len(&m.polys)));
-        ak_text_append(&mut info,utf8_bytes("     Portals  ")); ak_text_unsigned(&mut info,cast<U64>(len(&m.edges)/2));
-        ak_text_append(&mut info,utf8_bytes("     Regions  ")); ak_text_unsigned(&mut info,cast<U64>(m.regions));
+        let mut info: Buffer<U8> = buffer<U8>(0);
+        if size > 0.0 {
+            if app.play.active { ak_text_append(&mut info,utf8_bytes("Live    ")); }
+            else { ak_text_append(&mut info,utf8_bytes("Preview    ")); }
+            let width: Buffer<U8> = ak_property_decimal(cast<F64>(size),true);
+            ak_text_append(&mut info,slice(&width,0,len(&width))); ak_text_append(&mut info,utf8_bytes(" m / tile     "));
+        }
         if distance > 0.0 {
             let value: Buffer<U8> = ak_property_decimal(cast<F64>(distance),true);
-            ak_text_append(&mut info,utf8_bytes("     Route  ")); ak_text_append(&mut info,slice(&value,0,len(&value))); ak_text_append(&mut info,utf8_bytes(" m"));
+            if partial { ak_text_append(&mut info,utf8_bytes("Current leg  ")); }
+            else { ak_text_append(&mut info,utf8_bytes("Route  ")); }
+            ak_text_append(&mut info,slice(&value,0,len(&value))); ak_text_append(&mut info,utf8_bytes(" m     "));
         }
-        ak_ai_footer(canvas,r,&info);
+        // Fit each count as a whole so a clipped digit cannot change its meaning.
+        let labels: Array<Utf8,4> = array<Array<Utf8,4>>("Polygons  ","Portals  ","Regions  ","Spans  ");
+        let counts: Array<USize,4> = array<Array<USize,4>>(len(&m.polys),len(&m.edges)/2,m.regions,m.walked);
+        let mut line: AkRect = AkRect(r.x+5,r.y+r.h+3,r.w-10,32);
+        let mut advance: I32 = ak_ui_text(canvas,line,slice(&info,0,len(&info)),14,0xffa7d6e5);
+        for i in 0..4 {
+            if i == 3 && size == 0.0 { break; }
+            line.x = line.x+advance; line.w = line.w-advance;
+            resize(&mut info,0); ak_text_append(&mut info,utf8_bytes(labels[i])); ak_text_unsigned(&mut info,cast<U64>(counts[i]));
+            let mut width: I32 = 0;
+            for k in 0..len(&info) {
+                let at: USize = ak_ui_glyph(canvas,cast<U32>(info[k]),14);
+                width = width+canvas.glyphs[at].glyph.advance64;
+            }
+            if width > line.w*64 { break; }
+            advance = ak_ui_text(canvas,line,slice(&info,0,len(&info)),14,0xffa7d6e5)+20;
+        }
     }
     fn ak_ai_palette_item(r: AkRect, i: USize) -> AkRect {
         let mut cols: USize = 4;
@@ -225,9 +404,16 @@ native {
                 for i in 0..23 { ak_ui_button(canvas,ak_ai_palette_item(r,i),ak_task_name(cast<U32>(i+1)),app.ai.choice == cast<U32>(i+1),true); }
             }
         }
-        else if app.play.active && app.play.game.ai.builds != 0 { ak_ai_map(canvas,&*app,r,&app.play.game.ai.mesh); }
-        else if ak_ai_preview(&mut app.doc,&mut app.ai,false) { ak_ai_map(canvas,&*app,r,&app.ai.mesh); }
-        else { ak_label(canvas,r,"Unable to bake navigation",0xffff8890); }
+        else if ak_ai_tile_tool(r,7).y+72 > r.y+r.h { ak_label(canvas,r,"Enlarge the viewport",0xffd5e7ee); }
+        else {
+            let area: AkRect = ak_ai_tile_controls(canvas,&*app,r);
+            if app.play.active {
+                if app.play.game.ai.builds != 0 || app.play.game.ai.mesh.side > 0 { ak_ai_map(canvas,&*app,area,&app.play.game.ai.mesh); }
+                else { ak_label(canvas,area,"Navigation idle. Add or enable an agent.",0xffc7dae3); }
+            }
+            else if ak_ai_preview(&mut app.doc,&mut app.ai,false) { ak_ai_map(canvas,&*app,area,&app.ai.mesh); }
+            else { ak_label(canvas,area,"Unable to bake navigation",0xffff8890); }
+        }
     }
 
     fn ak_ai_press(app: &mut AkEditor, vp: AkRect, x: I32, y: I32) -> Unit {
@@ -270,6 +456,10 @@ native {
                     }
                 }
             }
+            return;
+        }
+        if app.media.panel == 3 && ak_ai_tile_tool(r,7).y+72 <= r.y+r.h {
+            ak_ai_tile_press(app,r,x,y);
             return;
         }
         if app.media.panel != 4 || !ak_rect_hit(r,x,y) || key == 0 { return; }

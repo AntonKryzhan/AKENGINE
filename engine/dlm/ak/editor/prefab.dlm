@@ -315,7 +315,7 @@ native {
         let mut old: Buffer<AkLinkRow> = ak_link_rows(base);
         let mut now: Buffer<AkLinkRow> = ak_link_rows(local);
         let src: Buffer<AkLinkRow> = ak_link_rows(fresh);
-        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 39\nname \"Linked\"\n"));
+        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 40\nname \"Linked\"\n"));
         for i in 0..len(&src) {
             let a: AkLinkRow = ak_link_find(&mut old,src[i].key,i);
             let b: AkLinkRow = ak_link_find(&mut now,src[i].key,i);

@@ -202,7 +202,7 @@ native {
         regions: Buffer<U32>;
         simulation: AkSimRegions;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
-        navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
+        navigation: AkNavProfile; nav_tiles: AkNavTiling; nav_agents: Buffer<U32>; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
         free_head: U32;
         weather: AkWeather;
@@ -258,6 +258,10 @@ native {
         let slot: AkEntitySlot = world.slots[cast<USize>(id.index) - 1];
         if slot.generation != id.generation { return 0; }
         return slot.row;
+    }
+
+    fn ak_nav_tiled(w: &AkWorld) -> Bool {
+        return w.nav_tiles.mode == 1 || (w.nav_tiles.mode == 0 && len(&w.regions) != 0);
     }
 
     // Dormancy never changes component flags, render visibility or pool lifetime state.
@@ -317,6 +321,13 @@ native {
             world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
         }
         resize(&mut world.order, end);
+        let agents: USize = len(&world.nav_agents);
+        for i in 0..agents {
+            if world.nav_agents[i] != id.index { continue; }
+            for j in i+1..agents { world.nav_agents[j-1] = world.nav_agents[j]; }
+            resize(&mut world.nav_agents,agents-1);
+            break;
+        }
         let count_: USize = len(&world.regions);
         for i in 0..count_ {
             if world.regions[i] != id.index { continue; }

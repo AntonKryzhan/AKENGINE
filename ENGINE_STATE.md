@@ -1,5 +1,11 @@
 # AK Engine State
 
+## WORLD3 · Streaming NavMesh
+
+Nav → Auto tiles follows WORLD2 regions. Streaming forces tiles and Single keeps the whole-mesh baker. Use Grid and Focus to inspect cached coverage and portals. The command `nav.tiles on 32 2 96 4` sets tile width in cells (16, 32, 64), neighbourhood rings (0–8), cache slots (9–256) and builds per tick (1–16). `nav.tiles auto 32 2 96 4` restores defaults. Only custom settings require AKSCENE 40. Older profiles and AKSAVE01 stay readable.
+
+Active agents, route corridors and region centres request geometry from a spatial index. Jobs bake overlapping borders and publish a stitched polygon graph in request order. Changed bounds retire affected tiles and route versions. Cold tiles age out after 120 ticks with periodic sweeps, or sooner under slot or estimated memory pressure. A waiting task retains its destination. Long moves use successive local goals, so a detour beyond loaded coverage can require more rings or slots. Player `--stream-stats` and profile JSON expose queue depth, clipping, reuse, seams, worker builds, waits, replans and estimated bytes.
+
 ## WORLD2 · Independent streaming and simulation regions
 
 Select an object with a transform and use Add Component → World Region. Streaming adds an asset window to the camera. Simulation gates actors by horizontal distance. Stream + Sim combines both. Always tick keeps the selected actor running outside every circle. Up to 32 enabled sources follow world transforms. The command `region both 1 2 4 512 64 128` sets active, preload and retain radii in 1024 m cells, simulation radius and exit margin in metres, then priority (0–255). Streamed terrain uses the active radius in native terrain tiles.

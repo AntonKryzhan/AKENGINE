@@ -1,6 +1,7 @@
 module ak.profile_export
 import ak.profile
 import ak.residency
+import ak.navmesh
 
 native {
     fn ak_prof_stream(p: &mut AkProfile, state: &AkResidency) -> Unit {
@@ -28,11 +29,46 @@ native {
         m.resumed = stats.woken; m.suspended = stats.suspended; m.region_tests = stats.tests;
     }
 
+    fn ak_prof_nav_snapshot(mesh: &AkNavMesh) -> AkPerfNav {
+        if mesh.side == 0 { return zero<AkPerfNav>(); }
+        let t: AkNavTileStats = mesh.tile_stats;
+        return AkPerfNav(cast<U64>(mesh.side),cast<U64>(t.resident),cast<U64>(t.queued),cast<U64>(t.dirty),
+            cast<U64>(t.clipped),cast<U64>(t.seams),t.built,t.reused,t.evicted,t.invalidated,t.batches,
+            t.parallel_,t.waits,t.repaths,t.samples,t.bytes);
+    }
+    fn ak_prof_nav(p: &mut AkProfile, mesh: &AkNavMesh) -> Unit {
+        if ak_prof_serial(&*p) == 0 { return; }
+        p.current.memory.navigation = ak_prof_nav_snapshot(mesh);
+    }
+
     fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
         ak_text_append(out,utf8_bytes(key)); ak_text_unsigned(out,value);
     }
     fn ak_prof_field(out: &mut Buffer<U8>, name: Utf8, value: U64) -> Unit {
         push(out,U8(44)); ak_text_quoted(out,utf8_bytes(name)); push(out,U8(58)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_nav_metric(out: &mut Buffer<U8>, json: Bool, name: Utf8, value: U64) -> Unit {
+        if json { ak_prof_field(out,name,value); return; }
+        push(out,U8(32)); ak_text_append(out,utf8_bytes(name)); push(out,U8(61)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_nav_metrics(out: &mut Buffer<U8>, n: AkPerfNav, json: Bool) -> Unit {
+        if n.side == 0 { return; }
+        ak_prof_nav_metric(out,json,"navSide",n.side);
+        ak_prof_nav_metric(out,json,"navResident",n.resident);
+        ak_prof_nav_metric(out,json,"navQueued",n.queued);
+        ak_prof_nav_metric(out,json,"navDirty",n.dirty);
+        ak_prof_nav_metric(out,json,"navClipped",n.clipped);
+        ak_prof_nav_metric(out,json,"navSeams",n.seams);
+        ak_prof_nav_metric(out,json,"navBuilt",n.built);
+        ak_prof_nav_metric(out,json,"navReused",n.reused);
+        ak_prof_nav_metric(out,json,"navEvicted",n.evicted);
+        ak_prof_nav_metric(out,json,"navInvalidated",n.invalidated);
+        ak_prof_nav_metric(out,json,"navBatches",n.batches);
+        ak_prof_nav_metric(out,json,"navParallel",n.parallel_);
+        ak_prof_nav_metric(out,json,"navWaits",n.waits);
+        ak_prof_nav_metric(out,json,"navRepaths",n.repaths);
+        ak_prof_nav_metric(out,json,"navSamples",n.samples);
+        ak_prof_nav_metric(out,json,"navBytes",n.bytes);
     }
     fn ak_prof_string(out: &mut Buffer<U8>, name: Utf8, value: Utf8) -> Unit {
         push(out,U8(44)); ak_text_quoted(out,utf8_bytes(name)); push(out,U8(58)); ak_text_quoted(out,utf8_bytes(value));
@@ -60,6 +96,7 @@ native {
             ak_prof_field(out,"suspended",cast<U64>(m.suspended));
             ak_prof_field(out,"regionTests",cast<U64>(m.region_tests));
         }
+        ak_prof_nav_metrics(out,m.navigation,true);
         ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
         ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);

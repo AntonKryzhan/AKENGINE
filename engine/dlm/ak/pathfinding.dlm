@@ -4,6 +4,7 @@ import ak.navmesh
 native {
     record AkNavHit repr(C) { poly: USize; point: AkVec3; distance: F32; }
     record AkRoute repr(C) {
+        tiles: Buffer<AkNavStamp>; epoch: U64; partial: Bool;
         points: Buffer<AkVec3>; cursor: USize; status: U32; expanded: USize; cost: F32; length: F32;
     }
     record AkSearchNode repr(C) {
@@ -16,10 +17,25 @@ native {
 
     fn ak_nav_ground(m: &AkNavMesh, pos: AkVec3) -> AkNavHit {
         let mut hit: AkNavHit = zero<AkNavHit>();
-        if len(&m.spans) == 0 || !ak_geo_vec_finite(pos) { return hit; }
+        if (m.side == 0 && len(&m.spans) == 0) || !ak_geo_vec_finite(pos) { return hit; }
         let size: F32 = m.profile.cell;
         if abs(pos.x) > size*4000001.0 || abs(pos.z) > size*4000001.0 { return hit; }
         let x: I32 = cast<I32>(floor(pos.x/size)); let z: I32 = cast<I32>(floor(pos.z/size));
+        if m.side != 0 {
+            let at: USize = ak_tile_find(m,ak_tile_div(x,m.side),ak_tile_div(z,m.side));
+            if at == 0 { return hit; }
+            let t: &AkNavTile = &m.tiles[at-1];
+            let mut k: USize = ak_tile_head(t,x,z);
+            while k != 0 {
+                let s: AkNavSpan = t.spans[k-1]; k = s.next;
+                if s.x != x || s.z != z || s.poly == 0 { continue; }
+                let poly: USize = t.base+s.poly;
+                let y: F32 = ak_nav_surface_y(m.polys[poly-1],pos.x,pos.z);
+                let d: F32 = abs(y-pos.y);
+                if hit.poly == 0 || d < hit.distance { hit = AkNavHit(poly,AkVec3(pos.x,y,pos.z),d); }
+            }
+            return hit;
+        }
         let mut i: USize = ak_nav_head(m,x,z);
         while i != 0 {
             let s: AkNavSpan = m.spans[i-1]; i = s.next;
@@ -49,7 +65,24 @@ native {
         if abs(pos.x) > size*4000001.0+limit || abs(pos.z) > size*4000001.0+limit { return hit; }
         let radius: I32 = cast<I32>(floor(ak_pc_min(limit/size,64.0)))+1;
         let side: USize = cast<USize>(radius*2+1);
-        if radius <= 64 && side*side < len(&m.polys) {
+        if m.side != 0 {
+            let a: AkNavKey = ak_tile_key(m,AkVec3(pos.x-limit,0.0,pos.z-limit));
+            let b: AkNavKey = ak_tile_key(m,AkVec3(pos.x+limit,0.0,pos.z+limit));
+            let w: USize = cast<USize>(b.x-a.x+1); let h: USize = cast<USize>(b.z-a.z+1);
+            let mut total: USize = w*h;
+            let scan: Bool = total > len(&m.tiles);
+            if scan { total = len(&m.tiles); }
+            for k in 0..total {
+                let mut at: USize = k+1;
+                if !scan { at = ak_tile_find(m,a.x+cast<I32>(k%w),a.z+cast<I32>(k/w)); }
+                if at == 0 { continue; }
+                let t: &AkNavTile = &m.tiles[at-1];
+                if t.dirty || t.x < a.x || t.x > b.x || t.z < a.z || t.z > b.z { continue; }
+                for j in 0..len(&t.polys) {
+                    ak_nav_nearest(&mut hit,t.polys[j],t.base+j+1,pos,limit);
+                }
+            }
+        } else if radius <= 64 && side*side < len(&m.polys) {
             let x0: I32 = cast<I32>(floor(pos.x/size))-radius;
             let z0: I32 = cast<I32>(floor(pos.z/size))-radius;
             for j in 0..side {
@@ -202,13 +235,42 @@ native {
         return 4;
     }
 
+    fn ak_route_tile(m: &AkNavMesh, route: &mut AkRoute, poly: USize) -> Unit {
+        let t: &AkNavTile = &m.tiles[m.poly_tiles[poly-1]];
+        let n: USize = len(&route.tiles);
+        if n == 0 || route.tiles[n-1].version != t.version {
+            push(&mut route.tiles,AkNavStamp(AkNavKey(t.x,t.z),t.version));
+        }
+    }
+
+    // Route references never contain indices into a retired polygon array.
+    fn ak_route_valid(m: &AkNavMesh, route: &AkRoute) -> Bool {
+        if m.side == 0 { return true; }
+        if len(&route.tiles) == 0 { return false; }
+        if route.epoch == m.epoch { return true; }
+        for i in 0..len(&route.tiles) {
+            let r: AkNavStamp = route.tiles[i];
+            let at: USize = ak_tile_find(m,r.key.x,r.key.z);
+            if at == 0 || m.tiles[at-1].dirty || m.tiles[at-1].version != r.version { return false; }
+        }
+        return true;
+    }
+
     fn ak_nav_path(m: &AkNavMesh, q: &mut AkSearch, start: AkVec3, goal: AkVec3, route: &mut AkRoute) -> Bool {
         resize(&mut route.points,0); route.cursor = 0; route.length = 0.0; route.cost = 0.0; route.expanded = 0;
+        route.partial = false; route.epoch = m.epoch; resize(&mut route.tiles,0);
         let a: AkNavHit = ak_nav_project(m,start,m.profile.snap);
         let b: AkNavHit = ak_nav_project(m,goal,m.profile.snap);
         let status: U32 = ak_nav_search(m,q,a,b,route);
         route.status = status; q.queries = q.queries+1; q.expanded = q.expanded+cast<U64>(route.expanded);
         if status != 1 { q.failed = q.failed+1; resize(&mut route.points,0); return false; }
+        if m.side != 0 {
+            ak_route_tile(m,route,a.poly);
+            if a.poly != b.poly {
+                let n: USize = len(&q.corridor);
+                for i in 0..n { ak_route_tile(m,route,m.edges[q.corridor[n-1-i]-1].to); }
+            }
+        }
         return true;
     }
 }

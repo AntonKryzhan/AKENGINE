@@ -48,6 +48,11 @@ native {
         capacity: USize; pages: USize; selected: USize; hits: USize; dirty: USize; feedback: USize;
         batches: USize; instances: USize; flags: U32; bytes: U64;
     }
+    record AkPerfNav repr(C) {
+        side: U64; resident: U64; queued: U64; dirty: U64; clipped: U64; seams: U64;
+        built: U64; reused: U64; evicted: U64; invalidated: U64; batches: U64; parallel_: U64;
+        waits: U64; repaths: U64; samples: U64; bytes: U64;
+    }
     record AkPerfMemory repr(C) {
         shadows: AkPerfShadows;
         textures: AkPerfTextures;
@@ -57,6 +62,7 @@ native {
         allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
         blocks: U64; upload: U64; vertices: U64; batches: U64; triangles: U64;
         stream_sources: USize; shared_cells: USize; retained_cells: USize;
+        navigation: AkPerfNav;
         sim_sources: USize; awake: USize; dormant: USize; resumed: USize; suspended: USize; region_tests: USize;
         jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
     }

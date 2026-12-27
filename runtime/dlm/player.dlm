@@ -569,7 +569,7 @@ native {
     }
 
     fn ak_player_game_info(game: &AkGameState, chips: USize) -> Unit {
-        if !ak_game_active(game) { return; }
+        if !ak_game_active(game) && game.ai.mesh.side == 0 { return; }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Game"));
         ak_player_metric(&mut line,utf8_bytes(" scripts="),cast<U64>(len(&game.nodes)));
         if game.actions.applied != 0 || game.actions.rejected != 0 {
@@ -639,11 +639,12 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" reloads="),game.host.reloads);
             ak_player_metric(&mut line,utf8_bytes(" traces="),game.host.written);
         }
-        if len(&game.ai.minds) != 0 {
+        if len(&game.ai.minds) != 0 || game.ai.mesh.side != 0 {
             let ai: &AkAiWorld = &game.ai;
             ak_player_metric(&mut line,utf8_bytes(" agents="),cast<U64>(len(&ai.minds)));
             ak_player_metric(&mut line,utf8_bytes(" navPolys="),cast<U64>(len(&ai.mesh.polys)));
             ak_player_metric(&mut line,utf8_bytes(" navRegions="),cast<U64>(ai.mesh.regions));
+            ak_prof_nav_metrics(&mut line,ak_prof_nav_snapshot(&ai.mesh),false);
             ak_player_metric(&mut line,utf8_bytes(" bakes="),ai.builds);
             ak_player_metric(&mut line,utf8_bytes(" paths="),ai.search.queries);
             ak_player_metric(&mut line,utf8_bytes(" unreachable="),ai.search.failed);
@@ -683,7 +684,7 @@ native {
 
     fn ak_player_regional_stream(world: &AkWorld) -> Bool {
         if ak_forest_pending(world) { return true; }
-        if len(&world.regions) == 0 { return false; }
+        if len(&world.regions) == 0 && world.nav_tiles.mode != 1 { return false; }
         for i in 0..len(&world.regions) {
             let at: USize = cast<USize>(world.regions[i])-1;
             if (world.entities[at].region.mode & U32(1)) != 0 { return true; }
@@ -953,7 +954,8 @@ native {
                 scene.world.post = scene_post;
                 scene.world.weather = weather;
                 if !redraw || profile.current.status == 2 {
-                    ak_prof_stream(profile,&*state); ak_prof_regions(profile,&scene.world); ak_prof_commit(profile,1);
+                    ak_prof_stream(profile,&*state); ak_prof_regions(profile,&scene.world);
+                    ak_prof_nav(profile,&game.ai.mesh); ak_prof_commit(profile,1);
                 }
                 if !redraw {
                     next_draw = frame_start+ak_user_interval(&u.preferences);
@@ -1130,7 +1132,7 @@ native {
                         motion.z = 0.0;
                     }
                     game.host.pressed = actions.pressed; game.host.held = actions.active;
-                    if len(&scene.world.regions) != 0 {
+                    if len(&scene.world.regions) != 0 || scene.world.nav_tiles.mode == 1 {
                         if ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas) { redraw = true; }
                         ak_forest_sync(&mut scene.world,&state.library,camera.position);
                         ak_ground_support_scene(&state.library,scene);
@@ -1480,7 +1482,8 @@ native {
                 if tick == args.ticks { break; }
                 step = step+1;
                 if flow.mode != 0 {
-                    ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world); ak_prof_commit(profile,0);
+                    ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
+                    ak_prof_nav(profile,&game.ai.mesh); ak_prof_commit(profile,0);
                     start_tick = start_tick+1;
                     if media.mixer.record_ {
                         let exact: F64 = media.fraction+dt*48000.0;
@@ -1540,7 +1543,7 @@ native {
                         if living || args.stream_stats || profile.active { state = ak_residency_create(&scene.world,&config.value); }
                     }
                 }
-                if args.stream_stats || profile.active || (living && len(&scene.world.regions) != 0) {
+                if args.stream_stats || profile.active || (living && (len(&scene.world.regions) != 0 || scene.world.nav_tiles.mode == 1)) {
                     let stream_start: U64 = ak_prof_start(&*profile);
                     if game.changed || ak_physics_write_jobs(&scene.physics,&mut scene.world,&state.library.workers,&mut game.jobs) {
                         ak_player_track_game(&mut state,&scene,&game);
@@ -1550,7 +1553,8 @@ native {
                     ak_prof_ecs(profile,game.jobs);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     ak_prof_end(profile,1,stream_start);
-                    ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world); ak_prof_commit(profile,0);
+                    ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
+                    ak_prof_nav(profile,&game.ai.mesh); ak_prof_commit(profile,0);
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
@@ -1625,7 +1629,7 @@ native {
             let stream_start: U64 = ak_prof_start(&*profile);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
             ak_prof_end(profile,1,stream_start); ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-            ak_prof_commit(profile,3);
+            ak_prof_nav(profile,&game.ai.mesh); ak_prof_commit(profile,3);
             if ak_player_stream_error(&state) { return 1; }
             if args.stream_stats && (summary || save_only) {
                 if len(&scene.world.regions) != 0 && len(&state.terrain_owners) != 0 {

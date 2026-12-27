@@ -356,6 +356,7 @@ native {
                 }
             } else if app.media.panel == 3 {
                 for f in 500..506 { push(&mut rows.fields,f); }
+                for f in 511..514 { push(&mut rows.fields,f); }
                 if ak_ecs_row(world,app.doc.live.selected) != 0 {
                     push(&mut rows.fields,USize(506));
                     let source: U32 = world.entities[cast<USize>(app.doc.live.selected.index)-1].surface_nav.kind;
@@ -815,7 +816,11 @@ native {
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.desk.game { ak_label(canvas,status,"Game camera preview     Ctrl+P   Play     Ctrl+1   Scene",0xffaebed0); }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
-        else if app.media.panel == 3 { ak_label(canvas,status,"Path   Preview route to agent target     /     Orange   High traversal cost",0xffaebed0); }
+        else if app.media.panel == 3 {
+            if ak_nav_tiled(&app.doc.live.scene.world) {
+                ak_label(canvas,status,"Grid   Tile borders   /   Cyan   Open seams   /   Orange   High cost   /   Pink   Dirty tile",0xffaebed0);
+            } else { ak_label(canvas,status,"Path   Preview route to agent target     /     Orange   High traversal cost",0xffaebed0); }
+        }
         else if app.media.panel == 5 { ak_label(canvas,status,"Drag to orbit   /   Wheel to zoom   /   F5 Play   /   F7 Stop",0xffaebed0); }
         else if app.media.panel == 4 { ak_label(canvas,status,"Choose a type, then + Child     /     Up and Down change execution order",0xffaebed0); }
         else if app.view.ortho { ak_label(canvas,status,"Drag sprite   Move      MMB   Pan      Wheel   Zoom      G   Snap      F5   Play",0xffaebed0); }

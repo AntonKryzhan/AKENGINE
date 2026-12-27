@@ -385,7 +385,222 @@ native {
         return 0;
     }
 
+    fn probe_tile_worker(i: USize, scene: &AkScene, index: &AkNavIndex) -> AkNavMesh guarantees(ThreadSafe) {
+        let mut m: AkNavMesh = zero<AkNavMesh>();
+        if !ak_nav_bake_tile(&mut m,scene,index,cast<I32>(i%8)-4,cast<I32>(i/8)-4,16) { m.samples = 99999999; }
+        return move m;
+    }
+    // Every walked span must match the monolithic bake, even at a seam.
+    fn probe_tile_reference(scene: &AkScene) -> I32 {
+        let mut base: AkNavMesh = zero<AkNavMesh>();
+        if !ak_nav_bake(&mut base,scene) { return 100; }
+        let index: AkNavIndex = ak_nav_index(scene,base.origin);
+        let jobs: Executor = executor(4,64);
+        let tiles: Buffer<AkNavMesh> = parallel_map(&jobs,0,64,1,probe_tile_worker,scene,&index);
+        let mut count: USize = 0;
+        for i in 0..64 {
+            let m: &AkNavMesh = &tiles[i];
+            if m.samples == 99999999 { return 101; }
+            if len(&m.spans) != m.walked { return 102; }
+            count = count+m.walked;
+            for k in 0..m.walked {
+                let s: AkNavSpan = m.spans[k];
+                if s.poly == 0 || s.poly > len(&m.polys) || s.blocked { return 103; }
+                let x: I32 = (cast<I32>(i%8)-4)*16;
+                let z: I32 = (cast<I32>(i/8)-4)*16;
+                if s.x < x || s.z < z || s.x >= x+16 || s.z >= z+16 { return 104; }
+                let mut next: USize = ak_nav_head(&base,s.x,s.z);
+                let mut ok: Bool = false;
+                while next != 0 {
+                    let old: AkNavSpan = base.spans[next-1];
+                    if s.x == old.x && s.z == old.z && old.poly != 0 && s.y == old.y && s.cost == old.cost && s.owner == old.owner { ok = true; break; }
+                    next = old.next;
+                }
+                if !ok { return 105; }
+                for d in 0..4 {
+                    if s.adj[d] != 0 && (s.adj[d] > m.walked || m.spans[s.adj[d]-1].adj[(d+2)%4] != k+1) { return 106; }
+                }
+            }
+        }
+        if count != base.walked { return 107; }
+        return 0;
+    }
+    fn probe_tile_geometry() -> I32 {
+        let mut s: AkScene = zero<AkScene>();
+        let surface: AkNavSource = AkNavSource(1,28.0,28.0,1.0,1.0);
+        ai_plane(&mut s,surface,AkVec3(200.0,3.0,111.0),0.0);
+        ai_plane(&mut s,AkNavSource(2,1.1,14.4,10.0,1.0),AkVec3(200.0,3.0,111.0),0.0);
+        ai_plane(&mut s,AkNavSource(3,4.0,9.0,3.5,50.0),AkVec3(196.5,3.0,111.0),0.0);
+        ai_plane(&mut s,surface,AkVec3(200.0,7.0,111.0),0.0);
+        s.world.entities[1].transform.value.rotation.y = 25.0;
+        s.world.entities[2].transform.value.rotation.y = 11.0;
+        let view: AkNavIndex = ak_nav_index(&s,ak_nav_origin(&s));
+        let mut occlusion: AkNavMesh = zero<AkNavMesh>();
+        occlusion.origin = view.origin;
+        ak_nav_sight_volumes(&mut occlusion,&s,&view);
+        if len(&occlusion.volumes) != 1 || occlusion.volumes[0].cost != 0.0 ||
+            view.sources[0].minimum.x != -14.0 || view.sources[0].maximum.z != 14.0 { return 108; }
+        for i in 0..2 {
+            let rc: I32 = probe_tile_reference(&s);
+            if rc != 0 { return rc; }
+            s.world.navigation = AkNavProfile(0.25,4.0,1.8,0.35,45.0,1.5);
+        }
+        s = zero<AkScene>();
+        ai_plane(&mut s,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        s.world.entities[0].terrain = ak_terrain_generate(64,22.0,0.25,17);
+        for i in 0..3 {
+            let rc: I32 = probe_tile_reference(&s);
+            if rc != 0 { return rc+10; }
+            s.world.entities[0].transform.value.rotation = AkVec3(8.0,23.0,4.0);
+            s.world.entities[0].transform.value.scale = AkVec3(-1.0,1.2,0.6);
+            if i == 1 { s.world.entities[0].transform.value.scale.x = 1.0; }
+        }
+        s = zero<AkScene>();
+        ai_plane(&mut s,AkNavSource(1,65536.0,65536.0,1.0,1.0),zero<AkVec3>(),0.0);
+        let mut m: AkNavMesh = zero<AkNavMesh>();
+        if ak_nav_bake(&mut m,&s) { return 120; }
+        if !ak_nav_build_tile(&mut m,&s,zero<AkWorldPosition>(),-3,1,32) || m.walked != 1024 || len(&m.polys) != 1 { return 121; }
+        if ak_nav_build_tile(&mut m,&s,zero<AkWorldPosition>(),2147483647,0,32) || m.walked != 1024 { return 122; }
+        s = zero<AkScene>();
+        ai_plane(&mut s,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        let mut land: AkTerrain = ak_terrain_generate(16,16.0,0.0,1);
+        land.streaming = true; s.world.entities[0].terrain = move land;
+        s.characters.field.owner = ak_ecs_id_at(&s.world,0);
+        s.characters.field.height = ak_terrain_generate(48,48.0,0.0,1);
+        let mut patch: AkCharacterPatch = zero<AkCharacterPatch>();
+        patch.x = 5; patch.height = ak_terrain_generate(16,16.0,0.0,1);
+        push(&mut s.characters.field.patches,move patch);
+        if !ak_nav_build_tile(&mut m,&s,zero<AkWorldPosition>(),20,0,16) || m.walked != 256 { return 123; }
+        if !ak_nav_build_tile(&mut m,&s,zero<AkWorldPosition>(),10,0,16) || m.walked != 0 { return 124; }
+        if !ak_nav_build_tile(&mut m,&s,zero<AkWorldPosition>(),4,0,16) || m.walked != 256 { return 125; }
+        s = zero<AkScene>();
+        ai_plane(&mut s,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        let mut body: AkPhysicsBody = zero<AkPhysicsBody>();
+        body.entity = ak_ecs_id_at(&s.world,0); body.flags = 1;
+        body.position = AkWorldPosition(AkWorldCell(8400000000,0,-8400000000),0.125,1.25,-0.5);
+        if !ak_physics_add_body(&mut s.physics,body) { return 126; }
+        let mut box_: AkPhysicsCollider = zero<AkPhysicsCollider>();
+        box_.flags = 1; box_.kind = 1; box_.extent = AkVec3(10.0,0.5,10.0);
+        if !ak_physics_add_collider(&mut s.physics,box_) { return 127; }
+        box_.extent = AkVec3(3.0,1.0,2.0); box_.center = AkVec3(8.0,1.0,0.0);
+        if !ak_physics_add_collider(&mut s.physics,box_) { return 128; }
+        let idx: AkNavIndex = ak_nav_index(&s,ak_nav_origin(&s));
+        let b: AkAabb = ak_nav_source_bounds(&s,body.entity,body.position);
+        if idx.sources[0].minimum.x != -10.0 || idx.sources[0].maximum.x != 11.0 ||
+            b.minimum.x != -10.0 || b.maximum.x != 11.0 { return 129; }
+        if probe_tile_reference(&s) != 0 { return 130; }
+        os_console(utf8_bytes("Parallel NavMesh tiles, halo erosion, volume costs, stacked floors and terrain patches passed\n"),false);
+        return 0;
+    }
+
+    fn probe_tile_stream() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,AkNavSource(1,2000.0,1000.0,1.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,AkNavSource(3,2.0,1.5,2.0,80.0),AkVec3(0.0,0.0,1.0),0.0);
+        scene.world.nav_tiles = AkNavTiling(1,16,1,25,4);
+        let mut s: AkNavStream = zero<AkNavStream>();
+        let mut m: AkNavMesh = zero<AkNavMesh>();
+        let mut workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        ak_jobs_prepare(&mut workers,5,512);
+        if !ak_tile_open(&mut s,&mut m,&scene) || len(&m.tiles) != 0 { return 131; }
+        let a: AkVec3 = AkVec3(-5.0,0.0,1.0); let b: AkVec3 = AkVec3(5.0,0.0,1.0);
+        let start: AkNavKey = ak_tile_key(&m,a); let goal: AkNavKey = ak_tile_key(&m,b);
+        if start.x != -2 || goal.x != 1 || ak_tile_div(-16,16) != -1 || ak_tile_div(-17,16) != -2 { return 132; }
+        ak_tile_focus(&mut s,start,goal,1,true);
+        ak_tile_focus(&mut s,start,goal,1,true);
+        if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,false) || m.tile_stats.built != 4 ||
+            m.tile_stats.queued != 14 || m.tile_stats.parallel_ != 4 { return 133; }
+        if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,true) || m.tile_stats.resident != 18 ||
+            m.tile_stats.seams == 0 || m.tile_stats.bytes == 0 || m.tile_stats.queued != 0 { return 134; }
+        let mut q: AkSearch = zero<AkSearch>(); let mut path: AkRoute = zero<AkRoute>();
+        if !ak_nav_path(&m,&mut q,a,b,&mut path) || len(&path.tiles) < 4 ||
+            path.length <= 10.0 || path.length > 14.0 || !ak_route_valid(&m,&path) { return 135; }
+        let epoch: U64 = m.epoch;
+        for i in 0..150 { if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,false) { return 136; } }
+        if m.epoch != epoch || m.tile_stats.built != 18 || m.tile_stats.reused < 2700 { return 137; }
+        let mut other: AkNavMesh = zero<AkNavMesh>();
+        let mut stream: AkNavStream = zero<AkNavStream>();
+        let serial: AkFrameWorkers = zero<AkFrameWorkers>();
+        if !ak_tile_open(&mut stream,&mut other,&scene) { return 138; }
+        ak_tile_focus(&mut stream,start,goal,1,true);
+        if !ak_tile_pump(&mut stream,&mut other,&scene,&serial,false,true) ||
+            len(&other.polys) != len(&m.polys) || len(&other.edges) != len(&m.edges) ||
+            other.tile_stats.samples != m.tile_stats.samples || other.tile_stats.parallel_ != 0 { return 139; }
+        let mut second: AkRoute = zero<AkRoute>();
+        if !ak_nav_path(&other,&mut q,a,b,&mut second) || second.length != path.length ||
+            len(&path.points) != len(&second.points) || second.cost != path.cost { return 140; }
+        for j in 0..len(&path.points) {
+            if ak_geo_length_squared(ak_geo_subtract(path.points[j],second.points[j])) != 0.0 { return 141; }
+        }
+        let far: AkNavKey = AkNavKey(100,50);
+        s.count = 0; ak_tile_focus(&mut s,far,far,1,false);
+        if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,true) || m.tile_stats.evicted != 2 ||
+            len(&m.tiles) != 25 || ak_route_valid(&m,&path) { return 142; }
+        for i in 0..160 { if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,false) { return 143; } }
+        if m.tile_stats.resident != 9 || m.tile_stats.evicted != 18 || ak_nav_loaded(&m,a) { return 144; }
+        s.count = 0; ak_tile_focus(&mut s,far,start,1,true);
+        if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,true) || len(&m.tiles) != 25 ||
+            m.tile_stats.clipped == 0 || !ak_nav_loaded(&m,AkVec3(401.0,0.0,201.0)) { return 145; }
+        return 0;
+    }
+
+    fn probe_tile_actors() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,AkNavSource(1,120.0,60.0,1.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,AkNavSource(2,1.0,1.0,2.0,1.0),AkVec3(2.0,0.0,6.0),0.0);
+        ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(-6.0,0.0,2.0),0.0);
+        let wall: AkEntityId = ak_ecs_id_at(&scene.world,1);
+        scene.world.entities[2].agent = ak_agent_default();
+        let mut task: AkTask = ak_task_default(10,0); task.point.x = 12.0;
+        push(&mut scene.world.entities[2].tasks,task);
+        scene.world.nav_tiles = AkNavTiling(1,16,1,32,1);
+        let mut game: AkGameState = zero<AkGameState>();
+        if !ak_tree_build(&mut scene.world) || ak_ai_open(&mut game.ai,&scene) != 0 || game.ai.mesh.side != 16 { return 146; }
+        let dt: F64 = 1.0/60.0;
+        for i in 0..28 {
+            let before: U64 = game.ai.mesh.tile_stats.built;
+            if !ak_ai_frame(&mut scene,&mut game,dt) || game.ai.mesh.tile_stats.built > before+1 ||
+                game.ai.minds[0].status != 1 { return 147; }
+        }
+        if game.ai.mesh.tile_stats.waits == 0 || game.ai.search.failed != 0 ||
+            game.ai.search.queries != 1 || game.ai.mesh.tile_stats.queued != 0 { return 148; }
+        if !ak_game_set_position(&mut scene,wall,ak_world_make(2.1,0.0,6.0,1024.0),false) ||
+            !ak_ai_frame(&mut scene,&mut game,dt) || game.ai.mesh.tile_stats.invalidated != 1 ||
+            game.ai.mesh.tile_stats.repaths != 0 || game.ai.search.queries != 1 { return 149; }
+        if !ak_game_set_position(&mut scene,wall,ak_world_make(2.0,0.0,2.0,1024.0),false) ||
+            !ak_ai_frame(&mut scene,&mut game,dt) || game.ai.mesh.tile_stats.invalidated != 3 ||
+            game.ai.mesh.tile_stats.repaths != 1 || game.ai.search.queries != 2 { return 150; }
+        let mut archive: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_ai(&mut archive,&mut game.ai,&scene.world) { return 151; }
+        let end: USize = archive.at; archive.at = 32; archive.reading = true;
+        game.ai = zero<AkAiWorld>();
+        if ak_ai_open(&mut game.ai,&scene) != 0 || !ak_sync_ai(&mut archive,&mut game.ai,&scene.world) ||
+            archive.at != end || game.ai.minds[0].moving == 0 || game.ai.minds[0].route.status != 0 { return 152; }
+        for i in 0..360 {
+            if !ak_ai_frame(&mut scene,&mut game,dt) || game.ai.minds[0].status == 3 { return 153; }
+        }
+        if game.ai.minds[0].status != 2 || game.ai.minds[0].position.x < 5.8 { return 154; }
+        scene.world.nav_tiles = AkNavTiling(1,16,1,9,1);
+        scene.world.entities[2].tasks[0].point.x = 33.0;
+        game.ai = zero<AkAiWorld>();
+        if ak_ai_open(&mut game.ai,&scene) != 0 { return 155; }
+        for i in 0..850 {
+            if !ak_ai_frame(&mut scene,&mut game,dt) || game.ai.minds[0].status == 3 ||
+                len(&game.ai.mesh.tiles) > 9 { return 156; }
+        }
+        if game.ai.minds[0].status != 2 || game.ai.mesh.tile_stats.evicted == 0 ||
+            game.ai.minds[0].position.x < 38.5 || game.ai.search.queries < 6 { return 157; }
+        return 0;
+    }
+
     fn main() -> I32 {
+        let stream: I32 = probe_tile_stream();
+        if stream != 0 { return stream; }
+        let actors: I32 = probe_tile_actors();
+        if actors != 0 { return actors; }
+        os_console(utf8_bytes("Tiled navigation, seam costs, streaming pressure, route versions and save restore passed\n"),false);
+        let geometry: I32 = probe_tile_geometry();
+        if geometry != 0 { return geometry; }
         let n: I32 = probe_nav();
         if n != 0 { return n; }
         let mut app: AkEditor = zero<AkEditor>();

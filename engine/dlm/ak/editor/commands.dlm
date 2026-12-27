@@ -2686,7 +2686,7 @@ native {
     // Remote controllers need their height/obstacle patches before the fixed
     // step, even when the editor skips drawing or the viewport is stationary.
     fn ak_editor_play_regions(app: &mut AkEditor) -> Unit {
-        if len(&app.doc.live.scene.world.regions) == 0 { return; }
+        if !ak_nav_tiled(&app.doc.live.scene.world) && len(&app.doc.live.scene.world.regions) == 0 { return; }
         let eye: AkRasterCamera = app.play.camera;
         ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,eye.position,!eye.canvas);
         ak_forest_sync(&mut app.doc.live.scene.world,&app.doc.library,eye.position);

@@ -3,7 +3,7 @@ import ak.ballistics
 
 native {
     fn ak_game_active(game: &AkGameState) -> Bool {
-        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.trails ||
+        return len(&game.nodes) != 0 || len(&game.host.instances) != 0 || len(&game.ai.minds) != 0 || game.ai.mesh.side != 0 || game.trails ||
             len(&game.pools.templates) != 0 || len(&game.damage.members) != 0 || len(&game.arsenal.members) != 0 || game.arsenal.cutting;
     }
 

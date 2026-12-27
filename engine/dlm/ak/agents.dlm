@@ -173,9 +173,13 @@ native {
     }
 
     fn ak_ai_frame(scene: &mut AkScene, game: &mut AkGameState, seconds: F64) -> Bool {
+        let workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        return ak_ai_frame_jobs(scene,game,seconds,&workers);
+    }
+    fn ak_ai_frame_jobs(scene: &mut AkScene, game: &mut AkGameState, seconds: F64, workers: &AkFrameWorkers) -> Bool {
         let ai: &mut AkAiWorld = &mut game.ai;
         ak_ai_orders(&mut scene.world,ai);
-        if !ak_ai_refresh(ai,&*scene,game.elapsed) { game.host.fault = -80; return false; }
+        if !ak_ai_refresh_jobs(ai,&*scene,game.elapsed,workers) { game.host.fault = -80; return false; }
         ak_ai_index(ai,&*scene);
         let regional: Bool = scene.world.simulation.stats.sources != 0;
         let mut count: USize = len(&ai.minds);
@@ -186,6 +190,7 @@ native {
             let m: &mut AkMind = &mut ai.minds[i];
             if !m.enabled { continue; }
             if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,&mut game.host,seconds) { game.host.fault = -83; return false; }
+            if m.route.status == 6 { ai.mesh.tile_stats.waits = ai.mesh.tile_stats.waits+1; }
         }
         for j in 0..count {
             let mut i: USize = j;

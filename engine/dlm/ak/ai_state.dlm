@@ -14,9 +14,9 @@ native {
         bin_x: I32; bin_z: I32; neighbor: USize;
         position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool;
     }
-    record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; }
+    record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; source: AkNavSource; }
     record AkAiWorld repr(C) {
-        mesh: AkNavMesh; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
+        mesh: AkNavMesh; stream: AkNavStream; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
         running: Buffer<USize>;
         bins: Buffer<USize>; watched: Buffer<AkNavWatch>; refresh: F64; builds: U64; changes: U64;
     }
@@ -53,7 +53,7 @@ native {
             push(&mut ai.minds,move mind);
             ai.lookup[cast<USize>(id.index)-1] = len(&ai.minds);
         }
-        if len(&ai.minds) == 0 { return 0; }
+        if len(&ai.minds) == 0 && world.nav_tiles.mode != 1 { return 0; }
         let mut buckets: USize = 64;
         while buckets < len(&ai.minds)*2 { buckets = buckets*2; }
         resize(&mut ai.bins,buckets);
@@ -63,15 +63,98 @@ native {
             if e.surface_nav.kind == 5 || e.agent.mode != 0 { continue; }
             let b: USize = ak_physics_body_slot(&scene.physics,id);
             if e.surface_nav.kind != 0 || e.terrain.cells != 0 || (b < len(&scene.physics.bodies) && scene.physics.bodies[b].kind == 0) {
-                push(&mut ai.watched,AkNavWatch(id,e.transform.value,ak_ecs_position(e)));
+                push(&mut ai.watched,AkNavWatch(id,e.transform.value,ak_ecs_position(e),e.surface_nav));
             }
+        }
+        if ak_nav_tiled(world) {
+            if !ak_tile_open(&mut ai.stream,&mut ai.mesh,scene) { return -80; }
+            return 0;
         }
         if !ak_nav_bake(&mut ai.mesh,scene) { return -80; }
         ai.builds = 1;
         return 0;
     }
 
+    fn ak_ai_dirty(ai: &mut AkAiWorld, at: USize) -> Bool {
+        if at >= len(&ai.stream.index.sources) { return false; }
+        let b: AkAabb = ai.stream.index.sources[at];
+        if b.maximum.x <= b.minimum.x && b.maximum.z <= b.minimum.z { return false; }
+        return ak_tile_invalidate(&mut ai.mesh,b);
+    }
+
+    fn ak_ai_tiles(ai: &mut AkAiWorld, scene: &AkScene, workers: &AkFrameWorkers) -> Bool {
+        let w: &AkWorld = &scene.world;
+        let mut dirty: Bool = ak_tile_field(&mut ai.stream,&mut ai.mesh,scene);
+        let mut changed: Buffer<USize> = zero<Buffer<USize>>();
+        for i in 0..len(&ai.watched) {
+            let item: &mut AkNavWatch = &mut ai.watched[i];
+            if item.id.index == 0 { continue; }
+            let at: USize = cast<USize>(item.id.index)-1;
+            if ak_ecs_row(w,item.id) == 0 { item.id = zero<AkEntityId>(); push(&mut changed,at); continue; }
+            let e: &AkEntity = &w.entities[at];
+            let t: AkEulerTransform = e.transform.value;
+            let pos: AkWorldPosition = ak_ecs_position(e);
+            let n: AkNavSource = e.surface_nav;
+            if n.kind == item.source.kind && n.width == item.source.width && n.height == item.source.height &&
+                n.depth == item.source.depth && n.cost == item.source.cost &&
+                ak_geo_length_squared(ak_world_relative(pos,item.position,1024.0)) < 0.000001 &&
+                ak_geo_length_squared(ak_geo_subtract(t.rotation,item.pose.rotation)) < 0.000001 &&
+                ak_geo_length_squared(ak_geo_subtract(t.scale,item.pose.scale)) < 0.000001 { continue; }
+            item.pose = t; item.position = pos; item.source = n;
+            push(&mut changed,at);
+        }
+        if dirty || len(&changed) != 0 {
+            for i in 0..len(&changed) { if ak_ai_dirty(ai,changed[i]) { dirty = true; } }
+            if !ak_tile_reindex(&mut ai.stream,&mut ai.mesh,scene) { return false; }
+            for i in 0..len(&changed) { if ak_ai_dirty(ai,changed[i]) { dirty = true; } }
+        }
+
+        ai.stream.count = 0;
+        let rings: I32 = cast<I32>(ai.stream.cfg.radius);
+        for i in 0..len(&ai.minds) {
+            let mind: &AkMind = &ai.minds[i];
+            if !mind.enabled || ak_ecs_row(w,mind.id) == 0 || !ak_region_awake(w,mind.id) { continue; }
+            let e: &AkEntity = &w.entities[cast<USize>(mind.id.index)-1];
+            let start: AkVec3 = ak_world_relative(ak_ecs_position(e),ai.mesh.origin,1024.0);
+            let a: AkNavKey = ak_tile_key(&ai.mesh,start);
+            let mut b: AkNavKey = a;
+            if mind.moving != 0 {
+                b = ak_tile_key(&ai.mesh,ak_nav_leg(&ai.mesh,start,mind.destination));
+            }
+            ak_tile_focus(&mut ai.stream,a,b,rings,!ak_tile_same(a,b));
+        }
+        ak_tile_anchors(&mut ai.stream,&ai.mesh,scene);
+        if ai.stream.count == 0 && ai.stream.cfg.mode == 1 && len(&ai.minds) == 0 {
+            let mut p: AkWorldPosition = ai.mesh.origin;
+            for i in 0..len(&w.order) {
+                let e: &AkEntity = &w.entities[cast<USize>(w.order[i])-1];
+                if (e.components & U32(5)) == 5 { p = ak_ecs_position(e); break; }
+            }
+            let a: AkNavKey = ak_tile_key(&ai.mesh,ak_world_relative(p,ai.mesh.origin,1024.0));
+            ak_tile_focus(&mut ai.stream,a,a,rings,false);
+        }
+
+        let epoch: U64 = ai.mesh.epoch;
+        if !ak_tile_pump(&mut ai.stream,&mut ai.mesh,scene,workers,dirty,false) { return false; }
+        if epoch == ai.mesh.epoch { return true; }
+        ai.builds = ai.builds+1;
+        for i in 0..len(&ai.minds) {
+            let r: &mut AkRoute = &mut ai.minds[i].route;
+            if r.status != 1 { continue; }
+            if ak_route_valid(&ai.mesh,&*r) { r.epoch = ai.mesh.epoch; continue; }
+            r.status = 0; r.length = 0.0; r.cursor = 0;
+            resize(&mut r.points,0); resize(&mut r.tiles,0);
+            if ai.minds[i].moving != 0 { ai.mesh.tile_stats.repaths = ai.mesh.tile_stats.repaths+1; }
+        }
+        return true;
+    }
+
     fn ak_ai_refresh(ai: &mut AkAiWorld, scene: &AkScene, now: F64) -> Bool {
+        let workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        return ak_ai_refresh_jobs(ai,scene,now,&workers);
+    }
+    fn ak_ai_refresh_jobs(ai: &mut AkAiWorld, scene: &AkScene, now: F64, workers: &AkFrameWorkers) -> Bool {
+        if ai.mesh.side != 0 { return ak_ai_tiles(ai,scene,workers); }
         if now < ai.refresh { return true; }
         ai.refresh = now+0.125;
         let mut changed: Bool = false;

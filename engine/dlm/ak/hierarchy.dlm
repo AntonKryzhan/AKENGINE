@@ -170,11 +170,12 @@ native {
         world.hierarchy = zero<AkTreeJobs>();
         let n: USize = len(&world.order);
         resize(&mut world.tree,0);
-        resize(&mut world.regions,0);
+        resize(&mut world.regions,0); resize(&mut world.nav_agents,0);
         let mut linked: Bool = false;
         for i in 0..n {
             let at: USize = cast<USize>(world.order[i])-1;
             if len(&world.entities[at].terrain.palette) != 0 && !ak_palette_valid(&*world,at) { return false; }
+            if world.entities[at].agent.mode != 0 { push(&mut world.nav_agents,world.order[i]); }
             let region: AkRegionSource = world.entities[at].region;
             if region.mode != 0 {
                 if !ak_region_valid(region) || (world.entities[at].components & U32(1)) == 0 || world.entities[at].family.detail != 0 { return false; }
