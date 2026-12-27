@@ -258,6 +258,9 @@ native {
         let motion: AkForestDynamics = ak_forest_dynamics(&t.nodes);
         lib.ground.tiles[row].motion = motion;
         resize(&mut lib.ground.tiles[row].responsive,0);
+        // Both samplers append ground cover after the canopy. Keep its range
+        // per tile: the same TreeGen mesh may also be used as a solid tree.
+        let mut cover: USize = 0;
         if motion.enabled && !lib.ground.interactive {
             lib.ground.interactive = true;
             let mut stump: AkMeshMaterial = ak_mesh_material(AkVec3(0.31,0.158,0.057));
@@ -281,6 +284,7 @@ native {
             } else if pt.asset != 0 && pt.asset <= len(&t.nodes) {
                 let mut asset: USize = pt.asset;
                 if t.nodes[asset-1].kind == 128 {
+                    if cover == 0 { cover = len(&lib.ground.tiles[row].objects)+1; }
                     let layer: AkLandNode = t.nodes[asset-1];
                     let custom: USize = t.nodes[layer.b-1].b;
                     if custom != 0 { asset = custom; }
@@ -358,6 +362,9 @@ native {
             }
             push(&mut lib.ground.tiles[row].objects,AkGroundItem(b,pos,rot,size));
         }
+        let tile: &mut AkGroundTile = &mut lib.ground.tiles[row];
+        tile.cover_end = len(&tile.objects); tile.cover_begin = tile.cover_end;
+        if cover != 0 { tile.cover_begin = cover-1; }
     }
 
     fn ak_ground_cover_points(seeds: &Buffer<AkGroundSeed>, ring: I32, seed: USize, t: &AkTerrain) -> Buffer<AkGrovePoint> {
@@ -478,7 +485,10 @@ native {
             if !tile.valid || tile.shape.binding.mesh >= len(&lib.meshes) { return; }
             if tile.static_owner == 0 && (tile.x < f.x-1 || tile.x > f.x+1 || tile.z < f.z-1 || tile.z > f.z+1) { return; }
             // Share the local-space capsules once per species across the active ring.
-            for j in 0..len(&tile.objects) {
+            let skip: USize = tile.cover_end-tile.cover_begin;
+            for index in 0..len(&tile.objects)-skip {
+                let mut j: USize = index;
+                if j >= tile.cover_begin { j = j+skip; }
                 if live && j < len(&world.foliage.grid.tiles[i].slots) && world.foliage.grid.tiles[i].slots[j] != 0 { continue; }
                 let item: AkGroundItem = tile.objects[j];
                 let idx: USize = item.binding.mesh;

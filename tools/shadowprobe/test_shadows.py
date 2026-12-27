@@ -101,6 +101,40 @@ def gpu(root, level, editor, player):
     print("Screen-space contacts, coarse fallback and empty light list OK")
 
 
+def volumetric(root, player):
+    level = scene(root)
+    base = level.read_text(encoding="utf-8").replace("AKSCENE 6", "AKSCENE 38")
+    fog = "environment 0 15 0 1.2 0.45 0 0.14 0.06 0 -0.5 0.05 0.36\n"
+    lamp = 'entity 8 1 "Lamp" 2.5 3.5 2 0 0 0 1 1 1\nlight 8 1 point 140 1 0.96 0.88 15 20 35\n'
+    base = base.replace("entity 1 1", fog+"entity 1 1")+lamp
+    settings = "volumetric 1 1.5 2 1 0.48 0.2 0.8 1 0.4 0.25 0.1 35 0.5 0.5 24\n"
+
+    def render(record, *args, slices=24, renderer="vulkan-deferred"):
+        level.write_text(base+record, encoding="utf-8")
+        rows, pixels = capture(player, level, *args, renderer=renderer, frames=1)
+        assert rows[0]["volumeSlices"] == slices
+        return rows[0]["lightingBufferBytes"], pixels
+
+    size, lit = render(settings)
+    legacy = render("", slices=48)
+    defaults = "volumetric 1 0.62 1 1 0.63 0.36 1 1 1 1 0 600 0 0 48\n"
+    assert size < legacy[0] and legacy == render(defaults, slices=48)
+    off = render(settings.replace("volumetric 1", "volumetric 0"), slices=0)
+    assert off == render(settings, "--no-volumetrics", slices=0) and off[0] < size
+    assert off[0] < render(settings, "--volume-slices", "16", slices=16)[0] < size
+    for changed in ("1.5 0 1", "1.5 2 0"):
+        _, image = render(settings.replace("1.5 2 1", changed))
+        assert sum(a > b for a, b in zip(lit, image)) > 1000
+    assert lit != render(settings.replace("0.1 35", "32 35"))[1]
+    assert lit != render(settings.replace("0.8 1", "0 1"))[1]
+    for mode in ("vulkan-forward-plus", "vulkan-hybrid"):
+        _, image = render(settings, renderer=mode)
+        assert sum(abs(a-b) for a, b in zip(lit, image)) < len(lit)
+    base = base.replace("1.2 0.45 0 0.14", "1.2 0.80 0 0.14")
+    assert render(settings)[1] != render(settings.replace("0.5 24", "0 24"))[1]
+    print("Sky volumetrics, directional and local gain, range, cloud shadows and slice budgets OK")
+
+
 def local_lights(root, editor, player):
     level = scene(root, sun=False)
     base = level.read_text(encoding="utf-8")
@@ -431,6 +465,7 @@ def main():
             gpu(root, level, args.editor, args.player)
             vt_shadows(root, args.player)
             local_lights(root, args.editor, args.player)
+            volumetric(root, args.player)
             probes(root, args.editor, args.player)
         if args.rt:
             ray_queries(root, args.editor, args.player)

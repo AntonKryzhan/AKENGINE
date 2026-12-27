@@ -438,19 +438,58 @@ native {
         return AkCelestial(sun,ak_horizon(lp+lon*rad*0.000001+psi,lat*rad*0.000001,ob,sid,phi,6378137.0/dist,north));
     }
 
+    // Direct froxel scattering. Extinction stays in the shared weather model.
+    // 0..2 scatter / sun / local gain, 3..4 Henyey-Greenstein g, 5 shadow
+    // strength, 6..8 linear tint, 9..11 near / far / fade (m), 12 cloud
+    // occlusion, 13 depth slices (zero follows Graphics).
+    record AkVolumeLighting repr(C) { enabled: Bool; values: Array<F32,14>; }
+
+    fn ak_volume_defaults() -> AkVolumeLighting {
+        return AkVolumeLighting(true,array<Array<F32,14>>(0.62,1.0,1.0,0.63,0.36,1.0,1.0,1.0,1.0,0.0,600.0,0.0,0.0,0.0));
+    }
+
+    fn ak_volume_limit(k: USize, upper: Bool) -> F32 {
+        if k >= 14 { return 0.0; }
+        if !upper {
+            if k == 3 || k == 4 { return -0.95; }
+            if k == 10 { return 0.1; }
+            return 0.0;
+        }
+        let high: Array<F32,14> = array<Array<F32,14>>(8.0,8.0,8.0,0.95,0.95,1.0,4.0,4.0,4.0,599.9,600.0,300.0,1.0,64.0);
+        return high[k];
+    }
+
+    fn ak_volume_valid(v: AkVolumeLighting) -> Bool {
+        for k in 0..14 {
+            let n: F32 = v.values[k];
+            if !(n >= ak_volume_limit(k,false) && n <= ak_volume_limit(k,true)) { return false; }
+        }
+        let layers: F32 = v.values[13];
+        return v.values[9]+0.1 <= v.values[10] && (layers == 0.0 || (layers >= 16.0 && layers == floor(layers)));
+    }
+
     record AkWeather repr(C) {
         enabled: Bool; hour: F32; cycle: F32; haze: F32; clouds: F32; wind: F32;
-        fog: F32; falloff: F32; floor_: F32; water: Bool; level: F32; waves: F32; absorption: F32; geo: AkGeoClock;
+        fog: F32; falloff: F32; floor_: F32; water: Bool; level: F32; waves: F32; absorption: F32; geo: AkGeoClock; volume: AkVolumeLighting;
     }
     record AkSkyFrame repr(C) {
         settings: AkWeather; eye: AkVec3; sun: AkVec3; tint: AkVec3; day: F32; seconds: F32; strength: F32; moon: AkVec3; phase: F32;
     }
 
     fn ak_weather_default() -> AkWeather {
-        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36,zero<AkGeoClock>());
+        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36,zero<AkGeoClock>(),ak_volume_defaults());
+    }
+
+    fn ak_volume_custom(w: AkWeather) -> Bool {
+        if !w.enabled { return false; }
+        if !w.volume.enabled { return true; }
+        let d: AkVolumeLighting = ak_volume_defaults();
+        for k in 0..14 { if w.volume.values[k] != d.values[k] { return true; } }
+        return false;
     }
 
     fn ak_weather_valid(w: AkWeather) -> Bool {
+        if !ak_volume_valid(w.volume) { return false; }
         if (w.geo.active || w.geo.values[3] != 0.0) && !ak_geo_clock_valid(w.geo) { return false; }
         return w.hour >= 0.0 && w.hour <= 24.0 && w.cycle >= 0.0 && w.cycle <= 864000.0 &&
             w.haze >= 0.0 && w.haze <= 10.0 && w.clouds >= 0.0 && w.clouds <= 1.0 && abs(w.wind) <= 100.0 &&
@@ -557,8 +596,22 @@ native {
         let depth: F32 = f.settings.fog*ak_fog_integral(f,ray,length_);
         let trans: F32 = exp(-depth);
         let mu: F32 = ak_math_clamp(ak_geo_dot(ray,f.sun),-1.0,1.0);
+        // The CPU preview integrates unshadowed sunlight. Vulkan additionally
+        // samples the local light grid, shadow maps and moving cloud layer.
+        let v: Array<F32,14> = f.settings.volume.values;
+        let mut gain: F32 = v[0]*v[1];
+        if !f.settings.volume.enabled { gain = 0.0; }
+        if gain > 0.0 && (v[9] > 0.0 || v[10] < 600.0 || v[11] > 0.0) {
+            let fade: F32 = ak_geo_min_scalar(v[11],(v[10]-v[9])*0.5);
+            let near: F32 = ak_geo_min_scalar(length_,v[9]+fade*0.5);
+            let far: F32 = ak_geo_min_scalar(length_,v[10]-fade*0.5);
+            let a: F32 = exp(-f.settings.fog*ak_fog_integral(f,ray,near));
+            let b: F32 = exp(-f.settings.fog*ak_fog_integral(f,ray,far));
+            gain = gain*ak_math_saturate((a-b)/ak_geo_max_scalar(1.0-trans,0.000001));
+        }
+        let tint: AkVec3 = AkVec3(f.tint.x*v[6],f.tint.y*v[7],f.tint.z*v[8]);
         let scatter: AkVec3 = ak_geo_add(ak_geo_scale(AkVec3(0.46,0.63,0.86),0.027+0.83*f.day),
-            ak_geo_scale(f.tint,ak_phase_mie(mu,0.63)*f.strength*0.62));
+            ak_geo_scale(tint,ak_phase_mie(mu,v[3])*f.strength*gain));
         return ak_geo_add(ak_geo_scale(rgb,trans),ak_geo_scale(scatter,1.0-trans));
     }
 

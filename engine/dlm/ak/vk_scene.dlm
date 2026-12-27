@@ -1256,6 +1256,14 @@ native {
                 scene.gpu.words[6317] = bits(ambient.x);
                 scene.gpu.words[6318] = bits(ambient.y);
                 scene.gpu.words[6319] = bits(ambient.z);
+                // Spare packet slots before the visibility counters. A zero
+                // offset retains the old path without loading any parameters.
+                if !w.volume.enabled { scene.gpu.words[22] = 1; }
+                else if ak_volume_custom(w) {
+                    scene.gpu.words[21] = cast<U32>(len(&scene.gpu.words));
+                    scene.gpu.words[22] = cast<U32>(w.volume.values[13]);
+                    for k in 0..13 { push(&mut scene.gpu.words,bits(w.volume.values[k])); }
+                }
             }
         }
         return move scene;

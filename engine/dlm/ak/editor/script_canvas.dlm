@@ -213,7 +213,7 @@ native {
     }
 
     fn ak_component_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
-        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return; }
+        if vp.w < 388 || vp.h < 490 || ((app.land.open || app.sky_panel) && !app.play.active && vp.w < 846) { return; }
         if !app.play.panel {
             ak_ui_button(canvas,ak_component_button(vp),"Systems",false,true);
             return;
@@ -249,7 +249,7 @@ native {
     }
 
     fn ak_component_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, button: U32) -> Bool {
-        if vp.w < 388 || vp.h < 490 || (app.land.open && !app.play.active && vp.w < 846) { return false; }
+        if vp.w < 388 || vp.h < 490 || ((app.land.open || app.sky_panel) && !app.play.active && vp.w < 846) { return false; }
         if button == 1 && ak_rect_hit(ak_module_button(vp),x,y) { ak_choose_scripts(app); return true; }
         if button == 1 && ak_rect_hit(ak_physics_button(vp),x,y) { ak_editor_physics_panel(app); return true; }
         if button == 1 && ak_rect_hit(ak_pool_button(vp),x,y) { ak_editor_pool_panel(app); return true; }

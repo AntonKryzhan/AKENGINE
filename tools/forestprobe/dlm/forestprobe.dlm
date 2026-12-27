@@ -631,6 +631,137 @@ native {
     }
 
 
+    fn forest_shared() -> I32 {
+        let mut s: AkLandStudio = zero<AkLandStudio>();
+        ak_land_init(&mut s); s.page = 5;
+        if !ak_forest_add(&mut s,true) || !ak_forest_tree(&mut s,6) { return 175; }
+        let a: AkForestSelection = ak_forest_selection(&s);
+        let b: USize = ak_recipe_node(&mut s,124,a.scale,a.mix,150.0,1.0,6,9);
+        let n: USize = len(&s.nodes);
+        s.forest.biome = 1; s.forest.species = 1;
+        if !ak_forest_link(&mut s,utf8_bytes("builtin:cube"),false,true,false) { return 176; }
+        let now: AkForestSelection = ak_forest_selection(&s);
+        if now.output != b || now.entries != 2 || s.nodes[b-1].b == a.mix ||
+            s.nodes[a.output-1].b != a.mix || len(&s.nodes) != n+3 ||
+            s.nodes[s.nodes[now.mix-1].a-1].kind != 77 { return 177; }
+        // A shared suffix and a new source require three slots. Reject the
+        // operation before the first write if that budget is unavailable.
+        resize(&mut s.nodes,n); s.nodes[b-1].b = a.mix;
+        for i in n..190 { ak_recipe_node(&mut s,96,0,0,9.0,1.0,2,1); }
+        if ak_forest_link(&mut s,utf8_bytes("builtin:cube"),false,true,false) ||
+            s.nodes[b-1].b != a.mix || len(&s.nodes) != 190 { return 178; }
+        // A later height graph has different absolute indices after replacing
+        // a procedural tree. Its actual inputs and authored surface are intact.
+        let mut graph: AkLandStudio = zero<AkLandStudio>();
+        ak_land_init(&mut graph); graph.page = 5;
+        if !ak_forest_add(&mut graph,true) || !ak_forest_tree(&mut graph,0) { return 179; }
+        let noise: USize = ak_recipe_node(&mut graph,1,0,0,2.0,4.0,0,0);
+        ak_recipe_node(&mut graph,12,noise,0,2.0,3.0,1,0);
+        let mut before: AkTerrain = zero<AkTerrain>();
+        for i in 0..len(&graph.nodes) { push(&mut before.nodes,graph.nodes[i]); }
+        if !ak_forest_link(&mut graph,utf8_bytes("builtin:cube"),false,true,false) ||
+            len(&graph.nodes)+20 != len(&before.nodes) || !ak_forest_same_land(&graph,&before) { return 180; }
+        graph.nodes[noise-21].amount = 3.0;
+        if ak_forest_same_land(&graph,&before) { return 181; }
+        return 0;
+    }
+
+    fn forest_palette(path: Slice<U8>, infinite: Bool) -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        let at: USize = ak_settings_parent(path);
+        let source: Slice<U8> = slice(&path,at,len(path)-at);
+        app.doc.root = ak_text_copy(slice(&path,0,at));
+        let origin: AkWorldPosition = ak_world_make(0.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut app.doc,false) || !ak_land_create(&mut app.doc,origin,64.0,32,1.0,17) { return 151; }
+        let count: USize = len(&app.doc.live.scene.world.order);
+        if !ak_land_palette_set(&mut app.doc,true,20,source) || !ak_land_palette_set(&mut app.doc,false,6,source) ||
+            len(&app.doc.live.scene.world.order) != count+1 { return 152; }
+        let id: AkEntityId = ak_land_palette_id(&app.doc,true,20);
+        if id.index == 0 || id.index != ak_land_palette_id(&app.doc,false,6).index { return 153; }
+        let vp: AkRect = AkRect(0,0,720,400);
+        if !forest_click(&mut app,vp,ak_land_button(vp,0)) || !ak_forest_slot(&mut app,source,false,false) ||
+            app.terrain.page != 5 || ak_forest_selection(&app.terrain).entries != 1 || len(&app.terrain.nodes) != 10 ||
+            !ak_land_history(&mut app.terrain,false) || ak_forest_selection(&app.terrain).count != 0 { return 154; }
+        if !ak_forest_slot(&mut app,source,true,false) { return 172; }
+        let grass: AkForestSelection = ak_forest_selection(&app.terrain);
+        if grass.covers != 1 || app.terrain.nodes[grass.mix-1].amount != 0.0 || !ak_land_history(&mut app.terrain,false) ||
+            ak_forest_selection(&app.terrain).count != 0 { return 173; }
+        if infinite {
+            resize(&mut app.terrain.nodes,0);
+            ak_recipe_node(&mut app.terrain,1,0,0,2.0,4.0,0,0);
+            ak_recipe_node(&mut app.terrain,12,1,0,2.0,3.0,1,0);
+            ak_recipe_node(&mut app.terrain,81,2,0,1.0,17.0,2,0);
+            ak_land_preview(&mut app.terrain);
+        }
+        if !ak_forest_add(&mut app.terrain,!infinite) || !forest_click(&mut app,vp,ak_forest_box(vp,1,1,6)) { return 155; }
+        let first: AkForestSelection = ak_forest_selection(&app.terrain);
+        app.terrain.nodes[first.mix-1].amount = 0.7;
+        app.terrain.nodes[first.mix-1].detail = 1.4;
+        app.terrain.nodes[first.band-1].amount = -100.0;
+        ak_land_preview(&mut app.terrain);
+        if !forest_click(&mut app,vp,ak_forest_box(vp,8,0,3)) || !app.terrain.forest.library ||
+            !ak_forest_press(&mut app,vp,31,162,1) || app.terrain.forest.library_page != 3 { return 156; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,720,400) { return 157; }
+        ak_land_draw(&mut canvas,&app,vp);
+        if os_arg_count() == 2 && !infinite && ak_raster_save(&canvas.frame,utf8_bytes("palette.bmp")) != 0 { return 158; }
+        if !forest_click(&mut app,vp,ak_forest_library_box(vp,7,2)) || app.terrain.forest.library ||
+            app.terrain.nodes[first.mix-1].amount != 0.7 || app.terrain.nodes[first.mix-1].detail != 1.4 ||
+            app.terrain.nodes[app.terrain.nodes[first.mix-1].a-1].kind != 77 || ak_forest_selection(&app.terrain).entries != 1 { return 159; }
+        // Replacing a generated recipe prunes only its private ancestors. Undo
+        // restores the entire species, including the artist's original tree.
+        let base: USize = len(&app.terrain.nodes);
+        if !ak_forest_tree(&mut app.terrain,0) || !ak_forest_drop_at(&mut app,vp,115,171,source) ||
+            len(&app.terrain.nodes) != base+2 || !ak_land_history(&mut app.terrain,false) ||
+            len(&app.terrain.nodes) != base+22 || !ak_land_history(&mut app.terrain,true) ||
+            !ak_forest_remove(&mut app.terrain,1) || len(&app.terrain.nodes) != base { return 160; }
+        if !forest_click(&mut app,vp,ak_forest_box(vp,1,4,6)) || !forest_click(&mut app,vp,ak_forest_box(vp,8,1,3)) ||
+            !forest_click(&mut app,vp,ak_forest_box(vp,2,6,8)) || !forest_click(&mut app,vp,ak_forest_library_box(vp,3,1)) { return 161; }
+        let second: AkForestSelection = ak_forest_selection(&app.terrain);
+        if second.covers != 1 || second.custom == 0 || app.terrain.nodes[second.floor_id-1].amount != 2.0 ||
+            !ak_land_history(&mut app.terrain,false) || ak_forest_selection(&app.terrain).covers != 0 ||
+            !ak_land_history(&mut app.terrain,true) { return 162; }
+        app.terrain.nodes[second.floor_id-1].detail = 750.0;
+        app.terrain.nodes[second.sizes-1].amount = 0.08; app.terrain.nodes[second.sizes-1].detail = 0.12;
+        if !forest_click(&mut app,vp,ak_forest_box(vp,8,2,3)) || !ak_forest_drop_at(&mut app,vp,90,160,source) ||
+            app.terrain.nodes[second.floor_id-1].detail != 750.0 || app.terrain.nodes[second.sizes-1].detail != 0.12 ||
+            len(&app.terrain.nodes) != base+5 { return 163; }
+        let preview: USize = len(&app.terrain.points);
+        if os_arg_count() == 2 && !infinite {
+            ak_land_draw(&mut canvas,&app,vp);
+            if ak_raster_save(&canvas.frame,utf8_bytes("custom-cover.bmp")) != 0 { return 174; }
+        }
+        if !forest_click(&mut app,vp,ak_forest_box(vp,9,3,4)) || len(&app.doc.live.scene.world.order) != count+1 ||
+            ak_land_palette_id(&app.doc,true,20).index != id.index || ak_land_palette_id(&app.doc,false,6).index != id.index ||
+            app.terrain.nodes[second.custom-1].amount != cast<F32>(id.index) { return 164; }
+        if !ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,origin,true) || len(&app.doc.library.ground.tiles) == 0 { return 165; }
+        let mesh: USize = app.doc.library.bindings[cast<USize>(id.index)-1].mesh;
+        if mesh == 0 || app.doc.library.meshes[mesh].canopy.key == 0 || preview == 0 ||
+            len(&app.doc.library.ground.tiles[0].objects) != preview { return 166; }
+        let mut cover: USize = 0;
+        for i in 0..preview {
+            let item: AkGroundItem = app.doc.library.ground.tiles[0].objects[i];
+            if item.binding.mesh != mesh { return 167; }
+            if item.scale.y <= 0.13 { cover = cover+1; }
+        }
+        if cover == 0 || cover == preview { return 168; }
+        let mut system: AkCharacterSystem = zero<AkCharacterSystem>();
+        resize(&mut system.controllers,1);
+        ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut system);
+        let mut trees: USize = 0;
+        for i in 0..len(&app.doc.library.ground.tiles) {
+            let tile: &AkGroundTile = &app.doc.library.ground.tiles[i];
+            if tile.cover_end != len(&tile.objects) || (i == 0 && tile.cover_begin != preview-cover) { return 170; }
+            trees = trees+tile.cover_begin;
+        }
+        if len(&system.field.plants) != trees { return 171; }
+        // A palette still owns the hidden source after deleting the last biome.
+        if !forest_click(&mut app,vp,ak_forest_box(vp,0,7,8)) || !forest_click(&mut app,vp,ak_forest_box(vp,9,3,4)) ||
+            ak_ecs_row(&app.doc.live.scene.world,id) == 0 || !ak_land_palette_set(&mut app.doc,true,20,utf8_bytes("")) ||
+            !ak_land_palette_set(&mut app.doc,false,6,utf8_bytes("")) || len(&app.doc.live.scene.world.order) != count { return 169; }
+        return 0;
+    }
+
     fn main() -> I32 {
         let result: I32 = forest_spacing();
         if result != 0 { return result; }
@@ -642,8 +773,14 @@ native {
             if !ak_edit_equal(&flag,utf8_bytes("--capture")) { return 20; }
         }
         let path: Buffer<U8> = os_arg(0);
+        let shared: I32 = forest_shared();
+        if shared != 0 { return shared; }
         let ui: I32 = forest_editor(slice(&path,0,len(&path)));
         if ui != 0 { return ui; }
+        for i in 0..2 {
+            let palette: I32 = forest_palette(slice(&path,0,len(&path)),i == 1);
+            if palette != 0 { return palette; }
+        }
         for i in 0..6 {
             let check: I32 = forest_world(slice(&path,0,len(&path)),i%2 == 1,i >= 2,i >= 4);
             if check != 0 { return check; }

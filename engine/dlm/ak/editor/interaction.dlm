@@ -163,13 +163,15 @@ native {
                 (app.health.open && app.play.panel && app.field_ >= 282 && app.field_ <= 295) ||
                 (app.pools.open && app.play.panel && app.field_ >= 266 && app.field_ <= 268) ||
                 (app.query.open && app.play.panel && (app.field_ == 264 || app.field_ == 265)) ||
-                (app.sky_panel && ((app.field_ >= 920 && app.field_ < 930) || (app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
+                (app.sky_panel && ((app.field_ >= 940 && app.field_ < 954) || (app.field_ >= 920 && app.field_ < 930) || (app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
                 (app.land.open && app.field_ >= 800 && app.field_ <= 816);
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) {
                 if !overlay { return; }
-                if app.sky_panel && !ak_rect_hit(AkRect(layout.viewport.x+8,layout.viewport.y+7,270,400),x,y) { return; }
-                if app.land.open && y >= layout.viewport.y+70 && x >= layout.viewport.x+253 { return; }
+                if app.sky_panel && !ak_rect_hit(AkRect(layout.viewport.x+8,layout.viewport.y+7,270,400),x,y) &&
+                    !(app.sky_page == 0 && ak_sky_panel_hit(&*app,layout.viewport,x,y)) { return; }
+                if app.land.open && y >= layout.viewport.y+70 && x >= layout.viewport.x+253 &&
+                    !(ak_land_palette_inside(&app.terrain,layout.viewport,x,y) && ak_land_selected(&app.doc)) { return; }
             }
         }
         app.terrain.focused = false;

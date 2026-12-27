@@ -223,6 +223,7 @@ native {
     }
 
     fn ak_weather_value(w: AkWeather, i: USize) -> F32 {
+        if i >= 13 && i < 27 { return w.volume.values[i-13]; }
         if i >= 11 { return 0.0; }
         let v: Array<F32,11> = array<Array<F32,11>>(w.hour,w.cycle,w.haze,w.clouds,w.wind,w.fog,w.falloff,w.floor_,w.level,w.waves,w.absorption);
         return v[i];
@@ -288,15 +289,38 @@ native {
             else if key == 8 { w.level = value; }
             else if key == 9 { w.waves = value; }
             else if key == 10 { w.absorption = value; }
+            else if key >= 13 && key < 27 { w.volume.values[key-13] = value; }
+            else if key == 27 {
+                w.volume.enabled = value != 0.0;
+                if w.volume.enabled && w.fog == 0.0 { w.fog = 0.007; }
+            }
             else { return original; }
         }
         return w;
     }
 
     fn ak_weather_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if key > 12 || !is_finite(value) { return false; }
+        if key > 27 || !is_finite(value) || (key == 27 && value != 0.0 && value != 1.0) { return false; }
         let w: AkWeather = ak_weather_adjust(doc.live.scene.world.weather,key,value);
         if !ak_weather_valid(w) { return ak_edit_fail(doc,"Environment value out of range",utf8_bytes(""),0); }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.weather = w;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_weather_rays(doc: &mut AkDocument, reset: Bool) -> Bool {
+        let mut w: AkWeather = doc.live.scene.world.weather;
+        if reset && !ak_volume_custom(w) { return true; }
+        if !ak_weather_valid(w) { w = ak_weather_default(); }
+        w.enabled = true;
+        w.volume = ak_volume_defaults();
+        if !reset {
+            // Keep the author's time, sky colour and nonzero fog density.
+            if w.fog == 0.0 { w.fog = 0.007; }
+            w.volume.values[0] = 0.85; w.volume.values[1] = 1.45; w.volume.values[3] = 0.76;
+            w.volume.values[7] = 0.94; w.volume.values[8] = 0.81;
+            w.volume.values[10] = 240.0; w.volume.values[11] = 3.0; w.volume.values[12] = 0.65;
+        }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         next.scene.world.weather = w;
         return ak_edit_apply(doc,move next,false,false);
@@ -325,12 +349,15 @@ native {
         if ak_text_equal(input,utf8_bytes("sea calm")) { return ak_weather_sea(doc,0); }
         if ak_text_equal(input,utf8_bytes("sea swell")) { return ak_weather_sea(doc,1); }
         if ak_text_equal(input,utf8_bytes("sea gale")) { return ak_weather_sea(doc,2); }
-        let names: Array<Utf8,13> = array<Array<Utf8,13>>("hour","cycle","haze","clouds","wind","fog","falloff","floor",
-            "level","waves","absorption","sky","water");
+        if ak_text_equal(input,utf8_bytes("rays god")) { return ak_weather_rays(doc,false); }
+        if ak_text_equal(input,utf8_bytes("rays reset")) { return ak_weather_rays(doc,true); }
+        let names: Array<Utf8,28> = array<Array<Utf8,28>>("hour","cycle","haze","clouds","wind","fog","falloff","floor",
+            "level","waves","absorption","sky","water","scattering","sun_gain","local_gain","sun_g","local_g","shadow_weight",
+            "ray_red","ray_green","ray_blue","ray_start","ray_end","ray_fade","cloud_shadow","volume_slices","volumetric");
         let value: F32 = ak_scene_f32(input,&mut cursor);
         ak_scene_skip_space(input,&mut cursor);
         if !cursor.valid || cursor.next != len(input) { return false; }
-        for i in 0..13 {
+        for i in 0..28 {
             if ak_scene_equals(input,cmd,utf8_bytes(names[i])) { return ak_weather_edit(doc,i,value); }
         }
         return false;

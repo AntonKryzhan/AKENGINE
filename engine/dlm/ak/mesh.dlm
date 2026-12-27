@@ -46,7 +46,7 @@ native {
         rays: U32; ray_range: USize;
         gi_rays: U32; gi_history: U32; no_restir: Bool; no_svgf: Bool;
         probes: U32; probe_spacing: USize; probe_budget: USize; raw_probes: Bool;
-        forward_plus: Bool; local_faces: USize; no_local: Bool; no_grid: Bool; no_volume: Bool; volume_slices: USize;
+        forward_plus: Bool; local_faces: USize; no_local: Bool; no_grid: Bool; no_volume: Bool; volume_override: Bool; volume_slices: USize;
         shadow_pages: USize; no_shadows: Bool; no_pcss: Bool; no_contact: Bool; no_shadow_cache: Bool;
         rt_soft: Bool; rt_penumbra: U32; penumbra: U32;
         virtual_mode: U32; bc3: Bool; texture_mb: USize; upload_kb: USize; target_ns: U64;
@@ -64,6 +64,7 @@ native {
     record AkGroundTile repr(C) {
         rotations: Buffer<AkQuat>;
         motion: AkForestDynamics; responsive: Buffer<AkGroundStem>;
+        cover_begin: USize; cover_end: USize;
         static_owner: USize; local_assets: Buffer<AkMeshBinding>; local_stems: Buffer<AkVec3>;
         x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
     }

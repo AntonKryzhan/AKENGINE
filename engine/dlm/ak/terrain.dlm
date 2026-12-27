@@ -48,10 +48,38 @@ native {
         for i in 0..len(&src.pbr) { dst.pbr[i] = src.pbr[i]; }
         return move dst;
     }
+    // Slots 1..20 hold trees, 21..40 ground cover. Only occupied slots
+    // retain a handle to an owned, non-rendering forest source.
+    record AkPlantSlot repr(C) { key: USize; index: U32; generation: U32; }
+
+    fn ak_palette_key(trees: Bool, index: USize) -> USize {
+        if index == 0 || index > 20 { return 0; }
+        if trees { return index; }
+        return index+20;
+    }
+
+    fn ak_palette_find(t: &AkTerrain, key: USize) -> USize {
+        for i in 0..len(&t.palette) { if t.palette[i].key == key { return i+1; } }
+        return 0;
+    }
+
+    fn ak_palette_references(t: &AkTerrain, index: U32, generation: U32) -> Bool {
+        for i in 0..len(&t.palette) {
+            if t.palette[i].index == index && t.palette[i].generation == generation { return true; }
+        }
+        return false;
+    }
+
+    fn ak_palette_copy(t: &AkTerrain) -> Buffer<AkPlantSlot> {
+        let mut result: Buffer<AkPlantSlot> = buffer<AkPlantSlot>(len(&t.palette));
+        for i in 0..len(&t.palette) { result[i] = t.palette[i]; }
+        return move result;
+    }
+
     record AkTerrain repr(C) {
         cells: USize; span: F32; seed: U32; heights: Buffer<F32>;
         paint: Buffer<U32>; nodes: Buffer<AkLandNode>; layers: Buffer<AkLandLayer>;
-        streaming: Bool; scatter: U32; scatter_generation: U32;
+        streaming: Bool; scatter: U32; scatter_generation: U32; palette: Buffer<AkPlantSlot>;
     }
     record AkTerrainPoint repr(C) { p: AkVec3; n: AkVec3; hit: Bool; }
 
@@ -73,7 +101,7 @@ native {
                 h[z*side+x] = gain*((base-0.5)*1.5+0.38*(ridge*ridge-0.5));
             }
         }
-        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0),false,0,0);
+        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0),false,0,0,buffer<AkPlantSlot>(0));
     }
 
     fn ak_terrain_copy(t: &AkTerrain) -> AkTerrain {
@@ -87,7 +115,7 @@ native {
         for i in 0..len(&t.layers) {
             push(&mut layers,ak_land_layer_copy(&t.layers[i]));
         }
-        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers,t.streaming,t.scatter,t.scatter_generation);
+        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers,t.streaming,t.scatter,t.scatter_generation,ak_palette_copy(t));
     }
 
     fn ak_terrain_at(t: &AkTerrain, x: USize, z: USize) -> AkVec3 {

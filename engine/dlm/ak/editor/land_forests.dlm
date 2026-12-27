@@ -67,6 +67,12 @@ native {
     }
 
     fn ak_forest_add(s: &mut AkLandStudio, original: Bool) -> Bool {
+        if !ak_forest_insert(s,original) { return false; }
+        ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_forest_insert(s: &mut AkLandStudio, original: Bool) -> Bool {
         let r: AkForestSelection = ak_forest_selection(&*s);
         if len(&s.nodes)+10 > 192 { return false; }
         // A newly selected, unbaked tile has a sample graph in the editor.
@@ -91,7 +97,7 @@ native {
         let mix: USize = ak_recipe_node(s,126,tree,0,1.0,1.0,5,y+1);
         let output: USize = ak_recipe_node(s,124,scale,mix,220.0,1.0,6,y);
         s.forest.biome = r.count; s.forest.species = 0; s.forest.tab = 0;
-        ak_land_select_node(s,output); ak_land_preview(s);
+        ak_land_select_node(s,output);
         return true;
     }
 
@@ -149,6 +155,12 @@ native {
 
     // Family zero adds the missing habitat rules as one undoable edit.
     fn ak_cover_add(s: &mut AkLandStudio, family: USize) -> Bool {
+        if !ak_cover_insert(s,family) { return false; }
+        ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_cover_insert(s: &mut AkLandStudio, family: USize) -> Bool {
         let r: AkForestSelection = ak_forest_selection(&*s);
         if r.output == 0 || family > 6 { return false; }
         let mut present: Array<Bool,7> = zero<Array<Bool,7>>();
@@ -173,17 +185,20 @@ native {
             if selected == 0 { selected = id; }
         }
         s.forest.cover = r.covers; s.forest.tab = 4;
-        ak_land_select_node(s,selected); ak_land_preview(s);
+        ak_land_select_node(s,selected);
         return true;
     }
 
-    fn ak_cover_detach(s: &mut AkLandStudio, r: AkForestSelection) -> Unit {
-        if r.sizes == 0 || r.custom == 0 { return; }
-        s.nodes[r.sizes-1].b = 0;
+    fn ak_cover_detach(s: &mut AkLandStudio, r: AkForestSelection) -> Bool {
+        if r.sizes == 0 || r.custom == 0 { return false; }
+        let sizes: USize = ak_forest_private(s,r.floor_id,r.sizes,false,false);
+        if sizes == 0 { return false; }
+        s.nodes[sizes-1].b = 0;
         if ak_forest_users(&*s,r.custom) == 0 {
             s.selected = r.custom;
             ak_land_remove_node(s);
         }
+        return true;
     }
 
     fn ak_forest_add_source(s: &mut AkLandStudio, source: USize) -> Bool {
@@ -213,14 +228,71 @@ native {
         return ak_forest_add_source(s,id);
     }
 
+    // Copy only the shared suffix leading to the selected species or cover
+    // scale. Check the full budget before changing any connection.
+    fn ak_forest_private(s: &mut AkLandStudio, owner: USize, target: USize, attach: Bool, shared: Bool) -> USize {
+        if owner == 0 || target == 0 { return 0; }
+        let mut parent: USize = owner;
+        let mut copies: USize = 0;
+        let mut id: USize = s.nodes[parent-1].b;
+        for i in 0..len(&s.nodes) {
+            if id == 0 || id > len(&s.nodes) { return 0; }
+            if copies != 0 || ak_forest_users(&*s,id) > 1 { copies = copies+1; }
+            else { parent = id; }
+            if id == target { break; }
+            id = s.nodes[id-1].b;
+        }
+        let mut reserve: USize = 0;
+        if attach && (copies != 0 || shared) { reserve = 1; }
+        if id != target || len(&s.nodes)+copies+reserve > 192 { return 0; }
+        for i in 0..copies {
+            let old: AkLandNode = s.nodes[s.nodes[parent-1].b-1];
+            let y: I32 = ak_forest_row(&*s);
+            let fresh: USize = ak_recipe_node(s,old.kind,old.a,old.b,old.amount,old.detail,5,y);
+            s.nodes[parent-1].b = fresh; parent = fresh;
+        }
+        return parent;
+    }
+
     fn ak_forest_file(s: &mut AkLandStudio, path: Slice<U8>) -> Bool {
-        let r: AkForestSelection = ak_forest_selection(&*s);
         let cover: Bool = s.forest.tab == 4;
-        if r.output == 0 || len(path) == 0 { return false; }
-        if cover {
-            if r.sizes == 0 || len(&s.nodes) >= 192 { return false; }
-            ak_cover_detach(s,r);
-        } else if len(&s.nodes)+2 > 192 { return false; }
+        return ak_forest_link(s,path,cover,cover,false);
+    }
+
+    // One edit, even for an empty biome. Keep paths in graph history until
+    // Apply so undo and palette changes cannot invalidate pending sources.
+    fn ak_forest_link(s: &mut AkLandStudio, path: Slice<U8>, cover: Bool, replace: Bool, original: Bool) -> Bool {
+        if len(path) == 0 { return false; }
+        let mut r: AkForestSelection = ak_forest_selection(&*s);
+        let first: Bool = r.output == 0;
+        if first {
+            if replace || (cover && len(&s.nodes)+15 > 192) || !ak_forest_insert(s,original) { return false; }
+            r = ak_forest_selection(&*s);
+            // The graph requires a species socket. A grass-only action should
+            // not place the default pine alongside the requested ground cover.
+            if cover { s.nodes[r.mix-1].amount = 0.0; }
+        }
+        if cover && !replace {
+            if len(&s.nodes)+5 > 192 || !ak_cover_insert(s,2) { return false; }
+            r = ak_forest_selection(&*s);
+        }
+        let adding: Bool = !cover && !first && !replace;
+        let mut previous: USize = 0;
+        let mut parent: USize = 0;
+        if adding {
+            if len(&s.nodes)+2 > 192 { return false; }
+        } else {
+            let mut owner: USize = r.output;
+            let mut target: USize = r.mix;
+            if cover { owner = r.floor_id; target = r.sizes; }
+            if target == 0 { return false; }
+            previous = s.nodes[target-1].a;
+            if cover { previous = r.custom; }
+            let shared: Bool = previous == 0 || ak_forest_users(&*s,previous) > 1;
+            parent = ak_forest_private(s,owner,target,true,shared);
+            if parent == 0 { return false; }
+            if shared || parent != target { previous = 0; }
+        }
         let mut file: USize = 0;
         for i in 0..len(&s.forest.files) {
             if ak_edit_equal(&s.forest.files[i].path,path) { file = i+1; break; }
@@ -229,15 +301,22 @@ native {
             push(&mut s.forest.files,AkForestSource(ak_text_copy(path)));
             file = len(&s.forest.files);
         }
-        let y: I32 = ak_forest_row(&*s);
-        let id: USize = ak_recipe_node(s,77,0,0,0.0,cast<F32>(file),4,y);
-        if cover {
-            let current: AkForestSelection = ak_forest_selection(&*s);
-            s.nodes[current.sizes-1].b = id;
-            ak_land_select_node(s,id); ak_land_preview(s);
-            return true;
+        if previous != 0 {
+            let old: AkLandNode = s.nodes[previous-1];
+            s.nodes[previous-1] = AkLandNode(77,0,0,0.0,cast<F32>(file),old.x,old.y);
+            if old.kind == 109 && old.a != 0 && ak_forest_users(&*s,old.a) == 0 { ak_forest_prune(s,old.a,1); }
+        } else {
+            let y: I32 = ak_forest_row(&*s);
+            let id: USize = ak_recipe_node(s,77,0,0,0.0,cast<F32>(file),4,y);
+            if adding { return ak_forest_add_source(s,id); }
+            if cover { s.nodes[parent-1].b = id; }
+            else { s.nodes[parent-1].a = id; }
         }
-        return ak_forest_add_source(s,id);
+        let current: AkForestSelection = ak_forest_selection(&*s);
+        if cover { s.forest.tab = 4; ak_land_select_node(s,current.custom); }
+        else { s.forest.tab = 1; ak_land_select_node(s,current.mix); }
+        ak_land_preview(s);
+        return true;
     }
 
     fn ak_forest_clearing(s: &mut AkLandStudio, x: F32, z: F32) -> Bool {
@@ -275,6 +354,14 @@ native {
         if what == 3 { id = r.floor_id; s.forest.cover = 0; }
         if what == 2 { id = r.hole; s.forest.hole = 0; }
         if id == 0 { return false; }
+        ak_forest_prune(s,id,what);
+        if what == 0 { s.forest.biome = 0; s.forest.species = 0; }
+        let now: AkForestSelection = ak_forest_selection(&*s);
+        ak_land_select_node(s,now.output); ak_land_preview(s);
+        return true;
+    }
+
+    fn ak_forest_prune(s: &mut AkLandStudio, id: USize, what: USize) -> Unit {
         let mut remove: Array<Bool,193> = zero<Array<Bool,193>>();
         remove[id] = true;
         if what == 0 {
@@ -309,28 +396,52 @@ native {
         for i in 0..size {
             if remove[size-i] { s.selected = size-i; ak_land_remove_node(s); }
         }
-        if what == 0 { s.forest.biome = 0; s.forest.species = 0; }
-        let now: AkForestSelection = ak_forest_selection(&*s);
-        ak_land_select_node(s,now.output); ak_land_preview(s);
-        return true;
     }
-
 
     // A forest-only edit must not re-bake a sculpted surface, regenerate painted
     // borders or remove any legacy population. Detect changed terrain recipes.
+    // Number only the non-forest outputs and their transitive inputs. Removing
+    // a private recipe can shift every later node without changing a height,
+    // layer or scatter connection. Include sources shared with those outputs.
+    fn ak_forest_land_index(nodes: &Buffer<AkLandNode>) -> Array<USize,193> {
+        let mut order: Array<USize,193> = zero<Array<USize,193>>();
+        for i in 0..len(nodes) {
+            let k: USize = nodes[i].kind;
+            if k < 119 && ak_land_output(k) { order[i+1] = 1; }
+        }
+        for pass_ in 0..len(nodes) {
+            let mut more: Bool = false;
+            for j in 0..len(nodes) {
+                let id: USize = len(nodes)-j;
+                if order[id] != 1 { continue; }
+                order[id] = 2;
+                let n: AkLandNode = nodes[id-1];
+                if n.a != 0 && order[n.a] == 0 { order[n.a] = 1; more = true; }
+                if n.b != 0 && order[n.b] == 0 { order[n.b] = 1; more = true; }
+            }
+            if !more { break; }
+        }
+        let mut count: USize = 0;
+        for i in 0..len(nodes) {
+            if order[i+1] != 0 { count = count+1; order[i+1] = count; }
+        }
+        return order;
+    }
+
     fn ak_forest_same_land(s: &AkLandStudio, t: &AkTerrain) -> Bool {
+        let old: Array<USize,193> = ak_forest_land_index(&t.nodes);
+        let fresh: Array<USize,193> = ak_forest_land_index(&s.nodes);
+        let mut i: USize = 0;
         for j in 0..len(&t.nodes) {
-            let n: AkLandNode = t.nodes[j];
-            if n.kind >= 119 || (n.kind >= 99 && n.kind <= 116) ||
-                n.kind == 77 || n.kind == 96 || n.kind == 75 || n.kind == 93 { continue; }
-            if j >= len(&s.nodes) { return false; }
-            let q: AkLandNode = s.nodes[j];
-            if n.kind != q.kind || n.a != q.a || n.b != q.b || n.amount != q.amount || n.detail != q.detail { return false; }
+            if old[j+1] == 0 { continue; }
+            while i < len(&s.nodes) && fresh[i+1] == 0 { i = i+1; }
+            if i == len(&s.nodes) { return false; }
+            let n: AkLandNode = t.nodes[j]; let q: AkLandNode = s.nodes[i];
+            if n.kind != q.kind || old[n.a] != fresh[q.a] || old[n.b] != fresh[q.b] ||
+                n.amount != q.amount || n.detail != q.detail { return false; }
+            i = i+1;
         }
-        for j in len(&t.nodes)..len(&s.nodes) {
-            let k: USize = s.nodes[j].kind;
-            if k < 119 && ak_land_output(k) { return false; }
-        }
+        for j in i..len(&s.nodes) { if fresh[j+1] != 0 { return false; } }
         return true;
     }
 
@@ -356,6 +467,7 @@ native {
     fn ak_forest_referenced(w: &AkWorld, id: AkEntityId) -> Bool {
         for j in 0..len(&w.order) {
             let t: &AkTerrain = &w.entities[cast<USize>(w.order[j])-1].terrain;
+            if ak_palette_references(t,id.index,id.generation) { return true; }
             if t.scatter == id.index && t.scatter_generation == id.generation { return true; }
             for i in 0..len(&t.nodes) {
                 let n: AkLandNode = t.nodes[i];

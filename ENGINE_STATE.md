@@ -1,5 +1,13 @@
 # AK Engine State
 
+## Sky volumetrics and landscape palettes
+
+Sky → Volumetric Lighting exposes Lighting, Medium, God Rays and Reset. The Vulkan volume pass consumes scattering, light gains, anisotropy, shadow strength, tint, distance, fade, cloud shadow and slice count. Zero slices selects automatic quality. Graphics overrides and zero density are indicated in the panel.
+
+Landscape → Plants holds 20 Trees and 20 Grass slots per terrain. Use + with a Project mesh, File, or drag onto a slot. Brush, Shift erase and Scatter use the selected model. Painting reuses resident geometry, native LODs, materials and impostors. Replacing a slot leaves painted objects and applied biome links intact. Use + Forests or select a palette in Trees or Cover to add or replace a model, then Apply.
+
+AKSCENE 38 stores only non-default volumetric profiles, occupied palette slots and explicit custom plant types. Existing scenes retain their previous version until a new feature needs it. Groundprobe, shadowprobe, workspaceprobe --palette and forestprobe exercise editing, persistence and rendering.
+
 ## WORLD1B · Terrain patches and streaming
 
 Terrain grids retain full-resolution heights and edge samples. CPU, forward Vulkan and deferred Vulkan select up to six levels per patch using projected geometric error. The deferred path emits one indexed indirect command per patch. Sun pages use light-space patch bounds and clip full resolution blocks separately. Player --stream-stats and captured profiles report terrainLod0 through terrainLod5, terrainCulled and terrainTriangles. --lod-error-px 0 selects full camera detail.

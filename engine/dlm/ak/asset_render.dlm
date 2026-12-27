@@ -311,6 +311,14 @@ native {
                 push(&mut store_.library.meshes,ak_mesh_terrain(&entity.terrain));
             } else { mesh = ak_render_mesh_reference(&mut store_,source,slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh))); }
             if mesh == 0 { return move store_; }
+            if entity.family.detail >= 3 && len(&store_.library.meshes[mesh].rig.weights) != 0 {
+                let owner: USize = cast<USize>(entity.family.parent.index);
+                if entity.family.detail >= 4 || (owner > 0 && owner <= len(&world.entities) &&
+                    ak_palette_references(&world.entities[owner-1].terrain,cast<U32>(slot+1),world.slots[slot].generation)) {
+                    ak_render_fail(&mut store_,slice(&entity.mesh.mesh,0,len(&entity.mesh.mesh)),0,-49);
+                    return move store_;
+                }
+            }
             let reference: Slice<U8> = slice(&entity.mesh.material,0,len(&entity.mesh.material));
             let mut material: USize = 0;
             if (entity.components & U32(64)) != 0 {

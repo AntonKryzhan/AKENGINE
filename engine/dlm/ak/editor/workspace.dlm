@@ -980,10 +980,11 @@ native {
             let mut effect: AkPost = post;
             let mut sky: AkWeather = weather;
             let f: USize = app.field_;
-            let preview: Bool = app.number.moved && f == app.number.field_ && ((f >= 157 && f < 222) || (f >= 830 && f < 850));
+            let preview: Bool = app.number.moved && f == app.number.field_ && ((f >= 157 && f < 222) || (f >= 830 && f < 850) || (f >= 940 && f < 954));
             if preview {
                 let n: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
                 if f < 168 { sky = ak_weather_adjust(weather,f-157,ak_weather_bound(f-157,n)); }
+                else if f >= 940 { sky = ak_weather_adjust(weather,13+(f-940),ak_number_bound(&app.doc,f,n)); }
                 else if f >= 830 { effect = ak_post_adjust(post,f-768,ak_post_bound(&app.doc,f-768,n)); }
                 else { effect = ak_post_adjust(post,f-168,ak_post_bound(&app.doc,f-168,n)); }
                 if !ak_weather_valid(sky) { sky = weather; }
@@ -1040,7 +1041,7 @@ native {
                 }
             } else if target.scaled { focus = target.preview.film.focus; }
             ak_sky_draw(canvas,&*app,vp,focus);
-            if app.sky_panel && app.field_ >= 157 && app.field_ <= 167 {
+            if app.sky_panel && app.sky_volume == 0 && app.field_ >= 157 && app.field_ <= 167 {
                 ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
             }
             let panel: AkRect = ak_mat_layout(vp);

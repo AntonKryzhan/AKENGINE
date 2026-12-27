@@ -13,10 +13,12 @@ native {
     record AkForestPanel repr(C) {
         crowns: AkCoverPreview;
         tab: USize; biome: USize; species: USize; cover: USize; hole: USize; preset: USize; pick: Bool;
+        library: Bool; library_page: USize;
         files: Buffer<AkForestSource>;
     }
     record AkLandStudio repr(C) {
         forest: AkForestPanel;
+        tree_slot: USize; grass_slot: USize; palette_fold: Bool;
         points: Buffer<AkGrovePoint>; tree: AkMesh; atlas: Buffer<U32>; image: Buffer<U32>; yaw: F32; display: USize; tree_id: USize;
         omitted: USize; history: Buffer<AkLandSnapshot>; cursor: USize; focused: Bool; copied: AkLandNode; category: USize;
         initialized: Bool; page: USize; values: Array<F32,17>; layer: USize; square: Bool; trees: Bool;

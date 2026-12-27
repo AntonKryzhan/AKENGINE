@@ -8,6 +8,8 @@
 
 layout(local_size_x=8,local_size_y=8) in;
 
+float akCloudDensity(vec3 p,float cover,bool detail);
+
 // Each invocation integrates one column front to back. Interpolation in
 // the resolve stops at each opaque, water or transparent surface's own Z.
 void akColumn(uvec2 cell) {
@@ -22,11 +24,48 @@ void akColumn(uvec2 cell) {
     float trans=1.0;
     float start=0.0;
     vec3 sum=vec3(0);
+    uint settings=akWord(21u);
+    vec3 tint=vec3(1);
+    float scattering=.62, sunGain=1., localGain=1., sunG=.63, localG=.36;
+    float shadow=1., nearZ=0., farZ=600., fade=0., cloud=0.;
+    if (settings!=0u) {
+        scattering=akFloat(settings);
+        sunGain=akFloat(settings+1u);
+        localGain=akFloat(settings+2u);
+        sunG=akFloat(settings+3u);
+        localG=akFloat(settings+4u);
+        shadow=akFloat(settings+5u);
+        tint=vec3(akFloat(settings+6u),akFloat(settings+7u),akFloat(settings+8u));
+        nearZ=akFloat(settings+9u);
+        farZ=akFloat(settings+10u);
+        fade=min(akFloat(settings+11u),.5*(farZ-nearZ));
+        cloud=akFloat(settings+12u);
+    }
+    // Project the same wind-advected density used by the sky on the
+    // mid-cloud plane. Share samples along short froxel segments.
+    bool clouds=cloud>0. && f.clouds>0. && f.sun.y>.008;
+    vec2 uvCloud=vec2(0), stepCloud=vec2(0), previousCloud=vec2(0);
+    float skyVisibility=1.;
+    bool cached=false;
+    if (clouds) {
+        vec2 slopeCloud=f.sun.xz/f.sun.y;
+        uvCloud=f.eye.xz-f.seconds*f.wind*vec2(4.,1.3)+slopeCloud*(920.-f.eye.y);
+        stepCloud=(ray.xz-slopeCloud*ray.y)/dir.z;
+    }
+    bool lit=scattering>0. && (sunGain>0. || localGain>0.) && any(greaterThan(tint,vec3(0)));
     for (uint k=0u;k<layers;k++) {
         float endZ=.5*(exp2(float(k+1u)*span)-1.0);
         float next=min(trans,exp(-akOpticalDepth(f,ray,endZ/dir.z)));
-        if (trans-next>1.e-7 && trans>1.e-5) {
-            vec3 p=slope*((start+endZ)*.5);
+        if (lit && trans-next>1.e-7 && trans>1.e-5 && endZ>nearZ && start<farZ) {
+            float lo=max(start,nearZ), hi=min(endZ,farZ);
+            float mid=(lo+hi)*.5;
+            // Keep extinction of the full segment for the resolve but
+            // integrate light only in the portion inside the authored range.
+            float a0=lo>start ? exp(-akOpticalDepth(f,ray,lo/dir.z)) : trans;
+            float a1=hi<endZ ? exp(-akOpticalDepth(f,ray,hi/dir.z)) : next;
+            float weight=max(0.,a0-a1)*scattering;
+            if (fade>0.) weight*=smoothstep(0.,fade,min(mid-nearZ,farZ-mid));
+            vec3 p=slope*mid;
             AkLightCursor cur=akLightCursor(p);
             vec3 incoming=vec3(0);
             uint i;
@@ -35,22 +74,37 @@ void akColumn(uvec2 cell) {
                 vec3 l;
                 float a=akIncident(light,p,l);
                 if (a<=0.0) continue;
-                float g=.63;
+                float g=sunG;
                 if (light.directionKind.w!=0.0) {
-                    g=.36;
+                    if (localGain==0.) continue;
+                    g=localG;
+                    a*=localGain;
                     vec3 lightRay=akWorldRay(f.rotation,l);
                     float distanceToLight=length(light.positionRange.xyz-p);
                     AkAtmosphere segment=f;
-                    segment.eye.y+=ray.y*(start+endZ)*.5/dir.z;
+                    segment.eye.y+=ray.y*mid/dir.z;
                     a*=exp(-akOpticalDepth(segment,lightRay,distanceToLight));
-                    if (light.cones.z>0.0) a*=akLocalVisibility(light,p,l,l);
-                } else if (lightHeader.w==i+1u) {
-                    a*=akSunVisibility(p,l,l);
+                    if (shadow>0. && light.cones.z>0.0) a*=mix(1.,akLocalVisibility(light,p,l,l),shadow);
+                } else {
+                    if (sunGain==0.) continue;
+                    a*=sunGain;
+                    if (shadow>0. && lightHeader.w==i+1u) a*=mix(1.,akSunVisibility(p,l,l),shadow);
+                    if (clouds && f.eye.y+ray.y*mid/dir.z<920.) {
+                        vec2 at=uvCloud+mid*stepCloud;
+                        vec2 delta=at-previousCloud;
+                        if (!cached || dot(delta,delta)>256.) {
+                            float density=akCloudDensity(vec3(at.x,920.,at.y),f.clouds,false);
+                            skyVisibility=mix(1.,exp(-density*3.2),cloud);
+                            previousCloud=at;
+                            cached=true;
+                        }
+                        a*=skyVisibility;
+                    }
                 }
                 float phase=akMie(clamp(dot(dir,l),-1.0,1.0),g);
                 incoming+=light.colorStrength.rgb*(light.colorStrength.w*phase*a);
             }
-            sum+=incoming*((trans-next)*.62);
+            sum+=incoming*tint*weight;
         }
         vec3 result=clamp(sum,vec3(0),vec3(65504));
         sceneWords[lightHeader.y-4u+base]=packHalf2x16(result.rg);

@@ -5,7 +5,7 @@ native {
     record AkNumberDrag repr(C) { field_: USize; x: I32; start: F64; moved: Bool; }
 
     fn ak_number_field(f: USize) -> Bool {
-        return f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
+        return (f >= 940 && f < 954) || f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
             (f >= 39 && f <= 46) || (f >= 50 && f <= 61) || f == 65 || f == 66 ||
             (f >= 70 && f <= 76) || (f >= 78 && f <= 80) || (f >= 82 && f <= 101) ||
             (f >= 103 && f <= 111) || (f >= 114 && f <= 131) || (f >= 133 && f <= 148) ||
@@ -67,7 +67,7 @@ native {
     }
 
     fn ak_number_integer(f: USize) -> Bool {
-        return (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
+        return f == 953 || (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
             f == 185 || f == 192 || f == 198 || f == 217 || f == 222 || f == 225 || f == 328 ||
             f == 232 || f == 233 || f == 266 || f == 267 || f == 332 || f == 333 || f == 402 || f == 547 || f == 548 ||
@@ -79,6 +79,10 @@ native {
     }
 
     fn ak_number_step(f: USize) -> F64 {
+        if f >= 940 && f < 954 {
+            let step: Array<F64,14> = array<Array<F64,14>>(0.005,0.01,0.01,0.002,0.002,0.005,0.005,0.005,0.005,0.1,1.0,0.1,0.005,0.25);
+            return step[f-940];
+        }
         if f == 930 { return 0.01; }
         if f == 920 || f == 921 || f == 929 { return 0.1; }
         if f == 922 { return 1.0; }
@@ -113,6 +117,21 @@ native {
     }
 
     fn ak_number_bound(doc: &AkDocument, f: USize, n: F32) -> F32 {
+        if f >= 940 && f < 954 {
+            let i: USize = f-940;
+            let mut v: F32 = ak_math_clamp(n,ak_volume_limit(i,false),ak_volume_limit(i,true));
+            if i == 13 {
+                if v < 8.0 { return 0.0; }
+                return ak_geo_max_scalar(16.0,floor(v+0.5));
+            }
+            if i == 9 || i == 10 {
+                let mut a: AkVolumeLighting = doc.live.scene.world.weather.volume;
+                if !ak_volume_valid(a) { a = ak_volume_defaults(); }
+                if i == 9 { v = ak_geo_min_scalar(v,a.values[10]-0.1); }
+                else { v = ak_geo_max_scalar(v,a.values[9]+0.1); }
+            }
+            return v;
+        }
         if f == 930 { return ak_math_clamp(n,0.001,1024.0); }
         if f >= 920 && f <= 929 {
             let low: Array<F32,10> = array<Array<F32,10>>(-90.0,-180.0,-720.0,1901.0,1.0,1.0,0.0,0.0,0.0,-360.0);

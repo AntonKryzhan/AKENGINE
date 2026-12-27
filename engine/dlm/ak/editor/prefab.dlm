@@ -104,6 +104,11 @@ native {
 
     fn ak_prefab_land(t: &mut AkTerrain, ids: &Buffer<AkEntityId>, src: &AkWorld, keep: Bool) -> Unit {
         if t.cells == 0 { return; }
+        for i in 0..len(&t.palette) {
+            let old: AkEntityId = AkEntityId(t.palette[i].index,t.palette[i].generation);
+            let mapped: AkEntityId = ak_prefab_target(ids,old,keep);
+            t.palette[i].index = mapped.index; t.palette[i].generation = mapped.generation;
+        }
         if t.scatter != 0 {
             let old: AkEntityId = AkEntityId(t.scatter,t.scatter_generation);
             let mut mapped: AkEntityId = zero<AkEntityId>();
@@ -310,7 +315,7 @@ native {
         let mut old: Buffer<AkLinkRow> = ak_link_rows(base);
         let mut now: Buffer<AkLinkRow> = ak_link_rows(local);
         let src: Buffer<AkLinkRow> = ak_link_rows(fresh);
-        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 37\nname \"Linked\"\n"));
+        let mut out: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 38\nname \"Linked\"\n"));
         for i in 0..len(&src) {
             let a: AkLinkRow = ak_link_find(&mut old,src[i].key,i);
             let b: AkLinkRow = ak_link_find(&mut now,src[i].key,i);

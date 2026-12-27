@@ -557,6 +557,115 @@ native {
         return AkRect(vp.x+14+cast<I32>(i)*87,vp.y+408,83,27);
     }
 
+    fn ak_sky_panel_hit(app: &AkEditor, vp: AkRect, x: I32, y: I32) -> Bool {
+        let mut width: I32 = 269;
+        if app.sky_volume != 0 || y < vp.y+77 { width = 368; }
+        return ak_rect_hit(AkRect(vp.x+8,vp.y+39,width,368),x,y);
+    }
+
+    fn ak_volume_action(vp: AkRect, k: USize) -> AkRect {
+        let left: Array<I32,5> = array<Array<I32,5>>(6,54,132,215,305);
+        let width: Array<I32,5> = array<Array<I32,5>>(44,74,79,86,57);
+        return AkRect(vp.x+8+left[k],vp.y+80,width[k],27);
+    }
+
+    fn ak_volume_control(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+215,vp.y+114+cast<I32>(i)*29,119,25);
+    }
+
+    fn ak_volume_field(page: USize, i: USize) -> USize {
+        // Reuse Sky's four weather fields, including their inspector bounds.
+        if page == 1 { return 940+i; }
+        let fields: Array<USize,9> = array<Array<USize,9>>(162,163,164,949,950,951,160,952,953);
+        return fields[i];
+    }
+
+    fn ak_volume_key(field_: USize) -> USize {
+        if field_ >= 940 { return 13+(field_-940); }
+        return field_-157;
+    }
+
+    fn ak_volume_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, w: AkWeather) -> Unit {
+        let mut power: Utf8 = "Off";
+        if w.volume.enabled && w.enabled { power = "On"; }
+        let names: Array<Utf8,5> = array<Array<Utf8,5>>(power,"Lighting","Medium","God Rays","Reset");
+        for k in 0..5 {
+            let mut active: Bool = app.sky_volume == k;
+            if k == 0 { active = w.enabled && w.volume.enabled; }
+            ak_ui_button(canvas,ak_volume_action(vp,k),names[k],active,k != 4 || ak_volume_custom(w));
+        }
+        let labels: Array<Utf8,18> = array<Array<Utf8,18>>("Scattering","Sun intensity","Local intensity","Sun anisotropy","Local anisotropy",
+            "Shadow strength","Tint Red","Tint Green","Tint Blue","Fog density","Height falloff","Fog base (m)","Start (m)","End (m)",
+            "Edge fade (m)","Cloud cover","Cloud shadow","Depth slices");
+        for i in 0..9 {
+            let f: USize = ak_volume_field(app.sky_volume,i);
+            let r: AkRect = ak_volume_control(vp,i);
+            let value: F32 = ak_weather_value(w,ak_volume_key(f));
+            ak_ui_text(canvas,AkRect(vp.x+18,r.y,155,r.h),utf8_bytes(labels[(app.sky_volume-1)*9+i]),15,0xffd0e4f6);
+            ak_ui_button(canvas,AkRect(r.x-34,r.y,30,r.h),"-",false,true);
+            ak_ui_button(canvas,AkRect(r.x+123,r.y,32,r.h),"+",false,true);
+            if app.field_ == f { ak_ui_field(canvas,r,app); }
+            else {
+                let mut text: Buffer<U8> = ak_property_decimal(cast<F64>(value),true);
+                if f == 953 && value == 0.0 { text = ak_text_copy(utf8_bytes("Auto")); }
+                ak_rect(&mut canvas.frame,r,0xff213346);
+                ak_ui_text(canvas,AkRect(r.x+6,r.y,108,r.h),slice(&text,0,len(&text)),15,0xffa4efda);
+            }
+        }
+        let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+        let actual: AkWeather = ak_graphics_weather(&g,w);
+        let mut status: Utf8 = "God Rays  /  Shadows and local lights in Vulkan";
+        let mut ink: U32 = 0xff9edcca;
+        if app.sky_volume == 2 { status = "Range to 600 m   /   Slices 0 = Auto, 16 to 64"; }
+        if g.configured && (g.values[2] == 0 || g.values[32] == 1 || g.values[34] == 1) {
+            status = "Graphics overrides Sky, Fog or Volumetrics"; ink = 0xffffc875;
+        } else if !actual.enabled || !w.volume.enabled {
+            status = "God Rays off   /   Toggle to enable"; ink = 0xffffc875;
+        } else if actual.fog == 0.0 {
+            status = "Increase fog density in Medium to see rays"; ink = 0xffffc875;
+        } else if w.volume.values[0] == 0.0 {
+            status = "Increase scattering in Lighting to see rays"; ink = 0xffffc875;
+        }
+        ak_ui_text(canvas,AkRect(vp.x+18,vp.y+376,348,24),utf8_bytes(status),14,ink);
+    }
+
+    fn ak_volume_click(app: &mut AkEditor, vp: AkRect, w: AkWeather, x: I32, y: I32) -> Unit {
+        for k in 0..5 {
+            if !ak_rect_hit(ak_volume_action(vp,k),x,y) { continue; }
+            if k == 0 {
+                let mut enabled: F32 = 1.0;
+                if w.enabled && w.volume.enabled { enabled = 0.0; }
+                ak_weather_edit(&mut app.doc,27,enabled);
+            } else if k < 3 { app.sky_volume = k; }
+            else { ak_weather_rays(&mut app.doc,k == 4); }
+            return;
+        }
+        for i in 0..9 {
+            let r: AkRect = ak_volume_control(vp,i);
+            if y < r.y || y >= r.y+r.h { continue; }
+            let f: USize = ak_volume_field(app.sky_volume,i);
+            let key: USize = ak_volume_key(f);
+            let v: F32 = ak_weather_value(w,key);
+            if ak_rect_hit(r,x,y) {
+                app.text = ak_property_decimal(cast<F64>(v),true);
+                app.field_ = f;
+                app.caret = AkCaret(len(&app.text),0);
+            } else if ak_rect_hit(AkRect(r.x-34,r.y,30,r.h),x,y) || ak_rect_hit(AkRect(r.x+123,r.y,32,r.h),x,y) {
+                let mut delta: F32 = cast<F32>(ak_number_step(f)*10.0);
+                if f == 953 { delta = 4.0; }
+                if x < r.x { delta = -delta; }
+                let mut n: F32 = v+delta;
+                if f == 953 {
+                    if v == 0.0 && delta > 0.0 { n = 16.0; }
+                    if v == 16.0 && delta < 0.0 { n = 0.0; }
+                }
+                n = ak_number_bound(&app.doc,f,n);
+                if n != v { ak_weather_edit(&mut app.doc,key,n); }
+            }
+            return;
+        }
+    }
+
     fn ak_sky_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32) -> Unit {
         if app.play.active || vp.w < 395 || vp.h < 418 { return; }
         ak_ui_button(canvas,ak_sky_button(vp),"Sky",app.sky_panel && app.sky_page == 0,true);
@@ -568,10 +677,15 @@ native {
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }
         let x: I32 = vp.x+8;
         let y: I32 = vp.y+39;
-        ak_rect(&mut canvas.frame,AkRect(x,y,269,368),0xff101b26);
-        ak_ui_button(canvas,AkRect(x+6,y+6,86,28),"Air",w.enabled,true);
-        ak_ui_button(canvas,AkRect(x+96,y+6,80,28),"Water",w.enabled && w.water,true);
-        ak_ui_button(canvas,AkRect(x+180,y+6,83,28),"Geo / time",app.sky_geo,true);
+        let mut width: I32 = 269;
+        if app.sky_volume != 0 { width = 368; }
+        ak_rect(&mut canvas.frame,AkRect(x,y,368,38),0xff101b26);
+        ak_rect(&mut canvas.frame,AkRect(x,y+38,width,330),0xff101b26);
+        ak_ui_button(canvas,AkRect(x+6,y+6,42,28),"Air",w.enabled,true);
+        ak_ui_button(canvas,AkRect(x+52,y+6,56,28),"Water",w.enabled && w.water,true);
+        ak_ui_button(canvas,AkRect(x+112,y+6,86,28),"Geo / time",app.sky_geo,true);
+        ak_ui_button(canvas,AkRect(x+202,y+6,160,28),"Volumetric Lighting",app.sky_volume != 0,true);
+        if app.sky_volume != 0 { ak_volume_panel(canvas,app,vp,w); return; }
         if app.sky_geo {
             let c: AkGeoClock = ak_weather_clock(w);
             let labels: Array<Utf8,10> = array<Array<Utf8,10>>("Latitude","Longitude E","UTC offset (min)","Year","Month","Day","Hour","Minute","Second","North (deg)");
@@ -617,6 +731,7 @@ native {
             if ak_rect_hit(ak_post_button(vp),x,y) { page = 1; }
             app.sky_panel = !app.sky_panel || (app.sky_page == 0) != (page == 0);
             app.sky_page = page;
+            app.play.panel = false;
             app.fx_solo = 0;
             app.land.open = false;
             app.material_panel = false;
@@ -624,7 +739,7 @@ native {
             return true;
         }
         if app.sky_panel && app.sky_page != 0 { return ak_post_click(app,vp,x,y); }
-        if app.sky_panel && !app.sky_geo && vp.h >= 440 {
+        if app.sky_panel && !app.sky_geo && app.sky_volume == 0 && vp.h >= 440 {
             for i in 0..3 {
                 if ak_rect_hit(ak_sea_button(vp,i),x,y) {
                     ak_weather_sea(&mut app.doc,i);
@@ -632,21 +747,26 @@ native {
                 }
             }
         }
-        if !app.sky_panel || !ak_rect_hit(AkRect(vp.x+8,vp.y+39,269,368),x,y) { return false; }
+        if !app.sky_panel || !ak_sky_panel_hit(&*app,vp,x,y) { return false; }
         let mut w: AkWeather = app.doc.live.scene.world.weather;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }
         if y < vp.y+77 {
             let mut toggle: F32 = 1.0;
-            if x >= vp.x+188 { app.sky_geo = !app.sky_geo; return true; }
-            if x < vp.x+104 {
+            if ak_rect_hit(AkRect(vp.x+210,vp.y+45,160,28),x,y) {
+                app.sky_geo = false;
+                if app.sky_volume == 0 { app.sky_volume = 1; } else { app.sky_volume = 0; }
+            } else if ak_rect_hit(AkRect(vp.x+120,vp.y+45,86,28),x,y) {
+                app.sky_volume = 0; app.sky_geo = !app.sky_geo;
+            } else if ak_rect_hit(AkRect(vp.x+14,vp.y+45,42,28),x,y) {
                 if w.enabled { toggle = 0.0; }
                 ak_weather_edit(&mut app.doc,11,toggle);
-            } else {
+            } else if ak_rect_hit(AkRect(vp.x+60,vp.y+45,56,28),x,y) {
                 if w.water && w.enabled { toggle = 0.0; }
                 ak_weather_edit(&mut app.doc,12,toggle);
             }
             return true;
         }
+        if app.sky_volume != 0 { ak_volume_click(app,vp,w,x,y); return true; }
         if app.sky_geo {
             if y >= vp.y+371 && y < vp.y+399 { ak_weather_geo(&mut app.doc,10,0.0); }
             else if x >= vp.x+140 && y >= vp.y+81 && y < vp.y+371 {

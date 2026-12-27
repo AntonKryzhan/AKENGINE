@@ -83,7 +83,7 @@ native {
         hierarchy: USize; inspector: USize; reveal: Bool;
         files: Bool; scanned: Bool; manifest: AkAssetManifest;
         skeleton: Bool;
-        sky_panel: Bool; sky_page: USize; sky_geo: Bool;
+        sky_panel: Bool; sky_page: USize; sky_geo: Bool; sky_volume: USize;
         fx_solo: USize; fx_saved: Array<F32,82>;
         tex: AkTexGen; land: AkLandTools;
         terrain: AkLandStudio;
@@ -887,7 +887,7 @@ native {
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.levels)+1));
         ak_text_append(&mut app.notice,utf8_bytes("   /   capsules "));
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.canopy.capsules)));
-        ak_text_append(&mut app.notice,utf8_bytes("   /   Use or drag into Scene"));
+        ak_text_append(&mut app.notice,utf8_bytes("   /   Drag to Trees, Grass, Forests or Scene"));
         return true;
     }
 
@@ -1926,6 +1926,10 @@ native {
             if !ak_graphics_assign(&mut app.graphics.draft[app.graphics.scope],i,n) {
                 return ak_edit_fail(&mut app.doc,"Value outside the supported range",utf8_bytes(ak_graphics_key(i)),0);
             }
+        }
+        else if app.field_ >= 940 && app.field_ < 954 {
+            let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            if !ak_weather_edit(&mut app.doc,13+(app.field_-940),number) { return false; }
         }
         else if app.field_ >= 830 && app.field_ < 850 {
             let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
@@ -3027,6 +3031,12 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("lut.load")) { return ak_lut_edit(&mut app.doc,arg,false); }
         if ak_scene_equals(input,command,utf8_bytes("lut.clear")) { return len(arg) == 0 && ak_lut_edit(&mut app.doc,arg,true); }
         if ak_scene_equals(input,command,utf8_bytes("post")) { return ak_post_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("view.volumetric")) {
+            app.sky_panel = !app.sky_panel || app.sky_page != 0 || app.sky_volume == 0;
+            app.sky_page = 0; app.sky_geo = false; app.sky_volume = 1; app.play.panel = false;
+            app.material_panel = false; app.graph.open = false; app.land.open = false;
+            return true;
+        }
         if ak_scene_equals(input,command,utf8_bytes("view.lens")) || ak_scene_equals(input,command,utf8_bytes("view.shot")) ||
             ak_scene_equals(input,command,utf8_bytes("view.optics")) || ak_scene_equals(input,command,utf8_bytes("view.flare")) ||
             ak_scene_equals(input,command,utf8_bytes("view.halation")) || ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) ||
@@ -3039,7 +3049,8 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("view.optics")) { page = 9; }
             if ak_scene_equals(input,command,utf8_bytes("view.flare")) { page = 10; }
             if ak_scene_equals(input,command,utf8_bytes("view.halation")) { page = 11; }
-            app.sky_panel = !app.sky_panel || app.sky_page != page;
+            app.sky_panel = !app.sky_panel || app.sky_page != page || (page == 0 && app.sky_volume != 0);
+            if page == 0 { app.sky_volume = 0; app.play.panel = false; }
             app.sky_page = page;
             app.material_panel = false; app.graph.open = false; app.land.open = false;
             return true;

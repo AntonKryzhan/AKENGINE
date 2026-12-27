@@ -143,6 +143,29 @@ native {
         return id;
     }
 
+    fn ak_plant_asset(e: &AkEntity) -> Bool {
+        let n: USize = len(&e.mesh.mesh);
+        return (e.components & U32(17)) == 17 && e.terrain.cells == 0 && n > 6 &&
+            ak_text_equal(slice(&e.mesh.mesh,0,6),utf8_bytes("asset:")) && ak_asset_logical_path(slice(&e.mesh.mesh,6,n-6));
+    }
+
+    fn ak_palette_valid(w: &AkWorld, at: USize) -> Bool {
+        let t: &AkTerrain = &w.entities[at].terrain;
+        if t.cells == 0 || len(&t.palette) > 40 { return false; }
+        for i in 0..len(&t.palette) {
+            let item: AkPlantSlot = t.palette[i];
+            if item.key == 0 || item.key > 40 || ak_ecs_row(w,AkEntityId(item.index,item.generation)) == 0 { return false; }
+            let e: &AkEntity = &w.entities[cast<USize>(item.index)-1];
+            if e.family.detail != 3 || e.family.parent.index != cast<U32>(at+1) ||
+                e.family.parent.generation != w.slots[at].generation || !ak_plant_asset(e) { return false; }
+            for j in 0..i {
+                let other: AkPlantSlot = t.palette[j];
+                if other.key == item.key || (other.index == item.index && (item.key <= 20) == (other.key <= 20)) { return false; }
+            }
+        }
+        return true;
+    }
+
     fn ak_tree_build(world: &mut AkWorld) -> Bool {
         world.hierarchy = zero<AkTreeJobs>();
         let n: USize = len(&world.order);
@@ -150,6 +173,7 @@ native {
         let mut linked: Bool = false;
         for i in 0..n {
             let at: USize = cast<USize>(world.order[i])-1;
+            if len(&world.entities[at].terrain.palette) != 0 && !ak_palette_valid(&*world,at) { return false; }
             world.entities[at].family.depth = 0;
             world.entities[at].family.children = 0;
             world.entities[at].family.grass = 0;
@@ -171,11 +195,15 @@ native {
                     !ak_tree_valid_scale(world.entities[k].transform.value.scale) { return false; }
                 if world.entities[k].family.detail != 0 { return false; }
                 if world.entities[j].family.detail != 0 {
-                    if world.entities[k].terrain.cells == 0 || world.entities[j].family.detail > 3 { return false; }
+                    if world.entities[k].terrain.cells == 0 || world.entities[j].family.detail > 5 { return false; }
                     let ref_: Slice<U8> = slice(&world.entities[j].mesh.mesh,0,len(&world.entities[j].mesh.mesh));
                     if world.entities[j].family.detail == 3 {
                         // An owned prototype provides the mesh and materials, never a second visible tree.
                         if (world.entities[j].components & U32(17)) != 17 || world.entities[j].terrain.cells != 0 || len(ref_) == 0 { return false; }
+                    } else if world.entities[j].family.detail >= 4 {
+                        if !ak_plant_asset(&world.entities[j]) { return false; }
+                        if world.entities[j].family.detail == 5 { world.entities[k].family.trees = world.entities[k].family.trees+1; }
+                        else { world.entities[k].family.grass = world.entities[k].family.grass+1; }
                     } else if ak_text_equal(ref_,utf8_bytes("builtin:grass")) { world.entities[k].family.grass = world.entities[k].family.grass+1; }
                     else if ak_text_equal(ref_,utf8_bytes("builtin:pine")) { world.entities[k].family.trees = world.entities[k].family.trees+1; }
                     else { return false; }

@@ -117,7 +117,7 @@ native {
         }
         if option == 7 {
             if p.volume_slices != 0 || n.value < 16 || n.value > 64 { return false; }
-            p.volume_slices = cast<USize>(n.value);
+            p.volume_slices = cast<USize>(n.value); p.volume_override = true;
             return true;
         }
         if p.shadow_pages != 0 || n.value < 64 || n.value > 256 { return false; }
@@ -495,9 +495,11 @@ native {
         if !policy.no_local && !policy.no_shadows { stats.faces = len(&scene.lamps.faces); }
         let groups: USize = cast<USize>(scene.gpu.words[6330]);
         if groups != 0 { stats.grid = 18432; }
-        if !policy.no_volume && scene.gpu.words[6290] != 0 && from_bits<F32>(scene.gpu.words[6311]) > 0.0 {
+        let layers: USize = cast<USize>(scene.gpu.words[22]);
+        if !policy.no_volume && layers != 1 && scene.gpu.words[6290] != 0 && from_bits<F32>(scene.gpu.words[6311]) > 0.0 {
             stats.slices = 48;
             if policy.volume_slices >= 16 && policy.volume_slices <= 64 { stats.slices = policy.volume_slices; }
+            if !policy.volume_override && layers >= 16 && layers <= 64 { stats.slices = layers; }
             if quality >= 2 && stats.slices > 32 { stats.slices = 32; }
             if quality >= 4 && stats.slices > 24 { stats.slices = 24; }
         }

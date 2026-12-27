@@ -155,7 +155,67 @@ native {
             abs(cast<F32>(pos.y)-hit.p.y-(0.452+0.47/hit.n.y)) < 0.001;
     }
 
+    fn test_volume() -> Bool {
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) { return false; }
+        let vp: AkRect = AkRect(281,114,395,418);
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,1024,720) { return false; }
+        a.doc.live.scene.world.weather = ak_weather_default();
+        let mut legacy: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&a.doc.live.scene,&mut legacy) != 0 || ak_scene_read_header(slice(&legacy,0,len(&legacy))).version >= 38 { return false; }
+        let old: AkSceneLoad = ak_scene_parse_mode(slice(&legacy,0,len(&legacy)),true);
+        if old.status != 0 || ak_volume_custom(old.scene.world.weather) { return false; }
+        if !ak_sky_click(&mut a,vp,vp.x+141,vp.y+20,1) || !ak_sky_click(&mut a,vp,vp.x+293,vp.y+54,1) ||
+            a.sky_volume != 1 { return false; }
+        let god: AkRect = ak_volume_action(vp,3);
+        if !ak_sky_click(&mut a,vp,god.x+7,god.y+7,1) || !ak_volume_custom(a.doc.live.scene.world.weather) { return false; }
+        ak_sky_draw(&mut canvas,&a,vp,0.0);
+        let r: AkRect = ak_volume_control(vp,0);
+        let start: F32 = a.doc.live.scene.world.weather.volume.values[0];
+        let rev: U64 = a.doc.live.revision;
+        if !ak_sky_click(&mut a,vp,r.x+8,r.y+8,1) || a.field_ != 940 { return false; }
+        ak_number_begin(&mut a,r.x+8);
+        ak_number_slide(&mut a,r.x+24,false);
+        if !a.number.moved || a.doc.live.revision != rev { return false; }
+        ak_number_slide(&mut a,r.x+24,true);
+        if a.doc.live.scene.world.weather.volume.values[0] <= start || a.doc.live.revision != rev+1 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.weather.volume.values[0] != start ||
+            !ak_edit_history(&mut a.doc,true) || a.doc.live.scene.world.weather.volume.values[0] <= start { return false; }
+        let medium: AkRect = ak_volume_action(vp,2);
+        if !ak_sky_click(&mut a,vp,medium.x+8,medium.y+8,1) || a.sky_volume != 2 { return false; }
+        ak_sky_draw(&mut canvas,&a,vp,0.0);
+        let layers: AkRect = ak_volume_control(vp,8);
+        if !ak_sky_click(&mut a,vp,layers.x+131,layers.y+7,1) || a.doc.live.scene.world.weather.volume.values[13] != 16.0 ||
+            !ak_sky_click(&mut a,vp,layers.x+7,layers.y+7,1) || a.field_ != 953 { return false; }
+        a.text = ak_text_copy(utf8_bytes("32"));
+        if !ak_editor_commit_text(&mut a) || a.doc.live.scene.world.weather.volume.values[13] != 32.0 { return false; }
+        if !ak_weather_line(&mut a.doc,utf8_bytes("sun_g -0.15")) || !ak_weather_line(&mut a.doc,utf8_bytes("ray_start 1")) ||
+            ak_weather_line(&mut a.doc,utf8_bytes("volume_slices 12")) || ak_weather_line(&mut a.doc,utf8_bytes("ray_end 0.1")) ||
+            ak_weather_line(&mut a.doc,utf8_bytes("local_g 1")) { return false; }
+        let mut encoded: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&a.doc.live.scene,&mut encoded) != 0 || ak_scene_read_header(slice(&encoded,0,len(&encoded))).version != 38 { return false; }
+        let loaded: AkSceneLoad = ak_scene_parse_mode(slice(&encoded,0,len(&encoded)),true);
+        if loaded.status != 0 || !loaded.scene.world.weather.volume.enabled { return false; }
+        for k in 0..14 {
+            if loaded.scene.world.weather.volume.values[k] != a.doc.live.scene.world.weather.volume.values[k] { return false; }
+        }
+        ak_text_append(&mut encoded,utf8_bytes("volumetric 1 1 1 1 0 0 1 1 1 1 0 600 0 0 32\n"));
+        let duplicate: AkSceneLoad = ak_scene_parse_mode(slice(&encoded,0,len(&encoded)),true);
+        if duplicate.status == 0 { return false; }
+        let reset: AkRect = ak_volume_action(vp,4);
+        if !ak_sky_click(&mut a,vp,reset.x+7,reset.y+7,1) || ak_volume_custom(a.doc.live.scene.world.weather) ||
+            ak_scene_encode(&a.doc.live.scene,&mut encoded) != 0 || !ak_text_equal(slice(&legacy,0,len(&legacy)),slice(&encoded,0,len(&encoded))) { return false; }
+        let power: AkRect = ak_volume_action(vp,0);
+        if !ak_sky_click(&mut a,vp,power.x+5,power.y+5,1) || a.doc.live.scene.world.weather.volume.enabled ||
+            !ak_weather_line(&mut a.doc,utf8_bytes("fog 0")) || !ak_sky_click(&mut a,vp,power.x+5,power.y+5,1) ||
+            !a.doc.live.scene.world.weather.volume.enabled || a.doc.live.scene.world.weather.fog <= 0.0 { return false; }
+        return true;
+    }
+
     fn main() -> I32 {
+        if !test_volume() { return 100; }
+        os_console(utf8_bytes("Volumetric Lighting controls, undo, validation, version 38 roundtrip and legacy bytes passed\n"),false);
         if !test_views(false) { return 93; }
         if os_arg_count() > 0 && !test_views(true) { return 94; }
         os_console(utf8_bytes("Infinite Scene/Game parity, camera match, pick, orbit and player placement passed\n"),false);

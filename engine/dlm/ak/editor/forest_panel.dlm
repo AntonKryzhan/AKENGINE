@@ -90,18 +90,29 @@ native {
         ak_ink_center(c,box_,slice(&label,0,len(&label)),13,0xffc7e4f9);
     }
 
+    fn ak_forest_basename(path: &Buffer<U8>) -> Buffer<U8> {
+        let mut start: USize = ak_settings_parent(slice(path,0,len(path)));
+        if start == 0 && len(path) > 6 && ak_text_equal(slice(path,0,6),utf8_bytes("asset:")) { start = 6; }
+        return ak_text_copy(slice(path,start,len(path)-start));
+    }
+
     fn ak_forest_name(app: &AkEditor, r: AkForestSelection) -> Buffer<U8> {
+        let mut id: USize = 0;
+        if r.mix != 0 { id = app.terrain.nodes[r.mix-1].a; }
+        return ak_forest_source_name(app,id);
+    }
+
+    fn ak_forest_source_name(app: &AkEditor, id: USize) -> Buffer<U8> {
         let s: &AkLandStudio = &app.terrain;
-        if r.mix == 0 || s.nodes[r.mix-1].a == 0 { return ak_text_copy(utf8_bytes("No species linked")); }
-        let id: USize = s.nodes[r.mix-1].a;
+        if id == 0 || id > len(&s.nodes) { return ak_text_copy(utf8_bytes("No species linked")); }
         let n: AkLandNode = s.nodes[id-1];
         if n.kind == 77 {
             let ref_: AkEntityId = AkEntityId(cast<U32>(n.amount),cast<U32>(n.detail));
             if ref_.index == 0 && ref_.generation != 0 && cast<USize>(ref_.generation) <= len(&s.forest.files) {
-                return ak_edit_copy(&s.forest.files[cast<USize>(ref_.generation)-1].path);
+                return ak_forest_basename(&s.forest.files[cast<USize>(ref_.generation)-1].path);
             }
             if ak_ecs_row(&app.doc.live.scene.world,ref_) == 0 { return ak_text_copy(utf8_bytes("Missing mesh - relink in Graph")); }
-            return ak_edit_copy(&app.doc.live.scene.world.entities[cast<USize>(ref_.index)-1].mesh.mesh);
+            return ak_forest_basename(&app.doc.live.scene.world.entities[cast<USize>(ref_.index)-1].mesh.mesh);
         }
         if n.kind == 96 && n.amount == 9.0 { return ak_text_copy(utf8_bytes("Native Pine")); }
         let mut text: Buffer<U8> = ak_text_copy(utf8_bytes("Graph  #"));
@@ -215,18 +226,60 @@ native {
         return 0;
     }
 
-    fn ak_cover_panel(c: &mut AkCanvas, s: &AkLandStudio, vp: AkRect, r: AkForestSelection) -> Unit {
+    fn ak_forest_library_box(vp: AkRect, row: USize, col: USize) -> AkRect {
+        let y: I32 = vp.y+76+cast<I32>(row)*28;
+        if col == 0 { return AkRect(vp.x+12,y,193,25); }
+        if col == 1 { return AkRect(vp.x+208,y,49,25); }
+        return AkRect(vp.x+260,y,85,25);
+    }
+
+    fn ak_forest_library(c: &mut AkCanvas, app: &AkEditor, vp: AkRect, r: AkForestSelection) -> Unit {
+        let panel: &AkForestPanel = &app.terrain.forest;
+        let trees: Bool = panel.tab == 1;
+        let active: Bool = (trees && r.mix != 0) || (!trees && r.sizes != 0);
+        let mut category: Utf8 = "Grass palette   ";
+        if trees { category = "Trees palette   "; }
+        ak_ui_button(c,ak_forest_box(vp,2,0,8),"<",false,true);
+        ak_forest_count(c,AkRect(vp.x+54,vp.y+132,207,25),category,panel.library_page,4);
+        ak_ui_button(c,ak_forest_box(vp,2,6,8),">",false,true);
+        ak_ui_button(c,ak_forest_box(vp,2,7,8),"X",false,true);
+        for i in 0..5 {
+            let at: USize = 1+panel.library_page*5+i;
+            let source: AkEntityId = ak_land_palette_id(&app.doc,trees,at);
+            let mut line: Buffer<U8> = buffer<U8>(0);
+            ak_text_unsigned(&mut line,cast<U64>(at)); ak_text_append(&mut line,utf8_bytes("    "));
+            let mut color: U32 = 0xff7f90a6;
+            if source.index != 0 {
+                let name: Buffer<U8> = ak_forest_basename(&app.doc.live.scene.world.entities[cast<USize>(source.index)-1].mesh.mesh);
+                ak_text_append(&mut line,slice(&name,0,len(&name)));
+                color = 0xffc7e4f9;
+            } else { ak_text_append(&mut line,utf8_bytes("Empty")); }
+            ak_ui_text(c,ak_forest_library_box(vp,3+i,0),slice(&line,0,len(&line)),13,color);
+            ak_ui_button(c,ak_forest_library_box(vp,3+i,1),"+",false,source.index != 0);
+            ak_ui_button(c,ak_forest_library_box(vp,3+i,2),"Replace",false,active && source.index != 0);
+        }
+        ak_ui_button(c,ak_forest_box(vp,8,0,2),"+ From Project",false,true);
+        ak_ui_button(c,ak_forest_box(vp,8,1,2),"Replace from Project",false,active);
+    }
+
+    fn ak_cover_panel(c: &mut AkCanvas, app: &AkEditor, vp: AkRect, r: AkForestSelection) -> Unit {
+        let s: &AkLandStudio = &app.terrain;
         let active: Bool = r.floor_id != 0;
         if active {
             ak_ui_button(c,ak_forest_box(vp,2,0,4),"<",false,r.covers > 1);
             ak_ui_button(c,ak_forest_box(vp,2,3,4),">",false,r.covers > 1);
             let mut title: Buffer<U8> = ak_text_copy(utf8_bytes(ak_cover_name(cast<USize>(s.nodes[r.floor_id-1].amount))));
-            if r.custom != 0 { ak_text_append(&mut title,utf8_bytes(" *")); }
+
             ak_text_append(&mut title,utf8_bytes("    "));
             ak_text_unsigned(&mut title,cast<U64>(r.layer_at+1)); ak_text_append(&mut title,utf8_bytes(" / "));
             ak_text_unsigned(&mut title,cast<U64>(r.covers));
-            ak_ink_center(c,AkRect(vp.x+95,vp.y+132,165,25),slice(&title,0,len(&title)),13,0xffc7e4f9);
-            ak_ui_button(c,ak_forest_box(vp,3,1,2),"Remove layer",false,true);
+            if r.custom != 0 {
+                let name: Buffer<U8> = ak_forest_source_name(app,r.custom);
+                ak_ink_center(c,AkRect(vp.x+95,vp.y+130,165,14),slice(&title,0,len(&title)),12,0xffc7e4f9);
+                ak_ink_center(c,AkRect(vp.x+95,vp.y+144,165,14),slice(&name,0,len(&name)),12,0xffffe283);
+            } else { ak_ink_center(c,AkRect(vp.x+95,vp.y+132,165,25),slice(&title,0,len(&title)),13,0xffc7e4f9); }
+            ak_ui_button(c,AkRect(vp.x+180,vp.y+160,100,25),"Remove layer",false,true);
+            ak_ui_button(c,AkRect(vp.x+283,vp.y+160,62,25),"Reset",false,r.niche != 0);
         } else {
             ak_forest_caption(c,vp,2,"Ground cover for this biome");
             ak_forest_caption(c,vp,3,"Choose a layer or add the automatic mix");
@@ -238,7 +291,7 @@ native {
             ak_ui_button(c,ak_forest_box(vp,7,i,6),ak_cover_name(i+1),false,len(&s.nodes) <= 188);
         }
         ak_ui_button(c,ak_forest_box(vp,8,0,3),"Auto mix",false,len(&s.nodes) <= 188);
-        ak_ui_button(c,ak_forest_box(vp,8,1,3),"Reset",false,r.niche != 0);
+        ak_ui_button(c,ak_forest_box(vp,8,1,3),"Grass palette",false,true);
         let mut mesh: Utf8 = "Project mesh";
         if r.custom != 0 { mesh = "Use native"; }
         ak_ui_button(c,ak_forest_box(vp,8,2,3),mesh,r.custom != 0,r.sizes != 0);
@@ -260,7 +313,8 @@ native {
             ak_ui_button(c,ak_forest_box(vp,0,7,8),"X",false,true);
             let tabs: Array<Utf8,6> = array<Array<Utf8,6>>("Habitat","Trees","Pattern","Gaps","Cover","Motion");
             for i in 0..6 { ak_ui_button(c,ak_forest_box(vp,1,i,6),tabs[i],tab == i,true); }
-            if tab == 0 {
+            if s.forest.library && (tab == 1 || tab == 4) { ak_forest_library(c,app,vp,r); }
+            else if tab == 0 {
                 ak_forest_caption(c,vp,2,"Height above water / slope / moisture");
                 ak_ui_button(c,ak_forest_box(vp,7,1,2),"Reset habitat",false,r.band != 0);
                 ak_forest_caption(c,vp,8,"Layer 0 = all soils     |     Wheel or type a value");
@@ -292,16 +346,18 @@ native {
                     ak_ink_center(c,centre,slice(&line,0,len(&line)),12,0xffd0e6f4);
                 }
                 ak_ui_button(c,ak_forest_box(vp,6,3,4),">",false,true);
-                ak_ui_button(c,ak_forest_box(vp,7,0,2),"+ From Project",false,true);
-                ak_ui_button(c,ak_forest_box(vp,7,1,2),"Edit in Graph",false,r.mix != 0);
-                ak_forest_caption(c,vp,8,"Drop a .treegen or a static mesh here");
+                ak_ui_button(c,ak_forest_box(vp,7,0,3),"+ Project",false,true);
+                ak_ui_button(c,ak_forest_box(vp,7,1,3),"Replace",false,r.mix != 0);
+                ak_ui_button(c,ak_forest_box(vp,7,2,3),"Edit in Graph",false,r.mix != 0);
+                ak_ui_button(c,ak_forest_box(vp,8,0,3),"Trees palette",false,true);
+                ak_ink_center(c,AkRect(vp.x+124,vp.y+300,221,25),utf8_bytes("Drop on species name to replace"),13,0xff9fb7cd);
             } else if tab == 2 {
                 ak_forest_caption(c,vp,2,"All biomes    /    Minimum spacing and seed");
                 ak_forest_caption(c,vp,4,"Patch radius in metres and clustering");
                 ak_forest_caption(c,vp,6,"Random scale before species multiplier");
                 ak_ui_button(c,ak_forest_box(vp,8,0,2),"New seed",false,r.grid != 0);
                 ak_ui_button(c,ak_forest_box(vp,8,1,2),"Reset pattern",false,true);
-            } else if tab == 4 { ak_cover_panel(c,s,vp,r); }
+            } else if tab == 4 { ak_cover_panel(c,app,vp,r); }
             else if tab == 5 {
                 if r.sway[4] == 0 {
                     ak_forest_caption(c,vp,3,"Wind, contact and tree damage in Play");
@@ -338,6 +394,7 @@ native {
                 ak_forest_caption(c,vp,8,"Click the map to add a clearing for all biomes");
             }
             for row in 3..8 {
+                if s.forest.library && (tab == 1 || tab == 4) { break; }
                 for col in 0..2 {
                     let v: AkForestControl = ak_forest_step(s,r,row,col);
                     if v.id != 0 { ak_forest_value(c,app,ak_forest_box(vp,row,col,2),v); }
@@ -350,7 +407,7 @@ native {
             ak_forest_caption(c,vp,5,"Or start with a mixed stand");
             ak_ui_button(c,ak_forest_box(vp,6,0,2),"Pine + Oak",false,len(&s.nodes) <= 160);
             ak_ui_button(c,ak_forest_box(vp,6,1,2),"Pine + Birch",false,len(&s.nodes) <= 160);
-            ak_forest_caption(c,vp,7,"Apply writes the graph into the scene");
+            ak_forest_caption(c,vp,7,"Drop a TreeGen asset to start with it");
         }
         ak_ui_button(c,ak_forest_box(vp,9,0,4),"Undo",false,s.cursor > 1);
         ak_ui_button(c,ak_forest_box(vp,9,1,4),"Redo",false,s.cursor < len(&s.history));
@@ -367,29 +424,107 @@ native {
         ak_land_parameter(&mut app.terrain,&mut app.land,i,value);
     }
 
-    fn ak_forest_asset_drop(app: &mut AkEditor, path: Slice<U8>) -> Bool {
-        if !ak_land_selected(&app.doc) || ak_forest_selection(&app.terrain).output == 0 {
-            return ak_edit_fail(&mut app.doc,"Create or select a forest biome first",path,0);
+    // A validated palette item already owns its mesh, atlas and impostors.
+    // Avoid reloading it into a second render store on every assignment.
+    fn ak_forest_loaded(doc: &AkDocument, path: Slice<U8>, trees: Bool) -> Bool {
+        for j in 1..21 {
+            let id: AkEntityId = ak_land_palette_id(doc,trees,j);
+            if id.index == 0 { continue; }
+            let at: USize = cast<USize>(id.index)-1;
+            if at >= len(&doc.library.bindings) || !ak_edit_equal(&doc.live.scene.world.entities[at].mesh.mesh,path) { continue; }
+            let mesh: USize = doc.library.bindings[at].mesh;
+            return mesh > 9 && mesh < len(&doc.library.meshes) && len(&doc.library.meshes[mesh].rig.weights) == 0;
         }
-        if ak_mesh_kind(path) == 0 && !ak_asset_has_extension(path,utf8_bytes(".obj")) && !ak_gl_path(path) {
-            return ak_edit_fail(&mut app.doc,"Choose a .treegen or static mesh in Project",path,0);
+        return false;
+    }
+
+    fn ak_forest_slot(app: &mut AkEditor, path: Slice<U8>, cover: Bool, replace: Bool) -> Bool {
+        if app.play.active || !ak_land_selected(&app.doc) {
+            return ak_edit_fail(&mut app.doc,"Select a landscape outside Play",path,0);
         }
-        let mut source: AkAssetSource = ak_asset_source_open(slice(&app.doc.root,0,len(&app.doc.root)),utf8_bytes(""));
-        let mut store_: AkRenderStore = zero<AkRenderStore>();
-        store_.library = ak_mesh_library();
-        let mesh: USize = ak_render_mesh_reference(&mut store_,&mut source,path);
-        if mesh == 0 || mesh == 8 || mesh == 9 || mesh >= len(&store_.library.meshes) || len(&store_.library.meshes[mesh].rig.weights) != 0 {
-            return ak_edit_fail(&mut app.doc,"Forest requires a readable static mesh",path,store_.issue.status);
+        let mut asset: Buffer<U8> = ak_text_copy(path);
+        if ak_mesh_kind(path) == 0 {
+            let logical: Buffer<U8> = ak_asset_reference(utf8_bytes(""),path);
+            let name: Slice<U8> = slice(&logical,0,len(&logical));
+            if len(name) == 0 || !ak_project_safe(name) || (!ak_asset_has_extension(name,utf8_bytes(".obj")) && !ak_gl_path(name)) {
+                return ak_edit_fail(&mut app.doc,"Choose a .treegen or static mesh in Project",path,0);
+            }
+            asset = ak_text_copy(utf8_bytes("asset:"));
+            ak_text_append(&mut asset,name);
         }
-        if app.terrain.forest.tab == 4 && ak_forest_selection(&app.terrain).sizes == 0 {
-            return ak_edit_fail(&mut app.doc,"Select a ground cover layer first",path,0);
+        let ref_: Slice<U8> = slice(&asset,0,len(&asset));
+        if !ak_forest_loaded(&app.doc,ref_,!cover) {
+            let mut source: AkAssetSource = ak_asset_source_open(slice(&app.doc.root,0,len(&app.doc.root)),utf8_bytes(""));
+            let mut store_: AkRenderStore = zero<AkRenderStore>();
+            store_.library = ak_mesh_library();
+            let mesh: USize = ak_render_mesh_reference(&mut store_,&mut source,ref_);
+            if mesh == 0 || mesh == 8 || mesh == 9 || mesh >= len(&store_.library.meshes) || len(&store_.library.meshes[mesh].rig.weights) != 0 {
+                return ak_edit_fail(&mut app.doc,"Forest requires a readable static mesh",path,store_.issue.status);
+            }
         }
-        if !ak_forest_file(&mut app.terrain,path) {
-            return ak_edit_fail(&mut app.doc,"Forest needs two free graph nodes",path,0);
+        ak_land_preset(&app.doc,&mut app.terrain);
+        let slot: USize = cast<USize>(app.doc.live.selected.index)-1;
+        let original: Bool = len(&app.doc.live.scene.world.entities[slot].terrain.nodes) == 0;
+        let page: USize = app.terrain.page;
+        app.terrain.page = 5;
+        if !ak_forest_link(&mut app.terrain,ref_,cover,replace,original) {
+            app.terrain.page = page;
+            return ak_edit_fail(&mut app.doc,"Select a valid target and check free graph nodes",path,0);
         }
-        if app.terrain.forest.tab == 4 { app.notice = ak_text_copy(utf8_bytes("Cover mesh changed. Apply to update the scene.")); }
-        else { app.notice = ak_text_copy(utf8_bytes("Species added to preview. Apply to update the scene.")); }
+        app.terrain.forest.library = false; app.terrain.forest.pick = false; app.land.brush = 0;
+        if cover { app.notice = ak_text_copy(utf8_bytes("Cover mesh changed. Apply to update the scene.")); }
+        else { app.notice = ak_text_copy(utf8_bytes("Species preview updated. Apply to update the scene.")); }
         return true;
+    }
+
+    fn ak_forest_asset_drop(app: &mut AkEditor, path: Slice<U8>) -> Bool {
+        let cover: Bool = app.terrain.forest.tab == 4;
+        let replace: Bool = cover && ak_forest_selection(&app.terrain).sizes != 0;
+        return ak_forest_slot(app,path,cover,replace);
+    }
+
+    fn ak_forest_drop_at(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, path: Slice<U8>) -> Bool {
+        let tab: USize = app.terrain.forest.tab;
+        if ak_forest_selection(&app.terrain).output == 0 { return ak_forest_slot(app,path,false,false); }
+        if app.terrain.forest.library && (tab == 1 || tab == 4) {
+            let replace: Bool = ak_rect_hit(ak_forest_box(vp,8,1,2),x,y);
+            return ak_forest_slot(app,path,tab == 4,replace);
+        }
+        if tab == 1 && (ak_rect_hit(ak_forest_box(vp,3,0,1),x,y) || ak_rect_hit(ak_forest_box(vp,7,1,3),x,y)) {
+            return ak_forest_slot(app,path,false,true);
+        }
+        return ak_forest_asset_drop(app,path);
+    }
+
+    fn ak_forest_project(app: &mut AkEditor, cover: Bool, replace: Bool) -> Unit {
+        let id: USize = app.browser.selected;
+        if id == 0 || (id >= 8 && (id-8 >= len(&app.manifest.records) || app.manifest.records[id-8].risk || app.manifest.records[id-8].duplicate)) {
+            app.notice = ak_text_copy(utf8_bytes("Select a .treegen or a static model in Project"));
+            return;
+        }
+        let path: Buffer<U8> = ak_browser_path(&app.manifest,id-1);
+        ak_forest_slot(app,slice(&path,0,len(&path)),cover,replace);
+    }
+
+    fn ak_forest_library_press(app: &mut AkEditor, vp: AkRect, x: I32, y: I32, wheel: I32, r: AkForestSelection) -> Unit {
+        let page: USize = app.terrain.forest.library_page;
+        let cover: Bool = app.terrain.forest.tab == 4;
+        let active: Bool = (cover && r.sizes != 0) || (!cover && r.mix != 0);
+        if wheel > 0 || ak_rect_hit(ak_forest_box(vp,2,0,8),x,y) { app.terrain.forest.library_page = (page+3)%4; return; }
+        if wheel < 0 || ak_rect_hit(ak_forest_box(vp,2,6,8),x,y) { app.terrain.forest.library_page = (page+1)%4; return; }
+        if ak_rect_hit(ak_forest_box(vp,2,7,8),x,y) { app.terrain.forest.library = false; return; }
+        for j in 0..2 {
+            if j == 1 && !active { continue; }
+            if ak_rect_hit(ak_forest_box(vp,8,j,2),x,y) { ak_forest_project(app,cover,j == 1); return; }
+            for i in 0..5 {
+                if !ak_rect_hit(ak_forest_library_box(vp,3+i,1+j),x,y) { continue; }
+                let id: AkEntityId = ak_land_palette_id(&app.doc,!cover,1+page*5+i);
+                if id.index == 0 { return; }
+                let path: Buffer<U8> = ak_edit_copy(&app.doc.live.scene.world.entities[cast<USize>(id.index)-1].mesh.mesh);
+                ak_forest_slot(app,slice(&path,0,len(&path)),cover,j == 1);
+                return;
+            }
+        }
     }
 
     fn ak_forest_reset(s: &mut AkLandStudio, r: AkForestSelection) -> Unit {
@@ -419,6 +554,12 @@ native {
             return true;
         }
         if !ak_rect_hit(AkRect(vp.x+8,vp.y+71,341,288),x,y) { return false; }
+        if app.terrain.forest.library {
+            if r.output != 0 && (tab == 1 || tab == 4) && y >= vp.y+130 && y < vp.y+327 {
+                ak_forest_library_press(app,vp,x,y,wheel,r); return true;
+            }
+            app.terrain.forest.library = false;
+        }
         for row in 3..8 {
             for j in 0..2 {
                 let box_: AkRect = ak_forest_box(vp,row,j,2);
@@ -497,6 +638,14 @@ native {
             }
             return true;
         }
+        if (tab == 1 && ak_rect_hit(ak_forest_box(vp,8,0,3),x,y)) || (tab == 4 && ak_rect_hit(ak_forest_box(vp,8,1,3),x,y)) {
+            let mut slot: USize = app.terrain.tree_slot;
+            if tab == 4 { slot = app.terrain.grass_slot; }
+            app.terrain.forest.library_page = 0;
+            if slot > 0 && slot <= 20 { app.terrain.forest.library_page = (slot-1)/5; }
+            app.terrain.forest.library = true;
+            return true;
+        }
         if tab == 4 {
             for j in 0..6 {
                 if ak_rect_hit(ak_forest_box(vp,7,j,6),x,y) {
@@ -508,30 +657,26 @@ native {
                 if !ak_cover_add(&mut app.terrain,0) { app.notice = ak_text_copy(utf8_bytes("All layers present or graph full")); }
                 return true;
             }
-            if ak_rect_hit(ak_forest_box(vp,3,1,2),x,y) { ak_forest_remove(&mut app.terrain,3); return true; }
-            if r.niche != 0 && ak_rect_hit(ak_forest_box(vp,8,1,3),x,y) {
+            if ak_rect_hit(AkRect(vp.x+180,vp.y+160,100,25),x,y) { ak_forest_remove(&mut app.terrain,3); return true; }
+            if r.niche != 0 && ak_rect_hit(AkRect(vp.x+283,vp.y+160,62,25),x,y) {
                 let kind: USize = cast<USize>(app.terrain.nodes[r.floor_id-1].amount);
                 ak_cover_defaults(&mut app.terrain,r.floor_id,kind);
                 ak_land_select_node(&mut app.terrain,r.floor_id); ak_land_preview(&mut app.terrain); return true;
             }
             if r.custom != 0 && ak_rect_hit(ak_forest_box(vp,8,2,3),x,y) {
-                ak_cover_detach(&mut app.terrain,r);
+                if !ak_cover_detach(&mut app.terrain,r) {
+                    app.notice = ak_text_copy(utf8_bytes("Shared layer needs one free node")); return true;
+                }
                 let layer: USize = ak_forest_selection(&app.terrain).floor_id;
                 ak_land_select_node(&mut app.terrain,layer);
                 ak_land_preview(&mut app.terrain); return true;
             }
         }
-        if (tab == 4 && r.sizes != 0 && ak_rect_hit(ak_forest_box(vp,8,2,3),x,y)) ||
-            (tab == 1 && ak_rect_hit(ak_forest_box(vp,7,0,2),x,y)) {
-            let id: USize = app.browser.selected;
-            if id == 0 || (id >= 8 && (id-8 >= len(&app.manifest.records) || app.manifest.records[id-8].risk || app.manifest.records[id-8].duplicate)) {
-                app.notice = ak_text_copy(utf8_bytes("Select a .treegen or a static model in Project"));
-            } else {
-                let path: Buffer<U8> = ak_browser_path(&app.manifest,id-1);
-                ak_forest_asset_drop(app,slice(&path,0,len(&path)));
-            }
-            return true;
+        if tab == 4 && r.sizes != 0 && ak_rect_hit(ak_forest_box(vp,8,2,3),x,y) {
+            ak_forest_project(app,true,true); return true;
         }
+        if tab == 1 && ak_rect_hit(ak_forest_box(vp,7,0,3),x,y) { ak_forest_project(app,false,false); return true; }
+        if tab == 1 && r.mix != 0 && ak_rect_hit(ak_forest_box(vp,7,1,3),x,y) { ak_forest_project(app,false,true); return true; }
         if tab == 0 && ak_rect_hit(ak_forest_box(vp,7,1,2),x,y) { ak_forest_reset(&mut app.terrain,r); }
         if tab == 1 {
             if ak_rect_hit(ak_forest_box(vp,5,1,2),x,y) && r.entries > 1 {
@@ -544,7 +689,7 @@ native {
                     if !ak_forest_add_source(&mut app.terrain,src) { app.notice = ak_text_copy(utf8_bytes("Species needs one free node")); }
                 } else if !ak_forest_tree(&mut app.terrain,preset) { app.notice = ak_text_copy(utf8_bytes("Need 22 free nodes for a tree recipe or 2 for Pine")); }
             }
-            if ak_rect_hit(ak_forest_box(vp,7,1,2),x,y) && r.mix != 0 {
+            if ak_rect_hit(ak_forest_box(vp,7,2,3),x,y) && r.mix != 0 {
                 let source: USize = app.terrain.nodes[r.mix-1].a;
                 app.terrain.page = 4;
                 ak_land_select_node(&mut app.terrain,source); ak_land_preview(&mut app.terrain); ak_land_fit(&mut app.terrain,vp);
