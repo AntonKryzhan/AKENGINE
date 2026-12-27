@@ -125,8 +125,10 @@ vec3 previousBounce(vec3 p,vec3 n) {
 }
 
 shared vec4 origin;
-shared vec4 incoming[256];
-shared vec4 axes[256];
+// Incoming radiance and ray directions occupy consecutive halves. Keep the
+// Workgroup type distinct from the explicit-stride relocated[] storage array.
+const uint axisBase=256u;
+shared vec4 probeScratch[512];
 shared float reject[64];
 
 // Probe positions are snapped to the world lattice. Move a probe away
@@ -193,14 +195,14 @@ void traceProbe(uint lane,uint id,ivec3 q) {
 }
 
 vec4 filterRay(uint id,uint i,bool valid) {
-    vec4 raw=incoming[i];
+    vec4 raw=probeScratch[i];
     if ((akWord(6338u)&4u)==0u) return raw;
     ivec2 pixel=ivec2(i%16u,i/16u);
     vec3 mean=raw.rgb,second=raw.rgb*raw.rgb;
     float sum=1.0;
     for (int j=0;j<4;j++) {
         ivec2 tap=ivec2(j==0 ? -1 : (j==1 ? 1 : 0),j==2 ? -1 : (j==3 ? 1 : 0));
-        vec4 v=incoming[akOctTap(pixel+tap,16)];
+        vec4 v=probeScratch[akOctTap(pixel+tap,16)];
         float w=exp2(-abs(raw.a-v.a)*7.0/max(.35,raw.a));
         mean+=w*v.rgb;
         second+=w*v.rgb*v.rgb;
@@ -225,8 +227,8 @@ void integrateProbe(uint lane,uint id,bool history) {
     for (uint j=lane;j<256u;j+=64u) {
         vec3 d=sampleDir(j,id);
         float a=1.0/dot(abs(d),vec3(1));
-        axes[j]=vec4(d,1.0/(a*a*a));
-        incoming[j]=akUnpackProbe(captured[id*256u+j]);
+        probeScratch[axisBase+j]=vec4(d,1.0/(a*a*a));
+        probeScratch[j]=akUnpackProbe(captured[id*256u+j]);
     }
     barrier();
     vec4 samples[4];
@@ -234,7 +236,7 @@ void integrateProbe(uint lane,uint id,bool history) {
     barrier();
     for (uint j=0u;j<4u;j++) {
         uint at=lane+64u*j;
-        incoming[at]=samples[j];
+        probeScratch[at]=samples[j];
         if ((akWord(6338u)&6u)!=0u) probes[id].sharp[at]=encodeSample(samples[j]);
     }
     if (lane==0u) probes[id].offset=relocated[id];
@@ -245,12 +247,12 @@ void integrateProbe(uint lane,uint id,bool history) {
     vec2 moments=vec2(0);
     vec3 sum=vec3(0);
     for (uint j=0u;j<256u;j++) {
-        float c=max(dot(axes[j].xyz,axis),0.0);
+        float c=max(dot(probeScratch[axisBase+j].xyz,axis),0.0);
         float c4=c*c*c*c;
         float c8=c4*c4;
         float c16=c8*c8;
-        vec3 w=axes[j].w*vec3(c,c16,c16*c16*c16);
-        vec4 v=incoming[j];
+        vec3 w=probeScratch[axisBase+j].w*vec3(c,c16,c16*c16*c16);
+        vec4 v=probeScratch[j];
         float d=min(v.a,2.0);
         irradiance+=v.rgb*w.x;
         if (glossy) rough+=v.rgb*w.y;
