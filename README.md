@@ -1,4 +1,4 @@
-# AK Engine
+# AKEngine
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)  /  [План разработки · Roadmap](ENGINE_ROADMAP.md)
 
