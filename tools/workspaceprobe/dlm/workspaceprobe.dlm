@@ -1041,8 +1041,9 @@ native {
         return 0;
     }
 
-    fn probe_foliage() -> I32 {
+    fn probe_foliage(clustered: Bool) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
+        app.gpu.no_clusters = !clustered;
         app.view = ak_view_default(); app.scanned = true; app.desk.game = true;
         let mut target: AkViewport = zero<AkViewport>();
         target.mode = 2;
@@ -1083,7 +1084,7 @@ native {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 let state: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                 let stats: AkPerfRays = state.rt.stats;
-                // One static terrain plus one shared shape per occupied wind phase.
+                // Count wind phases independently of the ray packet.
                 let mut used: Array<Bool,514> = zero<Array<Bool,514>>();
                 let mut grass: USize = 0; let mut pine: USize = 0;
                 for row in 0..len(&app.doc.library.bindings) {
@@ -1101,14 +1102,42 @@ native {
                     ak_prof_value(&mut line," grass ",cast<U64>(grass)); ak_prof_value(&mut line," pine ",cast<U64>(pine));
                     push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
                 }
-                if stats.instances != 561 || grass == 0 || pine == 0 || stats.blas != grass+pine+1 ||
-                    state.rt.groups != cast<U32>(grass+2*pine) { return 174; }
+                let mut moving: USize = grass+pine;
+                let mut instances: USize = 561;
+                if grass == 0 || pine == 0 { return 174; }
+                if clustered {
+                    // Four grass materials (119,113,129,119) form five procedural
+                    // batches of at most 128 boxes. All 80 pines still use wind.
+                    let mut boxes: USize = 0;
+                    let mut clusters: USize = 0;
+                    let mut trees: USize = 0;
+                    let mut terrain: USize = 0;
+                    for k in 0..stats.blas {
+                        let shape: AkRayShape = state.rt.builds[k].shape;
+                        if shape.procedural {
+                            if shape.wind || shape.primitives == 0 || shape.primitives > 128 { return 183; }
+                            clusters = clusters+1;
+                            boxes = boxes+shape.primitives;
+                        } else if shape.wind {
+                            if shape.primitives != 112 { return 184; }
+                            trees = trees+1;
+                        } else {
+                            if shape.primitives != 64*64*2 { return 185; }
+                            terrain = terrain+1;
+                        }
+                    }
+                    if clusters != 5 || boxes != 480 || trees != pine || terrain != 1 { return 186; }
+                    instances = 1+clusters+80;
+                    moving = pine;
+                    if stats.blas != 1+clusters+pine || state.rt.groups != cast<U32>(2*pine) { return 174; }
+                } else if stats.blas != grass+pine+1 || state.rt.groups != cast<U32>(grass+2*pine) { return 174; }
+                if stats.instances != instances { return 174; }
                 if (i == 3 && stats.mode != 5) || (i != 3 && stats.mode != 7) || state.post.ray_film != (i != 3) { return 175; }
                 if i == 0 { passes = len(&state.post.passes); }
                 else {
                     let parked: Bool = i == 1 || i == 13 || i == 14;
-                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != grass+pine) { return 176; }
-                    if stats.upload > 561*64+16 || state.rt.prefix != (i == 3 || i == 4 || i == 13) { return 177; }
+                    if stats.builds != 0 || (parked && stats.refits != 0) || (!parked && stats.refits != moving) { return 176; }
+                    if stats.upload > cast<U64>(instances)*64+16 || state.rt.prefix != (i == 3 || i == 4 || i == 13) { return 177; }
                 }
                 if (i == 2 || i == 10 || i == 12 || i >= 14) && stats.gi.history == 0 { return 178; }
                 if i == 11 && (stats.gi.history != 0 || stats.gi.reset != 3) { return 179; }
@@ -3647,7 +3676,8 @@ native {
             }
             if ak_edit_equal(&mode,utf8_bytes("--present")) { return probe_present(); }
             if ak_edit_equal(&mode,utf8_bytes("--pine")) { return probe_pine(); }
-            if ak_edit_equal(&mode,utf8_bytes("--foliage")) { return probe_foliage(); }
+            if ak_edit_equal(&mode,utf8_bytes("--foliage")) { return probe_foliage(true); }
+            if ak_edit_equal(&mode,utf8_bytes("--foliage-unclustered")) { return probe_foliage(false); }
             if ak_edit_equal(&mode,utf8_bytes("--vulkan")) { return probe_viewport(2); }
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
             return 2;
