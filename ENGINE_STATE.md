@@ -1,5 +1,13 @@
 # AK Engine State
 
+## WORLD4 · HPA* and shared flow fields
+
+Nav → Auto route uses the portal hierarchy on tiled maps. When four or more enabled, awake agents share a MoveTo target it uses a flow field. Untiled Auto retains polygon A*. Use `nav.routing auto|astar|hpa|flow [2..256]` or the Nav controls and Flow group threshold. HPA* enables automatic tiling and conflicts with explicit Single. Flow Fields also works in Single. Overlay shows stitched entrances or the selected goal's vector field. Only non-default settings write AKSCENE 41 with `navrouting mode threshold`. The mode IDs follow the command order starting at zero. Existing saves carry task state, while graph references are rebuilt.
+
+HPA* retains seam entrances on each layer, computes directed shortest paths within a tile on demand and refines the abstract route into portals for the funnel. Its cache holds up to 4096 local trees and 12 MiB of predecessor cells. Flow Fields integrates costs backwards from the destination polygon, shares that solution across precise endpoints and samples directions through successive openings. The LRU holds up to 16 fields under a 64 MiB payload budget. Changed graph epochs retire fields, while unchanged local tile versions retain HPA* trees.
+
+When the initial corridor is disconnected, a bounded search requests missing tiles between exposed reachable boundaries, up to half the tile capacity. Agents move only on confirmed connections. Very wide detours may need a higher tile cap. Destination tolerance and local avoidance still apply to every agent. The player’s `--stream-stats` and profile JSON expose search work, field reuse, evictions, steering samples, fallbacks and detour requests.
+
 ## WORLD3 · Streaming NavMesh
 
 Nav → Auto tiles follows WORLD2 regions. Streaming forces tiles and Single keeps the whole-mesh baker. Use Grid and Focus to inspect cached coverage and portals. The command `nav.tiles on 32 2 96 4` sets tile width in cells (16, 32, 64), neighbourhood rings (0–8), cache slots (9–256) and builds per tick (1–16). `nav.tiles auto 32 2 96 4` restores defaults. Only custom settings require AKSCENE 40. Older profiles and AKSAVE01 stay readable.

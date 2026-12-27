@@ -3,6 +3,19 @@ import ak.geometry
 
 native {
     record AkNavProfile repr(C) { cell: F32; radius: F32; height: F32; step: F32; slope: F32; snap: F32; }
+    // 0 = adaptive, 1 = polygon A*, 2 = portal hierarchy, 3 = integration field.
+    record AkNavRouting repr(C) { mode: U32; group: U32; }
+    fn ak_nav_routing(raw: AkNavRouting) -> AkNavRouting {
+        if raw.group == 0 { return AkNavRouting(raw.mode,4); }
+        return raw;
+    }
+    fn ak_nav_routing_valid(t: AkNavRouting) -> Bool {
+        return t.mode <= 3 && t.group >= 2 && t.group <= 256;
+    }
+    fn ak_nav_routing_custom(t: AkNavRouting) -> Bool {
+        return t.mode != 0 || (t.group != 0 && t.group != 4);
+    }
+
     record AkNavTiling repr(C) { mode: U32; side: U32; radius: U32; capacity: U32; builds: U32; }
 
     fn ak_nav_tiling(raw: AkNavTiling) -> AkNavTiling {

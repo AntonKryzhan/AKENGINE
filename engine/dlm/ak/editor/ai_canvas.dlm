@@ -24,8 +24,52 @@ native {
         if i >= 6 { x = x+8; }
         return AkRect(x,r.y,w-4,27);
     }
+    fn ak_ai_routing_tool(r: AkRect, i: USize) -> AkRect {
+        let w: I32 = ak_ui_min(r.w/5,96);
+        return AkRect(r.x+cast<I32>(i)*w,ak_ai_tile_tool(r,7).y+31,w-4,27);
+    }
+    fn ak_ai_routing_enabled(app: &AkEditor, i: USize) -> Bool {
+        if i == 4 { return app.doc.live.scene.world.routing.mode != 1; }
+        return !app.play.active && (i != 2 || app.doc.live.scene.world.nav_tiles.mode != 2);
+    }
+    fn ak_ai_routing_controls(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect) -> Unit {
+        let mut labels: Array<Utf8,5> = array<Array<Utf8,5>>("Auto route","A*","HPA*","Flow Fields","Overlay");
+        if r.w < 455 { labels[0] = "Auto"; labels[3] = "Flow"; labels[4] = "View"; }
+        let mode: U32 = app.doc.live.scene.world.routing.mode;
+        for i in 0..5 {
+            let b: AkRect = ak_ai_routing_tool(r,i);
+            let enabled: Bool = ak_ai_routing_enabled(app,i);
+            let active: Bool = mode == cast<U32>(i) || (i == 4 && enabled && !app.ai.hide_routing);
+            ak_ui_button(canvas,b,labels[i],active,enabled);
+            if active && !enabled { ak_designer_outline(&mut canvas.frame,b,r,0xff558bc4); }
+        }
+    }
+    fn ak_ai_routing_press(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
+        for i in 0..5 {
+            if !ak_rect_hit(ak_ai_routing_tool(r,i),x,y) || !ak_ai_routing_enabled(&*app,i) { continue; }
+            if i == 4 { app.ai.hide_routing = !app.ai.hide_routing; return; }
+            let mut routing: AkNavRouting = ak_nav_routing(app.doc.live.scene.world.routing);
+            if routing.mode == cast<U32>(i) { return; }
+            routing.mode = cast<U32>(i);
+            let agent: AkEntityId = app.doc.live.selected;
+            let target: AkEntityId = app.ai.preview_goal;
+            let keep: Bool = app.ai.revision == app.doc.live.revision && app.ai.route_agent.index == agent.index &&
+                app.ai.route_agent.generation == agent.generation && ak_ecs_row(&app.doc.live.scene.world,target) != 0;
+            if !ak_ai_routing_apply(&mut app.doc,routing) { return; }
+            // Switching strategies should keep the selected corridor, including
+            // an explicit nav.path destination that differs from the AI target.
+            if keep {
+                let name: Buffer<U8> = ak_ai_number(cast<USize>(target.index));
+                ak_ai_preview_path(&mut app.doc,&mut app.ai,slice(&name,0,len(&name)));
+            } else if ak_ecs_row(&app.doc.live.scene.world,agent) != 0 {
+                let goal: AkEntityId = app.doc.live.scene.world.entities[cast<USize>(agent.index)-1].goal;
+                if ak_ecs_row(&app.doc.live.scene.world,goal) != 0 { ak_ai_preview_path(&mut app.doc,&mut app.ai,utf8_bytes("")); }
+            }
+            return;
+        }
+    }
     fn ak_ai_tile_enabled(app: &AkEditor, tiled: Bool, i: USize) -> Bool {
-        if i < 6 { return !app.play.active; }
+        if i < 6 { return !app.play.active && (i != 2 || app.doc.live.scene.world.routing.mode != 2); }
         return tiled && (i == 6 || ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0);
     }
     fn ak_ai_tile_controls(canvas: &mut AkCanvas, app: &AkEditor, r: AkRect) -> AkRect {
@@ -41,7 +85,8 @@ native {
             ak_ui_button(canvas,b,labels[i],active[i],enabled);
             if i < 6 && active[i] && !enabled { ak_designer_outline(&mut canvas.frame,b,r,0xff558bc4); }
         }
-        let y: I32 = ak_ai_tile_tool(r,7).y+32;
+        ak_ai_routing_controls(canvas,app,r);
+        let y: I32 = ak_ai_routing_tool(r,4).y+32;
         return AkRect(r.x,y,r.w,r.y+r.h-y);
     }
     fn ak_ai_tile_press(app: &mut AkEditor, r: AkRect, x: I32, y: I32) -> Unit {
@@ -250,13 +295,124 @@ native {
             ak_rect(&mut canvas.frame,ak_ui_clip(seam,r),0xff57effa);
         }
     }
+    // Sample at screen-space intervals. Drawing is read-only and bounded by
+    // viewport area, independent of world size and unselected agent count.
+    fn ak_ai_flow_arrows(canvas: &mut AkCanvas, r: AkRect, map: AkNavMap, m: &AkNavMesh, q: &AkSearch, goal: AkNavHit) -> Unit {
+        if goal.poly == 0 || map.scale <= 0.0 || r.w < 24 || r.h < 24 { return; }
+        let gap: I32 = ak_ui_max(24,ak_ui_max(r.w/52,r.h/36));
+        let height: USize = cast<USize>(r.h/gap); let width: USize = cast<USize>(r.w/gap);
+        let x0: I32 = r.x+(r.w%gap+gap)/2; let y0: I32 = r.y+(r.h%gap+gap)/2;
+        for row in 0..height {
+            let y: F32 = cast<F32>(y0+cast<I32>(row)*gap);
+            for col in 0..width {
+                let x: F32 = cast<F32>(x0+cast<I32>(col)*gap);
+                let spot: AkVec3 = AkVec3((x-map.x)/map.scale,goal.point.y,(map.y-y)/map.scale);
+                let hit: AkNavHit = ak_nav_ground(m,spot);
+                if hit.poly == 0 { continue; }
+                let dir: AkVec3 = ak_flow_vector(m,&q.flow,hit.poly,hit.point,goal);
+                if dir.x*dir.x+dir.z*dir.z < 0.5 { continue; }
+                let u: F32 = dir.x; let v: F32 = -dir.z;
+                let tx: F32 = x+u*6.0; let ty: F32 = y+v*6.0;
+                ak_line(&mut canvas.frame,x-u*6.0,y-v*6.0,tx,ty,0xff64b79e);
+                ak_line(&mut canvas.frame,tx,ty,tx-4.0*u+3.0*v,ty-4.0*v-3.0*u,0xff93efbe);
+                ak_line(&mut canvas.frame,tx,ty,tx-4.0*u-3.0*v,ty-4.0*v+3.0*u,0xff93efbe);
+            }
+        }
+    }
+
+    fn ak_ai_map_gate(canvas: &mut AkCanvas, r: AkRect, a: AkRect, b: AkRect) -> Unit {
+        let x: I32 = ak_ui_min(a.x,b.x); let y: I32 = ak_ui_min(a.y,b.y);
+        let w: I32 = ak_ui_max(a.x,b.x)-x; let h: I32 = ak_ui_max(a.y,b.y)-y;
+        ak_rect(&mut canvas.frame,ak_ui_clip(AkRect(x-1,y-1,w+3,h+3),r),0xffc399ff);
+        ak_ai_map_mark(canvas,r,a,2,0xffe6d6ff);
+        ak_ai_map_mark(canvas,r,b,2,0xffe6d6ff);
+    }
+    fn ak_ai_map_gates(canvas: &mut AkCanvas, r: AkRect, map: AkNavMap, m: &AkNavMesh, q: &AkSearch) -> Unit {
+        if m.tile_stats.seams > len(&m.edges)/2 { return; }
+        let first: USize = len(&m.edges)-m.tile_stats.seams*2;
+        for i in 0..len(&q.corridor) {
+            let via: USize = q.corridor[i];
+            if via <= first || via > len(&m.edges) { continue; }
+            let e: AkNavPortal = m.edges[via-1];
+            ak_ai_map_gate(canvas,r,ak_ai_map_point(map,e.left),ak_ai_map_point(map,e.right));
+        }
+    }
+
+    // Play shares search scratch across agents. Derive crossings from the
+    // selected route's stable stamps instead of reading another agent's edges.
+    fn ak_ai_live_gates(canvas: &mut AkCanvas, r: AkRect, map: AkNavMap, route: &AkRoute, size: F32) -> Unit {
+        if len(&route.tiles) < 2 || size <= 0.0 { return; }
+        let mut j: USize = 1;
+        for i in 1..len(&route.tiles) {
+            let a: AkNavKey = route.tiles[i-1].key; let b: AkNavKey = route.tiles[i].key;
+            let x: F32 = cast<F32>(ak_ui_max(a.x,b.x))*size;
+            let z: F32 = cast<F32>(ak_ui_max(a.z,b.z))*size;
+            while j < len(&route.points) {
+                let p: AkVec3 = route.points[j-1]; let d: AkVec3 = ak_geo_subtract(route.points[j],p);
+                let mut t: F32 = -1.0;
+                if a.x != b.x && d.x != 0.0 { t = (x-p.x)/d.x; }
+                if a.z != b.z && d.z != 0.0 { t = (z-p.z)/d.z; }
+                if t >= -0.00001 && t <= 1.00001 {
+                    let v: AkVec3 = ak_geo_add(p,ak_geo_scale(d,t));
+                    if v.x >= x-0.001 && v.z >= z-0.001 && v.x <= x+size+0.001 && v.z <= z+size+0.001 {
+                        let mark: AkRect = ak_ai_map_point(map,v);
+                        ak_ai_map_mark(canvas,r,mark,4,0xffc399ff);
+                        break;
+                    }
+                }
+                j = j+1;
+            }
+        }
+    }
+
+    fn ak_ai_routing_stats(canvas: &mut AkCanvas, area: AkRect, q: &AkSearch, mode: U32) -> AkRect {
+        let mut r: AkRect = area;
+        let mut line: AkRect = AkRect(r.x+486,r.y-32,r.w-490,27);
+        if r.w < 728 {
+            if r.h < 70 { return area; }
+            line = AkRect(r.x+5,r.y,r.w-10,22);
+            r.y = r.y+22; r.h = r.h-22;
+        }
+        let mut labels: Array<Utf8,5> = array<Array<Utf8,5>>("Queries ","Expanded ","Failed ","","");
+        let mut counts: Array<U64,5> = array<Array<U64,5>>(q.queries,q.expanded,q.failed,0,0);
+        let mut tint: U32 = 0xffc7dae3;
+        if mode == 2 || (mode == 0 && q.hpa.searches != 0 && q.flow.uses == 0) {
+            labels = array<Array<Utf8,5>>("HPA* ","Expanded ","Refined ","Built ","Hits ");
+            counts = array<Array<U64,5>>(q.hpa.searches,q.hpa.expanded,q.hpa.refined,q.hpa.builds,q.hpa.hits);
+            tint = 0xffd5baff;
+        } else if mode == 3 || (mode == 0 && q.flow.uses != 0 && q.hpa.searches == 0) {
+            labels = array<Array<Utf8,5>>("Fields ","Hits ","Uses ","Expanded ","KiB ");
+            counts = array<Array<U64,5>>(q.flow.builds,q.flow.hits,q.flow.uses,q.flow.expanded,(q.flow.bytes+1023)/1024);
+            tint = 0xff93efbe;
+        } else if mode == 0 && q.flow.uses != 0 {
+            labels = array<Array<Utf8,5>>("HPA* ","Flow ","Fields ","Hits ","Expanded ");
+            counts = array<Array<U64,5>>(q.hpa.searches,q.flow.uses,q.flow.builds,q.flow.hits,q.expanded);
+        }
+        let mut text: Buffer<U8> = buffer<U8>(0);
+        for i in 0..5 {
+            if len(utf8_bytes(labels[i])) == 0 { break; }
+            resize(&mut text,0); ak_text_append(&mut text,utf8_bytes(labels[i])); ak_text_unsigned(&mut text,counts[i]);
+            let mut width: I32 = 0;
+            for k in 0..len(&text) {
+                let at: USize = ak_ui_glyph(canvas,cast<U32>(text[k]),14);
+                width = width+canvas.glyphs[at].glyph.advance64;
+            }
+            if width > line.w*64 { break; }
+            let step: I32 = ak_ui_text(canvas,line,slice(&text,0,len(&text)),14,tint)+18;
+            line.x = line.x+step; line.w = line.w-step;
+        }
+        return r;
+    }
+
     fn ak_ai_map(canvas: &mut AkCanvas, app: &AkEditor, area: AkRect, m: &AkNavMesh) -> Unit {
         let id: AkEntityId = app.doc.live.selected;
         let scene: &AkScene = &app.doc.live.scene;
         let t: AkNavTiling = ak_nav_tiling(scene.world.nav_tiles);
         let mut r: AkRect = area;
+        if app.play.active { r = ak_ai_routing_stats(canvas,area,&app.play.game.ai.search,scene.world.routing.mode); }
+        else { r = ak_ai_routing_stats(canvas,area,&app.ai.search,scene.world.routing.mode); }
         let size: F32 = cast<F32>(m.side)*m.profile.cell;
-        if size > 0.0 { r = ak_ai_tile_stats(canvas,area,m,t.capacity); }
+        if size > 0.0 { r = ak_ai_tile_stats(canvas,r,m,t.capacity); }
         let mut left: F32 = 0.0; let mut right: F32 = 0.0;
         let mut low: F32 = 0.0; let mut high: F32 = 0.0;
         if size > 0.0 && len(&m.tiles) != 0 {
@@ -293,7 +449,7 @@ native {
         if app.play.active { brain = ak_ai_find(&app.play.game.ai,id); }
         let mut goal: AkEntityId = zero<AkEntityId>();
         let mut distance: F32 = 0.0;
-        let mut partial: Bool = false;
+        let mut partial: Bool = false; let mut method: U32 = 0;
         if ak_ecs_row(&scene.world,id) != 0 {
             let selected: &AkEntity = &scene.world.entities[cast<USize>(id.index)-1];
             goal = selected.goal;
@@ -305,12 +461,20 @@ native {
                 let mind: &AkMind = &app.play.game.ai.minds[brain-1];
                 goal = mind.target;
                 if mind.route.status == 1 && ak_route_valid(m,&mind.route) {
-                    distance = mind.route.length; partial = mind.route.partial;
+                    distance = mind.route.length; partial = mind.route.partial; method = mind.route.method;
+                    if !app.ai.hide_routing && method == 2 { ak_ai_live_gates(canvas,r,map,&mind.route,size); }
+                    if !app.ai.hide_routing && method == 3 && mind.field_epoch == m.epoch {
+                        ak_ai_flow_arrows(canvas,r,map,m,&app.play.game.ai.search,mind.field_goal);
+                    }
                     ak_ai_route_draw(canvas,map,r,&mind.route);
                 }
             } else if !app.play.active && app.ai.route_agent.index == id.index && app.ai.route_agent.generation == id.generation &&
                 app.ai.route.status == 1 && ak_route_valid(m,&app.ai.route) {
-                goal = app.ai.preview_goal; distance = app.ai.route.length;
+                goal = app.ai.preview_goal; distance = app.ai.route.length; method = app.ai.route.method;
+                if !app.ai.hide_routing && app.ai.route.epoch == m.epoch {
+                    if method == 2 { ak_ai_map_gates(canvas,r,map,m,&app.ai.search); }
+                    if method == 3 { ak_ai_flow_arrows(canvas,r,map,m,&app.ai.search,app.ai.preview_hit); }
+                }
                 ak_ai_route_draw(canvas,map,r,&app.ai.route);
             }
             if ak_ecs_row(&scene.world,goal) != 0 {
@@ -339,6 +503,9 @@ native {
         }
         if distance > 0.0 {
             let value: Buffer<U8> = ak_property_decimal(cast<F64>(distance),true);
+            if method == 1 { ak_text_append(&mut info,utf8_bytes("A*  ")); }
+            if method == 2 { ak_text_append(&mut info,utf8_bytes("HPA*  ")); }
+            if method == 3 { ak_text_append(&mut info,utf8_bytes("Flow  ")); }
             if partial { ak_text_append(&mut info,utf8_bytes("Current leg  ")); }
             else { ak_text_append(&mut info,utf8_bytes("Route  ")); }
             ak_text_append(&mut info,slice(&value,0,len(&value))); ak_text_append(&mut info,utf8_bytes(" m     "));
@@ -404,7 +571,7 @@ native {
                 for i in 0..23 { ak_ui_button(canvas,ak_ai_palette_item(r,i),ak_task_name(cast<U32>(i+1)),app.ai.choice == cast<U32>(i+1),true); }
             }
         }
-        else if ak_ai_tile_tool(r,7).y+72 > r.y+r.h { ak_label(canvas,r,"Enlarge the viewport",0xffd5e7ee); }
+        else if ak_ai_routing_tool(r,4).y+72 > r.y+r.h { ak_label(canvas,r,"Enlarge the viewport",0xffd5e7ee); }
         else {
             let area: AkRect = ak_ai_tile_controls(canvas,&*app,r);
             if app.play.active {
@@ -458,8 +625,9 @@ native {
             }
             return;
         }
-        if app.media.panel == 3 && ak_ai_tile_tool(r,7).y+72 <= r.y+r.h {
+        if app.media.panel == 3 && ak_ai_routing_tool(r,4).y+72 <= r.y+r.h {
             ak_ai_tile_press(app,r,x,y);
+            ak_ai_routing_press(app,r,x,y);
             return;
         }
         if app.media.panel != 4 || !ak_rect_hit(r,x,y) || key == 0 { return; }

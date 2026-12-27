@@ -593,7 +593,205 @@ native {
         return 0;
     }
 
+    fn probe_hpa_pair(m: &AkNavMesh, q: &mut AkSearch, from_: AkVec3, to: AkVec3) -> I32 {
+        let start: AkNavHit = ak_nav_project(m,from_,0.25);
+        let goal: AkNavHit = ak_nav_project(m,to,0.25);
+        if start.poly == 0 || goal.poly == 0 || start.poly == goal.poly { return 160; }
+        let mut flat: AkRoute = zero<AkRoute>(); let mut path: AkRoute = zero<AkRoute>();
+        if ak_nav_search(m,q,start,goal,&mut flat) != 1 { return 161; }
+        if ak_hpa_search(m,q,start,goal,&mut path) != 1 || len(&path.points) < 2 { return 162; }
+        if abs(path.cost-flat.cost) > 0.001 || path.expanded > len(&m.polys) { return 163; }
+        let mut poly: USize = start.poly;
+        let mut cost: F32 = 0.0;
+        let n: USize = len(&q.corridor);
+        for i in 0..n {
+            let via: USize = q.corridor[n-1-i];
+            let mut k: USize = m.polys[poly-1].first;
+            while k != 0 && k != via { k = m.edges[k-1].next; }
+            if k == 0 { return 164; }
+            cost = cost+ak_nav_edge_cost(m,poly-1,via); poly = m.edges[via-1].to;
+        }
+        if poly != goal.poly || abs(cost-path.cost) > 0.001 { return 165; }
+        return 0;
+    }
+    fn probe_hpa4() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let surface: AkNavSource = AkNavSource(1,32.0,28.0,1.0,1.0);
+        ai_plane(&mut scene,surface,zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,surface,AkVec3(0.0,4.0,0.0),0.0);
+        ai_plane(&mut scene,AkNavSource(2,0.75,5.0,2.0,1.0),AkVec3(2.0,0.0,2.0),0.0);
+        for i in 0..6 {
+            let x: F32 = -10.0+cast<F32>(i)*4.0;
+            ai_plane(&mut scene,AkNavSource(3,1.0,1.0,2.0,80.0),AkVec3(x,0.0,-2.0),0.0);
+        }
+        scene.world.nav_tiles = AkNavTiling(1,16,3,64,8);
+        let workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        let mut s: AkNavStream = zero<AkNavStream>(); let mut m: AkNavMesh = zero<AkNavMesh>();
+        let mut q: AkSearch = zero<AkSearch>();
+        if !ak_tile_open(&mut s,&mut m,&scene) { return 166; }
+        ak_tile_focus(&mut s,AkNavKey(0,0),AkNavKey(0,0),3,false);
+        if !ak_tile_pump(&mut s,&mut m,&scene,&workers,false,true) { return 167; }
+        let a: AkVec3 = AkVec3(-10.8,0.0,-2.0); let b: AkVec3 = AkVec3(11.25,0.0,-2.0);
+        let run: I32 = probe_hpa_pair(&m,&mut q,a,b);
+        if run != 0 { return run; }
+        let trees: U64 = q.hpa.builds;
+        if trees == 0 || q.hpa.refined == 0 || q.hpa.searches != 1 || q.hpa.expanded == 0 { return 168; }
+        if probe_hpa_pair(&m,&mut q,a,b) != 0 || q.hpa.builds != trees || q.hpa.hits == 0 { return 169; }
+        let inside: I32 = probe_hpa_pair(&m,&mut q,AkVec3(0.7,0.0,2.0),AkVec3(3.3,0.0,2.0));
+        if inside != 0 { return 170; }
+        let mut external: Bool = false;
+        for i in 0..len(&q.corridor) {
+            let slot: USize = m.poly_tiles[m.edges[q.corridor[i]-1].to-1];
+            if m.tiles[slot].x != 0 || m.tiles[slot].z != 0 { external = true; }
+        }
+        if !external { return 171; }
+        for i in 0..12 {
+            let z: F32 = -10.0+cast<F32>(i)*1.75;
+            if probe_hpa_pair(&m,&mut q,AkVec3(-9.0,0.0,z),AkVec3(9.0,0.0,-z)) != 0 { return 172; }
+            if probe_hpa_pair(&m,&mut q,AkVec3(9.0,4.0,z),AkVec3(-9.0,4.0,-z)) != 0 { return 173; }
+        }
+        let old: AkAabb = s.index.sources[2];
+        if !ak_tile_invalidate(&mut m,old) { return 174; }
+        scene.world.entities[2].surface_nav.kind = 5;
+        let hits: U64 = q.hpa.hits;
+        if !ak_tile_reindex(&mut s,&mut m,&scene) || !ak_tile_pump(&mut s,&mut m,&scene,&workers,true,true) { return 175; }
+        if probe_hpa_pair(&m,&mut q,a,b) != 0 || q.hpa.hits <= hits || q.hpa.publications != 2 { return 176; }
+        if probe_hpa_pair(&m,&mut q,AkVec3(-10.0,0.0,2.0),AkVec3(10.0,0.0,2.0)) != 0 { return 177; }
+        let start: AkNavHit = ak_nav_project(&m,a,0.5);
+        let goal: AkNavHit = ak_nav_project(&m,AkVec3(6.0,4.0,2.0),0.5);
+        let mut fail: AkRoute = zero<AkRoute>();
+        if ak_hpa_search(&m,&mut q,start,goal,&mut fail) != 4 { return 178; }
+        os_console(utf8_bytes("HPA* weighted portals, intra-tile detour, stacked regions, hierarchy reuse and rebake passed\n"),false);
+        return 0;
+    }
+
+    fn probe_flow4() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,AkNavSource(1,44.0,28.0,1.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,AkNavSource(3,3.0,6.0,1.5,120.0),AkVec3(0.0,0.0,1.0),0.0);
+        ai_plane(&mut scene,AkNavSource(2,1.0,3.0,2.0,1.0),AkVec3(5.5,0.0,1.0),0.0);
+        ai_plane(&mut scene,AkNavSource(1,44.0,28.0,1.0,1.0),AkVec3(0.0,4.0,0.0),0.0);
+        scene.world.nav_tiles = AkNavTiling(1,16,3,64,4);
+        let mut m: AkNavMesh = zero<AkNavMesh>();
+        let mut q: AkSearch = zero<AkSearch>(); let mut path: AkRoute = zero<AkRoute>();
+        if !ak_nav_preview_tiles(&mut m,&scene,zero<AkEntityId>(),zero<AkEntityId>()) || m.regions != 2 { return 180; }
+        let start: AkNavHit = ak_nav_ground(&m,AkVec3(-10.0,0.0,1.0));
+        let goal: AkNavHit = ak_nav_ground(&m,AkVec3(10.0,0.0,1.0));
+        let upper: AkNavHit = ak_nav_ground(&m,AkVec3(-10.0,4.0,1.0));
+        if start.poly == 0 || goal.poly == 0 || upper.poly == 0 || start.poly == upper.poly { return 181; }
+        if ak_flow_search(&m,&mut q,start,goal,&mut path) != 1 || q.flow.builds != 1 ||
+            q.flow.expanded == 0 || q.flow.expanded >= cast<U64>(len(&m.polys)) ||
+            path.length <= 20.0 || path.length >= 30.0 || len(&q.corridor) < 5 { return 182; }
+        for i in 0..len(&q.corridor) {
+            if m.polys[m.edges[q.corridor[i]-1].to-1].cost != 1.0 { return 183; }
+        }
+        let mut other: AkRoute = zero<AkRoute>(); let mut reference: AkSearch = zero<AkSearch>();
+        if ak_nav_search(&m,&mut reference,start,goal,&mut other) != 1 || abs(path.cost-other.cost) > 0.001 { return 184; }
+        if ak_flow_search(&m,&mut q,upper,goal,&mut other) != 4 ||
+            ak_geo_length_squared(ak_flow_vector(&m,&q.flow,upper.poly,upper.point,goal)) != 0.0 { return 185; }
+        let count: U64 = q.flow.expanded;
+        for i in 0..128 {
+            let at: AkVec3 = AkVec3(-10.0+cast<F32>(i%8)*0.25,0.0,-7.0+cast<F32>(i/8));
+            let hit: AkNavHit = ak_nav_ground(&m,at);
+            let mut dest: AkNavHit = goal; dest.point.x = dest.point.x+cast<F32>(i)*0.005;
+            let mut route: AkRoute = zero<AkRoute>();
+            if ak_flow_search(&m,&mut q,hit,dest,&mut route) != 1 || route.expanded != 0 ||
+                len(&route.points) < 2 || !ak_nav_equal(route.points[len(&route.points)-1],dest.point) { return 186; }
+            let v: AkVec3 = ak_flow_vector(&m,&q.flow,hit.poly,at,dest);
+            let p: AkNavPortal = m.edges[q.corridor[len(&q.corridor)-1]-1];
+            let end: AkVec3 = ak_geo_add(at,v);
+            if abs(ak_geo_length(v)-1.0) > 0.0001 || v.y != 0.0 ||
+                ak_nav_cross(at,p.left,end) > 0.0001 || ak_nav_cross(at,p.right,end) < -0.0001 { return 187; }
+        }
+        if q.flow.builds != 1 || q.flow.hits != 128 || q.flow.uses != 129 || q.flow.expanded != count { return 188; }
+        let mut goals: Buffer<AkNavHit> = buffer<AkNavHit>(0);
+        for i in 0..len(&m.polys) {
+            if i+1 == goal.poly { continue; }
+            push(&mut goals,AkNavHit(i+1,m.polys[i].center,0.0));
+            if len(&goals) == 16 { break; }
+        }
+        if len(&goals) != 16 { return 189; }
+        for i in 0..15 { if !ak_flow_field_prepare(&m,&mut q.flow,goals[i]) { return 190; } }
+        if !ak_flow_field_prepare(&m,&mut q.flow,goal) || !ak_flow_field_prepare(&m,&mut q.flow,goals[15]) ||
+            q.flow.evicted != 1 || q.flow.bytes == 0 || q.flow.bytes > 67108864 || len(&q.flow.fields) != 16 ||
+            ak_flow_lookup(&m,&q.flow,goals[0].poly) != 0 || ak_flow_lookup(&m,&q.flow,goal.poly) == 0 { return 191; }
+        m.epoch = wrapping_add(m.epoch,U64(1));
+        if ak_geo_length_squared(ak_flow_vector(&m,&q.flow,start.poly,start.point,goal)) != 0.0 ||
+            !ak_flow_field_prepare(&m,&mut q.flow,goal) || q.flow.builds != 18 { return 192; }
+        m.identity = wrapping_add(m.identity,U64(1));
+        if ak_flow_lookup(&m,&q.flow,goal.poly) != 0 || !ak_flow_field_prepare(&m,&mut q.flow,goal) ||
+            q.flow.builds != 19 || ak_flow_field_prepare(&m,&mut q.flow,zero<AkNavHit>()) { return 193; }
+
+        // Directed costs differ on steps. Validate the direction of reverse relaxation.
+        let mut steps: AkNavMesh = zero<AkNavMesh>();
+        let a: AkVec3 = AkVec3(-1.0,0.0,0.0); let b: AkVec3 = AkVec3(1.0,0.3,0.0);
+        push(&mut steps.polys,AkNavPoly(a,1.0,2.0,0.0,0.0,10.0,1,1));
+        push(&mut steps.polys,AkNavPoly(b,1.0,1.0,0.0,0.0,1.0,2,1));
+        push(&mut steps.edges,AkNavPortal(2,0,AkVec3(0.0,0.3,1.0),AkVec3(0.0,0.3,-1.0)));
+        push(&mut steps.edges,AkNavPortal(1,0,AkVec3(0.0,0.0,-1.0),AkVec3(0.0,0.0,1.0)));
+        let mut slope: AkRoute = zero<AkRoute>();
+        if ak_flow_search(&steps,&mut q,AkNavHit(1,a,0.0),AkNavHit(2,b,0.0),&mut slope) != 1 ||
+            abs(slope.cost-ak_nav_edge_cost(&steps,0,1)) > 0.0001 ||
+            abs(slope.cost-ak_nav_edge_cost(&steps,1,2)) < 0.1 { return 194; }
+        let tangent: AkVec3 = ak_flow_vector(&steps,&q.flow,1,AkVec3(0.0,0.0,1.5),AkNavHit(2,b,0.0));
+        if tangent.x != 0.0 || tangent.z > -0.999 { return 195; }
+        os_console(utf8_bytes("Flow fields, 128 shared agents, weighted slopes, levels, portals, LRU and stale graph rejection passed\n"),false);
+        return 0;
+    }
+
+    fn probe_route_runtime4() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,AkNavSource(1,60.0,60.0,1.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,AkNavSource(2,2.0,28.0,3.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(8.0,0.0,0.0),0.0);
+        let target: AkEntityId = ak_ecs_id_at(&scene.world,2);
+        let wall: AkEntityId = ak_ecs_id_at(&scene.world,1);
+        for i in 0..8 {
+            ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(-8.0,0.0,cast<F32>(i)*0.125),0.0);
+            let e: &mut AkEntity = &mut scene.world.entities[i+3];
+            e.agent = ak_agent_default(); e.goal = target;
+            push(&mut e.tasks,ak_task_default(9,0));
+        }
+        scene.world.nav_tiles = AkNavTiling(1,16,1,96,4);
+        scene.world.navigation = AkNavProfile(0.25,0.0,1.8,0.35,45.0,1.5);
+        let mut game: AkGameState = zero<AkGameState>();
+        let dt: F64 = 1.0/60.0;
+        if !ak_tree_build(&mut scene.world) || ak_ai_open(&mut game.ai,&scene) != 0 { return 200; }
+        for tick in 0..830 {
+            if !ak_ai_frame(&mut scene,&mut game,dt) { return 201; }
+            if game.ai.minds[0].status == 3 || len(&game.ai.mesh.tiles) > 96 { return 202; }
+        }
+        if game.ai.search.bridges == 0 || game.ai.search.samples < 1000 || game.ai.search.flow.hits < 7 ||
+            game.ai.search.flow.uses < 8 || game.ai.search.hpa.searches != 0 || game.ai.search.failed != 0 { return 203; }
+        for i in 0..8 {
+            if game.ai.minds[i].status != 2 || game.ai.minds[i].position.x < 7.8 { return 204; }
+            let id: AkEntityId = game.ai.minds[i].id;
+            if !ak_game_set_position(&mut scene,id,ak_world_make(-8.0,0.0,0.0,1024.0),true) { return 211; }
+        }
+        // Keep only three agents active. The closed wall splits the entire
+        // surface. A source change must bypass the negative retry timer.
+        scene.world.entities[1].surface_nav.depth = 70.0;
+        scene.world.entities[0].surface_nav.depth = 12.0;
+        for i in 3..8 { scene.world.entities[i+3].agent.mode = 2; }
+        game.ai = zero<AkAiWorld>();
+        if ak_ai_open(&mut game.ai,&scene) != 0 { return 205; }
+        for tick in 0..90 { if !ak_ai_frame(&mut scene,&mut game,dt) { return 206; } }
+        if game.ai.minds[0].status != 3 || game.ai.search.failed != 3 || game.ai.search.flow.uses != 0 { return 207; }
+        if !ak_game_set_position(&mut scene,wall,ak_world_make(0.0,0.0,50.0,1024.0),false) { return 208; }
+        for tick in 0..16 { if !ak_ai_frame(&mut scene,&mut game,dt) { return 209; } }
+        if game.ai.minds[0].route.method != 2 || game.ai.search.hpa.searches < 3 ||
+            game.ai.minds[0].position.x <= -8.0 || game.ai.search.flow.uses != 0 { return 210; }
+        os_console(utf8_bytes("Adaptive routing, shared flow steering, cold detours and door wakeup passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
+        let runtime4: I32 = probe_route_runtime4();
+        if runtime4 != 0 { return runtime4; }
+        let hpa: I32 = probe_hpa4();
+        if hpa != 0 { return hpa; }
+        let flow_: I32 = probe_flow4();
+        if flow_ != 0 { return flow_; }
         let stream: I32 = probe_tile_stream();
         if stream != 0 { return stream; }
         let actors: I32 = probe_tile_actors();

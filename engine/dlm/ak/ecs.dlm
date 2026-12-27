@@ -202,7 +202,7 @@ native {
         regions: Buffer<U32>;
         simulation: AkSimRegions;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
-        navigation: AkNavProfile; nav_tiles: AkNavTiling; nav_agents: Buffer<U32>; ai_requests: Buffer<AkAiRequest>;
+        navigation: AkNavProfile; nav_tiles: AkNavTiling; routing: AkNavRouting; nav_agents: Buffer<U32>; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
         free_head: U32;
         weather: AkWeather;
@@ -261,7 +261,7 @@ native {
     }
 
     fn ak_nav_tiled(w: &AkWorld) -> Bool {
-        return w.nav_tiles.mode == 1 || (w.nav_tiles.mode == 0 && len(&w.regions) != 0);
+        return w.nav_tiles.mode == 1 || (w.nav_tiles.mode == 0 && (w.routing.mode == 2 || len(&w.regions) != 0));
     }
 
     // Dormancy never changes component flags, render visibility or pool lifetime state.

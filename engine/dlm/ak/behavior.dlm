@@ -39,6 +39,11 @@ native {
     }
 
     fn ak_ai_navigate(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, key: USize, goal: AkVec3, stop: F32) -> U32 {
+        return ak_ai_navigate_mode(mind,mesh,search,key,goal,stop,false);
+    }
+
+    fn ak_ai_navigate_mode(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, key: USize,
+        goal: AkVec3, stop: F32, share: Bool) -> U32 {
         let direct: AkVec3 = ak_geo_subtract(goal,mind.position);
         if ak_geo_length(ak_ai_flat(direct)) <= ak_pc_max(stop+0.0001,0.001) && abs(direct.y) <= mesh.profile.step+0.001 {
             mind.moving = 0; return 2;
@@ -46,12 +51,20 @@ native {
         let delta: AkVec3 = ak_geo_subtract(goal,mind.destination);
         let moved: Bool = ak_geo_length_squared(delta) > 0.0001;
         let waiting: Bool = mind.route.status == 6;
+        if mesh.side != 0 && mind.route.status == 4 && mind.blocked != 0 {
+            // A permanently separated floor must not trigger speculative
+            // streaming every repath interval. An opened door wakes it now.
+            if !moved && mind.moving == key && mind.blocked == mesh.revision && mind.time < mind.blocked_until &&
+                ak_tile_same(mind.blocked_at,ak_tile_key(mesh,mind.position)) { return 3; }
+            mind.blocked = 0; mind.retry = mind.time;
+        }
         if mind.moving != key || waiting || mind.route.status == 0 || (mind.time >= mind.retry && (moved || mind.route.status > 1 || mind.stalled > 0.4)) {
             let request: Bool = mind.moving != key || moved;
+            if request || (!waiting && mind.route.status != 0) { resize(&mut mind.detour,0); }
             mind.moving = key; mind.destination = goal; mind.retry = mind.time+cast<F64>(mind.agent.repath);
             mind.stalled = 0.0;
             let position: AkVec3 = mind.position;
-            let leg: AkVec3 = ak_nav_leg(mesh,position,goal);
+            let mut leg: AkVec3 = ak_nav_leg(mesh,position,goal);
             if mesh.side != 0 {
                 let limit: F32 = mesh.profile.cell*4000000.0;
                 if abs(goal.x) > limit || abs(goal.z) > limit || abs(position.x) > limit || abs(position.z) > limit { return 3; }
@@ -63,18 +76,58 @@ native {
                     return 1;
                 }
             }
-            if !ak_nav_path(mesh,search,position,leg,&mut mind.route) {
-                if mesh.side != 0 && (request || mesh.tile_stats.queued != 0) {
+            if mesh.side != 0 && mesh.routing.mode != 1 && (leg.x != goal.x || leg.z != goal.z) {
+                leg = ak_nav_checkpoint(mesh,position,leg,goal);
+            }
+            let mut method: U32 = mesh.routing.mode;
+            if method == 0 && share { method = 3; }
+            if !ak_nav_path_mode(mesh,search,position,leg,&mut mind.route,method) {
+                let preload: Bool = mesh.side != 0 && (request || mesh.tile_stats.queued != 0);
+                if preload || (mind.route.status == 4 && ak_nav_bridge(mesh,search,position,leg,&mut mind.detour)) {
                     search.failed = search.failed-1; mind.route.status = 6; return 1;
+                }
+                if mesh.side != 0 && mind.route.status == 4 && method != 1 {
+                    mind.blocked = mesh.revision; mind.blocked_at = ak_tile_key(mesh,position);
+                    mind.blocked_until = mind.time+cast<F64>(ak_pc_max(2.0,mind.agent.repath));
                 }
                 return 3;
             }
+            mind.blocked = 0;
             mind.route.partial = leg.x != goal.x || leg.z != goal.z;
+            if mind.route.method == 3 {
+                mind.field_goal = ak_nav_project(mesh,leg,mesh.profile.snap); mind.field_epoch = mesh.epoch;
+            }
         }
         if mind.route.status != 1 { return 3; }
         let count: USize = len(&mind.route.points);
-        while mind.route.cursor < count {
-            let final_: Bool = mind.route.cursor+1 == count && !mind.route.partial;
+        if mind.route.method == 3 && count != 0 {
+            // The field follows the actual polygon after crowd separation, even
+            // when an agent was pushed sideways off the original funnel.
+            let end: AkVec3 = mind.route.points[count-1];
+            if mind.field_epoch != mesh.epoch {
+                mind.field_goal = ak_nav_project(mesh,end,mesh.profile.snap); mind.field_epoch = mesh.epoch;
+                if mind.field_goal.poly != 0 { ak_flow_field_prepare(mesh,&mut search.flow,mind.field_goal); }
+            }
+            let at: AkNavHit = ak_nav_ground(mesh,mind.position);
+            let dir: AkVec3 = ak_flow_vector(mesh,&search.flow,at.poly,mind.position,mind.field_goal);
+            if at.poly != 0 && at.poly == mind.field_goal.poly {
+                mind.route.cursor = count-1;
+            } else if ak_geo_length_squared(dir) > 0.0001 {
+                search.samples = search.samples+1;
+                mind.direction = dir; mind.facing = dir;
+                mind.stride = ak_pc_max(mesh.profile.cell,ak_geo_length(ak_ai_flat(ak_geo_subtract(end,mind.position))));
+                return 1;
+            } else if mind.route.cursor != count-1 {
+                // A bounded LRU can retire a field mid-route. Reattach from
+                // the current position once without displacing another field.
+                let position: AkVec3 = mind.position; let partial: Bool = mind.route.partial;
+                if !ak_nav_path_mode(mesh,search,position,end,&mut mind.route,0) { return 3; }
+                mind.route.partial = partial; search.fallback = search.fallback+1;
+            }
+        }
+        let waypoints: USize = len(&mind.route.points);
+        while mind.route.cursor < waypoints {
+            let final_: Bool = mind.route.cursor+1 == waypoints && !mind.route.partial;
             let to: AkVec3 = ak_geo_subtract(mind.route.points[mind.route.cursor],mind.position);
             let d: F32 = ak_geo_length(ak_ai_flat(to));
             let mut tolerance: F32 = 0.001;
@@ -88,7 +141,7 @@ native {
             if final_ { mind.stride = d-stop; }
             return 1;
         }
-        if mind.route.partial { mind.route.status = 0; return 1; }
+        if mind.route.partial { mind.route.status = 0; resize(&mut mind.detour,0); return 1; }
         mind.moving = 0;
         return 2;
     }
@@ -154,7 +207,8 @@ native {
             if k == 15 { mind.facing = ak_ai_flat(delta); return 2; }
             goal = ak_geo_add(goal,node.point);
         }
-        return ak_ai_navigate(mind,mesh,search,index+1,goal,stop);
+        let share: Bool = mind.shared && k == 9;
+        return ak_ai_navigate_mode(mind,mesh,search,index+1,goal,stop,share);
     }
 
     // Iterative depth-first evaluation. Reactive branches recheck their guards before resuming.

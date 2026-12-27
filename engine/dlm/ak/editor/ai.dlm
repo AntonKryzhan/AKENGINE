@@ -5,7 +5,7 @@ import ak.agents
 native {
     record AkAiEditor repr(C) {
         mesh: AkNavMesh; search: AkSearch; route: AkRoute; route_agent: AkEntityId; revision: U64; baked: Bool;
-        focus: AkEntityId; preview_goal: AkEntityId; agents: Buffer<AkEntityId>; failed: Bool; hide_grid: Bool; local_view: Bool;
+        focus: AkEntityId; preview_goal: AkEntityId; preview_hit: AkNavHit; agents: Buffer<AkEntityId>; failed: Bool; hide_grid: Bool; local_view: Bool; hide_routing: Bool;
         selected: USize; choice: U32; palette: Bool; drag: U32; start_x: I32; start_y: I32; x: I32; y: I32;
         pan_x: F32; pan_y: F32; zoom: F32; primary: AkEntityId; drag_revision: U64; link: USize;
     }
@@ -17,6 +17,7 @@ native {
         if f == 511 { return "Tile rings"; }
         if f == 512 { return "Tile cap"; }
         if f == 513 { return "Bake / tick"; }
+        if f == 514 { return "Flow group"; }
         if f < 520 { return nav[f-500]; }
         if f < 540 { return agent[f-520]; }
         return node[f-540];
@@ -48,6 +49,10 @@ native {
             if f == 511 { return ak_ai_number(cast<USize>(t.radius)); }
             if f == 512 { return ak_ai_number(cast<USize>(t.capacity)); }
             return ak_ai_number(cast<USize>(t.builds));
+        }
+        if f == 514 {
+            let routing: AkNavRouting = ak_nav_routing(world.routing);
+            return ak_ai_number(cast<USize>(routing.group));
         }
         if ak_ecs_row(world,doc.live.selected) == 0 { return buffer<U8>(0); }
         let e: &AkEntity = &world.entities[cast<USize>(doc.live.selected.index)-1];
@@ -102,7 +107,46 @@ native {
         }
         return ak_task_valid(*t);
     }
+    fn ak_ai_routing_apply(doc: &mut AkDocument, t: AkNavRouting) -> Bool {
+        if !ak_nav_routing_valid(t) { return ak_edit_fail(doc,"Choose a Flow group size from 2 to 256",utf8_bytes(""),0); }
+        if t.mode == 2 && doc.live.scene.world.nav_tiles.mode == 2 {
+            return ak_edit_fail(doc,"HPA* requires Auto tiles or Streaming",utf8_bytes(""),0);
+        }
+        let old: AkNavRouting = ak_nav_routing(doc.live.scene.world.routing);
+        if t.mode == old.mode && t.group == old.group { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        if ak_nav_routing_custom(t) { next.scene.world.routing = t; }
+        else { next.scene.world.routing = zero<AkNavRouting>(); }
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_ai_routing_command(doc: &mut AkDocument, arg: Slice<U8>) -> Bool {
+        let mut t: AkNavRouting = ak_nav_routing(doc.live.scene.world.routing);
+        let mut cursor: AkSceneCursor = AkSceneCursor(0,true);
+        let word: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+        let mode: Slice<U8> = slice(&arg,word.start,word.count);
+        if ak_widget_match(mode,"auto") { t.mode = 0; }
+        else if ak_widget_match(mode,"astar") { t.mode = 1; }
+        else if ak_widget_match(mode,"hpa") { t.mode = 2; }
+        else if ak_widget_match(mode,"flow") { t.mode = 3; }
+        else { return ak_edit_fail(doc,"Use nav.routing auto, astar, hpa or flow",arg,0); }
+        ak_scene_skip_space(arg,&mut cursor);
+        if cursor.next != len(arg) {
+            let field_: AkSceneSpan = ak_scene_word(arg,&mut cursor);
+            let count: AkTextNumber = ak_text_number(slice(&arg,field_.start,field_.count),10);
+            ak_scene_skip_space(arg,&mut cursor);
+            if !cursor.valid || cursor.next != len(arg) || !count.valid || count.value < 2 || count.value > 256 {
+                return ak_edit_fail(doc,"Expected one Flow group size from 2 to 256",arg,0);
+            }
+            t.group = cast<U32>(count.value);
+        }
+        return ak_ai_routing_apply(doc,t);
+    }
+
     fn ak_ai_tile_apply(doc: &mut AkDocument, t: AkNavTiling) -> Bool {
+        if t.mode == 2 && doc.live.scene.world.routing.mode == 2 {
+            return ak_edit_fail(doc,"Switch from HPA* to Auto, A* or Flow before choosing Single",utf8_bytes(""),0);
+        }
         if !ak_nav_tiling_valid(t) {
             return ak_edit_fail(doc,"Choose 16/32/64 cells, 0-8 rings, 9-256 tiles and 1-16 builds within capacity",utf8_bytes(""),0);
         }
@@ -149,6 +193,13 @@ native {
             if f == 512 { t.capacity = cast<U32>(count.value); }
             if f == 513 { t.builds = cast<U32>(count.value); }
             return ak_ai_tile_apply(doc,t);
+        }
+        if f == 514 {
+            let count: AkTextNumber = ak_text_number(value,10);
+            if !count.valid || count.value < 2 || count.value > 256 { return false; }
+            let mut routing: AkNavRouting = ak_nav_routing(doc.live.scene.world.routing);
+            routing.group = cast<U32>(count.value);
+            return ak_ai_routing_apply(doc,routing);
         }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         let mut n: F32 = 0.0;
@@ -348,7 +399,7 @@ native {
             if view.baked || view.failed { return view.baked; }
         }
         let scan: Bool = !view.baked || view.revision != doc.live.revision;
-        view.baked = false; view.failed = false; view.route = zero<AkRoute>();
+        view.baked = false; view.failed = false; view.route = zero<AkRoute>(); view.search = zero<AkSearch>();
         view.revision = doc.live.revision; view.focus = focus; view.preview_goal = goal;
         let mut ok: Bool = false;
         if tiled { ok = ak_nav_preview_tiles(&mut view.mesh,&doc.live.scene,focus,goal); }
@@ -382,12 +433,13 @@ native {
         view.route_agent = doc.live.selected; view.preview_goal = goal;
         let a: AkVec3 = ak_ai_foot(&doc.live.scene,&view.mesh,doc.live.selected);
         let b: AkVec3 = ak_ai_foot(&doc.live.scene,&view.mesh,goal);
-        if !ak_nav_path(&view.mesh,&mut view.search,a,b,&mut view.route) {
+        if !ak_nav_preview_path(&mut view.mesh,&mut view.search,&doc.live.scene,a,b,&mut view.route) {
             if view.mesh.side != 0 && view.mesh.tile_stats.clipped != 0 {
                 return ak_edit_fail(doc,"No path in the resident tiles. Increase Tile cap or tile size",name,cast<I32>(view.route.status));
             }
             return ak_edit_fail(doc,"No traversable path",name,cast<I32>(view.route.status));
         }
+        if view.route.method == 3 { view.preview_hit = ak_nav_project(&view.mesh,b,view.mesh.profile.snap); }
         return true;
     }
 
@@ -415,6 +467,7 @@ native {
         return ak_edit_apply(doc,move next,false,false);
     }
     fn ak_ai_command(doc: &mut AkDocument, view: &mut AkAiEditor, cmd: Slice<U8>, arg: Slice<U8>) -> Bool {
+        if ak_widget_match(cmd,"nav.routing") { return ak_ai_routing_command(doc,arg); }
         if ak_widget_match(cmd,"nav.tiles") { return ak_ai_tile_command(doc,arg); }
         if ak_widget_match(cmd,"nav.bake") { return len(arg) == 0 && ak_ai_preview(doc,view,true); }
         if ak_widget_match(cmd,"nav.path") { return ak_ai_preview_path(doc,view,arg); }

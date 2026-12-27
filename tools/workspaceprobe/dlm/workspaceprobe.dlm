@@ -3126,7 +3126,97 @@ native {
         ak_ai_press(app,vp,b.x+b.w/2,b.y+b.h/2);
     }
 
+    fn probe_route_mode(app: &mut AkEditor, vp: AkRect, i: USize) -> Unit {
+        let b: AkRect = ak_ai_routing_tool(ak_ai_zone(vp),i);
+        ak_ai_press(app,vp,b.x+b.w/2,b.y+b.h/2);
+    }
+    fn probe_route_ink(canvas: &AkCanvas, tint: U32) -> USize {
+        let mut count: USize = 0;
+        for y in 150..520 {
+            for x in 12..1068 {
+                if canvas.frame.pixels[y*1080+x] == tint { count = count+1; }
+            }
+        }
+        return count;
+    }
+    fn probe_nav_routing() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
+        let wide: AkRect = AkRect(12,8,1056,570);
+        let compact: AkRect = AkRect(12,8,312,532);
+        if !ak_edit_new(&mut app.doc,false) || !probe_region_command(&mut app,"view.nav") { return 130; }
+        let mut initial: Buffer<U8> = buffer<U8>(0);
+        let rows: AkPanelRows = ak_panel_rows(&app);
+        let base: U64 = app.doc.live.revision;
+        if ak_scene_encode(&app.doc.live.scene,&mut initial) != 0 || len(&rows.fields) < 10 || rows.fields[9] != 514 ||
+            !probe_region_command(&mut app,"nav.routing auto 4") || app.doc.live.revision != base { return 131; }
+        let invalid: Array<Utf8,8> = array<Array<Utf8,8>>("nav.routing","nav.routing other","nav.routing auto 1",
+            "nav.routing astar 4 5","nav.routing hpa -2","nav.routing flow 257","nav.routing flow 4.5","nav.routing flow x");
+        for i in 0..len(&invalid) {
+            if probe_region_command(&mut app,invalid[i]) || app.doc.live.revision != base { return 132; }
+        }
+        if !probe_region_command(&mut app,"nav.tiles off") || probe_region_command(&mut app,"nav.routing hpa") ||
+            !probe_region_command(&mut app,"nav.tiles auto") || !probe_region_command(&mut app,"nav.routing hpa 16") ||
+            !ak_nav_tiled(&app.doc.live.scene.world) || probe_region_command(&mut app,"nav.tiles off") ||
+            !ak_edit_history(&mut app.doc,false) || ak_nav_tiled(&app.doc.live.scene.world) ||
+            !ak_edit_history(&mut app.doc,true) || app.doc.live.scene.world.routing.group != 16 { return 133; }
+        if !ak_editor_begin_text(&mut app,514) { return 134; }
+        ak_number_begin(&mut app,100); ak_number_slide(&mut app,108,true);
+        if app.doc.live.scene.world.routing.group != 17 || !probe_number(&mut app,514,"1000") ||
+            app.doc.live.scene.world.routing.group != 256 || !probe_number(&mut app,514,"1") ||
+            app.doc.live.scene.world.routing.group != 2 { return 135; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut bytes) != 0 || len(&bytes) < 11 ||
+            bytes[8] != U8(52) || bytes[9] != U8(49) { return 136; }
+        let restored: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        if restored.status != 0 || restored.scene.world.routing.mode != 2 || restored.scene.world.routing.group != 2 { return 137; }
+        let mut original: Buffer<U8> = buffer<U8>(0);
+        if !probe_region_command(&mut app,"nav.routing auto 4") || ak_scene_encode(&app.doc.live.scene,&mut original) != 0 ||
+            !ak_edit_equal(&initial,slice(&original,0,len(&original))) { return 138; }
+        if !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"nav.surface 64 16") || !probe_region_command(&mut app,"nav.tiles on 16 1 32 4") ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(-10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !ak_edit_create(&mut app.doc,1,ak_world_make(10.0,0.0,1.0,1024.0),utf8_bytes("")) ||
+            !probe_region_command(&mut app,"ai.add 4") { return 139; }
+        let mut canvas: AkCanvas = ak_canvas_new();
+        if !ak_frame_resize(&mut canvas.frame,1080,600) { return 140; }
+        probe_route_mode(&mut app,compact,2);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        if app.ai.route.method != 2 || app.ai.route.status != 1 || app.ai.search.hpa.searches == 0 ||
+            probe_route_ink(&canvas,0xffc399ff) == 0 { return 141; }
+        probe_route_mode(&mut app,wide,1);
+        if app.ai.route.method != 1 || app.ai.route.status != 1 { return 142; }
+        probe_route_mode(&mut app,wide,3);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        if app.ai.route.method != 3 || app.ai.route.status != 1 || app.ai.search.flow.builds != 1 ||
+            probe_route_ink(&canvas,0xff93efbe) == 0 || !probe_region_command(&mut app,"nav.path") ||
+            app.ai.search.flow.builds != 1 || app.ai.search.flow.hits == 0 { return 143; }
+        let rev: U64 = app.doc.live.revision;
+        probe_route_mode(&mut app,compact,4);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        if !app.ai.hide_routing || app.doc.live.revision != rev || probe_route_ink(&canvas,0xff93efbe) != 0 { return 144; }
+        probe_route_mode(&mut app,wide,4);
+        ak_rect(&mut canvas.frame,AkRect(0,0,1080,600),0xff182536);
+        ak_ai_draw(&mut canvas,&mut app,compact);
+        for y in 0..600 {
+            if canvas.frame.pixels[y*1080+11] != 0xff182536 || canvas.frame.pixels[y*1080+324] != 0xff182536 { return 145; }
+        }
+        if !ak_play_start(&mut app.play,&mut app.doc) { return 146; }
+        for i in 0..10 {
+            if !ak_play_advance(&mut app.play,&mut app.doc,zero<AkCharacterInput>()) { return 147; }
+        }
+        probe_route_mode(&mut app,wide,2);
+        ak_ai_draw(&mut canvas,&mut app,wide);
+        if app.doc.live.scene.world.routing.mode != 3 || ak_editor_begin_text(&mut app,514) ||
+            probe_region_command(&mut app,"nav.routing auto") || app.play.game.ai.search.flow.uses == 0 ||
+            probe_route_ink(&canvas,0xff93efbe) == 0 || !ak_play_stop(&mut app.play,&mut app.doc,false) { return 148; }
+        os_console(utf8_bytes("Nav routing controls, group threshold, history, HPA* gates, flow arrows and Play passed\n"),false);
+        return 0;
+    }
+
     fn probe_nav_tiles() -> I32 {
+        let routing: I32 = probe_nav_routing();
+        if routing != 0 { return routing; }
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
         let wide: AkRect = AkRect(12,8,1056,570);

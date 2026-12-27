@@ -216,9 +216,10 @@ native {
             if a.bad || n > 1048576 || (a.reading && n > (len(&a.bytes)-a.at)/12) { return false; }
             if a.reading { resize(&mut m.route.points,n); }
             for j in 0..n { ak_sync_vec(a,&mut m.route.points[j]); }
-            if a.reading && ai.mesh.side != 0 {
+            if a.reading && (ai.mesh.side != 0 || ai.mesh.routing.mode == 3) {
                 // A save carries the task and its destination, never cache-local versions.
-                m.route.status = 0; m.route.cursor = 0; m.route.length = 0.0;
+                m.route.status = 0; m.route.method = 0; m.route.cursor = 0; m.route.length = 0.0;
+                m.blocked = 0; m.field_epoch = 0; resize(&mut m.detour,0);
                 resize(&mut m.route.points,0); resize(&mut m.route.tiles,0);
             }
         }

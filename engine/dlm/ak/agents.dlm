@@ -27,6 +27,13 @@ native {
         let n: USize = len(&ai.bins);
         let regional: Bool = scene.world.simulation.stats.sources != 0;
         if regional { resize(&mut ai.running,0); }
+        let adaptive: Bool = ai.mesh.routing.mode == 0 && ai.mesh.side != 0 &&
+            len(&ai.minds) >= cast<USize>(ai.mesh.routing.group);
+        if adaptive {
+            ai.tick = wrapping_add(ai.tick,U64(1));
+            if ai.tick == 0 { resize(&mut ai.groups,0); ai.tick = 1; }
+            if len(&ai.groups) < len(&scene.world.entities) { resize(&mut ai.groups,len(&scene.world.entities)); }
+        }
         for i in 0..n { ai.bins[i] = 0; }
         let size: F32 = ak_pc_max(ai.mesh.profile.radius*5.0,ai.mesh.profile.cell);
         for i in 0..len(&ai.minds) {
@@ -39,6 +46,11 @@ native {
             }
             m.stride = 0.0; m.direction = zero<AkVec3>(); m.facing = zero<AkVec3>();
             m.position = ak_ai_foot(scene,&ai.mesh,m.id);
+            if adaptive && m.enabled && m.target.index != 0 && ak_ecs_row(&scene.world,m.target) != 0 {
+                let g: &mut AkNavGroup = &mut ai.groups[cast<USize>(m.target.index)-1];
+                if g.tick != ai.tick { g.tick = ai.tick; g.count = 0; }
+                g.count = g.count+1;
+            }
             m.bin_x = cast<I32>(floor(ak_math_clamp(m.position.x/size,-4000000.0,4000000.0)));
             m.bin_z = cast<I32>(floor(ak_math_clamp(m.position.z/size,-4000000.0,4000000.0)));
             let hash: USize = ak_nav_hash(m.bin_x,m.bin_z,n);
@@ -189,6 +201,9 @@ native {
             if regional { i = ai.running[j]; }
             let m: &mut AkMind = &mut ai.minds[i];
             if !m.enabled { continue; }
+            let target: USize = cast<USize>(m.target.index);
+            m.shared = target != 0 && target <= len(&ai.groups) && ai.groups[target-1].tick == ai.tick &&
+                ai.groups[target-1].count >= ai.mesh.routing.group;
             if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,&mut game.host,seconds) { game.host.fault = -83; return false; }
             if m.route.status == 6 { ai.mesh.tile_stats.waits = ai.mesh.tile_stats.waits+1; }
         }

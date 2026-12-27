@@ -356,7 +356,7 @@ native {
                 }
             } else if app.media.panel == 3 {
                 for f in 500..506 { push(&mut rows.fields,f); }
-                for f in 511..514 { push(&mut rows.fields,f); }
+                for f in 511..515 { push(&mut rows.fields,f); }
                 if ak_ecs_row(world,app.doc.live.selected) != 0 {
                     push(&mut rows.fields,USize(506));
                     let source: U32 = world.entities[cast<USize>(app.doc.live.selected.index)-1].surface_nav.kind;
@@ -817,7 +817,12 @@ native {
         else if app.desk.game { ak_label(canvas,status,"Game camera preview     Ctrl+P   Play     Ctrl+1   Scene",0xffaebed0); }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
         else if app.media.panel == 3 {
-            if ak_nav_tiled(&app.doc.live.scene.world) {
+            let mode: U32 = app.doc.live.scene.world.routing.mode;
+            if mode == 3 {
+                ak_label(canvas,status,"Path   Preview destination field   /   Mint   Flow direction   /   Gold   Selected route   /   Pink   Target",0xffaebed0);
+            } else if mode == 2 {
+                ak_label(canvas,status,"Violet   HPA* entrances   /   Cyan   Open seams   /   Gold   Selected route   /   Pink   Target",0xffaebed0);
+            } else if ak_nav_tiled(&app.doc.live.scene.world) {
                 ak_label(canvas,status,"Grid   Tile borders   /   Cyan   Open seams   /   Orange   High cost   /   Pink   Dirty tile",0xffaebed0);
             } else { ak_label(canvas,status,"Path   Preview route to agent target     /     Orange   High traversal cost",0xffaebed0); }
         }

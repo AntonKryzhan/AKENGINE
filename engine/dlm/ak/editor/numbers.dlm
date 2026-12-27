@@ -13,7 +13,7 @@ native {
             (f >= 154 && f < 230) || (f >= 232 && f <= 241) || (f >= 248 && f <= 268) ||
             (f >= 850 && f <= 911) || (f >= 282 && f <= 295) || (f >= 302 && f <= 326) || f == 328 || f == 332 || f == 333 || f == 402 ||
             (f >= 406 && f <= 416) || (f >= 420 && f <= 426) || f == 430 || f == 433 || f == 434 ||
-            (f >= 500 && f <= 505) || (f >= 507 && f <= 513) || (f >= 523 && f <= 530) ||
+            (f >= 500 && f <= 505) || (f >= 507 && f <= 514) || (f >= 523 && f <= 530) ||
             (f >= 543 && f <= 548) || (f >= 603 && f <= 622) || (f >= 631 && f <= 639) ||
             (f >= 651 && f <= 662) || (f >= 710 && f < 762) || (f >= 800 && f <= 816) || (f >= 830 && f < 850);
     }
@@ -68,7 +68,7 @@ native {
     }
 
     fn ak_number_integer(f: USize) -> Bool {
-        if f >= 511 && f <= 513 { return true; }
+        if f >= 511 && f <= 514 { return true; }
         if (f >= 821 && f <= 823) || f == 826 { return true; }
         return f == 953 || (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
@@ -83,7 +83,7 @@ native {
 
     fn ak_number_step(f: USize) -> F64 {
         if f == 512 { return 1.0; }
-        if f == 511 || f == 513 { return 0.125; }
+        if f == 511 || f == 513 || f == 514 { return 0.125; }
         if f >= 821 && f <= 823 { return 0.125; }
         if f >= 824 && f <= 826 { return 1.0; }
         if f >= 940 && f < 954 {
@@ -226,6 +226,7 @@ native {
         if f >= 507 && f <= 509 { return ak_math_clamp(n,0.01,65536.0); }
         if f == 510 { return ak_math_clamp(n,1.0,1000.0); }
         if f == 511 { return ak_math_clamp(n,0.0,8.0); }
+        if f == 514 { return ak_math_clamp(n,2.0,256.0); }
         if f == 512 || f == 513 {
             let t: AkNavTiling = ak_nav_tiling(doc.live.scene.world.nav_tiles);
             if f == 512 { return ak_math_clamp(n,ak_geo_max_scalar(9.0,cast<F32>(t.builds)),256.0); }

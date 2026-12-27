@@ -6,18 +6,21 @@ native {
         first: USize; next: USize; resume: USize; count: U32; status: U32;
         stamp: U64; until: F64; cooldown: F64; destination: AkVec3;
     }
+    record AkNavGroup repr(C) { tick: U64; count: U32; }
     record AkMind repr(C) {
         id: AkEntityId; target: AkEntityId; enabled: Bool; home: AkWorldPosition; agent: AkAgent;
         states: Buffer<AkTaskState>; board: Array<F64,16>; route: AkRoute;
         status: U32; active: USize; moving: USize; serial: U64; random: U32; emitted: U64; visits: U64;
         time: F64; retry: F64; stalled: F32; speed: F32; stride: F32; destination: AkVec3;
+        detour: Buffer<AkNavKey>; blocked: U64; blocked_until: F64; blocked_at: AkNavKey;
+        shared: Bool; field_goal: AkNavHit; field_epoch: U64;
         bin_x: I32; bin_z: I32; neighbor: USize;
         position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool;
     }
     record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; source: AkNavSource; }
     record AkAiWorld repr(C) {
         mesh: AkNavMesh; stream: AkNavStream; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
-        running: Buffer<USize>;
+        running: Buffer<USize>; groups: Buffer<AkNavGroup>; tick: U64;
         bins: Buffer<USize>; watched: Buffer<AkNavWatch>; refresh: F64; builds: U64; changes: U64;
     }
 
@@ -53,7 +56,7 @@ native {
             push(&mut ai.minds,move mind);
             ai.lookup[cast<USize>(id.index)-1] = len(&ai.minds);
         }
-        if len(&ai.minds) == 0 && world.nav_tiles.mode != 1 { return 0; }
+        if len(&ai.minds) == 0 && world.nav_tiles.mode != 1 && world.routing.mode != 2 { return 0; }
         let mut buckets: USize = 64;
         while buckets < len(&ai.minds)*2 { buckets = buckets*2; }
         resize(&mut ai.bins,buckets);
@@ -123,8 +126,18 @@ native {
             }
             ak_tile_focus(&mut ai.stream,a,b,rings,!ak_tile_same(a,b));
         }
+        // Preserve actor and region centres ahead of speculative requests.
         ak_tile_anchors(&mut ai.stream,&ai.mesh,scene);
-        if ai.stream.count == 0 && ai.stream.cfg.mode == 1 && len(&ai.minds) == 0 {
+        for i in 0..len(&ai.minds) {
+            let mind: &AkMind = &ai.minds[i];
+            if len(&mind.detour) == 0 || !mind.enabled || mind.moving == 0 ||
+                ak_ecs_row(w,mind.id) == 0 || !ak_region_awake(w,mind.id) { continue; }
+            for j in 0..len(&mind.detour) {
+                let key: AkNavKey = mind.detour[j];
+                ak_tile_focus(&mut ai.stream,key,key,0,false);
+            }
+        }
+        if ai.stream.count == 0 && (ai.stream.cfg.mode == 1 || w.routing.mode == 2) && len(&ai.minds) == 0 {
             let mut p: AkWorldPosition = ai.mesh.origin;
             for i in 0..len(&w.order) {
                 let e: &AkEntity = &w.entities[cast<USize>(w.order[i])-1];

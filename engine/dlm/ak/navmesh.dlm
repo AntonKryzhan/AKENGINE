@@ -37,7 +37,7 @@ native {
     record AkNavMesh repr(C) {
         clip: AkNavClip;
         tiles: Buffer<AkNavTile>; side: I32; tile_heads: Buffer<USize>; tile_stats: AkNavTileStats;
-        epoch: U64; horizon: I32; poly_tiles: Buffer<USize>;
+        identity: U64; routing: AkNavRouting; capacity: USize; revision: U64; epoch: U64; horizon: I32; poly_tiles: Buffer<USize>;
         origin: AkWorldPosition; profile: AkNavProfile; heads: Buffer<USize>; spans: Buffer<AkNavSpan>;
         polys: Buffer<AkNavPoly>; edges: Buffer<AkNavPortal>; volumes: Buffer<AkNavVolume>;
         regions: USize; samples: USize; walked: USize; work: USize; slope_cos: F32;
@@ -775,6 +775,8 @@ native {
             ak_nav_connect(&mut m);
             if !ak_nav_polygonize(&mut m) { return false; }
         }
+        m.identity = os_monotonic_ns(); m.epoch = wrapping_add(mesh.epoch,U64(1));
+        m.routing = ak_nav_routing(scene.world.routing);
         *mesh = move m;
         return true;
     }
@@ -1108,6 +1110,7 @@ native {
     fn ak_tile_reindex(s: &mut AkNavStream, m: &mut AkNavMesh, scene: &AkScene) -> Bool {
         s.index = ak_nav_index(scene,m.origin);
         if !s.index.valid { return false; }
+        m.revision = wrapping_add(m.revision,U64(1));
         ak_nav_sight_volumes(m,scene,&s.index);
         return true;
     }
@@ -1174,7 +1177,10 @@ native {
         if !ak_nav_tiling_valid(cfg) { return false; }
         *s = zero<AkNavStream>(); *m = zero<AkNavMesh>();
         s.cfg = cfg; s.changed = true;
-        m.horizon = cast<I32>(cfg.capacity/5);
+        // Only a new mesh lifetime changes the cache namespace. Tile publishes
+        // advance epoch and preserve local trees for tiles with unchanged versions.
+        m.identity = os_monotonic_ns(); m.routing = ak_nav_routing(scene.world.routing);
+        m.capacity = cast<USize>(cfg.capacity); m.horizon = cast<I32>(cfg.capacity/5);
         if m.horizon > 48 { m.horizon = 48; }
         m.origin = ak_nav_origin(scene); m.profile = ak_nav_profile(scene.world.navigation);
         m.slope_cos = cos(m.profile.slope*0.01745329252); m.side = cast<I32>(cfg.side);

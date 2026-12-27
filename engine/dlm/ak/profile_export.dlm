@@ -1,7 +1,7 @@
 module ak.profile_export
 import ak.profile
 import ak.residency
-import ak.navmesh
+import ak.pathfinding
 
 native {
     fn ak_prof_stream(p: &mut AkProfile, state: &AkResidency) -> Unit {
@@ -29,16 +29,19 @@ native {
         m.resumed = stats.woken; m.suspended = stats.suspended; m.region_tests = stats.tests;
     }
 
-    fn ak_prof_nav_snapshot(mesh: &AkNavMesh) -> AkPerfNav {
-        if mesh.side == 0 { return zero<AkPerfNav>(); }
+    fn ak_prof_nav_snapshot(mesh: &AkNavMesh, q: &AkSearch) -> AkPerfNav {
+        if mesh.side == 0 && mesh.routing.mode == 0 { return zero<AkPerfNav>(); }
         let t: AkNavTileStats = mesh.tile_stats;
         return AkPerfNav(cast<U64>(mesh.side),cast<U64>(t.resident),cast<U64>(t.queued),cast<U64>(t.dirty),
             cast<U64>(t.clipped),cast<U64>(t.seams),t.built,t.reused,t.evicted,t.invalidated,t.batches,
-            t.parallel_,t.waits,t.repaths,t.samples,t.bytes);
+            t.parallel_,t.waits,t.repaths,t.samples,t.bytes,
+            q.hpa.searches,q.hpa.expanded,q.hpa.builds,q.hpa.hits,q.hpa.refined,q.hpa.local_expanded,q.hpa.publications,
+            q.flow.builds,q.flow.hits,q.flow.expanded,q.flow.bytes,q.flow.uses,q.flow.evicted,q.samples,
+            q.flat,q.fallback,q.bridges,cast<U64>(mesh.routing.mode));
     }
-    fn ak_prof_nav(p: &mut AkProfile, mesh: &AkNavMesh) -> Unit {
+    fn ak_prof_nav(p: &mut AkProfile, mesh: &AkNavMesh, q: &AkSearch) -> Unit {
         if ak_prof_serial(&*p) == 0 { return; }
-        p.current.memory.navigation = ak_prof_nav_snapshot(mesh);
+        p.current.memory.navigation = ak_prof_nav_snapshot(mesh,q);
     }
 
     fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
@@ -52,6 +55,25 @@ native {
         push(out,U8(32)); ak_text_append(out,utf8_bytes(name)); push(out,U8(61)); ak_text_unsigned(out,value);
     }
     fn ak_prof_nav_metrics(out: &mut Buffer<U8>, n: AkPerfNav, json: Bool) -> Unit {
+        if n.side == 0 && n.routing == 0 { return; }
+        ak_prof_nav_metric(out,json,"navRouting",n.routing);
+        ak_prof_nav_metric(out,json,"navFlat",n.flat);
+        ak_prof_nav_metric(out,json,"navFallback",n.fallback);
+        ak_prof_nav_metric(out,json,"navBridges",n.bridges);
+        ak_prof_nav_metric(out,json,"hpaSearches",n.hpa_searches);
+        ak_prof_nav_metric(out,json,"hpaExpanded",n.hpa_expanded);
+        ak_prof_nav_metric(out,json,"hpaBuilds",n.hpa_builds);
+        ak_prof_nav_metric(out,json,"hpaHits",n.hpa_hits);
+        ak_prof_nav_metric(out,json,"hpaRefined",n.hpa_refined);
+        ak_prof_nav_metric(out,json,"hpaLocalExpanded",n.hpa_local_expanded);
+        ak_prof_nav_metric(out,json,"hpaPublications",n.hpa_publications);
+        ak_prof_nav_metric(out,json,"flowBuilds",n.flow_builds);
+        ak_prof_nav_metric(out,json,"flowHits",n.flow_hits);
+        ak_prof_nav_metric(out,json,"flowExpanded",n.flow_expanded);
+        ak_prof_nav_metric(out,json,"flowBytes",n.flow_bytes);
+        ak_prof_nav_metric(out,json,"flowUses",n.flow_uses);
+        ak_prof_nav_metric(out,json,"flowEvicted",n.flow_evicted);
+        ak_prof_nav_metric(out,json,"flowSamples",n.flow_samples);
         if n.side == 0 { return; }
         ak_prof_nav_metric(out,json,"navSide",n.side);
         ak_prof_nav_metric(out,json,"navResident",n.resident);

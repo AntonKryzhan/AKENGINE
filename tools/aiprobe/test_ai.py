@@ -61,6 +61,42 @@ def walker(path):
     return tuple(map(float, row[4:7]))
 
 
+def routing(work, tiled):
+    route, bundle = work / "routed.akscene", work / "routed.akpak"
+    game = work / "end.akscene"
+    for method, code in (("hpa", 2), ("flow", 3)):
+        edit(tiled, "select Floor", "nav.surface 60 60", "select Wall", "nav.block 2 28 3",
+             "select Walker", "nav.tiles on 16 1 96 4", f"nav.routing {method} 8", "nav.path",
+             save=route, export=bundle)
+        assert rows(route, "AKSCENE") == [["AKSCENE", "41"]]
+        assert rows(route, "navrouting") == [["navrouting", str(code), "8"]]
+        assert rows(route, "navtiles") == [["navtiles", "1", "16", "1", "96", "4"]]
+        expected = None
+        for src, workers in ((route, "0"), (bundle, "4")):
+            output = run(PLAYER, src, "--ticks", "850", "--workers", workers, "--stream-stats", "--save", game)
+            stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", output)}
+            assert stats["navRouting"] == code and stats["navBridges"] > 0
+            assert stats["navFallback"] == stats["unreachable"] == 0
+            assert stats["navResident"] <= 96 and stats["btEvents"] and math.dist(walker(game), (8, 0, 0)) <= 0.151
+            if method == "hpa":
+                assert stats["hpaSearches"] > 0 and stats["hpaRefined"] >= 6 and not stats["flowBuilds"]
+            else:
+                assert stats["flowBuilds"] > 0 and stats["flowSamples"] > 100 and not stats["hpaSearches"]
+            if expected is not None:
+                assert game.read_bytes() == expected
+            expected = game.read_bytes()
+    # Flow also works on legacy, untiled meshes. Zero workers disables the pool.
+    edit(tiled, "nav.tiles off", "nav.routing flow", save=route)
+    stats = play(route, 360, game)
+    assert stats["flowBuilds"] == 1 and stats["flowSamples"] > 0 and stats["btEvents"] == 1
+    assert "navSide" not in stats and not stats["unreachable"]
+    bad = work / "bad-route.akscene"
+    for row in ("navrouting 4 4", "navrouting 2 4", "navrouting 1 257", "navrouting 0 0", "navrouting 1",
+                "navrouting 1 16\nnavrouting 1 16"):
+        bad.write_text(route.read_text(encoding="utf-8").replace("navrouting 3 4", row), encoding="utf-8")
+        edit(bad, "nav.bake", reject=True)
+
+
 def test(work):
     base = work / "v6.akscene"
     base.write_text(SCENE, encoding="utf-8")
@@ -105,6 +141,7 @@ def test(work):
         assert (stats["navParallel"] > 0) == (workers == "4")
         assert stats["btEvents"] == 1 and math.dist(walker(game), (8, 0, 0)) <= 0.151
         assert game.read_bytes() == edited.read_bytes()
+    routing(work, tiled)
     record = "navtiles 1 16 2 64 4"
     for invalid in ("navtiles 1 17 2 64 4", "navtiles 1 16 2 64 0", "navtiles 1 16 2 257 4",
                     record + "\n" + record, "navtiles 1 16 2 -1 4", "navtiles 1 16 2 64"):

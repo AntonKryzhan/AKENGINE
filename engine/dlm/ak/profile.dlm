@@ -52,6 +52,11 @@ native {
         side: U64; resident: U64; queued: U64; dirty: U64; clipped: U64; seams: U64;
         built: U64; reused: U64; evicted: U64; invalidated: U64; batches: U64; parallel_: U64;
         waits: U64; repaths: U64; samples: U64; bytes: U64;
+        hpa_searches: U64; hpa_expanded: U64; hpa_builds: U64; hpa_hits: U64;
+        hpa_refined: U64; hpa_local_expanded: U64; hpa_publications: U64;
+        flow_builds: U64; flow_hits: U64; flow_expanded: U64; flow_bytes: U64;
+        flow_uses: U64; flow_evicted: U64; flow_samples: U64;
+        flat: U64; fallback: U64; bridges: U64; routing: U64;
     }
     record AkPerfMemory repr(C) {
         shadows: AkPerfShadows;
