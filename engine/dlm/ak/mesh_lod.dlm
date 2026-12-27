@@ -215,7 +215,7 @@ native {
     }
 
     fn ak_mesh_lods(mesh: &mut AkMesh) -> Unit {
-        if mesh.canopy.key != 0 { return; }
+        if mesh.canopy.key != 0 || len(&mesh.patches) != 0 { return; }
         if len(&mesh.rig.weights) != 0 || len(&mesh.levels) != 0 { return; }
         ak_mesh_ring_lods(mesh);
         if len(&mesh.levels) == 2 || len(&mesh.indices) < 96 || len(&mesh.indices) > 4294967294 { return; }

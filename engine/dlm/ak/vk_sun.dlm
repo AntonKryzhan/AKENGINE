@@ -13,7 +13,7 @@ native {
     record AkSunSaved repr(C) { key: U64; slot: USize; }
     record AkSunBox repr(C) { left: USize; right: USize; top: USize; bottom: USize; }
     record AkSunProjection repr(C) {
-        x: F32; y: F32; radius: F32; boxes: Array<U32,4>;
+        x: F32; y: F32; rx: F32; ry: F32; boxes: Array<U32,4>;
     }
     record AkSunCache repr(C) {
         projected: Buffer<AkSunProjection>;
@@ -148,10 +148,12 @@ native {
     fn ak_shadow_box(g: AkSunGrid, s: &AkSunFrame, o: AkSunCaster) -> AkSunBox {
         let x: F32 = (o.x+s.eye_x)/g.pitch-g.x;
         let y: F32 = (o.y+s.eye_y)/g.pitch-g.y;
-        let r: F32 = o.radius/g.pitch+0.072;
+        let mut rx: F32 = o.rx/g.pitch+0.072;
+        let mut ry: F32 = o.ry/g.pitch+0.072;
+        if o.rx == 0.0 && o.ry == 0.0 { rx = o.radius/g.pitch+0.072; ry = rx; }
         let end: F32 = cast<F32>(g.side);
-        return AkSunBox(cast<USize>(ak_math_clamp(floor(x-r),0.0,end)),cast<USize>(ak_math_clamp(floor(x+r)+1.0,0.0,end)),
-            cast<USize>(ak_math_clamp(floor(y-r),0.0,end)),cast<USize>(ak_math_clamp(floor(y+r)+1.0,0.0,end)));
+        return AkSunBox(cast<USize>(ak_math_clamp(floor(x-rx),0.0,end)),cast<USize>(ak_math_clamp(floor(x+rx)+1.0,0.0,end)),
+            cast<USize>(ak_math_clamp(floor(y-ry),0.0,end)),cast<USize>(ak_math_clamp(floor(y+ry)+1.0,0.0,end)));
     }
 
     fn ak_shadow_material(draw: AkVkDraw) -> U64 {
@@ -168,11 +170,13 @@ native {
     fn ak_shadow_stamp(scene: &AkVkScene, item: AkSunCaster, vt: &AkVkTiles) -> AkShadowMaterial {
         let mut stamp: AkShadowMaterial = zero<AkShadowMaterial>();
         for j in item.first..item.first+item.count {
-            let draw: AkVkDraw = scene.draws[j];
+            let draw: AkVkDraw = ak_shadow_draw_at(scene,j);
             stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
-            if j < len(&scene.sun.levels) {
-                let lod: AkShadowLods = scene.sun.levels[j];
-                for l in 0..2 {
+            if j >= 2147483648 || j < len(&scene.sun.levels) {
+                let lod: AkShadowLods = ak_shadow_levels(&scene.sun,j);
+                let mut levels: USize = 2;
+                if j >= 2147483648 { levels = 5; }
+                for l in 0..levels {
                     stamp.key = ak_sun_mix(stamp.key,cast<U64>(lod.ranges[l].count));
                     stamp.key = ak_sun_mix(stamp.key,cast<U64>(bits(lod.errors[l])));
                 }
@@ -216,9 +220,9 @@ native {
             // flags in source order even for a stationary view.
             let x0: F32 = item.x+scene.sun.eye_x;
             let y0: F32 = item.y+scene.sun.eye_y;
-            if !stable || i >= prior || c.projected[i].x != x0 || c.projected[i].y != y0 || c.projected[i].radius != item.radius {
+            if !stable || i >= prior || c.projected[i].x != x0 || c.projected[i].y != y0 || c.projected[i].rx != item.rx || c.projected[i].ry != item.ry {
                 let mut entry: AkSunProjection = zero<AkSunProjection>();
-                entry.x = x0; entry.y = y0; entry.radius = item.radius;
+                entry.x = x0; entry.y = y0; entry.rx = item.rx; entry.ry = item.ry;
                 for level in 0..4 {
                     let box: AkSunBox = ak_shadow_box(c.grid[level],&scene.sun,item);
                     if box.left >= box.right || box.top >= box.bottom { continue; }

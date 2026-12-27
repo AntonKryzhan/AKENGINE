@@ -139,7 +139,12 @@ native {
         ak_prof_field(out,"gpuInstances",cast<U64>(v.instances)); ak_prof_field(out,"hiZOccluders",cast<U64>(v.seeds));
         ak_prof_field(out,"meshletCommands",cast<U64>(v.clusters)); ak_prof_field(out,"indirectCommands",cast<U64>(v.indirect));
         ak_prof_field(out,"indirectCalls",cast<U64>(v.calls));
+        ak_prof_field(out,"terrainPatches",cast<U64>(v.patches));
         if v.measured {
+            ak_prof_field(out,"terrainLod0",cast<U64>(v.terrain[0])); ak_prof_field(out,"terrainLod1",cast<U64>(v.terrain[1]));
+            ak_prof_field(out,"terrainLod2",cast<U64>(v.terrain[2])); ak_prof_field(out,"terrainLod3",cast<U64>(v.terrain[3]));
+            ak_prof_field(out,"terrainLod4",cast<U64>(v.terrain[4])); ak_prof_field(out,"terrainLod5",cast<U64>(v.terrain[5]));
+            ak_prof_field(out,"terrainCulled",cast<U64>(v.terrain[6])); ak_prof_field(out,"terrainTriangles",cast<U64>(v.terrain[7]));
             ak_prof_field(out,"lod0",cast<U64>(v.counts[0])); ak_prof_field(out,"lod1",cast<U64>(v.counts[1]));
             ak_prof_field(out,"lod2",cast<U64>(v.counts[2])); ak_prof_field(out,"frustumRejected",cast<U64>(v.counts[3]));
             ak_prof_field(out,"occluded",cast<U64>(v.counts[4])); ak_prof_field(out,"meshletsTested",cast<U64>(v.counts[8]));

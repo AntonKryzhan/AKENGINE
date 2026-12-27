@@ -690,7 +690,7 @@ native {
                 cursor = batch.next;
                 constants.base[3] = from_bits<F32>(cast<U32>(batch.list));
                 for j in batch.first..batch.first+batch.count {
-                    let draw: AkVkDraw = scene.draws[j];
+                    let draw: AkVkDraw = ak_shadow_draw_at(scene,j);
                     if active != draw.slot {
                         active = draw.slot;
                         let set: OpaqueHandle = sets[active];
@@ -703,6 +703,25 @@ native {
                     call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,17,0,cast<U32>(size_of<AkVkSurfacePush>()),
                         handle_ptr<U8>(handle(as_raw(borrowed_ptr(&constants)))));
                     let range: AkGpuRange = ak_shadow_lod(&scene.sun,draw,j,tolerance);
+                    if page < 832 && j >= 2147483648 && range.count == draw.count {
+                        let entry: AkTerrainShadow = scene.sun.terrain[j-2147483648];
+                        let reach: F32 = 1.001/constants.projection[2];
+                        let mut first: U32 = 0;
+                        let mut count: U32 = 0;
+                        for k in entry.begin..entry.end {
+                            let block: AkTerrainShadowBlock = scene.sun.blocks[k];
+                            if abs(block.x-constants.projection[0]) > block.rx+reach ||
+                                abs(block.y-constants.projection[1]) > block.ry+reach { continue; }
+                            if count != 0 && first+count != block.first {
+                                call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,cmd,count,batch.instances,first,range.base,0);
+                                count = 0;
+                            }
+                            if count == 0 { first = block.first; }
+                            count = count+block.count;
+                        }
+                        if count != 0 { call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,cmd,count,batch.instances,first,range.base,0); }
+                        continue;
+                    }
                     call_trusted(vkCmdDrawIndexed,api.cmdDrawIndexed,cmd,range.count,batch.instances,range.first,range.base,0);
                 }
             }
@@ -982,7 +1001,7 @@ native {
         else if capture { status = ak_vk_image(api,device,resource_get_mut(&mut state.images.display),extent,43,1,0x11,1); }
         if status.result != 0 { return status; }
         if capture && !state.pick.preview {
-            let mut bytes: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+72;
+            let mut bytes: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+104;
             if state.pick.enabled { bytes = bytes+cast<U64>(size.width)*cast<U64>(size.height)*4; }
             status = ak_vk_buffer(api,device,resource_get_mut(&mut state.readback),bytes,2,true);
             if status.result != 0 { return status; }
@@ -1338,7 +1357,8 @@ native {
             m.visibility.seeds = len(&scene.gpu.seeds);
             m.visibility.clusters = cast<USize>(scene.gpu.words[3109]);
             m.visibility.instances = cast<USize>(scene.gpu.words[3110]);
-            m.visibility.indirect = scene.gpu.emits;
+            m.visibility.indirect = scene.gpu.emits+scene.gpu.terrain_patches-scene.gpu.terrain_jobs;
+            m.visibility.patches = scene.gpu.terrain_patches;
             for i in 0..len(&scene.draws) {
                 let jobs: USize = scene.draws[i].gpu.commands;
                 if jobs != 0 { m.visibility.calls = m.visibility.calls+1+(jobs-1)/limit; }
@@ -1703,7 +1723,7 @@ native {
                 }
             } else if step.pass_ == graph.download {
                 if pick_image != ak_vk_null() && state.pick.enabled {
-                    let offset: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+72;
+                    let offset: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4+104;
                     let ids: VkBufferImageCopy = VkBufferImageCopy(offset,0,0,VkImageSubresourceLayers(1,0,0,1),
                         VkOffset3D(0,0,0),VkExtent3D(size.width,size.height,1));
                     call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,cmd,pick_image,6,targets.readback,1,as_raw(borrowed_ptr(&ids)));
@@ -1711,9 +1731,10 @@ native {
                 if !state.canvas {
                     let src: U64 = 16+cast<U64>(len(&scene.lights))*64;
                     let dst: U64 = cast<U64>(output.width)*cast<U64>(output.height)*4;
-                    let stats: Array<VkBufferCopy,3> = array<Array<VkBufferCopy,3>>(
-                        VkBufferCopy(src+96,dst,32),VkBufferCopy(src+3104*4,dst+32,32),VkBufferCopy(src+6334*4,dst+64,8));
-                    call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,light_buffer,targets.readback,3,as_raw(borrowed_ptr(&stats[0])));
+                    let stats: Array<VkBufferCopy,4> = array<Array<VkBufferCopy,4>>(
+                        VkBufferCopy(src+96,dst,32),VkBufferCopy(src+3104*4,dst+32,32),VkBufferCopy(src+6334*4,dst+64,8),
+                        VkBufferCopy(src+cast<U64>(scene.gpu.terrain_metrics)*4,dst+72,32));
+                    call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,light_buffer,targets.readback,4,as_raw(borrowed_ptr(&stats[0])));
                 }
                 let copy: VkBufferImageCopy = VkBufferImageCopy(0,0,0,VkImageSubresourceLayers(1,0,0,1),VkOffset3D(0,0,0),extent);
                 call_trusted(vkCmdCopyImageToBuffer,api.cmdCopyImageToBuffer,cmd,targets.color,6,targets.readback,
@@ -1836,6 +1857,7 @@ native {
             if !state.canvas && status.result == 0 && state.perf.serial != 0 {
                 state.perf.memory.visibility.measured = true;
                 state.perf.memory.visibility.counts = output.gpu_stats;
+                state.perf.memory.visibility.terrain = output.terrain_stats;
             }
             ak_prof_draw_end(&mut state.perf,9,read);
         }

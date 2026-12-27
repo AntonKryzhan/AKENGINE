@@ -307,7 +307,8 @@ native {
             }
         }
         for i in 1..count {
-            if len(&library.meshes[i].rig.weights) != 0 { continue; }
+            // Terrain already owns spatial index ranges and shared grid IDs.
+            if len(&library.meshes[i].rig.weights) != 0 || len(&library.meshes[i].patches) != 0 { continue; }
             if library.meshes[i].canopy.key != 0 { ak_mesh_partition(&mut library.meshes[i]); continue; }
             ak_mesh_weld(&mut library.meshes[i]);
             if ordered[i] == 0 && ak_mesh_reorder(&mut library.meshes[i]) {

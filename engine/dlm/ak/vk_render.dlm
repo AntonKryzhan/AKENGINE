@@ -150,7 +150,7 @@ native {
     unsafe fn ak_vk_read_mapped(api: &AkVkApi, staging: &AkVkMemory, address_: OpaqueHandle, frame: &mut AkFrameBuffer,
         stats: Bool) -> AkVkStatus {
         let mut count: USize = len(&frame.pixels);
-        if stats { count = count+18; }
+        if stats { count = count+26; }
         if address_ == ak_vk_null() || cast<U64>(count) > staging.bytes/4 { return AkVkStatus(-1002,"Vulkan readback range"); }
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
@@ -158,6 +158,7 @@ native {
         ak_vk_unpack_rgba(slice(&pixels,0,len(&frame.pixels)),&mut frame.pixels);
         if stats {
             for i in 0..16 { frame.gpu_stats[i] = pixels[len(&frame.pixels)+i]; }
+            for i in 0..8 { frame.terrain_stats[i] = pixels[len(&frame.pixels)+18+i]; }
             for i in 0..2 { frame.light_stats[i] = pixels[len(&frame.pixels)+16+i]; }
         }
         return ak_vk_ok();
@@ -288,7 +289,9 @@ native {
         if loader.status.result != 0 { return loader.status; }
         let api: &AkVkApi = &loader.api;
         let prepare: U64 = ak_prof_draw_end(&mut output.perf,15,init);
-        let scene: AkVkScene = ak_vk_scene(world,camera,library,false);
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        cache.height = output.height;
+        let scene: AkVkScene = ak_vk_collect_scene(world,camera,library,false,false,&mut cache);
         if scene.status.result != 0 { return scene.status; }
         if len(&library.textures) > 2147483647 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
         let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,false,true);

@@ -712,6 +712,8 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" prefetched="),w.prepared);
             ak_player_metric(&mut line,utf8_bytes(" reused="),w.reused);
             ak_player_metric(&mut line,utf8_bytes(" rebuilt="),w.rebuilt);
+            ak_player_metric(&mut line,utf8_bytes(" baked="),w.baked);
+            ak_player_metric(&mut line,utf8_bytes(" adopted="),w.adopted);
             ak_player_metric(&mut line,utf8_bytes(" pending="),cast<U64>(len(&w.flight)));
         }
         ak_player_metric(&mut line,utf8_bytes("\nAFE frames="),state.costs.total);
@@ -1628,6 +1630,9 @@ native {
                     let keys: Array<Utf8,16> = array<Array<Utf8,16>>(" lod0="," lod1="," lod2="," frustum="," occluded="," batches="," commands="," vertices=",
                         " meshlets="," rejected="," nonempty="," triangles="," hiz="," clusterDraws="," instances="," indirect=");
                     for i in 0..16 { ak_player_metric(&mut line,utf8_bytes(keys[i]),cast<U64>(frame.gpu_stats[i])); }
+                    let terrain: Array<Utf8,8> = array<Array<Utf8,8>>(" terrainLod0="," terrainLod1="," terrainLod2="," terrainLod3=",
+                        " terrainLod4="," terrainLod5="," terrainCulled="," terrainTriangles=");
+                    for i in 0..8 { ak_player_metric(&mut line,utf8_bytes(terrain[i]),cast<U64>(frame.terrain_stats[i])); }
                     ak_player_metric(&mut line,utf8_bytes(" fxJobs="),cast<U64>(frame.fx_jobs));
                     ak_player_metric(&mut line,utf8_bytes(" fxGPU="),cast<U64>(frame.fx_particles));
                     let sun: AkPerfShadows = frame.perf.memory.shadows;

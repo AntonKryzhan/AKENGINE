@@ -1240,7 +1240,8 @@ native {
         desk_pointer(&mut app,r,2,x,y,1); desk_pointer(&mut app,r,3,x,y,1);
         if app.doc.live.assets == old_assets || app.doc.library.textures[image].pixels[center] == old_pixel ||
             !ak_edit_history(&mut app.doc,false) || app.doc.library.textures[image].pixels[center] != old_pixel { return 233; }
-        if len(&app.doc.library.meshes[9].levels) != 2 || len(&app.doc.library.meshes[b.mesh].levels) != 2 { return 198; }
+        if len(&app.doc.library.meshes[9].levels) != 2 || len(&app.doc.library.meshes[b.mesh].levels) != 5 ||
+            len(&app.doc.library.meshes[b.mesh].patches) != 1 || len(&app.doc.library.meshes[b.mesh].blocks) != 64 { return 198; }
         for m in 9..len(&app.doc.library.meshes) {
             let mesh: &AkMesh = &app.doc.library.meshes[m];
             for i in 0..len(&mesh.levels) {
@@ -3528,6 +3529,63 @@ native {
         return 0;
     }
 
+    fn probe_terrain_camera() -> Bool {
+        let mut tile: AkTerrain = zero<AkTerrain>();
+        tile.cells = 128; tile.span = 128.0;
+        resize(&mut tile.heights,129*129);
+        tile.heights[17*129+17] = 8.0;
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let id: USize = len(&lib.meshes);
+        push(&mut lib.meshes,ak_mesh_terrain(&tile));
+        push(&mut lib.bindings,AkMeshBinding(id,0));
+        if !ak_mesh_prepare(&mut lib) || lib.meshes[id].vertices[17*129+17].position.y != 8.0 { return false; }
+        let mut camera: AkRasterCamera = zero<AkRasterCamera>();
+        camera.near = 0.1; camera.far = 10000.0; camera.reversed_z = true;
+        camera.view = ak_geo_quat_identity(); camera.tangent_x = 1.0; camera.tangent_y = 1.0;
+        let view: AkMat4 = ak_geo_mat_from_quat(camera.view);
+        let frustum: AkFrustum = ak_raster_frustum(camera);
+        let mut item: AkRasterObject = zero<AkRasterObject>();
+        item.translation.z = 192.0; item.scale = AkVec3(1.0,1.0,1.0); item.rotation = camera.view;
+        let mut policy: AkGpuPolicy = zero<AkGpuPolicy>();
+        policy.lod_override = true;
+        let mesh: &AkMesh = &lib.meshes[id];
+        let full: AkMeshSubset = ak_raster_terrain_subset(mesh,item,frustum,view,camera,false,512,policy);
+        if full.filtered || len(&mesh.patches) != 4 { return false; }
+        let mut compact: AkMesh = zero<AkMesh>();
+        let mut scratch: AkRasterTerrain = zero<AkRasterTerrain>();
+        let strip: AkFrustum = ak_vis_orthographic(AkVec3(-3.0,-10.0,0.1),AkVec3(3.0,10.0,500.0));
+        if !ak_raster_terrain_select(&mut scratch,&mut compact,mesh,item,strip,view,camera,true,512,policy) ||
+            len(&compact.indices) != 16*128*6 || len(&compact.vertices) != 17*129 { return false; }
+        policy.error_px = 1.5;
+        if !ak_raster_terrain_select(&mut scratch,&mut compact,mesh,item,frustum,view,camera,false,512,policy) ||
+            len(&compact.indices) != mesh.patches[0].count[0]+3*mesh.patches[1].count[5] ||
+            compact.bounds.maximum.y != 8.0 || !ak_mesh_validate(&compact,1) { return false; }
+        item.translation.z = 5000.0;
+        let far: AkMeshSubset = ak_raster_terrain_subset(mesh,item,frustum,view,camera,false,512,policy);
+        if !far.filtered || len(&far.data_.indices) != len(&mesh.levels[4].indices) ||
+            len(&far.data_.vertices)*8 >= len(&mesh.vertices) { return false; }
+        item.translation.x = 20000.0;
+        let outside: AkMeshSubset = ak_raster_terrain_subset(mesh,item,frustum,view,camera,false,512,policy);
+        if !outside.filtered || len(&outside.data_.indices) != 0 { return false; }
+        // Orthographic picking must remain continuous across all four patch boundaries.
+        let mut world: AkWorld = zero<AkWorld>();
+        let owner: AkEntityId = ak_ecs_create(&mut world,buffer<U8>(0));
+        let mut transform: AkEulerTransform = zero<AkEulerTransform>();
+        transform.scale = item.scale;
+        ak_ecs_set_transform(&mut world.entities[0],transform);
+        world.entities[0].components = 17;
+        camera.position = ak_world_make(0.0,100.0,0.0,1024.0);
+        camera.view = AkQuat(-0.70710678,0.0,0.0,0.70710678);
+        camera.tangent_x = 62.0; camera.tangent_y = 62.0;
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        let mut pass_: AkRasterPass = zero<AkRasterPass>();
+        pass_.orthographic = true; pass_.picking = true;
+        if !ak_frame_resize(&mut frame,97,97) { return false; }
+        ak_raster_scene_layers(&mut frame,&world,camera,&lib,&mut pass_,false);
+        for i in 0..len(&pass_.ids) { if pass_.ids[i] != owner.index { return false; } }
+        return true;
+    }
+
     fn main() -> I32 {
         if !probe_readback() { return 111; }
         if os_arg_count() != 0 {
@@ -3594,6 +3652,7 @@ native {
             if ak_edit_equal(&mode,utf8_bytes("--auto")) { return probe_viewport(1); }
             return 2;
         }
+        if !probe_terrain_camera() { return 237; }
         let numeric: I32 = probe_numbers();
         if numeric != 0 { return numeric; }
         let landscape: I32 = probe_land(3);

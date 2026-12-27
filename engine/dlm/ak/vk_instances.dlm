@@ -20,6 +20,7 @@ native {
     }
     record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
     record AkGpuPacket repr(C) {
+        terrain_patches: USize; terrain_jobs: USize; terrain_metrics: USize;
         words: Buffer<U32>; groups: USize; shadow: U32; quality: U32;
         live_groups: USize; mask_groups: USize; mask_words: USize; seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
     }

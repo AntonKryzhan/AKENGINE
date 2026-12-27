@@ -249,10 +249,49 @@ void command(uint job, uint count, uint checks) {
     }
 }
 
+// One lane writes the only indirect command for its patch. Each level uses
+// the same boundary samples, so neighbouring lanes can decide independently.
+void emitTerrain(uint lane, uint job, vec2 tangent) {
+    if (lane>=word(job+1u)) return;
+    uint at=word(job+5u)+lane*37u;
+    vec3 p=vector3(at+12u);
+    vec3 e=vector3(at+16u);
+    uint rejected=word(word(job+2u));
+    if (rejected==0u) rejected=rejectBox(p,e,tangent);
+    float closest=max(scalar(6u),p.z-e.z);
+    float offAxis=(length(p.xy)+length(e.xy))/closest;
+    float px=0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(abs(scalar(at+9u)),0.000001)/(tangent.y*closest);
+    float budget=scalar(3113u);
+    uint level=0u;
+    if (rejected==0u && budget>0.0 && (word(at+11u)&1u)==0u) {
+        for (uint k=1u;k<word(job+6u);++k) {
+            uint candidate=at+19u+3u*k;
+            if (word(candidate+1u)!=0u && scalar(candidate+2u)*px<=budget) level=k;
+        }
+    }
+    uint chosen=at+19u+level*3u;
+    uint dst=data[1]+word(job+3u)+lane*5u;
+    uint size=word(chosen+1u);
+    uint counters=data[1]+word(job+12u);
+    data[dst]=size;
+    data[dst+1u]=rejected==0u ? 1u : 0u;
+    data[dst+2u]=word(chosen);
+    data[dst+3u]=word(job+8u);
+    data[dst+4u]=work.phase==3u ? lane : 0u;
+    data[data[1]+word(job+4u)+lane]=at;
+    if (rejected==0u) {
+        atomicAdd(data[counters+level],1u);
+        atomicAdd(data[counters+7u],size/3u);
+        atomicAdd(data[data[1]+3106u],1u);
+        atomicAdd(data[data[1]+3107u],size/3u);
+    } else atomicAdd(data[counters+6u],1u);
+}
+
 // One command covers up to 2048 instances. Prefix the lane masks in source
 // order so equal-depth geometry remains deterministic on all subgroup sizes.
 void emitDraw(uint lane, uint group, vec2 tangent) {
     uint job = word(3114)+group*20u;
+    if (word(job+9u)==0xffffffffu) { emitTerrain(lane,job,tangent); return; }
     uint objects = word(job);
     uint n = word(job+1);
     uint choices = word(job+2);

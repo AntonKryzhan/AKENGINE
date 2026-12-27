@@ -8,6 +8,106 @@ native {
         os_console(slice(&out,0,len(&out)),false);
     }
 
+    record AkProbeGridEdge repr(C) { a: USize; b: USize; paired: Bool; }
+
+    fn check_patch(patch: &AkTerrainPatch, side: USize, indices: &Buffer<U32>, level: USize) -> Bool {
+        let start: USize = patch.first[level];
+        let count: USize = patch.count[level];
+        if count == 0 || count%3 != 0 || start+count > len(indices) { return false; }
+        let mut edges: Buffer<AkProbeGridEdge> = buffer<AkProbeGridEdge>(count+1);
+        let mut perimeter: USize = 0;
+        let mut pending: USize = 0;
+        let mut area: I32 = 0;
+        for i in 0..count/3 {
+            let at: USize = start+3*i;
+            for k in 0..3 {
+                let a: USize = cast<USize>(indices[at+k]);
+                let b: USize = cast<USize>(indices[at+(k+1)%3]);
+                let ax: USize = a%side; let az: USize = a/side;
+                let bx: USize = b%side; let bz: USize = b/side;
+                if ax < patch.x || az < patch.z || ax > patch.x+patch.width || az > patch.z+patch.height { return false; }
+                if k == 0 {
+                    let c: USize = cast<USize>(indices[at+2]);
+                    let dx: I32 = cast<I32>(bx)-cast<I32>(ax);
+                    let dz: I32 = cast<I32>(bz)-cast<I32>(az);
+                    let twice: I32 = dz*(cast<I32>(c%side)-cast<I32>(ax))-dx*(cast<I32>(c/side)-cast<I32>(az));
+                    if twice <= 0 { return false; }
+                    area = area+twice;
+                }
+                // Unit perimeter edges across all levels make any mixed pair
+                // compatible. Every interior edge must occur in both directions.
+                if ax == bx && (ax == patch.x || ax == patch.x+patch.width) {
+                    if az+1 != bz && bz+1 != az { return false; }
+                    perimeter = perimeter+1;
+                } else if az == bz && (az == patch.z || az == patch.z+patch.height) {
+                    if ax+1 != bx && bx+1 != ax { return false; }
+                    perimeter = perimeter+1;
+                } else {
+                    let mut key: USize = a*65537+b;
+                    if b < a { key = b*65537+a; }
+                    let mut pos: USize = key%len(&edges);
+                    while edges[pos].a != edges[pos].b && !(edges[pos].a == b && edges[pos].b == a) &&
+                        !(edges[pos].a == a && edges[pos].b == b) { pos = (pos+1)%len(&edges); }
+                    if edges[pos].a == edges[pos].b {
+                        edges[pos] = AkProbeGridEdge(a,b,false); pending = pending+1;
+                    } else {
+                        if edges[pos].paired || edges[pos].a != b { return false; }
+                        edges[pos].paired = true; pending = pending-1;
+                    }
+                }
+            }
+        }
+        return pending == 0 && perimeter == 2*(patch.width+patch.height) && area == cast<I32>(2*patch.width*patch.height);
+    }
+
+    fn check_grid(cells: USize) -> Bool {
+        let mut t: AkTerrain = ak_terrain_generate(cells,4096.0,0.0,17);
+        let side: USize = cells+1;
+        if cells >= 32 { t.heights[15*side+13] = 87.0; }
+        let m: AkMesh = ak_mesh_terrain(&t);
+        let across: USize = (cells+63)/64;
+        if len(&m.patches) != across*across || len(&m.vertices) != side*side || len(&m.indices) != cells*cells*6 { return false; }
+        if cells >= 32 && (len(&m.levels) != 5 || m.patches[0].errors[1] < 87.0) { return false; }
+        let mut block: USize = 0;
+        let mut cursor: Array<USize,6> = zero<Array<USize,6>>();
+        for k in 0..len(&m.patches) {
+            let p: &AkTerrainPatch = &m.patches[k];
+            if p.begin_block != block || p.first[0] != cursor[0] || p.count[0] != 6*p.width*p.height { return false; }
+            if k != 0 && p.errors[1] > 0.0001 { return false; }
+            if !check_patch(p,side,&m.indices,0) { return false; }
+            for j in p.begin_block..p.end_block {
+                let b: AkTerrainBlock = m.blocks[j];
+                if b.first != cursor[0] || b.count == 0 || b.count > 384 || b.count%6 != 0 { return false; }
+                for n in b.first..b.first+b.count {
+                    let v: AkVec3 = m.vertices[cast<USize>(m.indices[n])].position;
+                    if !ak_geo_contains(b.bounds,v) || !ak_geo_contains(p.bounds,v) { return false; }
+                }
+                cursor[0] = cursor[0]+b.count;
+            }
+            block = p.end_block;
+            for n in 0..len(&m.levels) {
+                let l: USize = n+1;
+                if p.first[l] != cursor[l] || p.count[l] >= p.count[n] ||
+                    p.errors[l] < p.errors[n] || p.errors[l] > m.levels[n].error { return false; }
+                if !check_patch(p,side,&m.levels[n].indices,l) { return false; }
+                cursor[l] = cursor[l]+p.count[l];
+            }
+        }
+        for i in 0..len(&m.levels) {
+            if cursor[i+1] != len(&m.levels[i].indices) { return false; }
+        }
+        return cursor[0] == len(&m.indices) && block == len(&m.blocks);
+    }
+
+    fn check_terrain_lods() -> Bool {
+        let sizes: Array<USize,9> = array<Array<USize,9>>(4,7,17,32,64,65,127,129,256);
+        for i in 0..len(&sizes) {
+            if !check_grid(sizes[i]) { report("Terrain failure at grid size ",cast<U64>(sizes[i])); return false; }
+        }
+        os_console(utf8_bytes("Terrain levels 0-5, mixed seams, topology, block coverage and local errors passed\n"),false);
+        return true;
+    }
+
     fn check_tree(m: &AkMesh, budget: USize) -> Bool {
         if len(&m.indices) < 3 || len(&m.indices) > budget*3 || !ak_geo_valid_aabb(m.bounds) || len(&m.levels) != 2 { return false; }
         for i in 0..len(&m.vertices) {
@@ -119,6 +219,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !check_terrain_lods() { return 66; }
         let result: I32 = check_rules();
         if result != 0 { return result; }
         let mut app: AkEditor = zero<AkEditor>();

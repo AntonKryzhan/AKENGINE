@@ -29,7 +29,14 @@ native {
         key: U64; height: F32; strength: F32; direction: F32; speed: F32; flutter: F32; hz: F32;
         below: Array<F32,8>; tint: Buffer<U32>; wind: Buffer<U32>; capsules: Buffer<AkPlantCapsule>;
     }
+    record AkTerrainBlock repr(C) { bounds: AkAabb; first: USize; count: USize; }
+    record AkTerrainPatch repr(C) {
+        bounds: AkAabb; x: USize; z: USize; width: USize; height: USize;
+        begin_block: USize; end_block: USize;
+        first: Array<USize,6>; count: Array<USize,6>; errors: Array<F32,6>;
+    }
     record AkMesh repr(C) {
+        patches: Buffer<AkTerrainPatch>; blocks: Buffer<AkTerrainBlock>;
         canopy: AkCanopy;
         vertices: Buffer<AkMeshVertex>; indices: Buffer<U32>; bounds: AkAabb;
         ranges: Buffer<AkMeshRange>; meshlets: Buffer<AkMeshlet>; levels: Buffer<AkMeshLod>; rig: AkRig;
@@ -60,10 +67,17 @@ native {
         static_owner: USize; local_assets: Buffer<AkMeshBinding>; local_stems: Buffer<AkVec3>;
         x: I32; z: I32; valid: Bool; texture: USize; shape: AkGroundItem; objects: Buffer<AkGroundItem>; trunks: Buffer<AkTrunkObstacle>;
     }
-    record AkGroundFlight repr(C) { samples: Receiver<AkGroundSeed>; task: Task<Bool>; }
+    record AkGroundPiece repr(C) {
+        x: I32; z: I32; data: AkTerrain; mesh: AkMesh; maps: AkGroundImages; points: Buffer<AkGrovePoint>;
+    }
+    record AkGroundFlight repr(C) {
+        samples: Receiver<AkGroundSeed>; pieces: Receiver<AkGroundPiece>; task: Task<Bool>;
+    }
     record AkGroundWindow repr(C) {
         flight: Buffer<AkGroundFlight>; ready: Buffer<AkGroundSeed>; cursor: USize;
         sampled: U64; parallel_: U64; prepared: U64; reused: U64; rebuilt: U64;
+        strip: Buffer<AkGroundPiece>; ahead: Bool; x: I32; z: I32; tint: AkVec3;
+        baked: U64; adopted: U64;
     }
     fn ak_ground_rotations(tile: &mut AkGroundTile) -> Unit {
         resize(&mut tile.rotations,len(&tile.objects));
@@ -222,12 +236,26 @@ native {
     record AkGroundImages repr(C) { tex: AkTexture; n: AkTexture; mr: AkTexture; em: AkTexture; pbr: Bool; }
 
     fn ak_mesh_land_images(t: &AkTerrain, base: AkVec3, linear: &Array<F32,256>) -> AkGroundImages {
+        return ak_mesh_land_channels(t,t,base,linear);
+    }
+
+    record AkGroundPixel repr(C) { color: U32; normal: U32; packed: U32; glow: U32; }
+    fn ak_mesh_land_pixel(l: &AkLandLayer, x: USize, z: USize) -> AkGroundPixel {
+        let at: USize = ((z*l.repeats/4)%128)*128+(x*l.repeats/4)%128;
+        let tex: U32 = l.pixels[at] | U32(0xff000000);
+        if len(&l.pbr) != 49152 { return AkGroundPixel(tex,0,0,0); }
+        return AkGroundPixel(tex,l.pbr[at] | U32(0xff000000),l.pbr[at+16384] | U32(0xff000000),l.pbr[at+32768] | U32(0xff000000));
+    }
+
+    // Streamed tiles own the stitched masks. All tiles in a strip read the
+    // same authored colour/PBR planes. The graph can append mask layers.
+    fn ak_mesh_land_channels(t: &AkTerrain, source: &AkTerrain, base: AkVec3, linear: &Array<F32,256>) -> AkGroundImages {
         if t.cells == 0 || (len(&t.paint) == 0 && len(&t.layers) == 0) { return zero<AkGroundImages>(); }
         let grid: USize = t.cells+1;
         if len(&t.paint) != 0 && len(&t.paint) != grid*grid { return zero<AkGroundImages>(); }
         let mut side: USize = grid;
         if len(&t.layers) != 0 { side = 513; }
-        let pbr: Bool = ak_land_has_pbr(t);
+        let pbr: Bool = ak_land_has_pbr(source) || ak_land_has_pbr(t);
         let mut normals: Buffer<U32> = buffer<U32>(0);
         let mut packed: Buffer<U32> = buffer<U32>(0);
         let mut glow: Buffer<U32> = buffer<U32>(0);
@@ -273,14 +301,15 @@ native {
                 if l.channel < 4 { mix_ = remain*weights[l.channel]; weights[l.channel] = 0.0; }
                 else { mix_ = ak_soil_weight(l,t.cells,x,z); }
                 if mix_ <= 0.0 { continue; }
-                let at: USize = ((z*l.repeats/4)%128)*128+(x*l.repeats/4)%128;
-                let tex: U32 = l.pixels[at] | U32(0xff000000);
-                c = ak_geo_add(c,ak_geo_scale(ak_texture_unpack(tex,linear).color,mix_));
-                if len(&l.pbr) != 49152 { continue; }
+                let mut sample: AkGroundPixel = zero<AkGroundPixel>();
+                if j < len(&source.layers) { sample = ak_mesh_land_pixel(&source.layers[j],x,z); }
+                else { sample = ak_mesh_land_pixel(l,x,z); }
+                c = ak_geo_add(c,ak_geo_scale(ak_texture_unpack(sample.color,linear).color,mix_));
+                if sample.normal == 0 { continue; }
                 filled = filled+mix_;
-                norm = ak_geo_add(norm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at] | U32(0xff000000)).color,mix_));
-                orm = ak_geo_add(orm,ak_geo_scale(ak_texture_raw_pixel(l.pbr[at+16384] | U32(0xff000000)).color,mix_));
-                emit = ak_geo_add(emit,ak_geo_scale(ak_texture_unpack(l.pbr[at+32768] | U32(0xff000000),linear).color,mix_));
+                norm = ak_geo_add(norm,ak_geo_scale(ak_texture_raw_pixel(sample.normal).color,mix_));
+                orm = ak_geo_add(orm,ak_geo_scale(ak_texture_raw_pixel(sample.packed).color,mix_));
+                emit = ak_geo_add(emit,ak_geo_scale(ak_texture_unpack(sample.glow,linear).color,mix_));
             }
             for j in 0..4 { c = ak_geo_add(c,ak_geo_scale(colors[j],weights[j]*remain)); }
             if pbr {
@@ -360,7 +389,11 @@ native {
     fn ak_mesh_terrain(t: &AkTerrain) -> AkMesh {
         let mut m: AkMesh = zero<AkMesh>();
         m.bounds = ak_geo_empty_aabb();
+        if !ak_terrain_valid(t.cells,t.span) { return move m; }
         let side: USize = t.cells+1;
+        if len(&t.heights) != side*side { return move m; }
+        resize(&mut m.vertices,side*side);
+        resize(&mut m.indices,t.cells*t.cells*6);
         for z in 0..side {
             for x in 0..side {
                 let p: AkVec3 = ak_terrain_at(t,x,z);
@@ -379,21 +412,72 @@ native {
                 let mut v: F32 = cast<F32>(z)/cast<F32>(t.cells);
                 if len(&t.layers) != 0 { u = (u*512.0+0.5)/513.0; v = (v*512.0+0.5)/513.0; }
                 else if len(&t.paint) != 0 { u = (cast<F32>(x)+0.5)/cast<F32>(side); v = (cast<F32>(z)+0.5)/cast<F32>(side); }
-                ak_mesh_vertex(&mut m,p,n,u,1.0-v);
-                if z < t.cells && x < t.cells {
-                    let i: U32 = cast<U32>(z*side+x);
-                    let j: U32 = i+cast<U32>(side);
-                    ak_mesh_triangle(&mut m,i,j,i+1);
-                    ak_mesh_triangle(&mut m,i+1,j,j+1);
-                }
+                m.vertices[z*side+x] = AkMeshVertex(p,n,u,1.0-v);
             }
         }
-        // Regular grid reductions preserve every outer edge vertex for adjacent tiles.
-        if t.cells >= 16 && t.cells%4 == 0 {
-            ak_mesh_grid_lod(&mut m,t,2);
-            ak_mesh_grid_lod(&mut m,t,4);
+        // Keep vertex IDs in sample order. Index ranges are contiguous by patch,
+        // then by 8x8 shadow block. Balance odd grids to avoid thin final strips.
+        let across: USize = (t.cells+63)/64;
+        let mut at: USize = 0;
+        for z in 0..across {
+            for x in 0..across {
+                let patch: AkTerrainPatch = ak_mesh_grid_base(&mut m,t,x*t.cells/across,z*t.cells/across,
+                    (x+1)*t.cells/across,(z+1)*t.cells/across,at);
+                at = at+patch.count[0];
+                m.bounds = ak_geo_union(m.bounds,patch.bounds);
+                push(&mut m.patches,patch);
+            }
+        }
+        let mut stride: USize = 2;
+        while stride <= 32 && stride <= t.cells/across {
+            ak_mesh_grid_lod(&mut m,t,stride);
+            stride = stride*2;
         }
         return move m;
+    }
+
+    fn ak_mesh_grid_base(m: &mut AkMesh, t: &AkTerrain, x0: USize, z0: USize, x1: USize, z1: USize,
+        first: USize) -> AkTerrainPatch {
+        let mut patch: AkTerrainPatch = zero<AkTerrainPatch>();
+        patch.x = x0; patch.z = z0; patch.width = x1-x0; patch.height = z1-z0;
+        patch.bounds = ak_geo_empty_aabb();
+        patch.first[0] = first;
+        patch.begin_block = len(&m.blocks);
+        let side: USize = t.cells+1;
+        let mut at: USize = first;
+        for j in 0..(patch.height+7)/8 {
+            let top: USize = z0+j*8;
+            let mut bottom: USize = top+8;
+            if bottom > z1 { bottom = z1; }
+            for i in 0..(patch.width+7)/8 {
+                let left: USize = x0+i*8;
+                let mut right: USize = left+8;
+                if right > x1 { right = x1; }
+                let start: USize = at;
+                let mut box_: AkAabb = AkAabb(m.vertices[top*side+left].position,m.vertices[bottom*side+right].position);
+                for z in top..bottom+1 {
+                    let row: USize = z*side;
+                    for x in left..right+1 {
+                        let h: F32 = t.heights[row+x];
+                        if h < box_.minimum.y { box_.minimum.y = h; }
+                        if h > box_.maximum.y { box_.maximum.y = h; }
+                    }
+                    if z == bottom { break; }
+                    for x in left..right {
+                        let a: U32 = cast<U32>(row+x);
+                        let b: U32 = a+cast<U32>(side);
+                        m.indices[at] = a; m.indices[at+1] = b; m.indices[at+2] = a+1;
+                        m.indices[at+3] = a+1; m.indices[at+4] = b; m.indices[at+5] = b+1;
+                        at = at+6;
+                    }
+                }
+                push(&mut m.blocks,AkTerrainBlock(box_,start,at-start));
+                patch.bounds = ak_geo_union(patch.bounds,box_);
+            }
+        }
+        patch.end_block = len(&m.blocks);
+        patch.count[0] = at-first;
+        return patch;
     }
 
     fn ak_mesh_reduced_face(lod: &mut AkMeshLod, a: USize, b: USize, c: USize) -> Unit {
@@ -402,48 +486,116 @@ native {
         push(&mut lod.indices,cast<U32>(c));
     }
 
+    fn ak_mesh_grid_face(dst: &mut Buffer<U32>, at: &mut USize, a: USize, b: USize, c: USize) -> Unit {
+        dst[*at] = cast<U32>(a); dst[*at+1] = cast<U32>(b); dst[*at+2] = cast<U32>(c);
+        *at = *at+3;
+    }
+
+    fn ak_mesh_grid_error(heights: &Buffer<F32>, a: USize, side: USize, w: USize, h: USize, edge: Bool) -> F32 {
+        let b: USize = a+h*side;
+        let c: USize = a+w;
+        let d: USize = b+w;
+        let mut error: F32 = 0.0;
+        if w == 2 && h == 2 {
+            // Only the four side midpoints and the original diagonal midpoint
+            // can differ. This is the most common reduction in a terrain.
+            error = abs(heights[a+1]-(heights[a]+heights[c])*0.5);
+            error = ak_geo_max_scalar(error,abs(heights[b+1]-(heights[b]+heights[d])*0.5));
+            error = ak_geo_max_scalar(error,abs(heights[a+side]-(heights[a]+heights[b])*0.5));
+            error = ak_geo_max_scalar(error,abs(heights[c+side]-(heights[c]+heights[d])*0.5));
+            error = ak_geo_max_scalar(error,abs(heights[a+side+1]-(heights[b]+heights[c])*0.5));
+            if edge { error = error*2.0; }
+            return error;
+        }
+        let inv_x: F32 = 1.0/cast<F32>(w);
+        let inv_z: F32 = 1.0/cast<F32>(h);
+        let dx: F32 = heights[c]-heights[a];
+        let dz: F32 = heights[b]-heights[a];
+        let fold: F32 = heights[d]-heights[b]-dx;
+        for z in 0..h+1 {
+            let v: F32 = cast<F32>(z)*inv_z;
+            let base: F32 = heights[a]+v*dz;
+            let row: USize = a+z*side;
+            for x in 0..w+1 {
+                let u: F32 = cast<F32>(x)*inv_x;
+                let mut y: F32 = base+u*dx;
+                if u+v > 1.0 { y = y+(u+v-1.0)*fold; }
+                error = ak_geo_max_scalar(error,abs(heights[row+x]-y));
+            }
+        }
+        // A fan reuses source heights at its anchors, each within the sampled
+        // residual. If the centre is off the diagonal, bound the crossed fold.
+        if edge {
+            let offset: F32 = abs(cast<F32>(w/2)*inv_x+cast<F32>((h+1)/2)*inv_z-1.0);
+            error = error*2.0+abs(fold)*offset;
+        }
+        // On a rectangle, the coarse diagonal can cut a fine triangle. The
+        // linear interpolation error of max(0,u+v-1) is at most its argument
+        // range / 4. Square blocks share the diagonal and need no extra bound.
+        if w != h { error = error+abs(fold)*0.25*ak_geo_max_scalar(inv_x,inv_z); }
+        return error;
+    }
+
     fn ak_mesh_grid_lod(mesh: &mut AkMesh, t: &AkTerrain, stride: USize) -> Unit {
         let side: USize = t.cells+1;
-        let width: USize = t.cells/stride;
+        let level: USize = len(&mesh.levels)+1;
         let mut lod: AkMeshLod = zero<AkMeshLod>();
-        lod.error = 0.00001;
-        if len(&mesh.levels) != 0 { lod.error = mesh.levels[0].error; }
-        for j in 0..width {
-            for i in 0..width {
-                let a: USize = (j*side+i)*stride;
-                let b: USize = a+stride*side;
-                let c: USize = a+stride;
-                let d: USize = b+stride;
-                let edge: Bool = i == 0 || j == 0 || i+1 == width || j+1 == width;
-                if !edge {
-                    ak_mesh_reduced_face(&mut lod,a,b,c);
-                    ak_mesh_reduced_face(&mut lod,c,b,d);
-                } else {
-                    let mid: USize = a+(side+1)*(stride/2);
-                    for k in 0..stride {
-                        if i == 0 { ak_mesh_reduced_face(&mut lod,mid,a+k*side,a+(k+1)*side); }
-                        if i+1 == width { ak_mesh_reduced_face(&mut lod,mid,c+(k+1)*side,c+k*side); }
-                        if j == 0 { ak_mesh_reduced_face(&mut lod,mid,a+k+1,a+k); }
-                        if j+1 == width { ak_mesh_reduced_face(&mut lod,mid,b+k,b+k+1); }
+        let mut total: USize = 0;
+        for k in 0..len(&mesh.patches) {
+            let p: &mut AkTerrainPatch = &mut mesh.patches[k];
+            let nx: USize = p.width/stride;
+            let nz: USize = p.height/stride;
+            // Each perimeter cell adds one fan centre. Euler gives exactly
+            // 2*interior + perimeter - 2 faces, including single-cell strips.
+            let mut interior: USize = (nx-1)*(nz-1)+nx*nz;
+            if nx > 2 && nz > 2 { interior = interior-(nx-2)*(nz-2); }
+            p.first[level] = total;
+            p.count[level] = (interior+p.width+p.height-1)*6;
+            total = total+p.count[level];
+        }
+        resize(&mut lod.indices,total);
+        let mut at: USize = 0;
+        for k in 0..len(&mesh.patches) {
+            let p: &mut AkTerrainPatch = &mut mesh.patches[k];
+            let nx: USize = p.width/stride;
+            let nz: USize = p.height/stride;
+            let mut error: F32 = ak_geo_max_scalar(0.00001,p.errors[level-1]);
+            for j in 0..nz {
+                let z: USize = j*p.height/nz;
+                let h: USize = (j+1)*p.height/nz-z;
+                for i in 0..nx {
+                    let x: USize = i*p.width/nx;
+                    let w: USize = (i+1)*p.width/nx-x;
+                    let a: USize = (p.z+z)*side+p.x+x;
+                    let b: USize = a+h*side;
+                    let c: USize = a+w;
+                    let d: USize = b+w;
+                    let edge: Bool = i == 0 || j == 0 || i+1 == nx || j+1 == nz;
+                    if !edge {
+                        ak_mesh_grid_face(&mut lod.indices,&mut at,a,b,c);
+                        ak_mesh_grid_face(&mut lod.indices,&mut at,c,b,d);
+                    } else {
+                        // Retain every perimeter segment. Adjacent patches may
+                        // choose any level independently, even on odd grids.
+                        let mid: USize = a+((h+1)/2)*side+w/2;
+                        if i == 0 {
+                            for n in 0..h { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,a+n*side,a+(n+1)*side); }
+                        } else { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,a,b); }
+                        if i+1 == nx {
+                            for n in 0..h { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,c+(n+1)*side,c+n*side); }
+                        } else { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,d,c); }
+                        if j == 0 {
+                            for n in 0..w { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,a+n+1,a+n); }
+                        } else { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,c,a); }
+                        if j+1 == nz {
+                            for n in 0..w { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,b+n,b+n+1); }
+                        } else { ak_mesh_grid_face(&mut lod.indices,&mut at,mid,b,d); }
                     }
-                    if i != 0 { ak_mesh_reduced_face(&mut lod,mid,a,b); }
-                    if i+1 != width { ak_mesh_reduced_face(&mut lod,mid,d,c); }
-                    if j != 0 { ak_mesh_reduced_face(&mut lod,mid,c,a); }
-                    if j+1 != width { ak_mesh_reduced_face(&mut lod,mid,b,d); }
+                    error = ak_geo_max_scalar(error,ak_mesh_grid_error(&t.heights,a,side,w,h,edge));
                 }
-                let mut error: F32 = 0.0;
-                for z in 0..stride+1 {
-                    for x in 0..stride+1 {
-                        let u: F32 = cast<F32>(x)/cast<F32>(stride);
-                        let v: F32 = cast<F32>(z)/cast<F32>(stride);
-                        let mut y: F32 = t.heights[a]*(1.0-u-v)+t.heights[c]*u+t.heights[b]*v;
-                        if x+z > stride { y = t.heights[d]*(u+v-1.0)+t.heights[b]*(1.0-u)+t.heights[c]*(1.0-v); }
-                        error = ak_geo_max_scalar(error,abs(t.heights[a+z*side+x]-y));
-                    }
-                }
-                if edge { error = error*2.0; }
-                lod.error = ak_geo_max_scalar(lod.error,error);
             }
+            p.errors[level] = error;
+            lod.error = ak_geo_max_scalar(lod.error,error);
         }
         push(&mut lod.ranges,AkMeshRange(0,len(&lod.indices),0));
         push(&mut mesh.levels,move lod);

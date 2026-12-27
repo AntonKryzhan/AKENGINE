@@ -331,13 +331,17 @@ native {
             let near: AkWorldPosition = ak_world_add_offset(centre,ak_geo_scale(dir,0.36),1024.0);
             let next: AkWorldPosition = ak_world_add_offset(centre,dir,1024.0);
             let built: U64 = lib.ground.window.rebuilt;
+            let baked: U64 = lib.ground.window.baked;
+            let adopted: U64 = lib.ground.window.adopted;
             let reused: U64 = lib.ground.window.reused;
             let sampled: U64 = lib.ground.window.sampled;
             let epoch: U64 = lib.generation;
             if ak_ground_tick(lib,w,near,true) || len(&lib.ground.window.flight) != 1 { return 132; }
             if task_wait(&lib.ground.window.flight[0].task,30000) != 2 { return 133; }
             if ak_ground_tick(lib,w,near,true) || lib.generation != epoch || len(&lib.ground.window.flight) != 0 { return 134; }
+            if lib.ground.window.baked != baked+tiles || cast<U64>(len(&lib.ground.window.strip)) != tiles { return 149; }
             if !ak_ground_tick(lib,w,next,true) || lib.ground.window.sampled != sampled ||
+                lib.ground.window.adopted != adopted+tiles || len(&lib.ground.window.strip) != 0 ||
                 lib.ground.window.reused != reused+samples || lib.ground.window.rebuilt != built+tiles { return 135; }
             let warm: U64 = forest_layout(&*lib);
             lib.workers.serial = true;
@@ -346,6 +350,7 @@ native {
             centre = next;
         }
         forest_number("Prefetched samples used ",cast<USize>(lib.ground.window.reused));
+        forest_number("Prefetched terrain meshes used ",cast<USize>(lib.ground.window.adopted));
         if !ak_ground_tick(lib,w,zero<AkWorldPosition>(),true) || forest_layout(&*lib) != original { return 137; }
         return 0;
     }

@@ -87,13 +87,13 @@ native {
     }
 
     // The completed capture has already invalidated the entire mapped allocation,
-    // including the ID plane after the 18 counter words.
+    // including the ID plane after the 26 counter words.
     unsafe fn ak_view_read_ids(state: &AkVkDeferredFrame, ids: &mut Buffer<U32>) -> AkVkStatus {
         let w: USize = cast<USize>(state.post.output.width);
         let h: USize = cast<USize>(state.post.output.height);
         let sw: USize = cast<USize>(state.size.width);
         let sh: USize = cast<USize>(state.size.height);
-        let base_: USize = w*h+18;
+        let base_: USize = w*h+26;
         if cast<U64>(base_+sw*sh) > resource_get(&state.readback).bytes/4 { return AkVkStatus(-1002,"Vulkan pick range"); }
         let pixels: ForeignBuffer<U32> = foreign(handle_ptr<U32>(state.read_map.address_),base_+sw*sh);
         resize(ids,w*h);

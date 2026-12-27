@@ -1,5 +1,11 @@
 # AK Engine State
 
+## WORLD1B · Terrain patches and streaming
+
+Terrain grids retain full-resolution heights and edge samples. CPU, forward Vulkan and deferred Vulkan select up to six levels per patch using projected geometric error. The deferred path emits one indexed indirect command per patch. Sun pages use light-space patch bounds and clip full resolution blocks separately. Player --stream-stats and captured profiles report terrainLod0 through terrainLod5, terrainCulled and terrainTriangles. --lod-error-px 0 selects full camera detail.
+
+Moving terrain windows prepare incoming meshes and material mip chains on a worker. Stream counters baked and adopted track prepared and accepted tiles. Editing, physics, native impostors and scene serialization keep their original inputs. Worldprobe, workspaceprobe, gpuprobe, groundprobe and forestprobe cover topology, mixed levels, selection, material maps and streamed revisits.
+
 ## WORLD1A · Texture residency and large scenes
 
 Editor and Player share external glTF images by source and import semantics. Within a Vulkan swapchain both frame slots reference the same immutable direct images. A retired slot refreshes changed images and material bindings, preserving compatible virtual atlases and invalidating edited pages. VT selects the threshold before allocating the pools, using the device requirements, page tables and pinned mip tails. Explicit --no-vt remains available.

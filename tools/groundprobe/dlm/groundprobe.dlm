@@ -32,6 +32,42 @@ native {
         return true;
     }
 
+    fn test_prefetch(lib: &mut AkMeshLibrary, world: &AkWorld) -> Bool {
+        let home: AkWorldPosition = zero<AkWorldPosition>();
+        let near: AkWorldPosition = ak_world_make(12.0,0.0,0.0,1024.0);
+        let next: AkWorldPosition = ak_world_make(32.0,0.0,0.0,1024.0);
+        let jump: AkWorldPosition = ak_world_make(-4096.0,0.0,1024.0,1024.0);
+        if ak_ground_tick(lib,world,near,true) || len(&lib.ground.window.flight) != 1 { return false; }
+        if task_wait(&lib.ground.window.flight[0].task,30000) != 2 || ak_ground_tick(lib,world,near,true) { return false; }
+        if len(&lib.ground.window.strip) != 3 || lib.ground.window.baked != 3 { return false; }
+        if !ak_ground_tick(lib,world,next,true) || lib.ground.window.adopted != 3 || !seam(&*lib) { return false; }
+        if !ak_ground_tick(lib,world,home,true) || !seam(&*lib) { return false; }
+        if ak_ground_tick(lib,world,near,true) || len(&lib.ground.window.flight) != 1 { return false; }
+        if !ak_ground_tick(lib,world,jump,true) || lib.ground.window.adopted != 3 || !seam(&*lib) { return false; }
+        if len(&lib.ground.window.flight) != 0 && task_wait(&lib.ground.window.flight[0].task,30000) != 2 { return false; }
+        if ak_ground_tick(lib,world,jump,true) || len(&lib.ground.window.strip) != 0 { return false; }
+        return ak_ground_tick(lib,world,home,true) && seam(&*lib);
+    }
+
+    fn same_mips(a: &AkTexture, b: &AkTexture) -> Bool {
+        if a.raw != b.raw || len(&a.levels) != len(&b.levels) || len(&a.pixels) != len(&b.pixels) { return false; }
+        for i in 0..len(&a.pixels) { if a.pixels[i] != b.pixels[i] { return false; } }
+        return true;
+    }
+
+    fn test_channels(lib: &AkMeshLibrary, entity: &AkEntity, slot: USize) -> Bool {
+        let t: &AkTerrain = &entity.terrain;
+        let mut tile: AkTerrain = zero<AkTerrain>();
+        ak_ground_channels(&mut tile,t,len(&t.layers));
+        tile.seed = t.seed;
+        if len(&tile.layers[5].pixels) != 0 || len(&tile.layers[5].pbr) != 0 { return false; }
+        let maps: AkGroundImages = ak_mesh_land_channels(&tile,t,entity.surface.color,&lib.linear);
+        let index: USize = lib.materials[lib.bindings[slot].material].texture.index;
+        return maps.pbr && index > 0 && index+3 < len(&lib.textures) &&
+            same_mips(&maps.tex,&lib.textures[index]) && same_mips(&maps.n,&lib.textures[index+1]) &&
+            same_mips(&maps.mr,&lib.textures[index+2]) && same_mips(&maps.em,&lib.textures[index+3]);
+    }
+
     fn test_map() -> Bool {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         let mut mat: AkMeshMaterial = lib.materials[0];
@@ -152,6 +188,8 @@ native {
         let index: USize = app.doc.library.ground.tiles[0].shape.binding.mesh;
         let initial: F32 = app.doc.library.meshes[index].vertices[95].position.y;
         let home: AkWorldPosition = app.doc.library.ground.tiles[0].objects[0].position;
+        if !test_prefetch(&mut app.doc.library,&app.doc.live.scene.world) { return 98; }
+        os_console(utf8_bytes("Four-wide ring, mesh handoff, normals and stale strip after teleport passed\n"),false);
         let path: Array<I32,8> = array<Array<I32,8>>(1,2,3,-3,-31,-1,1,0);
         for i in 0..8 {
             let eye: AkWorldPosition = ak_world_make(cast<F64>(path[i])*32.0,3.0,cast<F64>(path[i])*64.0,1024.0);
@@ -190,13 +228,14 @@ native {
         if !ak_land_publish(&mut app.doc,move soil) { return 11; }
         let b: AkMeshBinding = app.doc.library.bindings[root];
         if app.doc.library.materials[b.material].maps.images[0] == 0 { return 12; }
+        if !test_channels(&app.doc.library,&app.doc.live.scene.world.entities[root],root) { return 99; }
         if ak_scene_save(&app.doc.live.scene,utf8_bytes("ground-roundtrip.akscene")) != 0 { return 13; }
         let r: AkSceneLoad = ak_scene_load(utf8_bytes("ground-roundtrip.akscene"));
         if r.status != 0 { return 14; }
         let tile: &AkTerrain = &r.scene.world.entities[root].terrain;
         if !tile.streaming || tile.scatter != house || len(&tile.layers) != 6 || tile.layers[5].mask[544] == 0 ||
             tile.layers[5].repeats != 6 || tile.layers[5].pbr[0] != 12345 { return 15; }
-        os_console(utf8_bytes("Six terrain layers, mask, PBR binding, repeat and scene roundtrip passed\n"),false);
+        os_console(utf8_bytes("Six terrain layers, mask, matching streamed PBR mips, repeat and scene roundtrip passed\n"),false);
         let mut g: AkGraphics = ak_graphics_defaults();
         if !ak_graphics_assign(&mut g,24,1) || g.values[12] != 0 || !ak_graphics_assign(&mut g,12,1) || g.values[24] != 0 { return 16; }
         if !ak_edit_new(&mut app.doc,false) { return 17; }

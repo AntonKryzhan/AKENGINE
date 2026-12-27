@@ -73,15 +73,36 @@ native {
         return layers;
     }
 
-    // The worker owns just the graph and its input grids. Never borrow the
-    // mutable residency library, texture planes or the visible ring across ticks.
-    fn ak_ground_worker(t: AkTerrain, level: F32, requests: Buffer<AkGroundRequest>,
-        output: Sender<AkGroundSeed>) -> Bool guarantees(ThreadSafe) {
+    record AkGroundStrip repr(C) {
+        ring: I32; tint: AkVec3; rows: Buffer<AkGroundRequest>; grids: Buffer<AkGroundSeed>;
+    }
+
+    // Only copy the channels that enter stitching. Extra layers generated
+    // by the graph own their planes, unlike masks for authored materials.
+    fn ak_ground_channels(dst: &mut AkTerrain, src: &AkTerrain, authored: USize) -> Unit {
+        ak_ground_maps(dst,src);
+        for i in authored..len(&src.layers) { dst.layers[i] = ak_land_layer_copy(&src.layers[i]); }
+    }
+
+    // One task owns the strip. Deliver samples first so a crossing during
+    // baking can still use them without waiting for any pending mesh or mip.
+    fn ak_ground_worker(t: AkTerrain, level: F32, requests: Buffer<AkGroundRequest>, strip: AkGroundStrip,
+        output: Sender<AkGroundSeed>, pieces: Sender<AkGroundPiece>) -> Bool guarantees(ThreadSafe) {
         let mut s: AkLandStudio = zero<AkLandStudio>();
         let layers: Bool = ak_ground_studio(&mut s,&t,level);
+        let mut work: AkGroundStrip = move strip;
         for i in 0..len(&requests) {
             let item: AkGroundSeed = ak_ground_sample(i,&requests,&s,&t,layers);
-            if !item.valid || !send(&output,move item) { return false; }
+            if !item.valid { return false; }
+            let at: USize = requests[i].index;
+            if work.grids[at].valid { ak_ground_channels(&mut work.grids[at].data,&item.data,len(&t.layers)); }
+            if !send(&output,move item) { return false; }
+        }
+        let linear: Array<F32,256> = ak_texture_linear();
+        for i in 0..len(&work.rows) {
+            let r: AkGroundRequest = work.rows[i];
+            let piece: AkGroundPiece = ak_ground_build(r.x,r.z,&work.grids,work.ring,&t,work.tint,&linear);
+            if !send(&pieces,move piece) { return false; }
         }
         return true;
     }
@@ -107,6 +128,12 @@ native {
             w.cursor = (at+1)%len(&w.ready);
             w.prepared = saturating_add(w.prepared,U64(1));
         }
+        for k in 0..5 {
+            let mut piece: AkGroundPiece = zero<AkGroundPiece>();
+            if !try_receive(&w.flight[0].pieces,&mut piece) { break; }
+            w.baked = saturating_add(w.baked,U64(1));
+            if w.ahead { push(&mut w.strip,move piece); }
+        }
         if status >= 2 { w.flight = buffer<AkGroundFlight>(0); }
     }
 
@@ -116,27 +143,52 @@ native {
         return 0;
     }
 
-    // A diagonal can add at most 2*width-1 samples. Size the channel for the
-    // entire strip so a paused or closed scene cannot leave a producer blocked.
-    fn ak_ground_ahead(f: &mut AkGroundField, workers: &AkFrameWorkers, t: &AkTerrain, dx: I32, dz: I32) -> Unit {
+    // A diagonal adds at most 2*width-1 samples and five visible tiles.
+    // The queues hold that entire strip, including when a scene is paused.
+    fn ak_ground_ahead(f: &mut AkGroundField, workers: &AkFrameWorkers, t: &AkTerrain, dx: I32, dz: I32,
+        tint: AkVec3) -> Unit {
         if (dx == 0 && dz == 0) || len(&f.window.flight) != 0 || len(&workers.pool) == 0 || workers.serial { return; }
+        let cx: I32 = f.x+dx; let cz: I32 = f.z+dz;
+        if f.window.ahead && f.window.x == cx && f.window.z == cz { return; }
         let width: USize = cast<USize>(f.ring);
+        let mut strip: AkGroundStrip = zero<AkGroundStrip>();
+        strip.ring = f.ring; strip.tint = tint;
+        resize(&mut strip.grids,width*width);
+        // A visible tile reads only itself, the two positive neighbours and
+        // their common corner. Never copy the forest, full halo or live handles.
+        for i in 0..9 {
+            let x: I32 = cx+cast<I32>(i%3)-1; let z: I32 = cz+cast<I32>(i/3)-1;
+            if x >= f.x-1 && x <= f.x+1 && z >= f.z-1 && z <= f.z+1 { continue; }
+            push(&mut strip.rows,AkGroundRequest(x,z,0));
+            for j in 0..4 {
+                strip.grids[ak_ground_index(x+cast<I32>(j%2),z+cast<I32>(j/2),f.ring)].valid = true;
+            }
+        }
         let mut rows: Buffer<AkGroundRequest> = buffer<AkGroundRequest>(0);
         for i in 0..width*width {
-            let x: I32 = f.x+dx+cast<I32>(i%width)+3-f.ring;
-            let z: I32 = f.z+dz+cast<I32>(i/width)+3-f.ring;
-            if ak_ground_match(&f.seeds[ak_ground_index(x,z,f.ring)],x,z) || ak_ground_ready(&f.window,x,z) != 0 { continue; }
-            push(&mut rows,AkGroundRequest(x,z,0));
+            let x: I32 = cx+cast<I32>(i%width)+3-f.ring;
+            let z: I32 = cz+cast<I32>(i/width)+3-f.ring;
+            let at: USize = ak_ground_index(x,z,f.ring);
+            if ak_ground_match(&f.seeds[at],x,z) {
+                if strip.grids[at].valid { ak_ground_channels(&mut strip.grids[at].data,&f.seeds[at].data,len(&t.layers)); }
+                continue;
+            }
+            let ready: USize = ak_ground_ready(&f.window,x,z);
+            if ready != 0 {
+                if strip.grids[at].valid { ak_ground_channels(&mut strip.grids[at].data,&f.window.ready[ready-1].data,len(&t.layers)); }
+                continue;
+            }
+            push(&mut rows,AkGroundRequest(x,z,at));
         }
-        if len(&rows) == 0 { return; }
-        let mut base: AkTerrain = zero<AkTerrain>();
-        ak_ground_maps(&mut base,t);
-        base.seed = t.seed;
-        for i in 0..len(&t.nodes) { push(&mut base.nodes,t.nodes[i]); }
-        let output: Sender<AkGroundSeed> = channel<AkGroundSeed>(len(&rows));
+        resize(&mut f.window.strip,0);
+        f.window.ahead = true; f.window.x = cx; f.window.z = cz; f.window.tint = tint;
+        let base: AkTerrain = ak_terrain_copy(t);
+        let output: Sender<AkGroundSeed> = channel<AkGroundSeed>(2*width-1);
         let input: Receiver<AkGroundSeed> = channel_receiver(&output);
-        let task: Task<Bool> = spawn(&workers.pool[0],ak_ground_worker,move base,f.level,move rows,move output);
-        push(&mut f.window.flight,AkGroundFlight(move input,move task));
+        let pieces: Sender<AkGroundPiece> = channel<AkGroundPiece>(len(&strip.rows));
+        let built: Receiver<AkGroundPiece> = channel_receiver(&pieces);
+        let task: Task<Bool> = spawn(&workers.pool[0],ak_ground_worker,move base,f.level,move rows,move strip,move output,move pieces);
+        push(&mut f.window.flight,AkGroundFlight(move input,move built,move task));
     }
 
     fn ak_ground_point(shape: AkGroundItem, p: AkVec3) -> AkWorldPosition {
@@ -366,11 +418,17 @@ native {
         return f.seeds[ak_ground_index(a,b,f.ring)].data.heights[cast<USize>(u+v*(n+1))];
     }
 
-    fn ak_ground_normals(lib: &mut AkMeshLibrary, n: I32, span: F32) -> Unit {
+    fn ak_ground_normals(lib: &mut AkMeshLibrary, n: I32, span: F32, incoming: Array<Bool,9>, old_x: I32, old_z: I32) -> Unit {
         for j in 0..9 {
             let item: &AkGroundTile = &lib.ground.tiles[j];
             let x: I32 = item.x; let z: I32 = item.z; let mesh: USize = item.shape.binding.mesh;
+            // Only the two negative borders use clamped neighbours. A retained
+            // tile needs corrections where that clamp was added or removed.
+            let left: Bool = (x == old_x-1) != (x == lib.ground.x-1);
+            let top: Bool = (z == old_z-1) != (z == lib.ground.z-1);
+            if !incoming[j] && !left && !top { continue; }
             for k in 0..cast<USize>(n)*4 {
+                if !incoming[j] && !(top && k <= cast<USize>(n)) && !(left && (k == 0 || k >= cast<USize>(n)*3)) { continue; }
                 let side: I32 = cast<I32>(k)/n; let at: I32 = cast<I32>(k)%n;
                 let mut u: I32 = at; let mut v: I32 = 0;
                 if side == 1 { u = n; v = at; }
@@ -501,33 +559,29 @@ native {
         lib.ground.stems = stems;
     }
 
-    record AkGroundPiece repr(C) {
-        data: AkTerrain; mesh: AkMesh; maps: AkGroundImages; points: Buffer<AkGrovePoint>;
+    fn ak_ground_build(x: I32, z: I32, seeds: &Buffer<AkGroundSeed>, ring: I32, t: &AkTerrain,
+        tint: AkVec3, linear: &Array<F32,256>) -> AkGroundPiece {
+        let at: USize = ak_ground_index(x,z,ring);
+        let mut tile: AkTerrain = zero<AkTerrain>();
+        ak_ground_channels(&mut tile,&(*seeds)[at].data,len(&t.layers));
+        tile.seed = t.seed; tile.scatter = t.scatter; tile.scatter_generation = t.scatter_generation;
+        for i in 0..len(&t.nodes) { push(&mut tile.nodes,t.nodes[i]); }
+        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x+1,z,ring)].data,1,true);
+        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x,z+1,ring)].data,3,true);
+        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x+1,z+1,ring)].data,5,true);
+        let mesh: AkMesh = ak_mesh_terrain(&tile);
+        let maps: AkGroundImages = ak_mesh_land_channels(&tile,t,tint,linear);
+        // Only the stitched surface and node metadata enter placement.
+        tile.layers = buffer<AkLandLayer>(0); tile.paint = buffer<U32>(0);
+        return AkGroundPiece(x,z,move tile,move mesh,move maps,buffer<AkGrovePoint>(0));
     }
 
     fn ak_ground_piece(i: USize, rows: &Buffer<AkGroundRequest>, seeds: &Buffer<AkGroundSeed>, ring: I32,
         t: &AkTerrain, tint: AkVec3, linear: &Array<F32,256>) -> AkGroundPiece guarantees(ThreadSafe) {
         let x: I32 = rows[i].x; let z: I32 = rows[i].z;
-        let at: USize = ak_ground_index(x,z,ring);
-        let mut tile: AkTerrain = ak_terrain_copy(t);
-        {
-            let data_: &AkTerrain = &(*seeds)[at].data;
-            for h in 0..len(&data_.heights) { tile.heights[h] = data_.heights[h]; }
-            resize(&mut tile.paint,len(&data_.paint));
-            for h in 0..len(&data_.paint) { tile.paint[h] = data_.paint[h]; }
-            for h in 0..len(&data_.layers) {
-                if h >= len(&tile.layers) { push(&mut tile.layers,ak_land_layer_copy(&data_.layers[h])); continue; }
-                resize(&mut tile.layers[h].mask,len(&data_.layers[h].mask));
-                for m in 0..len(&data_.layers[h].mask) { tile.layers[h].mask[m] = data_.layers[h].mask[m]; }
-            }
-        }
-        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x+1,z,ring)].data,1,true);
-        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x,z+1,ring)].data,3,true);
-        ak_land_stitch_channels(&mut tile,&(*seeds)[ak_ground_index(x+1,z+1,ring)].data,5,true);
-        let mesh: AkMesh = ak_mesh_terrain(&tile);
-        let maps: AkGroundImages = ak_mesh_land_images(&tile,tint,linear);
-        let points: Buffer<AkGrovePoint> = ak_ground_cover_points(seeds,ring,at,&tile);
-        return AkGroundPiece(move tile,move mesh,move maps,move points);
+        let mut piece: AkGroundPiece = ak_ground_build(x,z,seeds,ring,t,tint,linear);
+        piece.points = ak_ground_cover_points(seeds,ring,ak_ground_index(x,z,ring),&piece.data);
+        return move piece;
     }
 
     fn ak_ground_piece_take(piece: &mut AkGroundPiece) -> AkGroundPiece { return move *piece; }
@@ -595,7 +649,7 @@ native {
             if t.streaming {
                 let dx: I32 = ak_ground_step(d.x/(t.span*tx.scale.x)-cast<F32>(cx));
                 let dz: I32 = ak_ground_step(d.z/(t.span*tx.scale.z)-cast<F32>(cz));
-                ak_ground_ahead(&mut lib.ground,&lib.workers,t,dx,dz);
+                ak_ground_ahead(&mut lib.ground,&lib.workers,t,dx,dz,entity.surface.color);
             }
             lib.ground.active = true; return !running;
         }
@@ -679,33 +733,59 @@ native {
             }
         }
         let mut incoming: Buffer<AkGroundRequest> = buffer<AkGroundRequest>(0);
+        let mut dirty: Array<Bool,9> = zero<Array<Bool,9>>();
+        let hot: Bool = lib.ground.window.ahead && lib.ground.window.x == cx && lib.ground.window.z == cz &&
+            ak_geo_length_squared(ak_geo_subtract(lib.ground.window.tint,entity.surface.color)) == 0.0;
         for i in 0..9 {
             let x: I32 = cx+cast<I32>(i%3)-1; let z: I32 = cz+cast<I32>(i/3)-1;
             let j: USize = ak_ground_index(x,z,3);
             if placed && lib.ground.tiles[j].valid && lib.ground.tiles[j].x == x && lib.ground.tiles[j].z == z { continue; }
             push(&mut incoming,AkGroundRequest(x,z,j));
+            dirty[j] = true;
         }
-        // Three tiles bound transient mesh and PBR mip storage to one strip.
-        // Workers only read the shared samples. The owner publishes handles,
-        // picks, collision and vegetation in the same order as the serial path.
+        // Discard any late output from this prediction after the window moves.
+        // Compact only misses into jobs, then publish the original order so
+        // assigned handles and vegetation stay identical to the serial path.
+        lib.ground.window.ahead = false;
+        if !hot { resize(&mut lib.ground.window.strip,0); }
         let mut begin: USize = 0;
         while begin < len(&incoming) {
             let mut end: USize = begin+3;
             if end > len(&incoming) { end = len(&incoming); }
+            let mut ready: Array<USize,3> = zero<Array<USize,3>>();
+            let mut missing: Buffer<AkGroundRequest> = buffer<AkGroundRequest>(0);
+            for k in begin..end {
+                for j in 0..len(&lib.ground.window.strip) {
+                    let item: &AkGroundPiece = &lib.ground.window.strip[j];
+                    if item.x == incoming[k].x && item.z == incoming[k].z && len(&item.data.heights) != 0 {
+                        ready[k-begin] = j+1; break;
+                    }
+                }
+                if ready[k-begin] == 0 { push(&mut missing,incoming[k]); }
+            }
             let mut pieces: Buffer<AkGroundPiece> = buffer<AkGroundPiece>(0);
-            if end-begin > 1 && len(&lib.workers.pool) != 0 && !lib.workers.serial {
-                pieces = parallel_map(&lib.workers.pool[0],begin,end,1,ak_ground_piece,&incoming,&lib.ground.seeds,ring,t,entity.surface.color,&lib.linear);
+            if len(&missing) > 1 && len(&lib.workers.pool) != 0 && !lib.workers.serial {
+                pieces = parallel_map(&lib.workers.pool[0],0,len(&missing),1,ak_ground_piece,&missing,&lib.ground.seeds,ring,t,entity.surface.color,&lib.linear);
             } else {
-                for k in begin..end {
-                    let piece: AkGroundPiece = ak_ground_piece(k,&incoming,&lib.ground.seeds,ring,t,entity.surface.color,&lib.linear);
+                for k in 0..len(&missing) {
+                    let piece: AkGroundPiece = ak_ground_piece(k,&missing,&lib.ground.seeds,ring,t,entity.surface.color,&lib.linear);
                     push(&mut pieces,move piece);
                 }
             }
+            let mut cursor: USize = 0;
             for k in begin..end {
                 let x: I32 = incoming[k].x; let z: I32 = incoming[k].z;
                 let j: USize = incoming[k].index;
                 let at: USize = ak_ground_index(x,z,ring);
-                let piece: AkGroundPiece = ak_ground_piece_take(&mut pieces[k-begin]);
+                let mut piece: AkGroundPiece = zero<AkGroundPiece>();
+                if ready[k-begin] != 0 {
+                    piece = ak_ground_piece_take(&mut lib.ground.window.strip[ready[k-begin]-1]);
+                    piece.points = ak_ground_cover_points(&lib.ground.seeds,ring,at,&piece.data);
+                    lib.ground.window.adopted = saturating_add(lib.ground.window.adopted,U64(1));
+                } else {
+                    piece = ak_ground_piece_take(&mut pieces[cursor]);
+                    cursor = cursor+1;
+                }
                 let tile: AkTerrain = move piece.data;
                 let mesh: AkMesh = move piece.mesh;
                 let mut b: AkMeshBinding = lib.ground.tiles[j].shape.binding;
@@ -734,8 +814,10 @@ native {
             begin = end;
         }
         lib.ground.origin = origin; lib.ground.rotation = tx.rotation; lib.ground.scale = tx.scale; lib.ground.level = level;
+        resize(&mut lib.ground.window.strip,0);
+        let old_x: I32 = lib.ground.x; let old_z: I32 = lib.ground.z;
         lib.ground.x = cx; lib.ground.z = cz; lib.ground.active = true; lib.ground.owner = owner;
-        ak_ground_normals(lib,cast<I32>(t.cells),t.span);
+        ak_ground_normals(lib,cast<I32>(t.cells),t.span,dirty,old_x,old_z);
         lib.generation = wrapping_add(lib.generation,U64(1));
         lib.geometry_epoch = wrapping_add(lib.geometry_epoch,U64(1));
         lib.ground.generation = lib.generation;

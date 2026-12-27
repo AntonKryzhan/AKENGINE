@@ -15,7 +15,7 @@ native {
     record AkPaintBatch repr(C) {
         active: Bool; draws: Buffer<U32>; atlas: Buffer<U32>; glyphs: Buffer<U64>; rows: Buffer<U32>;
     }
-    record AkFrameBuffer repr(C) { paint: AkPaintBatch; perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
+    record AkFrameBuffer repr(C) { paint: AkPaintBatch; perf: AkPerfDraw; pixels: Buffer<U32>; depth: Buffer<F32>; width: USize; height: USize; gpu_stats: Array<U32,16>; terrain_stats: Array<U32,8>; light_stats: Array<U32,2>; fx_jobs: USize; fx_particles: USize; hdr: Buffer<AkVec3>; akari: AkAkariScreen; film: AkFilmScreen; lighting_workers: AkFrameWorkers; }
     record AkRasterPass repr(C) { orthographic: Bool; picking: Bool; entity: U32; ids: Buffer<U32>; deforming: Bool; forward: Bool; has_blend: Bool; decals: AkDecalSet; }
     record AkRasterLight repr(C) { data_: AkEntityLight; position: AkVec3; forward: AkVec3; ambient: AkVec3; origin: AkWorldPosition; moving: Bool; solar: Bool; }
     record AkRasterVertex repr(C) { p: AkVec3; light: AkVec3; u: F64; v: F64; }
@@ -894,6 +894,115 @@ native {
         let box_: AkAabb = ak_transform_aabb(ak_geo_mat_multiply(view,model),pose.bounds);
         if !ak_geo_valid_aabb(box_) || ak_vis_classify(frustum,box_) == 0 { return AkMeshSubset(true,zero<AkMesh>()); }
         return AkMeshSubset(true,ak_mesh_deform(mesh,&pose));
+    }
+
+    // Heightfield simplification only displaces vertices along local Y.
+    // Bound perspective error over the entire patch, including off-axis views.
+    fn ak_raster_terrain_lod(patch: &AkTerrainPatch, bounds: AkAabb, scale: AkVec3, camera: AkRasterCamera,
+        ortho: Bool, height: USize, error_px: F32) -> USize {
+        if !(error_px > 0.0) || height == 0 || !(camera.tangent_y > 0.0) { return 0; }
+        let mut pixels: F32 = cast<F32>(height)*0.5/camera.tangent_y*ak_geo_max_scalar(abs(scale.y),0.000001);
+        if !ortho {
+            let z: F32 = ak_geo_max_scalar(camera.near,bounds.minimum.z);
+            if !(z > 0.0) { return 0; }
+            let c: AkVec3 = ak_geo_center(bounds);
+            let e: AkVec3 = ak_geo_extents(bounds);
+            let slope: F32 = (sqrt(c.x*c.x+c.y*c.y)+sqrt(e.x*e.x+e.y*e.y))/z;
+            pixels = pixels*sqrt(1.0+slope*slope)/z;
+        }
+        for j in 0..5 {
+            let level: USize = 5-j;
+            if patch.count[level] != 0 && patch.errors[level]*pixels <= error_px { return level; }
+        }
+        return 0;
+    }
+
+    // One scratch set per pass. The epoch leaves the lookup table intact
+    // between tiles and adjacent patches share transformed edge vertices.
+    record AkRasterTerrainSpan repr(C) { level: USize; first: USize; count: USize; }
+    record AkRasterTerrain repr(C) { epoch: U64; lookup: Buffer<U64>; spans: Buffer<AkRasterTerrainSpan>; }
+
+    fn ak_raster_terrain_span(work: &mut AkRasterTerrain, level: USize, first: USize, count: USize) -> Unit {
+        let n: USize = len(&work.spans);
+        if n != 0 && work.spans[n-1].level == level && work.spans[n-1].first+work.spans[n-1].count == first {
+            work.spans[n-1].count = work.spans[n-1].count+count;
+        } else { push(&mut work.spans,AkRasterTerrainSpan(level,first,count)); }
+    }
+
+    fn ak_raster_terrain_indices(work: &mut AkRasterTerrain, dst: &mut AkMesh, mesh: &AkMesh,
+        source: &Buffer<U32>, first: USize, count: USize, offset: USize) -> Unit {
+        for i in 0..count {
+            let src: USize = cast<USize>(source[first+i]);
+            let mut mapped: U64 = work.lookup[src];
+            if mapped < work.epoch {
+                mapped = work.epoch | cast<U64>(len(&dst.vertices));
+                work.lookup[src] = mapped;
+                push(&mut dst.vertices,mesh.vertices[src]);
+            }
+            dst.indices[offset+i] = cast<U32>(mapped & U64(0xffffffff));
+        }
+    }
+
+    fn ak_raster_terrain_select(work: &mut AkRasterTerrain, dst: &mut AkMesh, mesh: &AkMesh,
+        object: AkRasterObject, frustum: AkFrustum, view: AkMat4, camera: AkRasterCamera,
+        ortho: Bool, height: USize, policy: AkGpuPolicy) -> Bool {
+        let n: USize = len(&mesh.patches);
+        if n == 0 || len(&mesh.ranges) > 1 { return false; }
+        let model: AkMat4 = ak_transform_trs(object.translation,object.rotation,object.scale);
+        let model_view: AkMat4 = ak_geo_mat_multiply(view,model);
+        let mut tolerance: F32 = 1.5;
+        if policy.lod_override { tolerance = policy.error_px; }
+        resize(&mut work.spans,0);
+        let mut total: USize = 0;
+        let mut bounds: AkAabb = ak_geo_empty_aabb();
+        for i in 0..n {
+            let patch: &AkTerrainPatch = &mesh.patches[i];
+            let box_: AkAabb = ak_transform_aabb(model_view,patch.bounds);
+            let visibility: U32 = ak_vis_classify(frustum,box_);
+            if visibility == 0 { continue; }
+            let level: USize = ak_raster_terrain_lod(patch,box_,object.scale,camera,ortho,height,tolerance);
+            if level == 0 && visibility == 1 && patch.begin_block < patch.end_block {
+                // A close camera can see just a few cells of a full-resolution patch.
+                for j in patch.begin_block..patch.end_block {
+                    let block: AkTerrainBlock = mesh.blocks[j];
+                    if ak_vis_classify(frustum,ak_transform_aabb(model_view,block.bounds)) == 0 { continue; }
+                    ak_raster_terrain_span(work,0,block.first,block.count);
+                    total = total+block.count;
+                    bounds = ak_geo_union(bounds,block.bounds);
+                }
+            } else {
+                ak_raster_terrain_span(work,level,patch.first[level],patch.count[level]);
+                total = total+patch.count[level];
+                bounds = ak_geo_union(bounds,patch.bounds);
+            }
+        }
+        if total == len(&mesh.indices) { return false; }
+        resize(&mut dst.vertices,0);
+        resize(&mut dst.indices,total);
+        resize(&mut dst.ranges,0);
+        dst.bounds = bounds;
+        if total == 0 { return true; }
+        if len(&mesh.ranges) == 1 { push(&mut dst.ranges,AkMeshRange(0,total,mesh.ranges[0].material)); }
+        if len(&work.lookup) < len(&mesh.vertices) { resize(&mut work.lookup,len(&mesh.vertices)); }
+        work.epoch = work.epoch+U64(4294967296);
+        let mut offset: USize = 0;
+        for i in 0..len(&work.spans) {
+            let level: USize = work.spans[i].level;
+            let first: USize = work.spans[i].first;
+            let count: USize = work.spans[i].count;
+            if level == 0 { ak_raster_terrain_indices(work,dst,mesh,&mesh.indices,first,count,offset); }
+            else { ak_raster_terrain_indices(work,dst,mesh,&mesh.levels[level-1].indices,first,count,offset); }
+            offset = offset+count;
+        }
+        return true;
+    }
+
+    fn ak_raster_terrain_subset(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4,
+        camera: AkRasterCamera, ortho: Bool, height: USize, policy: AkGpuPolicy) -> AkMeshSubset {
+        let mut work: AkRasterTerrain = zero<AkRasterTerrain>();
+        let mut dst: AkMesh = zero<AkMesh>();
+        let filtered: Bool = ak_raster_terrain_select(&mut work,&mut dst,mesh,object,frustum,view,camera,ortho,height,policy);
+        return AkMeshSubset(filtered,move dst);
     }
 
     fn ak_raster_subset(mesh: &AkMesh, object: AkRasterObject, frustum: AkFrustum, view: AkMat4) -> AkMeshSubset {
@@ -2042,6 +2151,8 @@ native {
         pass_: &mut AkRasterPass) -> Unit {
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
+        let mut terrain: AkRasterTerrain = zero<AkRasterTerrain>();
+        let mut compact: AkMesh = zero<AkMesh>();
         let mut frustum: AkFrustum = ak_raster_frustum(camera);
         if pass_.orthographic {
             frustum = ak_vis_orthographic(AkVec3(-camera.tangent_x,-camera.tangent_y,camera.near),
@@ -2068,6 +2179,13 @@ native {
             }
             let mesh: &AkMesh = &library.meshes[instance.binding.mesh];
             pass_.deforming = len(&mesh.rig.weights) != 0;
+            if len(&mesh.patches) != 0 && ak_raster_terrain_select(&mut terrain,&mut compact,mesh,instance.object,
+                frustum,view,camera,pass_.orthographic,frame.height,library.policy) {
+                if len(&compact.indices) != 0 {
+                    ak_raster_mesh_pass(frame,camera,&compact,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+                }
+                continue;
+            }
             let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);
             if subset.filtered {
                 if len(&subset.data_.indices) != 0 {
@@ -2099,8 +2217,15 @@ native {
                 if j != 0 { item = ak_stem_item(&world.foliage,i,j-1,tile); }
                 let instance: AkRasterInstance = ak_raster_ground(item,camera,library,frustum,view);
                 if !instance.visible { continue; }
-                ak_raster_mesh_pass(frame,camera,&library.meshes[item.binding.mesh],instance.object,library,
-                    item.binding.material,&lights,&mut vertices,pass_);
+                let mesh: &AkMesh = &library.meshes[item.binding.mesh];
+                if j == 0 && ak_raster_terrain_select(&mut terrain,&mut compact,mesh,instance.object,
+                    frustum,view,camera,pass_.orthographic,frame.height,library.policy) {
+                    if len(&compact.indices) != 0 {
+                        ak_raster_mesh_pass(frame,camera,&compact,instance.object,library,item.binding.material,&lights,&mut vertices,pass_);
+                    }
+                } else {
+                    ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,item.binding.material,&lights,&mut vertices,pass_);
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ native {
 
     record AkPerfProcess repr(C) { rss: U64; peak: U64; private_: U64; }
     record AkPerfVisibility repr(C) {
+        patches: USize; terrain: Array<U32,8>;
         instances: USize; seeds: USize; clusters: USize; indirect: USize; calls: USize;
         measured: Bool; counts: Array<U32,16>;
     }

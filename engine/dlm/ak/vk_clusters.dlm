@@ -259,6 +259,8 @@ native {
         let depth: USize = table+20*len(&stream.jobs);
         let mut end: USize = depth;
         if len(&packet.seeds) != 0 { end = end+128*96+64*48+32*24+16*12; }
+        packet.terrain_metrics = end;
+        end = end+8;
         if end > 268435455 { return false; }
         resize(&mut packet.words,end);
         packet.single_draw = policy.single_draw;
@@ -272,7 +274,7 @@ native {
         packet.words[1] = cast<U32>(len(&packet.seeds));
         packet.words[3108] = packet.words[1];
         packet.words[3109] = cast<U32>(stream.clusters);
-        packet.words[3111] = cast<U32>(packet.emits);
+        packet.words[3111] = cast<U32>(packet.emits+packet.terrain_patches-packet.terrain_jobs);
         packet.words[3112] = cast<U32>(depth);
         packet.words[3113] = bits(F32(1.5));
         if policy.lod_override { packet.words[3113] = bits(policy.error_px); }
@@ -293,6 +295,7 @@ native {
             packet.words[at+7] = job.range.count;
             packet.words[at+8] = cast<U32>(job.range.base);
             packet.words[at+9] = cast<U32>(job.lod);
+            if job.lod == 4294967295 { packet.words[at+12] = cast<U32>(packet.terrain_metrics); }
             if job.masks { packet.words[at+11] = 1; }
             if job.cluster {
                 let center: AkVec3 = ak_geo_center(job.bounds);

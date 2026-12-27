@@ -48,6 +48,11 @@ def capture(binary, path, *args, editor=False, frames=1, mode="vulkan-deferred")
     row = samples[-1]
     assert sum(row[k] for k in ("lod0", "lod1", "lod2", "frustumRejected", "occluded")) == row["gpuInstances"]
     assert row["meshletsRejected"] <= row["meshletsTested"] and row["nonemptyDraws"] <= row["indirectCommands"]
+    if not editor and row["terrainPatches"]:
+        gpu = next(line for line in log.splitlines() if line.startswith("GPU "))
+        stats = dict(field.split("=", 1) for field in gpu.split()[1:] if "=" in field)
+        for key in ("terrainCulled", "terrainTriangles", *(f"terrainLod{i}" for i in range(6))):
+            assert int(stats[key]) == row[key], (key, stats[key], row[key])
     image = bmp.read_bytes()
     assert image[:2] == b"BM" and len(image) > 1024
     return row, image
@@ -99,6 +104,54 @@ def detail(root, player, editor):
     edit, _ = capture(editor, path, "--lod-error-px", "0", "--no-meshlets", "--no-mdi", editor=True)
     assert edit["lod0"] == 4 and not edit["meshletCommands"] and edit["indirectCalls"] == 3
     print("Projected LOD 1/1/2 and fallback OK, commands", row["indirectCommands"], "calls", row["indirectCalls"])
+
+
+def terrain_lods(root, player):
+    path = root / "terrain.akscene"
+    grid = [["0"]*129 for _ in range(129)]
+
+    def draw(levels, triangles, *args, eye="0 128 0", frames=1):
+        lines = ["AKSCENE 16", 'name "Terrain LOD"',
+                 f'entity 1 1 "Eye" {eye} 90 0 0 1 1 1', "camera 1 1 60 0.05 500 1",
+                 'entity 2 1 "Surface" 0 0 0 0 0 0 1 1 1', 'mesh 2 1 "builtin:plane" "builtin:default"',
+                 'entity 3 1 "Sun" 2 4 -2 40 30 0 1 1 1', "light 3 1 directional 2.5 1 0.96 0.86 10 20 35",
+                 "bounds 2 1 -64 0 -64 64 24 64", "terrain 2 1 128 128 17"]
+        lines.extend(" ".join(row) for row in grid)
+        path.write_text("\n".join(lines)+"\n", encoding="ascii")
+        row, image = capture(player, path, "--no-shadows", *args, frames=frames)
+        assert tuple(row[f"terrainLod{i}"] for i in range(6)) == levels, row
+        assert row["nonemptyDraws"] == sum(levels) == row["terrainPatches"] - row["terrainCulled"]
+        assert row["terrainPatches"] == 4 and row["visibleTriangles"] == row["terrainTriangles"] == triangles
+        return image
+
+    def coverage(image):
+        pixels = memoryview(image)[54:].cast("I")
+        sky = pixels[0]
+        return bytes(p != sky for p in pixels)
+
+    flat = draw((0, 0, 0, 0, 0, 4), 1056)
+    full = draw((4, 0, 0, 0, 0, 0), 32768, "--lod-error-px", "0")
+    mask = coverage(full)
+    height = abs(struct.unpack_from("<i", full, 22)[0])
+    assert .7*height**2 < sum(mask) < .8*height**2 and coverage(flat) == mask
+
+    # A single sharp peak forces L0 next to L5. No holes along either shared edge.
+    grid[15][13] = "24"
+    peak = draw((1, 0, 0, 0, 0, 3), 8984, frames=2)
+    assert peak != flat and coverage(peak) == mask
+    assert peak == draw((1, 0, 0, 0, 0, 3), 8984, "--no-mdi", "--no-hiz")
+    draw((1, 0, 0, 0, 0, 0), 8192, eye="-46 32 -39")
+
+    # Each tent is exactly representable up to its own grid stride.
+    grid[15][13] = "0"
+    for i, radius in enumerate((2, 4, 8, 16)):
+        cx, cz = 32 + 64*(i%2), 32 + 64*(i//2)
+        for dz in range(1-radius, radius):
+            for dx in range(1-radius, radius):
+                grid[cz+dz][cx+dx] = str(max(0, radius-max(abs(dx), abs(dz), abs(dx+dz))))
+    mixed = draw((0, 1, 1, 1, 1, 0), 3952)
+    assert mixed != flat and coverage(mixed) == mask
+    print("Terrain L0-L5, seams, frustum and fallback OK, 32768 -> 1056 flat triangles")
 
 
 def clusters(root, player):
@@ -248,6 +301,7 @@ def main():
         if args.vulkan:
             visibility(root, args.player, args.editor)
             detail(root, args.player, args.editor)
+            terrain_lods(root, args.player)
             pine_impostors(root, args.player)
             clusters(root, args.player)
             instances(root, args.player)

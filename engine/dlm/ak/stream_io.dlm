@@ -98,7 +98,7 @@ native {
     }
 
     fn ak_stream_prepare_mesh(mesh: &mut AkMesh, order: &mut AkMeshOrder, keep_original: Bool) -> Unit {
-        if len(&mesh.rig.weights) != 0 { return; }
+        if len(&mesh.rig.weights) != 0 || len(&mesh.patches) != 0 { return; }
         if mesh.canopy.key != 0 { ak_mesh_partition(mesh); return; }
         ak_mesh_weld(mesh);
         if len(&mesh.indices) > 96 && len(&mesh.vertices) > 32 {
