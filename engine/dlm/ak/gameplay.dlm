@@ -162,7 +162,7 @@ native {
         }
         for i in 0..len(&game.nodes) {
             let id: AkEntityId = game.nodes[i].id;
-            if ak_ecs_row(&scene.world,id) != 0 { game.nodes[i].previous = ak_game_position(scene,id); }
+            if ak_ecs_row(&scene.world,id) != 0 && ak_region_awake(&scene.world,id) { game.nodes[i].previous = ak_game_position(scene,id); }
         }
     }
 

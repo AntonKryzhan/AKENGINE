@@ -3,8 +3,13 @@ import ak.editor.shelf
 
 native {
     fn ak_menu_entry(menu: USize, index: USize) -> U32 {
+        if menu == 19 {
+            if index == 0 { return 4; }
+            return 204+cast<U32>(index);
+        }
         if menu == 9 && (index == 0 || index >= 16) {
-            if index == 0 { return 20; }
+            if index == 0 { return 21; }
+            if index == 21 { return 204; }
             return 198+cast<U32>(index-16);
         }
         let map_: Array<U32,304> = array<Array<U32,304>>(
@@ -41,6 +46,8 @@ native {
             return names[cast<USize>(id)-300];
         }
         if id == 203 { return "TreeGen Studio"; }
+        if id == 204 { return ak_section(18); }
+        if id >= 205 && id <= 208 { return ak_region_name(id-204,true); }
         if id == 187 { return "TEXGEN"; }
         if id == 197 { return "Physics Queries..."; }
         if id == 201 { return "Create prefab variant"; }
@@ -74,6 +81,9 @@ native {
     }
 
     fn ak_menu_active(app: &AkEditor, id: U32) -> Bool {
+        if id >= 205 && id <= 208 && ak_command_enabled(&app.doc,17) {
+            return (app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].region.mode & ~U32(8)) == id-204;
+        }
         if id >= 46 && id <= 53 && app.tex.open { return false; }
         if id >= 100 && id <= 113 { return app.browser.kind == id-100; }
         if id >= 301 && id <= 311 { return ak_gizmo_visible(&app.desk,id-301); }
@@ -126,7 +136,9 @@ native {
         let item: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
         if id == 201 { return !app.stage.active && len(&item.prefab) != 0; }
         if id == 202 { return !app.stage.active; }
+        if id >= 205 && id <= 208 { return item.region.mode != 0 && (id == 208 || item.life.profile.capacity == 0); }
         if item.widget.kind != 0 { return false; }
+        if id == 204 { return item.region.mode == 0 && (item.components & U32(1)) != 0 && item.family.detail == 0; }
         if id == 198 {
             return item.terrain.cells == 0 && item.emitter.mode == 0 && !item.surface.enabled &&
                 ((item.components & U32(16)) == 0 || ((item.components & U32(64)) == 0 && ak_edit_equal(&item.mesh.mesh,utf8_bytes("builtin:plane"))));
@@ -175,6 +187,17 @@ native {
             return;
         }
         if id == 196 { ak_editor_dialog(app,2820); return; }
+        if id == 204 && ak_module_available(&*app,id) {
+            let mut mode: U32 = 3;
+            if app.doc.live.scene.world.entities[cast<USize>(target.index)-1].life.profile.capacity != 0 { mode = 4; }
+            else if len(&app.doc.live.scene.world.regions) >= 32 { mode = 11; }
+            if !ak_edit_region(&mut app.doc,ak_region_default(mode)) { return; }
+            app.play.panel = false;
+            let fields: AkPanelRows = ak_panel_rows(&*app);
+            for j in 0..len(&fields.fields) { if fields.fields[j] == 918 { app.inspector = j; break; } }
+            if mode == 11 { app.notice = ak_text_copy(utf8_bytes("32 active anchors. Added disabled World Region.")); }
+            return;
+        }
         if (id == 188 && ak_editor_health_preset(app,0)) || (id == 189 && ak_editor_weapon_write(app,ak_weapon_default(0))) {
             app.play.panel = false;
             let fields: AkPanelRows = ak_panel_rows(&*app);
@@ -300,6 +323,10 @@ native {
         if id < 120 { app.browser.kind = id-100; app.hierarchy = 0; app.desk.line = 0; return; }
         ak_editor_reset_message(app);
         if id == 203 { ak_treegen_selected(app); return; }
+        if id >= 205 && id <= 208 {
+            if ak_module_available(&*app,id) { ak_edit_property(&mut app.doc,820,utf8_bytes(ak_region_name(id-204,false))); }
+            return;
+        }
         if id >= 188 {
             if ak_module_available(&*app,id) { ak_module_add(app,id); }
             return;
@@ -538,6 +565,7 @@ native {
             ak_transform_press(app,AkRect(r.properties.x,r.properties.y+cast<I32>(row)*29,r.properties.w-13,29),x,f);
             return true;
         }
+        if f == 820 { ak_menu_open(app,19,x,y); return true; }
         if f == 37 || f == 69 || f == 18 || f == 132 || f == 38 {
             let mut k: USize = 11;
             if f == 69 { k = 12; } if f == 18 { k = 13; } if f == 132 { k = 14; } if f == 38 { k = 16; }

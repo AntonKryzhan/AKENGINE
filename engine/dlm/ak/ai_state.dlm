@@ -17,6 +17,7 @@ native {
     record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; }
     record AkAiWorld repr(C) {
         mesh: AkNavMesh; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
+        running: Buffer<USize>;
         bins: Buffer<USize>; watched: Buffer<AkNavWatch>; refresh: F64; builds: U64; changes: U64;
     }
 

@@ -5,6 +5,7 @@ native {
     record AkNumberDrag repr(C) { field_: USize; x: I32; start: F64; moved: Bool; }
 
     fn ak_number_field(f: USize) -> Bool {
+        if f >= 821 && f <= 826 { return true; }
         return (f >= 940 && f < 954) || f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
             (f >= 39 && f <= 46) || (f >= 50 && f <= 61) || f == 65 || f == 66 ||
             (f >= 70 && f <= 76) || (f >= 78 && f <= 80) || (f >= 82 && f <= 101) ||
@@ -67,6 +68,7 @@ native {
     }
 
     fn ak_number_integer(f: USize) -> Bool {
+        if (f >= 821 && f <= 823) || f == 826 { return true; }
         return f == 953 || (f >= 922 && f <= 928) || (f >= 889 && f <= 892) || f == 850 || f == 851 || f == 854 || f == 855 || (f >= 871 && f <= 873) || (f >= 11 && f <= 13) || f == 50 || (f >= 57 && f <= 61) || f == 75 || f == 76 ||
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
             f == 185 || f == 192 || f == 198 || f == 217 || f == 222 || f == 225 || f == 328 ||
@@ -79,6 +81,8 @@ native {
     }
 
     fn ak_number_step(f: USize) -> F64 {
+        if f >= 821 && f <= 823 { return 0.125; }
+        if f >= 824 && f <= 826 { return 1.0; }
         if f >= 940 && f < 954 {
             let step: Array<F64,14> = array<Array<F64,14>>(0.005,0.01,0.01,0.002,0.002,0.005,0.005,0.005,0.005,0.1,1.0,0.1,0.005,0.25);
             return step[f-940];
@@ -117,6 +121,16 @@ native {
     }
 
     fn ak_number_bound(doc: &AkDocument, f: USize, n: F32) -> F32 {
+        if f >= 821 && f <= 826 {
+            if f == 824 { return ak_math_clamp(n,1.0,1000000.0); }
+            if f == 825 { return ak_math_clamp(n,0.0,100000.0); }
+            if f == 826 { return ak_math_clamp(n,0.0,255.0); }
+            if ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return 0.0; }
+            let r: AkRegionSource = doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1].region;
+            if f == 821 { return ak_math_clamp(n,0.0,cast<F32>(r.preload)); }
+            if f == 822 { return ak_math_clamp(n,cast<F32>(r.active),cast<F32>(r.retain)); }
+            return ak_math_clamp(n,cast<F32>(r.preload),16.0);
+        }
         if f >= 940 && f < 954 {
             let i: USize = f-940;
             let mut v: F32 = ak_math_clamp(n,ak_volume_limit(i,false),ak_volume_limit(i,true));

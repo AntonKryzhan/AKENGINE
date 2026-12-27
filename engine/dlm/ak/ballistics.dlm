@@ -125,6 +125,7 @@ native {
         resize(&mut g.arsenal.commands,0);
         for i in 0..len(&g.arsenal.members) {
             let at: USize = g.arsenal.members[i];
+            if !ak_region_awake(&s.world,ak_pool_id(&s.world,at)) { continue; }
             if !ak_weapon_ready(&s.world,at) {
                 s.world.magazines[at].held = false; s.world.magazines[at].burst = 0; continue;
             }

@@ -364,6 +364,24 @@ native {
             let item: AkScriptInstance = session.game.host.instances[i];
             if item.id.index == doc.live.selected.index && item.slot == session.focus { session.inspect = i; }
         }
+        // Enter the same residency path as Player only for authored stream sources.
+        // Keep the edit-time bindings intact for Stop, Apply and failed loads.
+        for i in 0..len(&doc.live.scene.world.regions) {
+            let at: USize = cast<USize>(doc.live.scene.world.regions[i])-1;
+            if (doc.live.scene.world.entities[at].region.mode & U32(1)) == 0 { continue; }
+            session.resident = ak_residency_create(&doc.live.scene.world,&session.settings);
+            ak_residency_drain(&mut session.resident,&source,&doc.live.scene.world,session.camera.position);
+            if session.resident.issue.status != 0 {
+                let code: I32 = session.resident.issue.status;
+                let file: Buffer<U8> = ak_edit_copy(&session.resident.issue.path);
+                ak_play_stop(session,doc,false);
+                return ak_edit_fail(doc,"Cannot stream initial region",slice(&file,0,len(&file)),code);
+            }
+            push(&mut session.original_assets,move doc.library);
+            doc.library = move session.resident.library;
+            session.resident.library = zero<AkMeshLibrary>();
+            break;
+        }
         doc.library.canvas_time = 0.0;
         session.config = ak_clock_config(session.settings.clock);
         session.timing = ak_clock_reset(session.config);
@@ -417,6 +435,10 @@ native {
         let before: I32 = session.game.host.fault;
         let valid: Bool = ak_scripts_close(&mut session.game,&mut doc.live.scene) && !session.invalid;
         doc.live.scene.world.foliage = zero<AkFoliage>();
+        if doc.live.scene.world.simulation.stats.sources != 0 {
+            doc.live.scene.world.simulation = zero<AkSimRegions>();
+            ak_sim_bind_bodies(&mut doc.live.scene);
+        }
         ak_pool_strip(&mut doc.live.scene);
         let n: USize = len(&session.original.scene.world.entities);
         if len(&doc.library.bindings) > n { resize(&mut doc.library.bindings,n); }
@@ -475,7 +497,7 @@ native {
     }
 
     fn ak_play_stream(session: &mut AkPlaySession, doc: &mut AkDocument) -> Bool {
-        if session.flow.activated == 0 { return true; }
+        if len(&session.original_assets) == 0 { return true; }
         let source: AkAssetSource = ak_asset_source_open(slice(&doc.root,0,len(&doc.root)),utf8_bytes(""));
         session.resident.library = move doc.library;
         if session.game.changed || len(&doc.live.scene.physics.bodies) != 0 {
@@ -548,7 +570,8 @@ native {
         let stream: U64 = ak_prof_start(&*p);
         let ok: Bool = ak_play_stream(session,doc);
         ak_prof_end(p,1,stream);
-        if session.flow.activated != 0 { ak_prof_stream(p,&session.resident); }
+        if len(&session.original_assets) != 0 { ak_prof_stream(p,&session.resident); }
+        ak_prof_regions(p,&doc.live.scene.world);
         return ok;
     }
 }

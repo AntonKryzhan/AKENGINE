@@ -292,7 +292,7 @@ native {
         if len(&g.pools.queue) != 0 { return false; }
         if len(&g.pools.templates) == 0 && len(&g.damage.members) == 0 && len(&g.arsenal.members) == 0 && len(&g.arsenal.surfaces) == 0 {
             if a.reading && a.at == len(&a.bytes) { return true; }
-            if a.reading && a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31524756 { return true; }
+            if a.reading && (ak_sync_region_tag(&*a) || (a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x31524756)) { return true; }
             if !a.reading {
                 let mut changed: Bool = false;
                 for i in 0..len(&s.world.order) {
@@ -549,7 +549,7 @@ native {
     fn ak_sync_forest(a: &mut AkArchive, world: &mut AkWorld) -> Bool {
         if a.reading {
             world.foliage = zero<AkFoliage>();
-            if a.at == len(&a.bytes) { return !a.bad; }
+            if a.at == len(&a.bytes) || ak_sync_region_tag(&*a) { return !a.bad; }
         } else if len(&world.foliage.scars) == 0 { return true; }
         let mut marker: U32 = 0x31524756;
         let mut size: USize = len(&world.foliage.scars);
@@ -593,6 +593,84 @@ native {
         return !a.bad;
     }
 
+    // RGN1 carries only the previous fixed tick's latches. Source and actor
+    // generations identify recycled slots, positions are never trusted from
+    // this cache. Legacy saves and streaming-only scenes need no extension.
+    fn ak_sync_region_tag(a: &AkArchive) -> Bool {
+        return a.at+4 <= len(&a.bytes) && read_le<U32>(&a.bytes,a.at) == 0x314e4752;
+    }
+
+    fn ak_save_regions(a: &mut AkArchive, w: &AkWorld) -> Bool {
+        let sim: &AkSimRegions = &w.simulation;
+        if sim.stats.sources == 0 { return !a.bad; }
+        ak_put32(a,0x314e4752);
+        ak_put32(a,cast<U32>(len(&sim.circles)));
+        for i in 0..len(&sim.circles) {
+            let mut id: AkEntityId = sim.circles[i].id;
+            ak_sync_id(a,&mut id);
+        }
+        let offset: USize = a.at;
+        ak_put32(a,0);
+        let mut count: U32 = 0;
+        for i in 0..len(&sim.slots) {
+            let slot: USize = sim.slots[i];
+            if slot == 0 { continue; }
+            let m: AkSimMember = sim.members[slot-1];
+            if m.stamp != sim.stamp || ak_ecs_row(w,m.id) == 0 || !ak_life_active(&w.entities[i]) { continue; }
+            let mut id: AkEntityId = m.id;
+            ak_sync_id(a,&mut id); ak_put32(a,m.mask); ak_put_flag(a,m.pinned);
+            count = count+1;
+        }
+        if a.bad { return false; }
+        write_le<U32>(&mut a.bytes,offset,count);
+        return true;
+    }
+
+    fn ak_sync_regions(a: &mut AkArchive, s: &mut AkScene) -> Bool {
+        if !a.reading { return ak_save_regions(a,&s.world); }
+        if a.at == len(&a.bytes) {
+            if s.world.simulation.stats.sources != 0 { s.world.simulation = zero<AkSimRegions>(); ak_sim_bind_bodies(s); }
+            return !a.bad;
+        }
+        if ak_take32(a) != 0x314e4752 { return false; }
+        let mut sim: AkSimRegions = zero<AkSimRegions>();
+        let n: USize = cast<USize>(ak_take32(a));
+        if a.bad || n == 0 || n > 32 || n > len(&s.world.regions) { return false; }
+        // A lifecycle command may have suspended a source after classification.
+        // Match saved IDs in authored order, resample live centers on the next tick.
+        let mut source: USize = 0;
+        for i in 0..n {
+            let mut c: AkSimCircle = zero<AkSimCircle>();
+            ak_sync_id(a,&mut c.id);
+            while source < len(&s.world.regions) && s.world.regions[source] != c.id.index { source = source+1; }
+            if source == len(&s.world.regions) || ak_ecs_row(&s.world,c.id) == 0 ||
+                (s.world.entities[cast<USize>(c.id.index)-1].region.mode & U32(10)) != 2 { return false; }
+            source = source+1;
+            push(&mut sim.circles,c);
+        }
+        sim.stamp = 1; sim.stats.sources = n;
+        resize(&mut sim.slots,len(&s.world.slots));
+        let count: USize = cast<USize>(ak_take32(a));
+        if a.bad || count > len(&s.world.order) { return false; }
+        let mut last: U32 = 0;
+        for i in 0..count {
+            let mut m: AkSimMember = zero<AkSimMember>();
+            ak_sync_id(a,&mut m.id); m.mask = ak_take32(a); m.pinned = ak_take_flag(a); m.stamp = sim.stamp;
+            if a.bad || m.id.index <= last || ak_ecs_row(&s.world,m.id) == 0 || (m.pinned && m.mask != 0) ||
+                (n < 32 && (m.mask >> cast<U32>(n)) != 0) { return false; }
+            let at: USize = cast<USize>(m.id.index)-1;
+            if !ak_life_active(&s.world.entities[at]) { return false; }
+            last = m.id.index;
+            sim.slots[at] = i+1;
+            push(&mut sim.members,m);
+            if m.mask != 0 || m.pinned { sim.stats.active = sim.stats.active+1; }
+            else { sim.stats.dormant = sim.stats.dormant+1; }
+        }
+        s.world.simulation = move sim;
+        ak_sim_bind_bodies(s);
+        return !a.bad;
+    }
+
     fn ak_sync_progress(a: &mut AkArchive, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: &mut AkSaveView) -> Bool {
         ak_sync_n(a,&mut g.ticks); ak_sync_n(a,&mut g.score);
         ak_sync_d(a,&mut view.time); ak_sync_b(a,&mut view.free); ak_sync_pos(a,&mut view.position);
@@ -610,7 +688,7 @@ native {
             ak_sync_scripts(a,&mut g.host) && ak_sync_ai(a,&mut g.ai,&s.world) &&
             ak_sync_audio(a,media,&mut s.world) && ak_sync_requests(a,&mut s.world) && ak_sync_pools(a,s,g) &&
             ak_sync_damage(a,&mut s.world,g) && ak_sync_arsenal(a,s,&mut g.arsenal) && ak_sync_breakage(a,s,g) &&
-            ak_sync_forest(a,&mut s.world);
+            ak_sync_forest(a,&mut s.world) && ak_sync_regions(a,s);
     }
 
     fn ak_save_write(path: Slice<U8>, key: U64, s: &mut AkScene, g: &mut AkGameState, media: &mut AkMediaState, view: AkSaveView) -> I32 {

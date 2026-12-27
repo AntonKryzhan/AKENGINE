@@ -398,6 +398,91 @@ native {
         return 0;
     }
 
+    fn forest_regions(scene: &mut AkScene, lib: &mut AkMeshLibrary) -> I32 {
+        let eye: AkWorldPosition = zero<AkWorldPosition>();
+        let a: AkWorldPosition = ak_world_make(-4096.0,0.0,5120.0,1024.0);
+        let b: AkWorldPosition = ak_world_make(1024.0,0.0,-5120.0,1024.0);
+        let c: AkWorldPosition = ak_world_make(-4032.0,0.0,5120.0,1024.0);
+        let first: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Remote A")));
+        let second: AkEntityId = ak_ecs_create(&mut scene.world,ak_text_copy(utf8_bytes("Remote B")));
+        let i: USize = cast<USize>(first.index)-1; let j: USize = cast<USize>(second.index)-1;
+        ak_ecs_set_position(&mut scene.world.entities[i],a,true);
+        ak_ecs_set_position(&mut scene.world.entities[j],b,true);
+        scene.world.entities[i].region = ak_region_default(1);
+        scene.world.entities[j].region = ak_region_default(3);
+        push(&mut scene.world.regions,first.index); push(&mut scene.world.regions,second.index);
+        let primary: U64 = lib.ground.window.rebuilt;
+        if !ak_ground_tick(lib,&scene.world,eye,true) || ak_ground_tick(lib,&scene.world,eye,true) ||
+            lib.ground.extra != 18 || lib.ground.remote_built != 18 || lib.ground.clipped != 0 { return 175; }
+        let meshes: USize = len(&lib.meshes); let textures: USize = len(&lib.textures);
+        for k in 9..len(&lib.ground.tiles) {
+            let item: &AkGroundTile = &lib.ground.tiles[k];
+            if !item.valid || len(&item.patch.heights) != 33*33 || len(&item.objects) == 0 { return 176; }
+            for h in 9..k {
+                let other: &AkGroundTile = &lib.ground.tiles[h];
+                if other.x == item.x && other.z == item.z { return 177; }
+            }
+        }
+        ak_ecs_set_position(&mut scene.world.entities[i],c,true);
+        if !ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.remote_built != 21 || lib.ground.remote_reused != 15 ||
+            len(&lib.meshes) != meshes || len(&lib.textures) != textures { return 178; }
+        ak_ecs_set_position(&mut scene.world.entities[j],c,true);
+        if !ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.extra != 9 || lib.ground.remote_built != 21 { return 179; }
+        resize(&mut scene.characters.controllers,1); resize(&mut scene.physics.bodies,1);
+        scene.characters.controllers[0].flags = 1; scene.characters.controllers[0].body = 0;
+        scene.physics.bodies[0].flags = 1; scene.physics.bodies[0].position = c;
+        ak_ground_support_scene(&*lib,scene);
+        let visual: AkTerrainPoint = ak_character_field_sample(&scene.characters.field,64.0,-4032.0,5120.0);
+        if !visual.hit || scene.characters.field.visible != 9 || len(&scene.characters.field.patches) != 9 { return 180; }
+
+        // Simulation retains the same height and vegetation contacts without
+        // scheduling any renderer resources, even on a stationary camera.
+        scene.world.entities[i].region.mode = 2; scene.world.entities[j].region.mode = 2;
+        scene.physics.bodies[0].dormant = true;
+        if !ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.extra != 0 || len(&lib.ground.tiles) != 9 { return 181; }
+        ak_ground_support_scene(&*lib,scene);
+        let sim: AkTerrainPoint = ak_character_field_sample(&scene.characters.field,64.0,-4032.0,5120.0);
+        if !sim.hit || sim.p.y != visual.p.y || scene.characters.field.visible != 0 || len(&scene.characters.field.patches) != 1 ||
+            len(&scene.characters.field.plants) <= scene.characters.field.base_plants { return 182; }
+        scene.physics.bodies[0].dormant = false;
+        scene.physics.bodies[0].position = ak_world_make(-4060.0,0.0,5120.0,1024.0);
+        ak_ground_support_scene(&*lib,scene);
+        if len(&scene.characters.field.patches) != 2 || !ak_character_field_sample(&scene.characters.field,64.0,-4096.0,5120.0).hit { return 183; }
+        scene.physics.bodies[0].position = b;
+        ak_ground_support_scene(&*lib,scene);
+        if len(&scene.characters.field.patches) != 1 || !ak_character_field_sample(&scene.characters.field,64.0,1024.0,-5120.0).hit ||
+            ak_character_field_sample(&scene.characters.field,64.0,-4032.0,5120.0).hit ||
+            ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.window.rebuilt != primary { return 184; }
+
+        // One column outside the camera, with the other six requests already
+        // covered. Check the shared heights and normals across that boundary.
+        scene.world.entities[i].region.mode = 1;
+        ak_ecs_set_position(&mut scene.world.entities[i],ak_world_make(-64.0,0.0,0.0,1024.0),true);
+        if !ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.extra != 3 || len(&lib.meshes) != meshes ||
+            len(&lib.textures) != textures || ak_ground_limit(256,true) >= ak_ground_limit(32,true) { return 185; }
+        for k in 9..12 {
+            let extra: &AkGroundTile = &lib.ground.tiles[k];
+            let local: &AkGroundTile = &lib.ground.tiles[ak_ground_index(-1,extra.z,3)];
+            if extra.x != -2 || local.x != -1 { return 186; }
+            for u in 0..33 {
+                let left: AkMeshVertex = lib.meshes[extra.shape.binding.mesh].vertices[u*33+32];
+                let right: AkMeshVertex = lib.meshes[local.shape.binding.mesh].vertices[u*33];
+                if left.position.y != right.position.y || ak_geo_length_squared(ak_geo_subtract(left.normal,right.normal)) != 0.0 { return 187; }
+            }
+        }
+        ak_ground_support_scene(&*lib,scene);
+        if scene.characters.field.sampled != 3 || lib.ground.window.rebuilt != primary ||
+            !ak_ground_tick(lib,&scene.world,ak_world_make(64.0,0.0,0.0,1024.0),true) || lib.ground.extra != 6 { return 190; }
+        ak_ground_support_scene(&*lib,scene);
+        if scene.characters.field.sampled != 3 || !ak_character_field_sample(&scene.characters.field,64.0,1024.0,-5120.0).hit { return 191; }
+        if !ak_ecs_destroy(&mut scene.world,first) || !ak_ecs_destroy(&mut scene.world,second) ||
+            !ak_ground_tick(lib,&scene.world,eye,true) || lib.ground.extra != 0 { return 188; }
+        ak_ground_support_scene(&*lib,scene);
+        if len(&scene.characters.field.patches) != 0 || len(&scene.characters.field.plants) != scene.characters.field.base_plants { return 189; }
+        forest_number("WORLD2 remote terrain tiles built ",cast<USize>(lib.ground.remote_built));
+        return 0;
+    }
+
     fn forest_world(path: Slice<U8>, infinite: Bool, cover: Bool, motion: Bool) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         let at: USize = ak_settings_parent(path);
@@ -530,7 +615,11 @@ native {
                 let status: I32 = forest_packet(w,&mut state.library,ak_view_camera(view));
                 if status != 0 { return status; }
             }
-            return forest_window(w,&mut state.library);
+            let window: I32 = forest_window(w,&mut state.library);
+            if window != 0 { return window; }
+            let mut regions: AkSceneLoad = ak_scene_parse(slice(&encoded,0,len(&encoded)));
+            if regions.status != 0 { return 27; }
+            return forest_regions(&mut regions.scene,&mut state.library);
         }
         return 0;
     }

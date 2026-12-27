@@ -174,6 +174,217 @@ native {
             game.ai.search.queries != 2 || game.ai.builds != 1 { return 53; }
         return 0;
     }
+    fn probe_sim_regions() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        scene.physics = ak_physics_default();
+        ai_plane(&mut scene,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(100.0,0.0,0.0),0.0);
+        for i in 0..3 { ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(12.0,0.0,0.0),0.0); }
+        for i in 0..2 {
+            scene.world.entities[i].region = AkRegionSource(2,1,2,4,10.0,5.0,100);
+        }
+        let source: AkEntityId = ak_ecs_id_at(&scene.world,1);
+        let actor: AkEntityId = ak_ecs_id_at(&scene.world,2);
+        let exempt: AkEntityId = ak_ecs_id_at(&scene.world,3);
+        scene.world.entities[3].region = ak_region_default(4);
+        scene.world.entities[4].region = ak_region_default(1);
+        scene.world.entities[4].components = scene.world.entities[4].components | U32(4);
+        for i in 2..4 {
+            scene.world.entities[i].script.kind = 1; scene.world.entities[i].script.speed = 4.0;
+            scene.world.entities[i].script.range = 1.0;
+        }
+        let mut body: AkPhysicsBody = zero<AkPhysicsBody>();
+        body.entity = actor; body.kind = 2; body.flags = 1; body.mass = 1.0;
+        body.position = ak_ecs_position(&scene.world.entities[2]); body.velocity.y = 1.0;
+        if !ak_physics_add_body(&mut scene.physics,body) || !ak_tree_build(&mut scene.world) { return 60; }
+        let mut game: AkGameState = ak_scripts_start(&mut scene);
+        let input: AkCharacterInput = zero<AkCharacterInput>();
+        if !ak_simulation_frame(&mut scene,&mut game,input,0.25) || !scene.physics.bodies[0].dormant ||
+            !ak_region_awake(&scene.world,exempt) || scene.world.simulation.stats.dormant != 1 ||
+            scene.world.simulation.stats.active != 1 || scene.world.simulation.stats.tests != 2 ||
+            scene.world.entities[3].transform.value.rotation.y != 1.0 || scene.world.entities[2].transform.value.rotation.y != 0.0 { return 61; }
+        if !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.world.simulation.stats.tests != 0 ||
+            scene.physics.bodies[0].position.y != 0.0 || scene.physics.bodies[0].velocity.y != 1.0 { return 62; }
+        // Wake at the inner boundary of the second source, then retain it on
+        // the outer boundary even after swapping source priority.
+        if !ak_game_set_position(&mut scene,source,ak_world_make(22.0,300.0,0.0,1024.0),false) ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.world.simulation.stats.woken != 1 ||
+            scene.physics.bodies[0].position.y != 0.25 || scene.world.entities[2].transform.value.rotation.y != 1.0 { return 63; }
+        scene.world.entities[1].region.priority = 200;
+        if !ak_tree_build(&mut scene.world) || !ak_game_set_position(&mut scene,source,ak_world_make(27.0,0.0,0.0,1024.0),false) ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.physics.bodies[0].position.y != 0.5 { return 64; }
+        let mut a: AkArchive = ak_archive_new("AKSAVE01",0);
+        let mut media: AkMediaState = zero<AkMediaState>();
+        let mut view: AkSaveView = zero<AkSaveView>();
+        if !ak_sync_progress(&mut a,&mut scene,&mut game,&mut media,&mut view) { return 65; }
+        let end: USize = a.at;
+        resize(&mut a.bytes,end);
+        scene.world.simulation = zero<AkSimRegions>();
+        a.reading = true; a.at = 32;
+        if !ak_sync_progress(&mut a,&mut scene,&mut game,&mut media,&mut view) || a.at != end ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.physics.bodies[0].position.y != 0.75 { return 66; }
+        // Source A never acquired this actor: B exiting cannot transfer a latch.
+        if !ak_game_set_position(&mut scene,source,ak_world_make(28.0,0.0,0.0,1024.0),false) ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.world.simulation.stats.suspended != 1 ||
+            ak_region_awake(&scene.world,actor) || scene.physics.bodies[0].position.y != 0.75 { return 67; }
+        scene.world.entities[0].region.mode = 10; scene.world.entities[1].region.mode = 10;
+        if !ak_tree_build(&mut scene.world) || !ak_simulation_frame(&mut scene,&mut game,input,0.25) ||
+            scene.world.simulation.stats.sources != 0 || !ak_region_awake(&scene.world,actor) ||
+            scene.physics.bodies[0].position.y != 1.0 { return 68; }
+        let mut legacy: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_regions(&mut legacy,&mut scene) || legacy.at != 32 { return 69; }
+        return 0;
+    }
+
+    fn probe_sim_ai() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,AkNavSource(1,20.0,12.0,1.0,1.0),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(-4.0,0.0,0.0),0.0);
+        scene.world.entities[0].region = AkRegionSource(2,1,2,4,2.0,1.0,1);
+        scene.world.entities[1].agent = ak_agent_default();
+        let mut task: AkTask = ak_task_default(10,0);
+        task.point.x = 8.0;
+        push(&mut scene.world.entities[1].tasks,task);
+        let mut game: AkGameState = zero<AkGameState>();
+        if !ak_tree_build(&mut scene.world) || ak_ai_open(&mut game.ai,&scene) != 0 { return 70; }
+        let input: AkCharacterInput = zero<AkCharacterInput>();
+        for i in 0..8 {
+            if !ak_simulation_frame(&mut scene,&mut game,input,1.0/60.0) { return 71; }
+        }
+        if game.ai.search.queries != 0 || game.ai.minds[0].visits != 0 || game.ai.minds[0].time != 0.0 { return 72; }
+        scene.world.entities[0].region.radius = 5.0;
+        if !ak_simulation_frame(&mut scene,&mut game,input,1.0/60.0) || game.ai.search.queries != 1 ||
+            scene.world.simulation.stats.woken != 1 || game.ai.minds[0].time > 0.017 { return 73; }
+        return 0;
+    }
+
+    fn probe_sim_physics() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        scene.physics = ak_physics_default();
+        ai_plane(&mut scene,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        scene.world.entities[0].region = AkRegionSource(2,1,2,4,10.0,1.0,100);
+        let source: AkEntityId = ak_ecs_id_at(&scene.world,0);
+        let input: AkCharacterInput = zero<AkCharacterInput>();
+        for i in 0..5 {
+            let mut x: F32 = 0.0;
+            if i >= 2 { x = 20.0+cast<F32>(i); }
+            ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(x,0.0,0.0),0.0);
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = ak_ecs_id_at(&scene.world,i+1); b.flags = 1; b.mass = 1.0;
+            b.position = ak_ecs_position(&scene.world.entities[i+1]);
+            if i == 0 { b.kind = 2; }
+            if i >= 2 { b.kind = 1; }
+            if !ak_physics_add_body(&mut scene.physics,b) { return 74; }
+            if i == 4 { continue; }
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.body = i; c.flags = 1; c.radius = 0.25; c.mask = 1; c.layer = 1; c.event_mask = 1;
+            if i == 0 { c.flags = 3; }
+            if i >= 2 { c.kind = 3; c.half_height = 0.5; c.mask = 0; }
+            if !ak_physics_add_collider(&mut scene.physics,c) { return 75; }
+            if i >= 2 {
+                let mut flags: U32 = 1;
+                if i == 3 { flags = 3; }
+                let cfg: AkCharacterConfig = AkCharacterConfig(0.01,0.0,0.0,45.0,2.0,4.0,4.0,0.0,0.0,2,0);
+                if !ak_character_add(&mut scene.characters,&mut scene.physics,i,flags,cfg,AkVec3(1.0,0.0,0.0)) { return 76; }
+            }
+        }
+        scene.world.entities[1].region = ak_region_default(1);
+        scene.world.entities[5].components = scene.world.entities[5].components | U32(64);
+        scene.world.entities[5].sprite.speed = 2.0;
+        if !ak_tree_build(&mut scene.world) { return 77; }
+        let players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
+        ak_simulation_sprite_axes(&mut scene,&players,1.0,0.0,0.25);
+        if !ak_simulation_tick(&mut scene,input,0.25) || !scene.physics.bodies[2].dormant ||
+            scene.physics.bodies[2].position.x != 22.0 || scene.physics.bodies[3].position.x != 23.25 ||
+            scene.physics.bodies[4].position.x != 24.5 || len(&scene.physics.events) != 1 || scene.physics.events[0].kind != 3 { return 78; }
+        if !ak_game_set_position(&mut scene,source,ak_world_make(22.0,0.0,0.0,1024.0),false) ||
+            !ak_simulation_tick(&mut scene,input,0.25) || !scene.physics.bodies[0].dormant ||
+            scene.physics.bodies[1].dormant || scene.physics.bodies[2].position.x != 22.25 ||
+            len(&scene.physics.events) != 0 || len(&scene.physics.cache) != 1 { return 79; }
+        if !ak_game_set_position(&mut scene,source,zero<AkWorldPosition>(),false) ||
+            !ak_simulation_tick(&mut scene,input,0.25) || len(&scene.physics.events) != 1 ||
+            scene.physics.events[0].kind != 4 || scene.physics.events[0].age != 2 { return 80; }
+        return 0;
+    }
+
+    fn probe_sim_pool() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(12.0,0.0,0.0),0.0);
+        scene.world.entities[0].region = AkRegionSource(2,1,2,4,10.0,5.0,100);
+        scene.world.entities[1].life.profile = AkPoolProfile(1,1,2.0);
+        scene.world.entities[1].health.maximum = 100.0;
+        scene.world.entities[1].health.regeneration = 4.0;
+        scene.world.entities[1].weapon = ak_weapon_default(0);
+        let source: AkEntityId = ak_ecs_id_at(&scene.world,0);
+        let prototype: AkEntityId = ak_ecs_id_at(&scene.world,1);
+        if !ak_tree_build(&mut scene.world) { return 81; }
+        let mut game: AkGameState = ak_scripts_start(&mut scene);
+        if game.host.fault != 0 || len(&scene.world.order) != 3 { return 82; }
+        let actor: AkEntityId = ak_ecs_id_at(&scene.world,2);
+        scene.world.vitals[2].health = 50.0; scene.world.magazines[2].timer = 1.0;
+        let input: AkCharacterInput = zero<AkCharacterInput>();
+        if !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.world.simulation.stats.dormant != 1 ||
+            scene.world.entities[2].life.remaining != 2.0 || scene.world.vitals[2].health != 50.0 ||
+            scene.world.magazines[2].timer != 1.0 { return 83; }
+        if !ak_game_set_position(&mut scene,source,ak_world_make(12.0,0.0,0.0,1024.0),false) ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || scene.world.simulation.stats.woken != 1 ||
+            scene.world.entities[2].life.remaining != 1.75 || scene.world.vitals[2].health != 51.0 ||
+            scene.world.magazines[2].timer != 0.75 { return 84; }
+        if !ak_pool_control(&mut scene,&mut game,actor,355) { return 85; }
+        let replacement: AkEntityId = ak_pool_acquire(&mut scene,&mut game,prototype,zero<AkVec3>());
+        if replacement.index != actor.index || replacement.generation == actor.generation ||
+            !ak_game_set_position(&mut scene,source,zero<AkWorldPosition>(),false) ||
+            !ak_simulation_frame(&mut scene,&mut game,input,0.25) || ak_region_awake(&scene.world,replacement) ||
+            !ak_region_awake(&scene.world,actor) || scene.world.entities[2].life.remaining != 2.0 { return 86; }
+        return 0;
+    }
+
+    fn probe_sim_scale() -> I32 {
+        // At this distance adjacent cell coordinates can no longer be
+        // distinguished by converting absolute positions to F64.
+        let mut scene: AkScene = zero<AkScene>();
+        let mut game: AkGameState = zero<AkGameState>();
+        for i in 0..4128 {
+            let id: AkEntityId = ak_ecs_create(&mut scene.world,buffer<U8>(0));
+            let e: &mut AkEntity = &mut scene.world.entities[i];
+            ak_ecs_set_transform(e,AkEulerTransform(zero<AkVec3>(),zero<AkVec3>(),AkVec3(1.0,1.0,1.0)));
+            let mut x: I64 = 31;
+            let mut z: F64 = 0.0;
+            if i < 32 {
+                x = cast<I64>(i);
+                e.region = AkRegionSource(2,1,2,4,1.0,1.0,1);
+            } else {
+                z = cast<F64>((i-32)%8)*0.5;
+                push(&mut game.nodes,AkGameNode(id,zero<AkWorldPosition>()));
+            }
+            ak_ecs_set_position(e,AkWorldPosition(AkWorldCell(9007199254740992+x,0,0),0.0,0.0,z),true);
+        }
+        if !ak_tree_build(&mut scene.world) { return 87; }
+        ak_simulation_regions(&mut scene,&game);
+        let first: AkSimRegionStats = scene.world.simulation.stats;
+        if first.sources != 32 || first.tests != 131072 || first.active != 1536 || first.dormant != 2560 ||
+            scene.world.simulation.members[0].mask != U32(2147483648) { return 88; }
+        ak_simulation_regions(&mut scene,&game);
+        if scene.world.simulation.stats.tests != 0 { return 89; }
+        scene.world.entities[31].position.value.z = 1.0;
+        ak_simulation_regions(&mut scene,&game);
+        if scene.world.simulation.stats.tests != 4096 || scene.world.simulation.stats.woken != 1024 ||
+            scene.world.simulation.stats.active != 2560 { return 90; }
+        let mut a: AkArchive = ak_archive_new("AKSAVE01",0);
+        if !ak_sync_regions(&mut a,&mut scene) { return 91; }
+        let end: USize = a.at;
+        resize(&mut a.bytes,end);
+        scene.world.simulation = zero<AkSimRegions>(); a.reading = true; a.at = 32;
+        if !ak_sync_regions(&mut a,&mut scene) || a.at != end || scene.world.simulation.stats.active != 2560 { return 92; }
+        a.at = 32; resize(&mut a.bytes,end-1);
+        if ak_sync_regions(&mut a,&mut scene) { return 93; }
+        a.at = 32; a.bad = false; write_le<U32>(&mut a.bytes,36,33);
+        if ak_sync_regions(&mut a,&mut scene) { return 94; }
+        os_console(utf8_bytes("4096 actors, 32 sources, 64-bit cells, sparse re-evaluation, bit 31 and corrupt RGN1 passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
         let n: I32 = probe_nav();
         if n != 0 { return n; }
@@ -184,6 +395,17 @@ native {
         if a != 0 { return a; }
         let crowd: I32 = probe_passing();
         if crowd != 0 { return crowd; }
+        let regions: I32 = probe_sim_regions();
+        if regions != 0 { return regions; }
+        let agents: I32 = probe_sim_ai();
+        if agents != 0 { return agents; }
+        let physics: I32 = probe_sim_physics();
+        if physics != 0 { return physics; }
+        let pool: I32 = probe_sim_pool();
+        if pool != 0 { return pool; }
+        let scale: I32 = probe_sim_scale();
+        if scale != 0 { return scale; }
+        os_console(utf8_bytes("Simulation regions, AI, physics, independent hysteresis and AKSAVE01 passed\n"),false);
         os_console(utf8_bytes("NavMesh layers, slope, clearance, A*, terrain, costs, graph gestures and undo passed\n"),false);
         return 0;
     }

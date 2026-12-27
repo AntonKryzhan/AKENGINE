@@ -6,6 +6,9 @@ native {
     fn ak_prof_stream(p: &mut AkProfile, state: &AkResidency) -> Unit {
         if ak_prof_serial(&*p) == 0 { return; }
         let m: &mut AkPerfMemory = &mut p.current.memory;
+        m.stream_sources = state.grid.stats.origins;
+        m.shared_cells = state.grid.stats.shared;
+        m.retained_cells = state.grid.stats.retained;
         let resources: AkResourceStats = state.stream.manager.stats;
         let staging: AkMemoryStats = state.stream.manager.memory.stats;
         m.resident = resources.bytes; m.limit = state.stream.budget.resident;
@@ -15,6 +18,14 @@ native {
         m.allocated = staging.allocated; m.freed = staging.freed;
         if resources.peak > p.peak.resident { p.peak.resident = resources.peak; }
         if staging.peak > p.peak.staging { p.peak.staging = staging.peak; }
+    }
+
+    fn ak_prof_regions(p: &mut AkProfile, world: &AkWorld) -> Unit {
+        if ak_prof_serial(&*p) == 0 { return; }
+        let m: &mut AkPerfMemory = &mut p.current.memory;
+        let stats: AkSimRegionStats = world.simulation.stats;
+        m.sim_sources = stats.sources; m.awake = stats.active; m.dormant = stats.dormant;
+        m.resumed = stats.woken; m.suspended = stats.suspended; m.region_tests = stats.tests;
     }
 
     fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
@@ -38,6 +49,17 @@ native {
         ak_prof_field(out,"rss",m.process.rss); ak_prof_field(out,"rssPeak",m.process.peak);
         ak_prof_field(out,"privateCommit",m.process.private_); ak_prof_field(out,"resident",m.resident);
         ak_prof_field(out,"residentLimit",m.limit); ak_prof_field(out,"staging",m.staging); ak_prof_field(out,"arenaPeak",m.arena);
+        if m.stream_sources != 0 || m.sim_sources != 0 {
+            ak_prof_field(out,"streamSources",cast<U64>(m.stream_sources));
+            ak_prof_field(out,"sharedCells",cast<U64>(m.shared_cells));
+            ak_prof_field(out,"retainedCells",cast<U64>(m.retained_cells));
+            ak_prof_field(out,"simulationSources",cast<U64>(m.sim_sources));
+            ak_prof_field(out,"awake",cast<U64>(m.awake));
+            ak_prof_field(out,"dormant",cast<U64>(m.dormant));
+            ak_prof_field(out,"woken",cast<U64>(m.resumed));
+            ak_prof_field(out,"suspended",cast<U64>(m.suspended));
+            ak_prof_field(out,"regionTests",cast<U64>(m.region_tests));
+        }
         ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
         ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);

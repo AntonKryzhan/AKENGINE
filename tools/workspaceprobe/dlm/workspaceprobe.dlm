@@ -3047,7 +3047,83 @@ native {
     }
 
 
+    fn probe_region_command(app: &mut AkEditor, text: Utf8) -> Bool {
+        let line: Buffer<U8> = ak_text_copy(utf8_bytes(text));
+        return ak_editor_line(app,&line);
+    }
+
+    fn probe_world_regions() -> I32 {
+        let mut app: AkEditor = zero<AkEditor>();
+        app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
+        let r: AkWorkspace = ak_workspace(1380,870);
+        if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) { return 90; }
+        let at: USize = cast<USize>(app.doc.live.selected.index)-1;
+        let mut original: Buffer<U8> = buffer<U8>(0);
+        let assets: U64 = app.doc.live.assets;
+        if ak_scene_encode(&app.doc.live.scene,&mut original) != 0 || !ak_module_available(&app,204) ||
+            probe_region_command(&mut app,"set region.radius 10") || probe_region_command(&mut app,"region off") { return 91; }
+        ak_menu_open(&mut app,9,0,0); app.desk.item = 20;
+        ak_menu_run(&mut app,r);
+        let rows: AkPanelRows = ak_panel_rows(&app);
+        if ak_module_available(&app,204) || app.doc.live.assets != assets || len(&app.doc.live.scene.world.regions) != 1 ||
+            len(&rows.fields) != app.inspector+8 || rows.fields[app.inspector] != 918 || rows.fields[app.inspector+1] != 820 ||
+            rows.fields[app.inspector+7] != 826 || !ak_menu_active(&app,207) { return 92; }
+        let edge: I32 = r.properties.x+r.properties.w-13;
+        if !ak_inspect_press(&mut app,r,edge-43,0,0,918) || app.doc.live.scene.world.entities[at].region.mode != 11 ||
+            len(&app.doc.live.scene.world.regions) != 0 || !ak_inspect_press(&mut app,r,edge-52,29,1,820) || app.desk.menu != 19 { return 93; }
+        app.desk.item = 1; ak_menu_run(&mut app,r);
+        let sim: AkPanelRows = ak_panel_rows(&app);
+        if app.doc.live.scene.world.entities[at].region.mode != 10 || len(&sim.fields) != app.inspector+5 ||
+            sim.fields[app.inspector+2] != 824 || !ak_editor_begin_text(&mut app,824) ||
+            !probe_number(&mut app,824,"235,5") || app.doc.live.scene.world.entities[at].region.radius != 235.5 { return 94; }
+        if !probe_region_command(&mut app,"region on") || !ak_edit_history(&mut app.doc,false) ||
+            len(&app.doc.live.scene.world.regions) != 0 || !ak_edit_history(&mut app.doc,true) ||
+            len(&app.doc.live.scene.world.regions) != 1 || !probe_region_command(&mut app,"region stream") ||
+            !ak_editor_begin_text(&mut app,821) { return 95; }
+        ak_number_begin(&mut app,50); ak_number_slide(&mut app,150,true);
+        if app.doc.live.scene.world.entities[at].region.active != 2 || !probe_region_command(&mut app,"region both 0 2 3 400.25 21 255") ||
+            !probe_region_command(&mut app,"set region.margin 41.5") || !probe_region_command(&mut app,"region off") { return 96; }
+        let revision: U64 = app.doc.live.revision;
+        if probe_region_command(&mut app,"region sim 3 2 1 5 0 0") || probe_region_command(&mut app,"region both 0 2") ||
+            probe_region_command(&mut app,"region stream 0 1 2 3 4 5 extra") || probe_region_command(&mut app,"region on extra") ||
+            probe_region_command(&mut app,"set region.mode typo") || probe_number(&mut app,821,"1.5") || probe_number(&mut app,822,"4") ||
+            probe_number(&mut app,823,"17") || probe_number(&mut app,824,"0") || probe_number(&mut app,825,"-1") ||
+            probe_number(&mut app,826,"256") || app.doc.live.revision != revision { return 97; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut bytes) != 0 || len(&bytes) < 11 || bytes[9] != U8(57) { return 98; }
+        let loaded: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        if loaded.status != 0 || len(&loaded.scene.world.regions) != 0 { return 99; }
+        let p: AkRegionSource = loaded.scene.world.entities[at].region;
+        if p.mode != 11 || p.active != 0 || p.preload != 2 || p.retain != 3 || p.radius != 400.25 || p.margin != 41.5 || p.priority != 255 { return 100; }
+        if !probe_region_command(&mut app,"region on") || !probe_region_command(&mut app,"set region.mode always") ||
+            len(&app.doc.live.scene.world.regions) != 0 || !ak_menu_active(&app,208) ||
+            !ak_inspect_press(&mut app,r,edge-10,0,0,918) || !ak_module_available(&app,204) ||
+            !ak_edit_history(&mut app.doc,false) || !ak_menu_active(&app,208) ||
+            !probe_region_command(&mut app,"region remove") || app.doc.live.assets != assets { return 101; }
+        let mut restored: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&app.doc.live.scene,&mut restored) != 0 || !ak_edit_equal(&original,slice(&restored,0,len(&restored))) { return 102; }
+        let owner: AkEntityId = app.doc.live.selected;
+        if !ak_editor_pool_set(&mut app,owner,ak_pool_preset(2)) || probe_region_command(&mut app,"region both") { return 105; }
+        ak_module_add(&mut app,204);
+        if !ak_menu_active(&app,208) || ak_module_available(&app,205) || !probe_region_command(&mut app,"region off") ||
+            probe_region_command(&mut app,"set region.mode sim") || !ak_editor_pool_set(&mut app,owner,zero<AkPoolProfile>()) ||
+            !probe_region_command(&mut app,"region stream") || ak_editor_pool_set(&mut app,owner,ak_pool_preset(2)) ||
+            !probe_region_command(&mut app,"region remove") { return 106; }
+        for i in 0..32 {
+            if !probe_region_command(&mut app,"region sim") ||
+                !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) { return 103; }
+        }
+        ak_module_add(&mut app,204);
+        if len(&app.doc.live.scene.world.regions) != 32 || probe_region_command(&mut app,"region on") ||
+            !probe_region_command(&mut app,"region always") || !probe_region_command(&mut app,"region on") ||
+            probe_region_command(&mut app,"region stream") || !ak_menu_active(&app,208) { return 104; }
+        os_console(utf8_bytes("World Region inspector, commands, history, bounds and legacy round trip passed\n"),false);
+        return 0;
+    }
+
     fn probe_studio_modules() -> I32 {
+        let regions: I32 = probe_world_regions();
+        if regions != 0 { return regions; }
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default(); app.scanned = true; app.bindings = ak_input_defaults();
         if !ak_edit_new(&mut app.doc,false) || !ak_edit_create(&mut app.doc,1,zero<AkWorldPosition>(),utf8_bytes("")) { return 1; }
@@ -3702,6 +3778,7 @@ native {
             if ak_edit_equal(&mode,utf8_bytes("--gizmos")) { return probe_gizmos(3); }
             if ak_edit_equal(&mode,utf8_bytes("--gizmos-vulkan")) { return probe_gizmos(2); }
             if ak_edit_equal(&mode,utf8_bytes("--studio-modules")) { return probe_studio_modules(); }
+            if ak_edit_equal(&mode,utf8_bytes("--regions")) { return probe_world_regions(); }
             if ak_edit_equal(&mode,utf8_bytes("--weapons")) { return probe_weapons(); }
             if ak_edit_equal(&mode,utf8_bytes("--health")) { return probe_health(); }
             if ak_edit_equal(&mode,utf8_bytes("--contacts")) { return probe_contacts(); }

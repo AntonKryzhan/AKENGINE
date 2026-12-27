@@ -41,7 +41,7 @@ native {
         let b: USize = ak_physics_body_slot(&scene.physics,old);
         let id: AkEntityId = AkEntityId(old.index,generation);
         scene.world.slots[at].generation = generation;
-        if b < len(&scene.physics.bodies) { scene.physics.bodies[b].entity = id; }
+        if b < len(&scene.physics.bodies) { scene.physics.bodies[b].entity = id; scene.physics.bodies[b].dormant = false; }
         let source: AkEntityId = scene.world.entities[at].life.source;
         if source.index != 0 {
             let base: USize = cast<USize>(source.index)-1;

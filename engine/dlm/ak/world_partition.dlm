@@ -7,17 +7,23 @@ native {
     }
     record AkPartitionId repr(C) { x: I64; z: I64; lod: U32; }
     record AkPartitionMember repr(C) { cell: USize; row: USize; }
+    record AkStreamOrigin repr(C) {
+        center: AkPartitionId; active: U32; preload: U32; retain: U32; rank: U32;
+    }
     record AkPartitionCell repr(C) {
         id: AkPartitionId; next: USize; members: Buffer<AkEntityId>;
         listed: Bool; active: Bool; ready: Bool; evicting: Bool;
         priority: U32; distance: U64; radius: U64; touched: U64;
+        rank: U32; claims: U32; held: Bool;
     }
     record AkPartitionStats repr(C) {
         populated: USize; active: USize; resident: USize; queued: USize; evicting: USize;
         activated: U32; evicted: U32; limited: Bool;
+        shared: USize; retained: USize; origins: USize;
     }
     record AkWorldPartition repr(C) {
         config: AkPartitionConfig; center: AkPartitionId;
+        origins: Buffer<AkStreamOrigin>; scratch: Buffer<USize>;
         cells: Buffer<AkPartitionCell>; buckets: Buffer<USize>; members: Buffer<AkPartitionMember>;
         live: Buffer<USize>; free_head: USize; dirty: Bool; stats: AkPartitionStats;
     }
@@ -176,9 +182,40 @@ native {
         }
     }
 
+    // Only the compact source list is polled on stationary frames. A source
+    // crossing a cell or changing its policy invalidates the combined window.
+    fn ak_partition_sources(grid: &mut AkWorldPartition, world: &AkWorld) -> Unit {
+        let mut count: USize = 0;
+        for i in 0..len(&world.regions) {
+            let e: &AkEntity = &world.entities[cast<USize>(world.regions[i])-1];
+            let r: AkRegionSource = e.region;
+            if (r.mode & U32(9)) != 1 || !ak_life_active(e) { continue; }
+            let center: AkPartitionId = ak_partition_id(ak_ecs_position(e),grid.config.size);
+            let origin: AkStreamOrigin = AkStreamOrigin(center,r.active,r.preload,r.retain,r.priority);
+            if count == len(&grid.origins) {
+                push(&mut grid.origins,origin);
+                grid.dirty = true;
+            } else {
+                let old: AkStreamOrigin = grid.origins[count];
+                if !ak_partition_same(center,old.center) || old.active != r.active || old.preload != r.preload ||
+                    old.retain != r.retain || old.rank != r.priority {
+                    grid.origins[count] = origin;
+                    grid.dirty = true;
+                }
+            }
+            count = count+1;
+        }
+        if count != len(&grid.origins) { resize(&mut grid.origins,count); grid.dirty = true; }
+        grid.stats.origins = count;
+    }
+
     fn ak_partition_nearby(grid: &mut AkWorldPartition) -> Unit {
         let center: AkPartitionId = grid.center;
         let radius: I64 = cast<I64>(grid.config.preload);
+        ak_partition_collect(grid,center,radius);
+    }
+
+    fn ak_partition_collect(grid: &mut AkWorldPartition, center: AkPartitionId, radius: I64) -> Unit {
         let width: U64 = cast<U64>(radius)*2+1;
         if saturating_mul(width,width) > cast<U64>(len(&grid.cells)) {
             let count: USize = len(&grid.cells);
@@ -205,11 +242,80 @@ native {
     }
 
     fn ak_partition_before(a: &AkPartitionCell, b: &AkPartitionCell) -> Bool {
+        if a.held != b.held { return a.held; }
         if a.priority != b.priority { return a.priority > b.priority; }
+        if a.rank != b.rank { return a.rank > b.rank; }
         if a.priority == 0 && a.radius != b.radius { return a.radius < b.radius; }
         if a.distance != b.distance { return a.distance < b.distance; }
         if a.id.z != b.id.z { return a.id.z < b.id.z; }
         return a.id.x < b.id.x;
+    }
+
+    // Keep insertion sort for a small camera window. Merge only indices,
+    // with retained scratch storage, when many distant windows are active.
+    fn ak_partition_sort(grid: &mut AkWorldPartition) -> Unit {
+        let count: USize = len(&grid.live);
+        if count < 2 { return; }
+        if count <= 48 {
+            for i in 1..count {
+                let at: USize = grid.live[i];
+                let mut pos: USize = i;
+                while pos != 0 && ak_partition_before(&grid.cells[at],&grid.cells[grid.live[pos-1]]) {
+                    grid.live[pos] = grid.live[pos-1]; pos = pos-1;
+                }
+                grid.live[pos] = at;
+            }
+            return;
+        }
+        if len(&grid.scratch) < count { resize(&mut grid.scratch,count); }
+        let mut width: USize = 1;
+        while width < count {
+            let mut start: USize = 0;
+            while start+width < count {
+                let mid: USize = start+width;
+                let mut end: USize = mid+width;
+                if end > count { end = count; }
+                if ak_partition_before(&grid.cells[grid.live[mid]],&grid.cells[grid.live[mid-1]]) {
+                    let mut a: USize = start; let mut b: USize = mid;
+                    for k in start..end {
+                        if b == end || (a != mid && ak_partition_before(&grid.cells[grid.live[a]],&grid.cells[grid.live[b]])) {
+                            grid.scratch[k] = grid.live[a]; a = a+1;
+                        } else { grid.scratch[k] = grid.live[b]; b = b+1; }
+                    }
+                    for k in start..end { grid.live[k] = grid.scratch[k]; }
+                }
+                start = end;
+            }
+            width = width*2;
+        }
+    }
+
+    // Highest demand wins across overlapping windows. Retention is a union,
+    // independent of priority, so a departing source cannot evict a neighbour.
+    fn ak_partition_claim(cell: &mut AkPartitionCell, origin: AkStreamOrigin, first: Bool) -> Unit {
+        let dx: U64 = ak_partition_span(cell.id.x,origin.center.x);
+        let dz: U64 = ak_partition_span(cell.id.z,origin.center.z);
+        let mut radius: U64 = dx;
+        if dz > radius { radius = dz; }
+        let distance: U64 = saturating_add(dx,dz);
+        if first {
+            cell.radius = radius; cell.distance = distance;
+            cell.priority = 0; cell.rank = 0; cell.claims = 0; cell.held = false;
+        } else if radius < cell.radius || (radius == cell.radius && cell.priority == 0 && distance < cell.distance) {
+            cell.radius = radius;
+            if cell.priority == 0 { cell.distance = distance; }
+        }
+        if radius > cast<U64>(origin.retain) { return; }
+        cell.held = true;
+        if radius > cast<U64>(origin.preload) { return; }
+        cell.claims = cell.claims+1;
+        let mut level: U32 = 1;
+        if radius == 0 { level = 3; }
+        else if radius <= cast<U64>(origin.active) { level = 2; }
+        if level > cell.priority || (level == cell.priority && (origin.rank > cell.rank ||
+            (origin.rank == cell.rank && distance < cell.distance))) {
+            cell.priority = level; cell.rank = origin.rank; cell.distance = distance;
+        }
     }
 
     fn ak_partition_summary(grid: &mut AkWorldPartition) -> Unit {
@@ -217,10 +323,13 @@ native {
         grid.stats.resident = 0;
         grid.stats.queued = 0;
         grid.stats.evicting = 0;
+        grid.stats.shared = 0; grid.stats.retained = 0;
         for i in 0..len(&grid.live) {
             let cell: &AkPartitionCell = &grid.cells[grid.live[i]];
+            if cell.claims > 1 { grid.stats.shared = grid.stats.shared+1; }
+            if cell.held && cell.claims == 0 { grid.stats.retained = grid.stats.retained+1; }
             if cell.evicting { grid.stats.evicting = grid.stats.evicting+1; }
-            else if !cell.ready || (!cell.active && cell.radius <= cast<U64>(grid.config.active)) {
+            else if !cell.ready || (!cell.active && cell.priority >= 2) {
                 grid.stats.queued = grid.stats.queued+1;
             } else if cell.active { grid.stats.active = grid.stats.active+1; }
             else { grid.stats.resident = grid.stats.resident+1; }
@@ -235,30 +344,22 @@ native {
         grid.dirty = false;
         grid.stats.limited = false;
         grid.center = center;
+        let primary: AkStreamOrigin = AkStreamOrigin(center,grid.config.active,grid.config.preload,grid.config.unload,256);
         ak_partition_nearby(grid);
+        let origins: USize = len(&grid.origins);
+        for i in 0..origins {
+            let origin: AkStreamOrigin = grid.origins[i];
+            ak_partition_collect(grid,origin.center,cast<I64>(origin.preload));
+        }
         for i in 0..len(&grid.live) {
             let at: USize = grid.live[i];
-            let dx: U64 = ak_partition_span(grid.cells[at].id.x,center.x);
-            let dz: U64 = ak_partition_span(grid.cells[at].id.z,center.z);
-            let mut radius: U64 = dx;
-            if dz > radius { radius = dz; }
-            grid.cells[at].distance = saturating_add(dx,dz);
-            grid.cells[at].radius = radius;
-            let mut priority: U32 = 0;
-            if radius == 0 { priority = 3; }
-            else if radius <= cast<U64>(grid.config.active) { priority = 2; }
-            else if radius <= cast<U64>(grid.config.preload) { priority = 1; }
-            grid.cells[at].priority = priority;
-            if priority != 0 { grid.cells[at].touched = frame; }
-            let mut pos: USize = i;
-            while pos != 0 && ak_partition_before(&grid.cells[at],&grid.cells[grid.live[pos-1]]) {
-                grid.live[pos] = grid.live[pos-1];
-                pos = pos-1;
-            }
-            grid.live[pos] = at;
+            ak_partition_claim(&mut grid.cells[at],primary,true);
+            for j in 0..origins { ak_partition_claim(&mut grid.cells[at],grid.origins[j],false); }
+            if grid.cells[at].priority != 0 { grid.cells[at].touched = frame; }
         }
+        ak_partition_sort(grid);
         let mut keep: USize = len(&grid.live);
-        while keep != 0 && grid.cells[grid.live[keep-1]].radius > cast<U64>(grid.config.unload) &&
+        while keep != 0 && !grid.cells[grid.live[keep-1]].held &&
             grid.stats.evicted < grid.config.evict_limit {
             keep = keep-1;
             let at: USize = grid.live[keep];
@@ -271,10 +372,9 @@ native {
         resize(&mut grid.live,keep);
         for i in 0..keep {
             let at: USize = grid.live[i];
-            let radius: U64 = grid.cells[at].radius;
-            grid.cells[at].evicting = radius > cast<U64>(grid.config.unload);
+            grid.cells[at].evicting = !grid.cells[at].held;
             if grid.cells[at].evicting { grid.stats.limited = true; }
-            if radius > cast<U64>(grid.config.active) { grid.cells[at].active = false; }
+            if grid.cells[at].priority < 2 { grid.cells[at].active = false; }
             else if !grid.cells[at].active {
                 if grid.stats.activated < grid.config.activate_limit {
                     grid.cells[at].active = true;

@@ -32,7 +32,113 @@ native {
         return "off";
     }
 
+    fn ak_region_name(kind: U32, display: Bool) -> Utf8 {
+        if kind == 0 || kind > 4 { return ""; }
+        if display {
+            let names: Array<Utf8,4> = array<Array<Utf8,4>>("Streaming","Simulation","Stream + Sim","Always tick");
+            return names[cast<USize>(kind)-1];
+        }
+        let keys: Array<Utf8,4> = array<Array<Utf8,4>>("stream","sim","both","always");
+        return keys[cast<USize>(kind)-1];
+    }
+
+    fn ak_region_value(r: AkRegionSource, f: USize) -> F64 {
+        if f == 821 { return cast<F64>(r.active); }
+        if f == 822 { return cast<F64>(r.preload); }
+        if f == 823 { return cast<F64>(r.retain); }
+        if f == 824 { return cast<F64>(r.radius); }
+        if f == 825 { return cast<F64>(r.margin); }
+        return cast<F64>(r.priority);
+    }
+
+    fn ak_region_read_field(r: &mut AkRegionSource, f: USize, text: Slice<U8>) -> Bool {
+        if f == 820 {
+            for i in 1..5 {
+                if ak_text_equal(text,utf8_bytes(ak_region_name(cast<U32>(i),false))) {
+                    r.mode = (r.mode & U32(8)) | cast<U32>(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if f == 824 || f == 825 {
+            let value: F32 = parse_decimal_f32(text);
+            if !is_finite(value) { return false; }
+            if f == 824 { r.radius = value; }
+            else { r.margin = value; }
+            return true;
+        }
+        let n: AkTextNumber = ak_text_number(text,10);
+        if !n.valid || n.value > 255 { return false; }
+        if f == 821 { r.active = cast<U32>(n.value); }
+        else if f == 822 { r.preload = cast<U32>(n.value); }
+        else if f == 823 { r.retain = cast<U32>(n.value); }
+        else if f == 826 { r.priority = cast<U32>(n.value); }
+        else { return false; }
+        return true;
+    }
+
+    fn ak_edit_region(doc: &mut AkDocument, r: AkRegionSource) -> Bool {
+        let id: AkEntityId = doc.live.selected;
+        if ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+        let slot: USize = cast<USize>(id.index)-1;
+        if (doc.live.scene.world.entities[slot].components & U32(1)) == 0 || doc.live.scene.world.entities[slot].family.detail != 0 {
+            return ak_edit_fail(doc,"World Region requires a transform outside terrain detail",utf8_bytes(""),0);
+        }
+        let old: AkRegionSource = doc.live.scene.world.entities[slot].region;
+        if (r.mode & U32(3)) != 0 && doc.live.scene.world.entities[slot].life.profile.capacity != 0 {
+            return ak_edit_fail(doc,"Pool templates support Always tick only",utf8_bytes(""),0);
+        }
+        if r.mode != 0 && !ak_region_valid(r) {
+            return ak_edit_fail(doc,"World Region: 0 <= active <= preload <= retain <= 16, radius 1..1000000, margin 0..100000, priority 0..255",utf8_bytes(""),0);
+        }
+        if r.mode > 0 && r.mode < 4 && (old.mode == 0 || old.mode >= 4) && len(&doc.live.scene.world.regions) >= 32 {
+            return ak_edit_fail(doc,"World Region limit: 32 enabled anchors",utf8_bytes(""),0);
+        }
+        if r.mode == old.mode && r.active == old.active && r.preload == old.preload && r.retain == old.retain &&
+            r.radius == old.radius && r.margin == old.margin && r.priority == old.priority { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.entities[slot].region = r;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_region_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
+        if ak_ecs_row(&doc.live.scene.world,doc.live.selected) == 0 { return false; }
+        let mut r: AkRegionSource = doc.live.scene.world.entities[cast<USize>(doc.live.selected.index)-1].region;
+        let mut c: AkSceneCursor = AkSceneCursor(0,true);
+        let token: AkSceneSpan = ak_scene_word(input,&mut c);
+        ak_scene_skip_space(input,&mut c);
+        let remove: Bool = ak_scene_equals(input,token,utf8_bytes("remove"));
+        let enabled: Bool = ak_scene_equals(input,token,utf8_bytes("on"));
+        if remove || enabled || ak_scene_equals(input,token,utf8_bytes("off")) {
+            if r.mode == 0 || c.next != len(input) { return false; }
+            if remove { r = zero<AkRegionSource>(); }
+            else if enabled { r.mode = r.mode & ~U32(8); }
+            else { r.mode = r.mode | U32(8); }
+            return ak_edit_region(doc,r);
+        }
+        if r.mode == 0 { r = ak_region_default(3); }
+        if !ak_region_read_field(&mut r,820,slice(&input,token.start,token.count)) {
+            return ak_edit_fail(doc,"Expected region stream|sim|both|always [active preload retain radius margin priority] or on|off|remove",input,0);
+        }
+        if c.next < len(input) {
+            for f in 821..827 {
+                let value: AkSceneSpan = ak_scene_word(input,&mut c);
+                if value.count == 0 || !ak_region_read_field(&mut r,f,slice(&input,value.start,value.count)) {
+                    return ak_edit_fail(doc,"Invalid or missing value for",utf8_bytes(ak_property_key(f)),0);
+                }
+            }
+            ak_scene_skip_space(input,&mut c);
+            if c.next != len(input) { return false; }
+        }
+        return ak_edit_region(doc,r);
+    }
+
     fn ak_property_label(field_: USize) -> Utf8 {
+        if field_ >= 820 && field_ <= 826 {
+            let names: Array<Utf8,7> = array<Array<Utf8,7>>("Mode","Active cells","Preload cells","Retain cells","Sim radius (m)","Margin (m)","Priority");
+            return names[field_-820];
+        }
         if field_ >= 147 && field_ <= 153 {
             let names: Array<Utf8,7> = array<Array<Utf8,7>>("Normal scale","Occlusion","Base color map","Normal map","Rough / metal","Occlusion map",
                 "Emission map");
@@ -76,6 +182,10 @@ native {
     }
 
     fn ak_property_key(field_: USize) -> Utf8 {
+        if field_ >= 820 && field_ <= 826 {
+            let names: Array<Utf8,7> = array<Array<Utf8,7>>("region.mode","region.active","region.preload","region.retain","region.radius","region.margin","region.priority");
+            return names[field_-820];
+        }
         if field_ >= 147 && field_ <= 153 {
             let names: Array<Utf8,7> = array<Array<Utf8,7>>("surface.normal_scale","surface.occlusion","map.base","map.normal","map.mr","map.ao",
                 "map.emit");
@@ -122,6 +232,7 @@ native {
     }
 
     fn ak_property_present(entity: &AkEntity, field_: USize) -> Bool {
+        if field_ >= 820 && field_ <= 826 { return entity.region.mode != 0; }
         if field_ >= 149 && field_ <= 153 { return (entity.components & U32(80)) == 16; }
         if field_ == 147 || field_ == 148 { return entity.surface.enabled; }
         if field_ == 130 || field_ == 131 { return (entity.components & U32(80)) == 16; }
@@ -272,6 +383,8 @@ native {
     }
 
     fn ak_property_text(entity: &AkEntity, field_: USize, compact: Bool) -> Buffer<U8> {
+        if field_ == 820 { return ak_text_copy(utf8_bytes(ak_region_name(entity.region.mode & ~U32(8),compact))); }
+        if field_ >= 821 && field_ <= 826 { return ak_property_decimal(ak_region_value(entity.region,field_),compact); }
         if field_ >= 149 && field_ <= 153 {
             let i: USize = field_-149;
             if i >= len(&entity.maps) || len(&entity.maps[i].path) == 0 { return ak_text_copy(utf8_bytes("-")); }
@@ -645,6 +758,11 @@ native {
         if ak_ecs_row(&doc.live.scene.world,id) == 0 || !ak_edit_string(text) { return false; }
         let slot: USize = cast<USize>(id.index)-1;
         if !ak_property_present(&doc.live.scene.world.entities[slot],field_) { return false; }
+        if field_ >= 820 && field_ <= 826 {
+            let mut r: AkRegionSource = doc.live.scene.world.entities[slot].region;
+            if !ak_region_read_field(&mut r,field_,text) { return ak_edit_fail(doc,"Invalid value for",utf8_bytes(ak_property_key(field_)),0); }
+            return ak_edit_region(doc,r);
+        }
         let old: Buffer<U8> = ak_property_text(&doc.live.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,text) { return true; }
         let mut next: AkEditState = ak_edit_branch(&doc.live);

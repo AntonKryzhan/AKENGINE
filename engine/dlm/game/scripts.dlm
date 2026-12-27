@@ -52,7 +52,7 @@ native {
     fn ak_scripts_motion(game: &mut AkGameState, scene: &mut AkScene, command: AkCharacterInput, dt: F32) -> Bool {
         for i in 0..len(&game.nodes) {
             let id: AkEntityId = game.nodes[i].id;
-            if ak_ecs_row(&scene.world,id) == 0 { continue; }
+            if ak_ecs_row(&scene.world,id) == 0 || !ak_region_awake(&scene.world,id) { continue; }
             let slot: USize = cast<USize>(id.index)-1;
             let s: AkScript = scene.world.entities[slot].script;
             let c: AkGameChannel = game.channels[cast<USize>(s.channel)];
@@ -148,7 +148,7 @@ native {
         for pass_ in 0..4 {
             for i in 0..len(&game.nodes) {
                 let node: AkGameNode = game.nodes[i];
-                if ak_ecs_row(&scene.world,node.id) == 0 { continue; }
+                if ak_ecs_row(&scene.world,node.id) == 0 || !ak_region_awake(&scene.world,node.id) { continue; }
                 let s: AkScript = scene.world.entities[cast<USize>(node.id.index)-1].script;
                 if (pass_ == 0 && (s.kind == 4 || s.kind == 10)) || (pass_ == 1 && s.kind == 7) ||
                     (pass_ == 2 && s.kind == 6) {

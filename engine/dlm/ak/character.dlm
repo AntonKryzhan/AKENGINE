@@ -25,7 +25,12 @@ native {
     record AkPlantObstacle repr(C) {
         pos: AkWorldPosition; scale: AkVec3; rotation: AkQuat; extent: F32; first: USize; count: USize;
     }
+    record AkCharacterPatch repr(C) {
+        x: I32; z: I32; height: AkTerrain; obstacles: AkGroundTile;
+    }
     record AkCharacterField repr(C) {
+        patches: Buffer<AkCharacterPatch>; visible: USize; overflow: USize; surface_epoch: U64; sampled: U64;
+        base_trees: USize; base_plants: USize; base_branches: USize;
         plants: Buffer<AkPlantObstacle>; branches: Buffer<AkPlantCapsule>;
         trunks: Buffer<AkTrunkObstacle>;
         owner: AkEntityId; generation: U64; x: I32; z: I32; height: AkTerrain;
@@ -268,7 +273,7 @@ native {
         for i in 0..len(&system.controllers) {
             let c: AkCharacterController = system.controllers[i];
             if (c.flags & U32(1)) == 0 || c.ground_state != 1 || !c.ground.hit ||
-                !ak_physics_enabled(world.bodies[c.body]) || c.ground.collider >= len(&world.colliders) { continue; }
+                !ak_physics_running(world.bodies[c.body]) || c.ground.collider >= len(&world.colliders) { continue; }
             let support: USize = world.colliders[c.ground.collider].body;
             if world.bodies[support].kind == 0 || world.bodies[support].driven { continue; }
             let movement: AkVec3 = ak_world_relative(world.bodies[support].position,c.support_origin,1024.0);
@@ -305,6 +310,17 @@ native {
         ak_character_land_field(entities,physics,controller,move_,&empty);
     }
 
+    fn ak_character_field_sample(field: &AkCharacterField, span: F32, x: F32, z: F32) -> AkTerrainPoint {
+        let local: AkTerrainPoint = ak_terrain_sample(&field.height,x-cast<F32>(field.x)*span,z-cast<F32>(field.z)*span);
+        if local.hit { return local; }
+        for i in 0..len(&field.patches) {
+            let item: &AkCharacterPatch = &field.patches[i];
+            let u: F32 = x-cast<F32>(item.x)*span; let v: F32 = z-cast<F32>(item.z)*span;
+            if abs(u) <= span*0.5 && abs(v) <= span*0.5 { return ak_terrain_sample(&item.height,u,v); }
+        }
+        return zero<AkTerrainPoint>();
+    }
+
     fn ak_character_land_field(entities: &AkWorld, physics: &AkPhysicsWorld, controller: AkCharacterController,
         move_: &mut AkCharacterMove, field: &AkCharacterField) -> Unit {
         if (move_.collisions & U32(16)) != 0 { return; }
@@ -327,8 +343,7 @@ native {
             let mut sample: AkTerrainPoint = zero<AkTerrainPoint>();
             if ground.terrain.streaming && field.owner.index == entities.order[row] &&
                 field.owner.generation == ak_ecs_id_at(entities,row).generation && field.height.cells != 0 {
-                sample = ak_terrain_sample(&field.height,local.x/tr.scale.x-cast<F32>(field.x)*ground.terrain.span,
-                    local.z/tr.scale.z-cast<F32>(field.z)*ground.terrain.span);
+                sample = ak_character_field_sample(field,ground.terrain.span,local.x/tr.scale.x,local.z/tr.scale.z);
             } else {
                 sample = ak_terrain_sample(&ground.terrain,local.x/tr.scale.x,local.z/tr.scale.z);
             }
@@ -370,7 +385,7 @@ native {
         system.stats.sliding = 0;
         for i in 0..len(&system.controllers) {
             let mut c: AkCharacterController = system.controllers[i];
-            if (c.flags & U32(1)) == 0 || !ak_physics_enabled(world.bodies[c.body]) { continue; }
+            if (c.flags & U32(1)) == 0 || !ak_physics_running(world.bodies[c.body]) { continue; }
             if command.active && command.jump && (c.flags & U32(2)) != 0 { c.queued = 0.14; }
             let mut moved: AkCharacterMove = ak_character_move(&*world,c,command,dt,&mut system.stats);
             ak_character_land_field(entities,&*world,c,&mut moved,&system.field);

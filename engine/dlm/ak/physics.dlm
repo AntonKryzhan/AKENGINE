@@ -20,6 +20,7 @@ native {
         flags: U32;
         sleeping: Bool;
         driven: Bool;
+        dormant: Bool;
     }
     record AkPhysicsMaterial repr(C) {
         static_friction: F32; friction: F32; restitution: F32; rolling: F32;
@@ -182,6 +183,7 @@ native {
     }
 
     fn ak_physics_enabled(body: AkPhysicsBody) -> Bool { return (body.flags & U32(1)) != 0; }
+    fn ak_physics_running(body: AkPhysicsBody) -> Bool { return !body.dormant && ak_physics_enabled(body); }
 
     fn ak_physics_dynamic(body: AkPhysicsBody) -> Bool {
         return ak_physics_enabled(body) && body.kind == 2 && body.inverse_mass > 0.0;
@@ -317,7 +319,7 @@ native {
         for i in 0..len(&world.colliders) {
             let c: AkPhysicsCollider = world.colliders[i];
             let body: AkPhysicsBody = world.bodies[c.body];
-            if !ak_physics_collision_enabled(c) || !ak_physics_enabled(body) { continue; }
+            if !ak_physics_collision_enabled(c) || !ak_physics_running(body) { continue; }
             let box_: AkAabb = ak_pc_bounds(ak_physics_shape(body,c,zero<AkVec3>()));
             let pad: F32 = c.contact_offset + 0.02;
             let v: AkVec3 = ak_geo_scale(body.velocity,dt);
@@ -577,7 +579,7 @@ native {
                 if target.body == index || !ak_physics_collision_enabled(target) || (target.flags & U32(2)) != 0 ||
                     !ak_physics_filter(source,target) { continue; }
                 let other: AkPhysicsBody = world.bodies[target.body];
-                if !ak_physics_enabled(other) || other.kind == 2 { continue; }
+                if !ak_physics_running(other) || other.kind == 2 { continue; }
                 let mut chosen: AkPhysicsShape = zero<AkPhysicsShape>();
                 let hit: AkPhysicsShapeHit = ak_physics_cast_body(&*world,other,target,body.position,point,travel,radius,best.time,&mut chosen);
                 if !hit.hit || (best.hit && hit.time >= best.time) || ak_geo_dot(travel,hit.normal) >= -0.0000001 { continue; }
@@ -592,7 +594,7 @@ native {
 
     fn ak_physics_integrate(world: &mut AkPhysicsWorld, slot: USize, dt: F32) -> Unit {
         let mut body: AkPhysicsBody = world.bodies[slot];
-        if !ak_physics_enabled(body) || body.kind == 0 || body.driven { return; }
+        if !ak_physics_running(body) || body.kind == 0 || body.driven { return; }
         if body.kind == 2 {
             world.stats.dynamic_bodies = world.stats.dynamic_bodies + 1;
             if body.sleeping && (ak_geo_length_squared(body.force) > 0.0 || ak_geo_length_squared(body.velocity) > 0.0) {
@@ -775,7 +777,7 @@ native {
     fn ak_physics_solve_distance(world: &mut AkPhysicsWorld, c: AkPhysicsDistance) -> Unit {
         let a: AkPhysicsBody = world.bodies[c.a];
         let b: AkPhysicsBody = world.bodies[c.b];
-        if !ak_physics_enabled(a) || !ak_physics_enabled(b) { return; }
+        if !ak_physics_running(a) || !ak_physics_running(b) { return; }
         let ia: F32 = a.inverse_mass;
         let ib: F32 = b.inverse_mass;
         if ia + ib <= 0.000001 { return; }
@@ -859,6 +861,15 @@ native {
 
     fn ak_physics_end_contact(world: &mut AkPhysicsWorld, entry: AkPhysicsCached) -> Unit {
         if !entry.touching { return; }
+        // Keep contact history while the pair is outside simulation. This is
+        // still the sorted merge pass, so re-entry produces Stay or a real End.
+        let a: USize = ak_physics_pair_a(entry.key);
+        let b: USize = ak_physics_pair_b(entry.key);
+        if a < len(&world.colliders) && b < len(&world.colliders) &&
+            (world.bodies[world.colliders[a].body].dormant || world.bodies[world.colliders[b].body].dormant) {
+            push(&mut world.next_cache,entry);
+            return;
+        }
         let mut kind: U32 = 2;
         if entry.trigger { kind = 5; }
         ak_physics_contact_event(world,entry,kind);
@@ -915,7 +926,7 @@ native {
         let threshold: F32 = world.config.sleep_velocity;
         for i in 0..len(&world.bodies) {
             let body: AkPhysicsBody = world.bodies[i];
-            if !ak_physics_dynamic(body) { continue; }
+            if body.dormant || !ak_physics_dynamic(body) { continue; }
             if (body.flags & U32(2)) == 0 || !world.supported[i] || ak_geo_length_squared(body.velocity) > threshold*threshold {
                 ak_physics_wake(world,i);
                 continue;
@@ -987,7 +998,7 @@ native {
 
     fn ak_physics_transform_job(i: USize, bodies: &Buffer<AkPhysicsBody>, ecs: &AkWorld) -> AkPhysicsDelta guarantees(ThreadSafe) {
         let body: AkPhysicsBody = bodies[i];
-        if !ak_physics_enabled(body) || body.kind == 0 || ak_ecs_row(ecs,body.entity) == 0 { return zero<AkPhysicsDelta>(); }
+        if !ak_physics_running(body) || body.kind == 0 || ak_ecs_row(ecs,body.entity) == 0 { return zero<AkPhysicsDelta>(); }
         let before: AkWorldPosition = ak_ecs_position(&ecs.entities[cast<USize>(body.entity.index)-1]);
         if ak_world_cells_equal(before.cell,body.position.cell) &&
             before.x == body.position.x && before.y == body.position.y && before.z == body.position.z { return zero<AkPhysicsDelta>(); }
@@ -1017,7 +1028,7 @@ native {
         let mut moved: Bool = false;
         for i in 0..len(&physics.bodies) {
             let body: AkPhysicsBody = physics.bodies[i];
-            if !ak_physics_enabled(body) || body.kind == 0 || ak_ecs_row(&*ecs,body.entity) == 0 { continue; }
+            if !ak_physics_running(body) || body.kind == 0 || ak_ecs_row(&*ecs,body.entity) == 0 { continue; }
             let entity: &mut AkEntity = &mut ecs.entities[cast<USize>(body.entity.index) - 1];
             let before: AkWorldPosition = ak_ecs_position(&*entity);
             if ak_world_cells_equal(before.cell,body.position.cell) &&

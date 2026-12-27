@@ -25,12 +25,19 @@ native {
 
     fn ak_ai_index(ai: &mut AkAiWorld, scene: &AkScene) -> Unit {
         let n: USize = len(&ai.bins);
+        let regional: Bool = scene.world.simulation.stats.sources != 0;
+        if regional { resize(&mut ai.running,0); }
         for i in 0..n { ai.bins[i] = 0; }
         let size: F32 = ak_pc_max(ai.mesh.profile.radius*5.0,ai.mesh.profile.cell);
         for i in 0..len(&ai.minds) {
             let m: &mut AkMind = &mut ai.minds[i];
-            m.moved = false; m.stride = 0.0; m.direction = zero<AkVec3>(); m.facing = zero<AkVec3>();
+            m.moved = false;
             if ak_ecs_row(&scene.world,m.id) == 0 { m.enabled = false; continue; }
+            if regional {
+                if !ak_region_awake(&scene.world,m.id) { continue; }
+                push(&mut ai.running,i);
+            }
+            m.stride = 0.0; m.direction = zero<AkVec3>(); m.facing = zero<AkVec3>();
             m.position = ak_ai_foot(scene,&ai.mesh,m.id);
             m.bin_x = cast<I32>(floor(ak_math_clamp(m.position.x/size,-4000000.0,4000000.0)));
             m.bin_z = cast<I32>(floor(ak_math_clamp(m.position.z/size,-4000000.0,4000000.0)));
@@ -170,14 +177,20 @@ native {
         ak_ai_orders(&mut scene.world,ai);
         if !ak_ai_refresh(ai,&*scene,game.elapsed) { game.host.fault = -80; return false; }
         ak_ai_index(ai,&*scene);
-        let count: USize = len(&ai.minds);
-        for i in 0..count {
+        let regional: Bool = scene.world.simulation.stats.sources != 0;
+        let mut count: USize = len(&ai.minds);
+        if regional { count = len(&ai.running); }
+        for j in 0..count {
+            let mut i: USize = j;
+            if regional { i = ai.running[j]; }
             let m: &mut AkMind = &mut ai.minds[i];
             if !m.enabled { continue; }
             if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,&mut game.host,seconds) { game.host.fault = -83; return false; }
         }
-        for i in 0..count {
-            if ak_ecs_row(&scene.world,ai.minds[i].id) == 0 { continue; }
+        for j in 0..count {
+            let mut i: USize = j;
+            if regional { i = ai.running[j]; }
+            else if ak_ecs_row(&scene.world,ai.minds[i].id) == 0 { continue; }
             let direction: AkVec3 = ak_ai_steer(&*ai,i);
             if !ak_ai_drive(scene,&ai.mesh,&mut ai.minds[i],direction,cast<F32>(seconds)) { game.host.fault = -83; return false; }
             if ai.minds[i].moved { game.changed = true; ai.changes = ai.changes+1; }

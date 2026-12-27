@@ -61,7 +61,10 @@ native {
     record AkGroundStem repr(C) {
         item: USize; family: USize; x: U32; z: U32; source: U32; trunk: USize; radius: F32;
     }
+    record AkGroundCenter repr(C) { x: I32; z: I32; radius: U32; }
+    record AkGroundSlot repr(C) { binding: AkMeshBinding; texture: USize; }
     record AkGroundTile repr(C) {
+        patch: AkTerrain;
         rotations: Buffer<AkQuat>;
         motion: AkForestDynamics; responsive: Buffer<AkGroundStem>;
         cover_begin: USize; cover_end: USize;
@@ -87,6 +90,8 @@ native {
 
     record AkGroundField repr(C) {
         window: AkGroundWindow;
+        centers: Buffer<AkGroundCenter>; spare: Buffer<AkGroundSlot>;
+        extra: USize; clipped: USize; remote_built: U64; remote_reused: U64; surface_epoch: U64;
         interactive: Bool; stump: AkMeshBinding;
         ring: I32; cover_assets: Array<AkMeshBinding,6>;
         streamed: Bool;

@@ -17,6 +17,7 @@ import ak.vk_deferred
 import ak.assets
 import ak.editor.text_input
 import ak.editor.graphics
+import ak.editor.land_stream
 
 native {
     record AkPalette repr(C) { ids: Array<U32,95>; count: USize; selected: USize; }
@@ -116,7 +117,7 @@ native {
     }
 
     fn ak_module_switch(k: USize) -> Bool {
-        return k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k == 13 || k == 8 || k == 9 || k == 10 || k == 14 || k == 15 || k == 16 || k == 17;
+        return k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k == 13 || k == 8 || k == 9 || k == 10 || k == 14 || k == 15 || k == 16 || k == 17 || k == 18;
     }
     fn ak_module_panel(k: USize) -> Bool { return k == 10 || (k >= 14 && k <= 17); }
     fn ak_module_header(k: USize) -> Bool { return ak_module_switch(k) || k == 11 || k == 12; }
@@ -134,6 +135,13 @@ native {
         let id: AkEntityId = app.doc.live.selected;
         if app.play.active || !ak_module_header(k) || ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
         let at: USize = cast<USize>(id.index)-1;
+        if k == 18 {
+            let mut r: AkRegionSource = app.doc.live.scene.world.entities[at].region;
+            if r.mode == 0 { return false; }
+            if remove { r = zero<AkRegionSource>(); }
+            else { r.mode = r.mode ^ U32(8); }
+            return ak_edit_region(&mut app.doc,r);
+        }
         if remove {
             if k == 10 { return ak_body_edit(&mut app.doc,37,utf8_bytes("none")); }
             if k == 9 { return ak_edit_property(&mut app.doc,69,utf8_bytes("none")); }
@@ -1690,10 +1698,11 @@ native {
     }
 
     fn ak_inspect_stat(f: USize) -> Bool {
-        return (f >= 282 && f <= 293) || (f >= 850 && f <= 873) || f == 886;
+        return (f >= 282 && f <= 293) || (f >= 820 && f <= 826) || (f >= 850 && f <= 873) || f == 886;
     }
 
     fn ak_stat_label(f: USize) -> Utf8 {
+        if f >= 820 && f <= 826 { return ak_property_label(f); }
         if f == 886 { return "Tracer mm"; }
         if f >= 850 {
             let names: Array<Utf8,24> = array<Array<Utf8,24>>("Magazine","Reserve","RPM","Reload s","Burst","Pellets","Power","Blast","Recoil","Muzzle",
@@ -1705,6 +1714,7 @@ native {
     }
 
     fn ak_stat_text(e: &AkEntity, f: USize) -> Buffer<U8> {
+        if f >= 820 && f <= 826 { return ak_property_text(e,f,true); }
         if f >= 850 { return ak_property_decimal(ak_arms_value(e.weapon,zero<AkPhysicsCollider>(),f-850),true); }
         return ak_property_decimal(cast<F64>(ak_health_value(e.health,f-282)),true);
     }
@@ -1713,7 +1723,11 @@ native {
         if app.play.active && !(field_ >= 2 && field_ <= 10 && ak_editor_live_ready(&*app,app.doc.live.selected)) { return false; }
         if ak_inspect_stat(field_) {
             if !ak_command_enabled(&app.doc,17) { return false; }
-            app.text = ak_stat_text(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1],field_);
+            let item: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
+            if field_ >= 820 && field_ <= 826 {
+                if field_ == 820 || !ak_property_present(item,field_) { return false; }
+                app.text = ak_property_text(item,field_,false);
+            } else { app.text = ak_stat_text(item,field_); }
         } else if field_ == 700 { app.text = ak_edit_copy(&app.desk.filter); }
         else if field_ == 701 { app.text = ak_edit_copy(&app.desk.properties); }
         else if field_ >= 600 && field_ <= 662 {
@@ -1787,6 +1801,10 @@ native {
             if !ak_number_parse(&mut app.text,&mut raw) {
                 app.field_ = 0;
                 return ak_edit_fail(&mut app.doc,"Invalid number. Previous value kept",utf8_bytes(""),0);
+            }
+            if f >= 821 && f <= 826 {
+                app.field_ = 0;
+                return !app.play.active && ak_edit_property(&mut app.doc,f,slice(&app.text,0,len(&app.text)));
             }
             if f >= 850 && f <= 911 {
                 app.field_ = 0;
@@ -2665,12 +2683,23 @@ native {
         return true;
     }
 
+    // Remote controllers need their height/obstacle patches before the fixed
+    // step, even when the editor skips drawing or the viewport is stationary.
+    fn ak_editor_play_regions(app: &mut AkEditor) -> Unit {
+        if len(&app.doc.live.scene.world.regions) == 0 { return; }
+        let eye: AkRasterCamera = app.play.camera;
+        ak_ground_tick(&mut app.doc.library,&app.doc.live.scene.world,eye.position,!eye.canvas);
+        ak_forest_sync(&mut app.doc.live.scene.world,&app.doc.library,eye.position);
+        ak_ground_support_scene(&app.doc.library,&mut app.doc.live.scene);
+    }
+
     fn ak_editor_play_step(app: &mut AkEditor) -> Bool {
         return ak_editor_play_input(app,zero<AkCharacterInput>());
     }
 
     fn ak_editor_play_input(app: &mut AkEditor, input: AkCharacterInput) -> Bool {
         ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
+        ak_editor_play_regions(app);
         if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return false; }
         let level: U64 = ak_prof_start(&app.perf);
         let ok: Bool = ak_editor_play_pump(app,true);
@@ -2792,6 +2821,7 @@ native {
             let input: AkCharacterInput = ak_editor_play_feed(app,c);
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
             ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
+            ak_editor_play_regions(app);
             if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
             if app.play.paused || app.play.flow.mode != 0 {
                 app.ui.hud.dirty = true;
@@ -3027,6 +3057,7 @@ native {
             return true;
         }
         if ak_scene_equals(input,command,utf8_bytes("environment")) { return ak_weather_line(&mut app.doc,arg); }
+        if ak_scene_equals(input,command,utf8_bytes("region")) { return !app.play.active && ak_region_line(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("shot")) { return ak_shot_line(&mut app.doc,arg); }
         if ak_scene_equals(input,command,utf8_bytes("lut.load")) { return ak_lut_edit(&mut app.doc,arg,false); }
         if ak_scene_equals(input,command,utf8_bytes("lut.clear")) { return len(arg) == 0 && ak_lut_edit(&mut app.doc,arg,true); }
@@ -3132,6 +3163,11 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("set")) {
             let field_: AkSceneSpan = ak_scene_word(input,&mut cursor);
             ak_scene_skip_space(input,&mut cursor);
+            for f in 820..827 {
+                if ak_scene_equals(input,field_,utf8_bytes(ak_property_key(f))) {
+                    return !app.play.active && ak_edit_property(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));
+                }
+            }
             for f in 132..147 {
                 if ak_scene_equals(input,field_,utf8_bytes(ak_body_key(f))) {
                     return ak_body_edit(&mut app.doc,f,slice(line,cursor.next,len(line)-cursor.next));

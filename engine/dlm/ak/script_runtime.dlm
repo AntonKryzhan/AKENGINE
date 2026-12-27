@@ -469,12 +469,21 @@ native {
         for i in 0..n {
             game.host.instances[i].moved = false;
             if !ak_life_active(&scene.world.entities[cast<USize>(game.host.instances[i].id.index)-1]) { continue; }
-            if game.host.instances[i].started { continue; }
+            if game.host.instances[i].started || !ak_region_awake(&scene.world,game.host.instances[i].id) { continue; }
             if !ak_script_invoke(game,scene,i,1,input,dt,zero<AkMessage>()) { return false; }
             game.host.instances[i].started = true;
         }
         for i in 0..n {
             if !ak_life_active(&scene.world.entities[cast<USize>(game.host.instances[i].id.index)-1]) { continue; }
+            if !ak_region_awake(&scene.world,game.host.instances[i].id) {
+                // Script deadlines use the global tick. Keep remaining ticks
+                // constant while dormant, independently of explicit pool pauses.
+                for j in 0..4 {
+                    let delay: U64 = game.host.instances[i].timers[j].delay;
+                    if delay != 0 { game.host.instances[i].timers[j].delay = saturating_add(delay,U64(1)); }
+                }
+                continue;
+            }
             for j in 0..4 {
                 let t: AkScriptTimer = game.host.instances[i].timers[j];
                 if t.delay == 0 || t.delay > tick { continue; }
@@ -512,7 +521,11 @@ native {
                     game.host.instances[i].id.generation != target.generation) { break; }
                 if budget == 0 { return ak_script_fault(&mut game.host,i,4,-28); }
                 budget = budget-1;
-                if !ak_script_invoke(game,scene,i,4,input,dt,packet.event) { return false; }
+                // Direct commands may reach started actors across regions.
+                // Ambient channel broadcasts do not tick the entire world.
+                if ak_region_awake(&scene.world,game.host.instances[i].id) || (target.index != 0 && game.host.instances[i].started) {
+                    if !ak_script_invoke(game,scene,i,4,input,dt,packet.event) { return false; }
+                }
                 if target.index != 0 { number = number+1; }
                 else { number = game.host.instances[i].next; }
             }
@@ -557,6 +570,7 @@ native {
         }
         if !ak_script_deliver(game,scene,input,dt) { return false; }
         for i in 0..len(&game.host.instances) {
+            if !ak_region_awake(&scene.world,game.host.instances[i].id) { continue; }
             if !ak_script_invoke(game,scene,i,3,input,dt,zero<AkMessage>()) { return false; }
         }
         if game.host.break_tick != 0 && game.host.break_tick == game.ticks+1 { game.host.pause = true; }
@@ -667,7 +681,7 @@ native {
             let pool: AkLifetime = scene.world.entities[cast<USize>(game.pools.templates[i].index)-1].life;
             if pool.profile.lifetime == 0.0 { continue; }
             for at in pool.first..pool.first+cast<USize>(pool.profile.capacity) {
-                if scene.world.entities[at].life.state != 3 { continue; }
+                if scene.world.entities[at].life.state != 3 || !ak_region_awake(&scene.world,ak_pool_id(&scene.world,at)) { continue; }
                 if at < len(&scene.world.vitals) && scene.world.vitals[at].defeated == game.ticks+1 &&
                     scene.world.entities[at].health.response != 0 { continue; }
                 let left: F64 = scene.world.entities[at].life.remaining-seconds;

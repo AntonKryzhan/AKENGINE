@@ -164,7 +164,7 @@ native {
             for i in 0..len(&g.damage.members) {
                 let at: USize = g.damage.members[i];
                 let p: AkHealthProfile = s.world.entities[at].health;
-                if !ak_life_active(&s.world.entities[at]) { continue; }
+                if !ak_life_active(&s.world.entities[at]) || !ak_region_awake(&s.world,ak_pool_id(&s.world,at)) { continue; }
                 let v: &mut AkVitalState = &mut s.world.vitals[at];
                 if v.health <= 0.0 { continue; }
                 let elapsed: F32 = ak_pc_max(0.0,dt-v.cooldown);

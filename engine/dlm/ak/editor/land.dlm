@@ -144,7 +144,9 @@ native {
             let u: F32 = x-cast<F32>(tile.x)*t.span;
             let v: F32 = z-cast<F32>(tile.z)*t.span;
             if abs(u) > t.span*0.5 || abs(v) > t.span*0.5 { continue; }
-            let mut hit: AkTerrainPoint = ak_terrain_sample(&f.seeds[ak_ground_index(tile.x,tile.z,f.ring)].data,u,v);
+            let mut hit: AkTerrainPoint = zero<AkTerrainPoint>();
+            if i >= 9 { hit = ak_terrain_sample(&tile.patch,u,v); }
+            else { hit = ak_terrain_sample(&f.seeds[ak_ground_index(tile.x,tile.z,f.ring)].data,u,v); }
             hit.p.x = x; hit.p.z = z;
             return hit;
         }

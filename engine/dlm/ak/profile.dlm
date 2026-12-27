@@ -56,6 +56,8 @@ native {
         resident: U64; limit: U64; staging: U64; arena: U64; active: U64; pending: U64; failures: U64;
         allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
         blocks: U64; upload: U64; vertices: U64; batches: U64; triangles: U64;
+        stream_sources: USize; shared_cells: USize; retained_cells: USize;
+        sim_sources: USize; awake: USize; dormant: USize; resumed: USize; suspended: USize; region_tests: USize;
         jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
     }
     record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }

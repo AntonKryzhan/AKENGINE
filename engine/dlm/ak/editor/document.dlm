@@ -173,6 +173,7 @@ native {
             let dst: &mut AkWorld = &mut next.scene.world;
             dst.free_head = world.free_head;
             dst.navigation = world.navigation;
+            for i in 0..len(&world.regions) { push(&mut dst.regions,world.regions[i]); }
             for i in 0..len(&world.decals) { push(&mut dst.decals,world.decals[i]); }
             for i in 0..len(&world.trails) { push(&mut dst.trails,world.trails[i]); }
             dst.sequence = world.sequence; dst.buses = world.buses;

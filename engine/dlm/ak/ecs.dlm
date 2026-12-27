@@ -127,6 +127,23 @@ native {
         remaining: F64; flags: U32; paused: U64; suspended_at: F64;
     }
 
+    // Bits 1 and 2 independently request streaming and simulation. Mode 4
+    // keeps an actor running without making it a source. Bit 8 disables either.
+    record AkRegionSource repr(C) {
+        mode: U32; active: U32; preload: U32; retain: U32;
+        radius: F32; margin: F32; priority: U32;
+    }
+
+    fn ak_region_default(mode: U32) -> AkRegionSource {
+        return AkRegionSource(mode,1,2,4,512.0,64.0,128);
+    }
+
+    fn ak_region_valid(r: AkRegionSource) -> Bool {
+        let kind: U32 = r.mode & ~U32(8);
+        return kind >= 1 && kind <= 4 && r.active <= r.preload && r.preload <= r.retain && r.retain <= 16 &&
+            r.radius >= 1.0 && r.radius <= 1000000.0 && r.margin >= 0.0 && r.margin <= 100000.0 && r.priority <= 255;
+    }
+
     record AkEntity repr(C) {
         name: Buffer<U8>;
         mesh: AkEntityMesh;
@@ -152,11 +169,27 @@ native {
         sound: AkSound; clip: Buffer<U8>; keys: Buffer<AkSequenceKey>;
         surface_nav: AkNavSource; agent: AkAgent; goal: AkEntityId; tasks: Buffer<AkTask>;
         vfx: AkVfx; decal: AkDecal; trail: AkTrail; fx_state: AkVfxState; life: AkLifetime; health: AkHealthProfile; weapon: AkWeaponProfile; modules: U32; prefab_rev: U64;
+        region: AkRegionSource;
     }
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkShotPath repr(C) { a: AkWorldPosition; b: AkWorldPosition; width: F32; life: F32; code: U32; }
     record AkBreakView repr(C) {
         owner: USize; mesh: AkMesh; parts: Buffer<AkMesh>;
+    }
+    // Fixed tick runtime state. One membership bit per source keeps independent
+    // hysteresis at overlapping boundaries, even when source priorities change.
+    record AkSimRegionStats repr(C) {
+        sources: USize; active: USize; dormant: USize; woken: USize; suspended: USize; tests: USize;
+    }
+    record AkSimCircle repr(C) {
+        id: AkEntityId; center: AkWorldPosition; inner: F64; outer: F64; previous: U32;
+    }
+    record AkSimMember repr(C) {
+        id: AkEntityId; position: AkWorldPosition; stamp: U64; mask: U32; pinned: Bool; cached: Bool;
+    }
+    record AkSimRegions repr(C) {
+        stats: AkSimRegionStats; circles: Buffer<AkSimCircle>; slots: Buffer<USize>;
+        members: Buffer<AkSimMember>; stamp: U64; remapped: Bool; moved: Buffer<USize>;
     }
     record AkWorld repr(C) {
         foliage: AkFoliage;
@@ -166,6 +199,8 @@ native {
         entities: Buffer<AkEntity>;
         vitals: Buffer<AkVitalState>; magazines: Buffer<AkMagazine>; tracers: Buffer<AkShotPath>;
         order: Buffer<U32>;
+        regions: Buffer<U32>;
+        simulation: AkSimRegions;
         tree: Buffer<U32>; widgets: Buffer<U32>; decals: Buffer<USize>; trails: Buffer<USize>; ui_revision: U64;
         navigation: AkNavProfile; ai_requests: Buffer<AkAiRequest>;
         sequence: AkSequence; buses: Array<AkBus,6>; requests: Buffer<AkMediaRequest>;
@@ -199,7 +234,7 @@ native {
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
         return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
             e.widget,ak_ecs_bytes(&e.caption),e.receiver,e.sound,ak_ecs_bytes(&e.clip),move keys,
-            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health,e.weapon,e.modules,e.prefab_rev);
+            e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health,e.weapon,e.modules,e.prefab_rev,e.region);
     }
 
     fn ak_life_active(e: &AkEntity) -> Bool { return e.life.state == 0 || e.life.state == 3; }
@@ -223,6 +258,16 @@ native {
         let slot: AkEntitySlot = world.slots[cast<USize>(id.index) - 1];
         if slot.generation != id.generation { return 0; }
         return slot.row;
+    }
+
+    // Dormancy never changes component flags, render visibility or pool lifetime state.
+    fn ak_region_awake(world: &AkWorld, id: AkEntityId) -> Bool {
+        let sim: &AkSimRegions = &world.simulation;
+        if sim.stats.sources == 0 || id.index == 0 || cast<USize>(id.index) > len(&sim.slots) { return true; }
+        let slot: USize = sim.slots[cast<USize>(id.index)-1];
+        if slot == 0 { return true; }
+        let m: &AkSimMember = &sim.members[slot-1];
+        return m.stamp != sim.stamp || m.id.generation != id.generation || m.pinned || m.mask != 0;
     }
 
     fn ak_ecs_id_at(world: &AkWorld, row: USize) -> AkEntityId {
@@ -272,6 +317,13 @@ native {
             world.slots[cast<USize>(next) - 1].row = cast<U32>(i + 1);
         }
         resize(&mut world.order, end);
+        let count_: USize = len(&world.regions);
+        for i in 0..count_ {
+            if world.regions[i] != id.index { continue; }
+            for j in i+1..count_ { world.regions[j-1] = world.regions[j]; }
+            resize(&mut world.regions,count_-1);
+            break;
+        }
         ak_vfx_forget(&mut world.trails,cast<USize>(id.index)-1);
         ak_vfx_forget(&mut world.decals,cast<USize>(id.index)-1);
         resize(&mut world.tree,0);

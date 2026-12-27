@@ -170,10 +170,25 @@ native {
         world.hierarchy = zero<AkTreeJobs>();
         let n: USize = len(&world.order);
         resize(&mut world.tree,0);
+        resize(&mut world.regions,0);
         let mut linked: Bool = false;
         for i in 0..n {
             let at: USize = cast<USize>(world.order[i])-1;
             if len(&world.entities[at].terrain.palette) != 0 && !ak_palette_valid(&*world,at) { return false; }
+            let region: AkRegionSource = world.entities[at].region;
+            if region.mode != 0 {
+                if !ak_region_valid(region) || (world.entities[at].components & U32(1)) == 0 || world.entities[at].family.detail != 0 { return false; }
+                if region.mode < 4 {
+                    let mut pos: USize = len(&world.regions);
+                    if pos >= 32 { return false; }
+                    push(&mut world.regions,world.order[i]);
+                    while pos != 0 && world.entities[cast<USize>(world.regions[pos-1])-1].region.priority < region.priority {
+                        world.regions[pos] = world.regions[pos-1];
+                        pos = pos-1;
+                    }
+                    world.regions[pos] = world.order[i];
+                }
+            }
             world.entities[at].family.depth = 0;
             world.entities[at].family.children = 0;
             world.entities[at].family.grass = 0;

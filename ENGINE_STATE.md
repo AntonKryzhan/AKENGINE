@@ -1,5 +1,13 @@
 # AK Engine State
 
+## WORLD2 · Independent streaming and simulation regions
+
+Select an object with a transform and use Add Component → World Region. Streaming adds an asset window to the camera. Simulation gates actors by horizontal distance. Stream + Sim combines both. Always tick keeps the selected actor running outside every circle. Up to 32 enabled sources follow world transforms. The command `region both 1 2 4 512 64 128` sets active, preload and retain radii in 1024 m cells, simulation radius and exit margin in metres, then priority (0–255). Streamed terrain uses the active radius in native terrain tiles.
+
+Overlapping windows share residency and activation budgets. The primary camera keeps its terrain ring. Extra visual tiles and remote controller collision patches have separate memory limits, up to 64 each. Player --stream-stats reports demand, clipping, controller overflow and actor transitions. Profile JSON includes per-tick region tests.
+
+Only scenes with a region component require AKSCENE 39. Without simulation sources, simulation stays global. Optional RGN1 save data preserves per-source hysteresis. Worldprobe, forestprobe, aiprobe and workspaceprobe --regions exercise budgets, terrain, dormancy, saves and editor history.
+
 ## Sky volumetrics and landscape palettes
 
 Sky → Volumetric Lighting exposes Lighting, Medium, God Rays and Reset. The Vulkan volume pass consumes scattering, light gains, anisotropy, shadow strength, tint, distance, fade, cloud shadow and slice count. Zero slices selects automatic quality. Graphics overrides and zero density are indicated in the panel.

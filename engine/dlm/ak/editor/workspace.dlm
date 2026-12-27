@@ -129,8 +129,8 @@ native {
     }
 
     fn ak_section(id: USize) -> Utf8 {
-        let names: Array<Utf8,18> = array<Array<Utf8,18>>("Object","Transform","Mesh Renderer","Camera","Light","Sprite",
-            "Material","Animation","Particles","Behaviour","Physics","World cell","Bounds","Rect Transform","Health","Weapon","Object Pool","Scripts");
+        let names: Array<Utf8,19> = array<Array<Utf8,19>>("Object","Transform","Mesh Renderer","Camera","Light","Sprite",
+            "Material","Animation","Particles","Behaviour","Physics","World cell","Bounds","Rect Transform","Health","Weapon","Object Pool","Scripts","World Region");
         return names[id];
     }
 
@@ -173,7 +173,7 @@ native {
         let filter: Bool = ak_inspect_filtering(app);
         if ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) == 0 { return; }
         let entity: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1];
-        for section in 0..18 {
+        for section in 0..19 {
             if section == 7 && (entity.modules & U32(262144)) != 0 { continue; }
             if section == 13 && entity.widget.kind != 0 {
                 if !filter || ak_inspect_match(app,"Rect Transform") { push(&mut result,USize(913)); }
@@ -185,14 +185,20 @@ native {
             if section == 10 && ak_physics_body_slot(&app.doc.live.scene.physics,app.doc.live.selected) >= len(&app.doc.live.scene.physics.bodies) { continue; }
             if (section == 11 || section == 12) && (entity.modules & (U32(1) << cast<U32>(section))) == 0 { continue; }
             if section >= 14 {
-                if section == 14 || section == 15 {
+                if section == 14 || section == 15 || section == 18 {
+                    if section == 18 && entity.region.mode == 0 { continue; }
                     if (section == 14 && entity.health.maximum == 0.0) || (section == 15 && entity.weapon.magazine == 0) { continue; }
                     let mut first: USize = 282; let mut count: USize = 12;
                     if section == 15 { first = 850; count = 25; }
+                    if section == 18 { first = 820; count = 7; }
                     let all: Bool = !filter || ak_inspect_match(app,ak_section(section));
                     let mut shown: Bool = false;
                     for k in 0..count {
                         let mut f: USize = first+k;
+                        if section == 18 && k != 0 {
+                            let kind: U32 = entity.region.mode & ~U32(8);
+                            if kind == 4 || (kind == 1 && (f == 824 || f == 825)) || (kind == 2 && f <= 823) { continue; }
+                        }
                         if k == 24 { f = 886; }
                         if !all && !ak_inspect_match(app,ak_stat_label(f)) { continue; }
                         if !shown { push(&mut result,900+section); shown = true; }
@@ -659,7 +665,8 @@ native {
                     }
                     if ak_module_switch(section) {
                         right = right-39;
-                        let off: Bool = (entity.modules & (U32(1) << cast<U32>(section))) != 0;
+                        let mut off: Bool = (entity.modules & (U32(1) << cast<U32>(section))) != 0;
+                        if section == 18 { off = (entity.region.mode & U32(8)) != 0; }
                         if off { ak_ink_center(canvas,AkRect(right,y,38,27),utf8_bytes("Off"),14,0xffffad83); }
                         else { ak_ink_center(canvas,AkRect(right,y,38,27),utf8_bytes("On"),14,0xff80e2c6); }
                     }
@@ -680,7 +687,9 @@ native {
                 else {
                     let stat: Buffer<U8> = ak_stat_text(entity,field_);
                     ak_chrome_box(canvas,cell,0xff19202a);
-                    ak_ui_text(canvas,AkRect(cell.x+6,y,cell.w-8,26),slice(&stat,0,len(&stat)),15,0xff9bddd7);
+                    let mut width: I32 = cell.w-8;
+                    if field_ == 820 { width = width-18; ak_symbol(canvas,cell.x+cell.w-20,y+5,93,0xff9bddd7); }
+                    ak_ui_text(canvas,AkRect(cell.x+6,y,width,26),slice(&stat,0,len(&stat)),15,0xff9bddd7);
                 }
                 continue;
             }
@@ -932,7 +941,7 @@ native {
         let changed: Bool = ak_ground_update(&mut app.doc.library,&app.doc.live.scene.world,eye,enabled,app.view.focus,orbit);
         if app.play.active {
             ak_forest_sync(&mut app.doc.live.scene.world,&app.doc.library,eye);
-            ak_ground_support(&app.doc.library,&app.doc.live.scene.world,&mut app.doc.live.scene.characters);
+            ak_ground_support_scene(&app.doc.library,&mut app.doc.live.scene);
         }
         return changed;
     }

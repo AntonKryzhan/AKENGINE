@@ -218,7 +218,146 @@ native {
         return ak_raster_save(&canvas.frame,utf8_bytes(name)) == 0;
     }
 
+    fn area_object(w: &mut AkWorld, cell: I64, kind: U32, mesh: Utf8) -> AkEntityId {
+        let id: AkEntityId = ak_ecs_create(w,buffer<U8>(0));
+        let e: &mut AkEntity = &mut w.entities[cast<USize>(id.index)-1];
+        ak_ecs_set_transform(e,AkEulerTransform(zero<AkVec3>(),zero<AkVec3>(),AkVec3(1.0,1.0,1.0)));
+        ak_ecs_set_position(e,AkWorldPosition(AkWorldCell(cell,0,0),0.0,0.0,0.0),true);
+        if kind != 0 { e.region = AkRegionSource(kind,0,0,1,80.0,8.0,64); }
+        if len(utf8_bytes(mesh)) != 0 {
+            ak_ecs_set_mesh(e,AkEntityMesh(ak_text_copy(utf8_bytes(mesh)),ak_text_copy(utf8_bytes("builtin:default"))));
+        }
+        return id;
+    }
+
+    fn check_area_stream() -> I32 {
+        let mut w: AkWorld = zero<AkWorld>();
+        let a: AkEntityId = area_object(&mut w,-20,1,"");
+        let b: AkEntityId = area_object(&mut w,20,3,"");
+        w.entities[1].region.priority = 128;
+        area_object(&mut w,40,2,"");
+        area_object(&mut w,0,0,"builtin:cube");
+        area_object(&mut w,-20,0,"builtin:pine");
+        area_object(&mut w,20,0,"builtin:cube");
+        area_object(&mut w,40,0,"asset:missing-never-request.obj");
+        if !ak_tree_build(&mut w) || len(&w.regions) != 3 || w.regions[0] != b.index { return 70; }
+        let eye: AkWorldPosition = zero<AkWorldPosition>();
+        let settings: AkProjectSettings = ak_settings_default();
+        let source: AkAssetSource = ak_asset_source_open(utf8_bytes(""),utf8_bytes(""));
+        let mut s: AkResidency = ak_residency_create(&w,&settings);
+        s.grid.config.activate_limit = 2; s.grid.config.evict_limit = 1;
+        ak_residency_update(&mut s,&source,&w,eye,true);
+        if !s.grid.stats.limited || s.grid.stats.activated != 2 || s.grid.stats.origins != 2 ||
+            s.library.bindings[3].mesh == 0 || s.library.bindings[5].mesh == 0 || s.library.bindings[4].mesh != 0 { return 71; }
+        ak_residency_drain(&mut s,&source,&w,eye);
+        if s.issue.status != 0 || s.grid.stats.active != 3 || len(&s.bound) != 3 ||
+            s.library.bindings[4].mesh == 0 || s.library.bindings[6].mesh != 0 || s.stream.stats.failed != 0 { return 72; }
+        if ak_residency_update(&mut s,&source,&w,eye,true) { return 73; }
+        w.entities[1].position.value.cell.x = -20;
+        ak_residency_drain(&mut s,&source,&w,eye);
+        if s.grid.stats.active != 2 || s.grid.stats.shared != 1 || s.library.bindings[5].mesh != 0 { return 74; }
+        w.entities[0].position.value.cell.x = -19;
+        ak_residency_drain(&mut s,&source,&w,eye);
+        if s.grid.stats.shared != 0 || s.library.bindings[4].mesh == 0 || s.grid.stats.active != 2 { return 75; }
+        if !ak_ecs_destroy(&mut w,b) { return 76; }
+        let next: AkEntityId = area_object(&mut w,40,0,"");
+        if next.index != b.index || next.generation == b.generation { return 77; }
+        ak_residency_drain(&mut s,&source,&w,eye);
+        if s.grid.stats.origins != 1 || s.grid.stats.retained != 1 || s.grid.stats.active != 1 { return 78; }
+        if !ak_ecs_destroy(&mut w,a) { return 79; }
+        ak_residency_drain(&mut s,&source,&w,eye);
+        if s.grid.stats.origins != 0 || len(&s.grid.live) != 1 || s.issue.status != 0 { return 80; }
+        return 0;
+    }
+
+    fn check_area_budget() -> I32 {
+        let mut w: AkWorld = zero<AkWorld>();
+        for i in 0..8 {
+            area_object(&mut w,cast<I64>(i)*27-100,1,"");
+            w.entities[i].region = AkRegionSource(1,10,12,13,50.0,0.0,cast<U32>(i));
+        }
+        for i in 0..240 { area_object(&mut w,cast<I64>(i)-120,0,"builtin:cube"); }
+        if !ak_tree_build(&mut w) { return 81; }
+        let mut grid: AkWorldPartition = ak_partition_create(AkPartitionConfig(1024.0,1,2,3,7,9));
+        ak_partition_sync(&mut grid,&w);
+        let mut eye: AkWorldPosition = zero<AkWorldPosition>();
+        eye.cell.x = 1000;
+        for pass in 0..3 {
+            ak_partition_sources(&mut grid,&w);
+            let mut steps: U64 = 0;
+            while ak_partition_update(&mut grid,eye,steps) {
+                steps = steps+1;
+                if steps > 40 || grid.stats.activated > 7 || grid.stats.evicted > 9 { return 82; }
+                for j in 0..len(&grid.live) {
+                    let k: USize = grid.live[j];
+                    if j > 0 && ak_partition_before(&grid.cells[k],&grid.cells[grid.live[j-1]]) { return 83; }
+                    grid.cells[k].ready = true;
+                }
+            }
+            ak_partition_summary(&mut grid);
+            if pass == 1 {
+                if len(&grid.live) != 0 { return 84; }
+            } else if len(&grid.live) != 200 || grid.stats.active != 168 || grid.stats.resident != 32 ||
+                grid.stats.shared != 0 || grid.stats.queued != 0 { return 85; }
+            for i in 0..8 {
+                if pass == 0 { w.entities[i].position.value.cell.x = 2000; }
+                else { w.entities[i].position.value.cell.x = cast<I64>(i)*27-100; }
+            }
+        }
+        return 0;
+    }
+
+    fn check_area_records() -> Bool {
+        let mut file: Buffer<U8> = ak_text_copy(utf8_bytes("AKSCENE 39\nentity 57 4 \"Source\" 0 0 0 0 0 0 1 1 1\n"));
+        let start: USize = len(&file);
+        let valid: Slice<U8> = utf8_bytes("region 57 4 3 0 2 4 20 1 255\n");
+        ak_text_append(&mut file,valid);
+        let good: AkSceneLoad = ak_scene_parse(slice(&file,0,len(&file)));
+        if good.status != 0 || len(&good.scene.world.regions) != 1 || good.scene.world.regions[0] != 1 { return false; }
+        ak_text_append(&mut file,valid);
+        let duplicate: AkSceneLoad = ak_scene_parse(slice(&file,0,len(&file)));
+        if duplicate.status == 0 { return false; }
+        let bad: Array<Utf8,6> = array<Array<Utf8,6>>("region 57 3 3 0 2 4 20 1 255","region 57 4 5 0 2 4 20 1 255",
+            "region 57 4 3 -1 2 4 20 1 255","region 57 4 3 3 2 4 20 1 255","region 57 4 3 0 2 4 20 1 256","region 57 4 3 0 2 4 20 1");
+        for i in 0..6 {
+            resize(&mut file,start);
+            ak_text_append(&mut file,utf8_bytes(bad[i]));
+            let invalid: AkSceneLoad = ak_scene_parse(slice(&file,0,len(&file)));
+            if invalid.status == 0 { return false; }
+        }
+        return true;
+    }
+
+    fn check_area_play() -> I32 {
+        let mut doc: AkDocument = zero<AkDocument>();
+        let pos: AkWorldPosition = ak_world_make(20480.0,0.0,0.0,1024.0);
+        if !ak_edit_new(&mut doc,false) || !ak_edit_create(&mut doc,2,pos,utf8_bytes("builtin:cube")) { return 86; }
+        let slot: USize = cast<USize>(doc.live.selected.index)-1;
+        doc.live.scene.world.entities[slot].region = ak_region_default(3);
+        if !ak_tree_build(&mut doc.live.scene.world) { return 87; }
+        let mut encoded: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&doc.live.scene,&mut encoded) != 0 { return 88; }
+        let load_: AkSceneLoad = ak_scene_parse(slice(&encoded,0,len(&encoded)));
+        if load_.status != 0 || len(&load_.scene.world.regions) != 1 { return 89; }
+        let mut play: AkPlaySession = zero<AkPlaySession>();
+        if !ak_play_start(&mut play,&mut doc) || len(&play.original_assets) != 1 ||
+            play.resident.grid.stats.origins != 1 || doc.library.bindings[slot].mesh == 0 ||
+            !ak_play_advance(&mut play,&mut doc,zero<AkCharacterInput>()) || !ak_play_stop(&mut play,&mut doc,false) { return 90; }
+        let mut restored: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&doc.live.scene,&mut restored) != 0 ||
+            !ak_text_equal(slice(&encoded,0,len(&encoded)),slice(&restored,0,len(&restored))) ||
+            len(&play.original_assets) != 0 || doc.library.bindings[slot].mesh == 0 { return 91; }
+        return 0;
+    }
+
     fn main() -> I32 {
+        let stream: I32 = check_area_stream();
+        if stream != 0 { return stream; }
+        let budget: I32 = check_area_budget();
+        if budget != 0 { return budget; }
+        if !check_area_records() { return 92; }
+        let play_area: I32 = check_area_play();
+        if play_area != 0 { return play_area; }
         if !check_terrain_lods() { return 66; }
         let result: I32 = check_rules();
         if result != 0 { return result; }

@@ -9,6 +9,7 @@ native {
     record AkCellDemand repr(C) { priority: U32; draw: Bool; }
     record AkForestStream repr(C) {
         slots: Buffer<USize>; demand: Buffer<U8>; eye: AkWorldPosition; ready: Bool; far: F32;
+        observers: Buffer<AkWorldPosition>;
     }
 
     fn ak_forest_asset(path: Slice<U8>) -> Bool {
@@ -42,7 +43,20 @@ native {
 
     fn ak_forest_update(f: &mut AkForestStream, world: &AkWorld, camera: AkWorldPosition, dirty: Bool) -> Bool {
         if len(&f.slots) == 0 { return false; }
-        if f.ready && !dirty && ak_geo_length_squared(ak_world_relative(camera,f.eye,1024.0)) < 1024.0 { return false; }
+        let mut refresh: Bool = dirty || !f.ready || ak_geo_length_squared(ak_world_relative(camera,f.eye,1024.0)) >= 1024.0;
+        let mut count: USize = 0;
+        for i in 0..len(&world.regions) {
+            let anchor: &AkEntity = &world.entities[cast<USize>(world.regions[i])-1];
+            if (anchor.region.mode & U32(9)) != 1 || !ak_life_active(anchor) { continue; }
+            let point: AkWorldPosition = ak_ecs_position(anchor);
+            if count == len(&f.observers) { push(&mut f.observers,point); refresh = true; }
+            else if dirty || ak_geo_length_squared(ak_world_relative(point,f.observers[count],1024.0)) >= 1024.0 {
+                f.observers[count] = point; refresh = true;
+            }
+            count = count+1;
+        }
+        if count != len(&f.observers) { resize(&mut f.observers,count); refresh = true; }
+        if !refresh { return false; }
         f.ready = true; f.eye = camera;
         let mut changed: Bool = false;
         for i in 0..len(&f.slots) {
@@ -53,7 +67,13 @@ native {
             let scale: AkVec3 = e.transform.value.scale;
             let range: F32 = f.far+8.0*ak_geo_length(scale);
             let old: U8 = f.demand[slot];
-            let level: U8 = ak_forest_demand(delta.x*delta.x+delta.z*delta.z,range,old);
+            let mut level: U8 = ak_forest_demand(delta.x*delta.x+delta.z*delta.z,range,old);
+            for j in 0..count {
+                if level == 2 { break; }
+                let d: AkVec3 = ak_world_relative(ak_ecs_position(e),f.observers[j],1024.0);
+                let next: U8 = ak_forest_demand(d.x*d.x+d.z*d.z,range,old);
+                if next > level { level = next; }
+            }
             if old != level { changed = true; f.demand[slot] = level; }
         }
         return changed;
@@ -64,7 +84,7 @@ native {
         grid: AkWorldPartition; stream: AkStreaming; library: AkMeshLibrary; issue: AkRenderIssue;
         links: Buffer<AkDrawLink>; bound: Buffer<USize>; meshes: Buffer<USize>; textures: Buffer<USize>; texture_parts: Buffer<USize>;
         texture_ids: Buffer<AkResourceHandle>; material_keys: Buffer<USize>; builtin_orders: Buffer<AkMeshOrder>; scratch: AkArena;
-        terrain_slots: Buffer<USize>; terrain_paint: Buffer<USize>; permanent_textures: USize;
+        terrain_owners: Buffer<USize>; terrain_slots: Buffer<USize>; terrain_paint: Buffer<USize>; permanent_textures: USize;
         costs: AkFrameCosts;
         textures_changed: Bool; pressure: Bool; waiting: Bool; refresh: Bool;
     }
@@ -117,11 +137,13 @@ native {
         state.forest.demand = buffer<U8>(len(&world.entities));
         state.library.selection.enabled = true;
         resize(&mut state.library.selection.lights,0);
+        resize(&mut state.terrain_owners,0);
         for i in 0..len(&world.order) {
             let id: U32 = world.order[i];
             let slot: USize = cast<USize>(id)-1;
             let e: &AkEntity = &world.entities[slot];
             if (e.components & U32(5)) == 5 { state.forest.far = ak_geo_max_scalar(state.forest.far,e.camera.far); }
+            if e.terrain.cells != 0 { push(&mut state.terrain_owners,slot); }
             state.forest.demand[slot] = 3;
             if (e.components & U32(17)) == 17 && e.script.kind == 0 && e.terrain.cells == 0 &&
                 ak_forest_asset(slice(&e.mesh.mesh,0,len(&e.mesh.mesh))) {
@@ -245,6 +267,8 @@ native {
         resize(&mut state.library.meshes,len(&state.builtin_orders));
         resize(&mut state.library.textures,state.permanent_textures);
         resize(&mut state.library.materials,1);
+        // The procedural pine override indexes the just-retired material table.
+        state.library.pine_default = 0; state.library.pine_enabled = false;
         resize(&mut state.library.sprite_slots,0);
         state.library.animated = false;
         state.library.particles = false;
@@ -612,8 +636,8 @@ native {
         }
         // An active tile may reference several species outside the camera grid.
         // Keep their resource bindings alive, never the entire authoring cell.
-        for row in 0..len(&world.order) {
-            let root: USize = cast<USize>(world.order[row])-1;
+        for row in 0..len(&state.terrain_owners) {
+            let root: USize = state.terrain_owners[row];
             let t: &AkTerrain = &world.entities[root].terrain;
             if !t.streaming && (state.library.bindings[root].mesh == 0 || !ak_forest_present(t)) { continue; }
             for k in 0..len(&t.nodes)+2 {
@@ -668,6 +692,7 @@ native {
     fn ak_residency_update(state: &mut AkResidency, source: &AkAssetSource, world: &AkWorld,
         camera: AkWorldPosition, wait: Bool) -> Bool {
         let completed: Bool = ak_stream_poll(&mut state.stream,wait);
+        ak_partition_sources(&mut state.grid,world);
         let forest: Bool = ak_forest_update(&mut state.forest,world,camera,state.grid.dirty);
         let moved: Bool = ak_partition_update(&mut state.grid,camera,state.stream.frame) || forest;
         if moved { state.pressure = false; }
