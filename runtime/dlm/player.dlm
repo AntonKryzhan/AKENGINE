@@ -645,6 +645,7 @@ native {
             ak_player_metric(&mut line,utf8_bytes(" navPolys="),cast<U64>(len(&ai.mesh.polys)));
             ak_player_metric(&mut line,utf8_bytes(" navRegions="),cast<U64>(ai.mesh.regions));
             ak_prof_nav_metrics(&mut line,ak_prof_nav_snapshot(&ai.mesh,&ai.search),false);
+            ak_prof_ai_metrics(&mut line,ak_prof_ai_snapshot(ai),false);
             ak_player_metric(&mut line,utf8_bytes(" bakes="),ai.builds);
             ak_player_metric(&mut line,utf8_bytes(" paths="),ai.search.queries);
             ak_player_metric(&mut line,utf8_bytes(" unreachable="),ai.search.failed);
@@ -960,7 +961,7 @@ native {
                 scene.world.weather = weather;
                 if !redraw || profile.current.status == 2 {
                     ak_prof_stream(profile,&*state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_nav(profile,&game.ai.mesh,&game.ai.search); ak_prof_commit(profile,1);
+                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,1);
                 }
                 if !redraw {
                     next_draw = frame_start+ak_user_interval(&u.preferences);
@@ -1489,7 +1490,7 @@ native {
                 step = step+1;
                 if flow.mode != 0 {
                     ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_nav(profile,&game.ai.mesh,&game.ai.search); ak_prof_commit(profile,0);
+                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,0);
                     start_tick = start_tick+1;
                     if media.mixer.record_ {
                         let exact: F64 = media.fraction+dt*48000.0;
@@ -1560,7 +1561,7 @@ native {
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     ak_prof_end(profile,1,stream_start);
                     ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_nav(profile,&game.ai.mesh,&game.ai.search); ak_prof_commit(profile,0);
+                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,0);
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
@@ -1635,7 +1636,7 @@ native {
             let stream_start: U64 = ak_prof_start(&*profile);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
             ak_prof_end(profile,1,stream_start); ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-            ak_prof_nav(profile,&game.ai.mesh,&game.ai.search); ak_prof_commit(profile,3);
+            ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,3);
             if ak_player_stream_error(&state) { return 1; }
             if args.stream_stats && (summary || save_only) {
                 if len(&scene.world.regions) != 0 && len(&state.terrain_owners) != 0 {

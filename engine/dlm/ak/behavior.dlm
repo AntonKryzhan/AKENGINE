@@ -21,6 +21,17 @@ native {
         if e.agent.mode != 0 { p.y = p.y-e.agent.offset; }
         return p;
     }
+    // A segment entirely beyond one local slab cannot hit the box. Use
+    // the same projections as the shape cast, including a rounding margin
+    // at contacts. Edges, grazing hits and rounded shapes keep the exact cast.
+    fn ak_ai_outside(origin: AkVec3, travel: AkVec3, axis: AkVec3, extent: F32) -> Bool {
+        let start: F32 = ak_geo_dot(origin,axis);
+        if abs(start) <= extent { return false; }
+        let delta: F32 = ak_geo_dot(travel,axis);
+        let edge: F32 = extent+0.000002*(1.0+abs(start)+abs(delta));
+        return (start > edge && start+delta > edge) || (start < -edge && start+delta < -edge);
+    }
+
     fn ak_ai_sight(scene: &AkScene, mesh: &AkNavMesh, mind: &AkMind, target: AkVec3, limit: F32) -> Bool {
         let diff: AkVec3 = ak_geo_subtract(target,mind.position);
         let distance: F32 = ak_geo_length(diff);
@@ -31,8 +42,15 @@ native {
         if ak_geo_dot(forward,diff) < distance*cos(mind.agent.fov*0.00872664626) { return false; }
         let mut eye: AkVec3 = mind.position; eye.y = eye.y+mesh.profile.height*0.75;
         for i in 0..len(&mesh.volumes) {
-            let v: AkNavVolume = mesh.volumes[i];
-            if v.cost == 0.0 && v.owner == 0 && ak_pc_cast(v.shape,eye,diff,0.0,1.0).hit { return false; }
+            let v: &AkNavVolume = &mesh.volumes[i];
+            if v.cost != 0.0 || v.owner != 0 { continue; }
+            if v.shape.kind == 1 {
+                let box_: &AkPhysicsBox = &v.shape.box_;
+                let from: AkVec3 = ak_geo_subtract(eye,box_.center);
+                if ak_ai_outside(from,diff,box_.x,box_.extent.x) || ak_ai_outside(from,diff,box_.z,box_.extent.z) ||
+                    ak_ai_outside(from,diff,box_.y,box_.extent.y) { continue; }
+            }
+            if ak_pc_cast(v.shape,eye,diff,0.0,1.0).hit { return false; }
         }
         let hit: AkPhysicsHit = ak_physics_sweep(&scene.physics,ak_world_add_offset(mesh.origin,eye,1024.0),diff,0.0,14,mind.id);
         return !hit.hit || hit.entity.index == mind.target.index;
@@ -58,6 +76,11 @@ native {
 
     fn ak_ai_navigate_mode(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, key: USize,
         goal: AkVec3, stop: F32, share: Bool) -> U32 {
+        return ak_ai_navigate_sample(mind,mesh,search,key,goal,stop,share,zero<AkAiTrack>());
+    }
+
+    fn ak_ai_navigate_sample(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, key: USize,
+        goal: AkVec3, stop: F32, share: Bool, sample: AkAiTrack) -> U32 {
         let direct: AkVec3 = ak_geo_subtract(goal,mind.position);
         if ak_geo_length(ak_ai_flat(direct)) <= ak_pc_max(stop+0.0001,0.001) && abs(direct.y) <= mesh.profile.step+0.001 {
             mind.moving = 0; return 2;
@@ -112,18 +135,72 @@ native {
             if mind.route.method == 3 {
                 mind.field_goal = ak_nav_project(mesh,leg,mesh.profile.snap); mind.field_epoch = mesh.epoch;
             }
+            return ak_ai_follow(mind,mesh,search,stop,moved);
         }
-        return ak_ai_follow(mind,mesh,search,stop,moved);
+        return ak_ai_follow_sample(mind,mesh,search,stop,moved,sample);
     }
 
-    fn ak_ai_follow(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, stop: F32, moved: Bool) -> U32 {
+    // The sample is computed against a read-only graph. Zero status asks the
+    // owner to refresh a field or reattach an evicted route in request order.
+    record AkAiTrack repr(C) {
+        status: U32; cursor: USize; direction: AkVec3; stride: F32;
+        field: USize; sample: Bool; grounded: Bool; partial: Bool; retry: Bool;
+    }
+
+    fn ak_ai_track(m: &AkMind, mesh: &AkNavMesh, flow: &AkFlowCache, stop: F32, moved: Bool) -> AkAiTrack {
+        let mut out: AkAiTrack = zero<AkAiTrack>();
+        if m.route.status != 1 { return out; }
+        let count: USize = len(&m.route.points);
+        out.cursor = m.route.cursor;
+        if m.route.method == 3 && count != 0 {
+            if m.field_epoch != mesh.epoch { return out; }
+            let at: AkNavHit = ak_nav_ground(mesh,m.position);
+            out.grounded = at.poly != 0;
+            if at.poly != 0 && at.poly == m.field_goal.poly {
+                out.cursor = count-1;
+            } else {
+                let dir: AkVec3 = ak_flow_vector(mesh,flow,at.poly,m.position,m.field_goal);
+                if ak_geo_length_squared(dir) > 0.0001 {
+                    let end: AkVec3 = m.route.points[count-1];
+                    out.field = m.field_goal.poly; out.sample = true; out.direction = dir;
+                    out.stride = ak_pc_max(mesh.profile.cell,ak_geo_length(ak_ai_flat(ak_geo_subtract(end,m.position))));
+                    out.status = 1;
+                    return out;
+                }
+                if out.cursor != count-1 { return out; }
+            }
+        }
+        while out.cursor < count {
+            let final_: Bool = out.cursor+1 == count && !m.route.partial;
+            let to: AkVec3 = ak_geo_subtract(m.route.points[out.cursor],m.position);
+            let d: F32 = ak_geo_length(ak_ai_flat(to));
+            let mut tolerance: F32 = 0.001;
+            if final_ { tolerance = ak_pc_max(stop+0.0001,0.001); }
+            if d <= tolerance {
+                if final_ && moved { out.retry = true; out.status = 1; return out; }
+                out.cursor = out.cursor+1; continue;
+            }
+            out.direction = ak_geo_scale(ak_ai_flat(to),1.0/d);
+            out.stride = d;
+            if final_ { out.stride = d-stop; }
+            out.status = 1; return out;
+        }
+        if m.route.partial { out.partial = true; out.status = 1; }
+        else { out.status = 2; }
+        return out;
+    }
+
+    fn ak_ai_follow_sample(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, stop: F32, moved: Bool,
+        sample: AkAiTrack) -> U32 {
         if mind.route.status != 1 { return 3; }
         let count: USize = len(&mind.route.points);
-        if mind.route.method == 3 && count != 0 {
-            // The field follows the actual polygon after crowd separation, even
-            // when an agent was pushed sideways off the original funnel.
-            let end: AkVec3 = mind.route.points[count-1];
-            if mind.field_epoch != mesh.epoch {
+        let mut out: AkAiTrack = sample;
+        // An earlier decision can evict the sampled field in the same tick.
+        // The graph is fixed across this barrier and fields are deterministic.
+        if out.sample && ak_flow_lookup(mesh,&search.flow,out.field) == 0 { out.status = 0; }
+        if out.status == 0 {
+            if mind.route.method == 3 && count != 0 && mind.field_epoch != mesh.epoch {
+                let end: AkVec3 = mind.route.points[count-1];
                 mind.field_goal = ak_nav_project(mesh,end,mesh.profile.snap); mind.field_epoch = mesh.epoch;
                 if mind.field_goal.poly != 0 {
                     if search.quota != 0 && ak_flow_lookup(mesh,&search.flow,mind.field_goal.poly) == 0 &&
@@ -131,48 +208,40 @@ native {
                     ak_flow_field_prepare(mesh,&mut search.flow,mind.field_goal);
                 }
             }
-            let at: AkNavHit = ak_nav_ground(mesh,mind.position);
-            mind.grounded = at.poly != 0;
-            let dir: AkVec3 = ak_flow_vector(mesh,&search.flow,at.poly,mind.position,mind.field_goal);
-            if at.poly != 0 && at.poly == mind.field_goal.poly {
-                mind.route.cursor = count-1;
-            } else if ak_geo_length_squared(dir) > 0.0001 {
-                search.samples = search.samples+1;
-                mind.direction = dir; mind.facing = dir;
-                mind.stride = ak_pc_max(mesh.profile.cell,ak_geo_length(ak_ai_flat(ak_geo_subtract(end,mind.position))));
-                return 1;
-            } else if mind.route.cursor != count-1 {
-                // A bounded LRU can retire a field mid-route. Reattach from
-                // the current position once without displacing another field.
+            out = ak_ai_track(&*mind,mesh,&search.flow,stop,moved);
+            if out.status == 0 {
+                if count == 0 { return 3; }
+                let end: AkVec3 = mind.route.points[count-1];
                 let position: AkVec3 = mind.position; let partial: Bool = mind.route.partial;
+                mind.grounded = out.grounded;
                 if !ak_ai_admit(mind,search) { return 1; }
                 if !ak_nav_path_mode(mesh,search,position,end,&mut mind.route,0) { return 3; }
                 mind.route.partial = partial; search.fallback = search.fallback+1;
+                out = ak_ai_track(&*mind,mesh,&search.flow,stop,moved);
+                if out.status == 0 { return 3; }
             }
         }
-        let waypoints: USize = len(&mind.route.points);
-        while mind.route.cursor < waypoints {
-            let final_: Bool = mind.route.cursor+1 == waypoints && !mind.route.partial;
-            let to: AkVec3 = ak_geo_subtract(mind.route.points[mind.route.cursor],mind.position);
-            let d: F32 = ak_geo_length(ak_ai_flat(to));
-            let mut tolerance: F32 = 0.001;
-            if final_ { tolerance = ak_pc_max(stop+0.0001,0.001); }
-            if d <= tolerance {
-                if final_ && moved { mind.retry = mind.time; return 1; }
-                mind.route.cursor = mind.route.cursor+1; continue;
-            }
-            mind.direction = ak_geo_scale(ak_ai_flat(to),1.0/d);
-            mind.facing = mind.direction; mind.stride = d;
-            if final_ { mind.stride = d-stop; }
-            return 1;
-        }
-        if mind.route.partial { mind.route.status = 0; resize(&mut mind.detour,0); return 1; }
-        mind.moving = 0;
-        return 2;
+        if mind.route.method == 3 && count != 0 { mind.grounded = out.grounded; }
+        if out.sample { search.samples = search.samples+1; }
+        mind.route.cursor = out.cursor;
+        if out.retry { mind.retry = mind.time; }
+        if out.partial { mind.route.status = 0; resize(&mut mind.detour,0); }
+        if out.status == 2 { mind.moving = 0; }
+        if out.stride > 0.0 { mind.direction = out.direction; mind.facing = out.direction; mind.stride = out.stride; }
+        return out.status;
     }
 
-    fn ak_ai_leaf(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch, host: &mut AkScriptHost,
-                  index: USize, node: AkTask, entered: Bool, dt: F64) -> U32 {
+    fn ak_ai_follow(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, stop: F32, moved: Bool) -> U32 {
+        return ak_ai_follow_sample(mind,mesh,search,stop,moved,zero<AkAiTrack>());
+    }
+
+    // Private suspension codes 4 and 5 are consumed before publishing a BT status.
+    record AkAiCursor repr(C) {
+        key: USize; remaining: USize; status: U32; goal: AkVec3; stop: F32; share: Bool; code: U32; value: F64;
+    }
+
+    fn ak_ai_action(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, index: USize, node: AkTask,
+        entered: Bool, dt: F64, cursor: &mut AkAiCursor) -> U32 {
         let k: U32 = node.kind; let slot: USize = cast<USize>(node.slot);
         let value: F64 = node.value;
         if k == 8 {
@@ -190,13 +259,8 @@ native {
         }
         if k == 18 { return ak_ai_result(mind.board[slot] >= value); }
         if k == 19 {
-            if len(&host.instances) != 0 {
-                let mut msg: AkMessage = zero<AkMessage>();
-                msg.kind = 9; msg.code = cast<U32>(value); msg.source = ak_script_ref(mind.id);
-                msg.peer = ak_script_ref(mind.target); msg.channel = mind.agent.channel; msg.value = mind.board[slot];
-                if !ak_script_send(host,zero<AkScriptRef>(),msg) { return 0; }
-            }
-            mind.emitted = mind.emitted+1; return 2;
+            cursor.code = cast<U32>(value); cursor.value = mind.board[slot];
+            return 5;
         }
         let has: Bool = ak_ecs_row(&scene.world,mind.target) != 0;
         if k == 14 { return ak_ai_result(has); }
@@ -232,58 +296,120 @@ native {
             if k == 15 { mind.facing = ak_ai_flat(delta); return 2; }
             goal = ak_geo_add(goal,node.point);
         }
-        let share: Bool = mind.shared && k == 9;
-        return ak_ai_navigate_mode(mind,mesh,search,index+1,goal,stop,share);
+        cursor.goal = goal; cursor.stop = stop; cursor.share = mind.shared && k == 9;
+        return 4;
     }
 
     // Iterative depth-first evaluation. Reactive branches recheck their guards before resuming.
-    fn ak_ai_evaluate(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch, host: &mut AkScriptHost, dt: F64) -> Bool {
+    fn ak_ai_walk(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, dt: F64, base: USize, cursor: &mut AkAiCursor) -> Bool {
         let tasks: &Buffer<AkTask> = &scene.world.entities[cast<USize>(mind.id.index)-1].tasks;
         let count: USize = len(tasks);
-        if count == 0 || count != len(&mind.states) { return false; }
-        mind.serial = mind.serial+1; mind.active = 0;
+        if count == 0 || count > len(&mind.states)-base { return false; }
         let mut key: USize = 1; let mut child: USize = 0; let mut status: U32 = 0;
         let mut budget: USize = count*2;
+        if cursor.key == 0 {
+            mind.serial = mind.serial+1; mind.active = 0;
+        } else {
+            child = cursor.key; status = cursor.status; budget = cursor.remaining;
+            mind.states[base+child-1].status = status;
+            key = cast<USize>(tasks[child-1].parent);
+        }
         while key != 0 {
             if budget == 0 || key > count { return false; }
             budget = budget-1;
             let i: USize = key-1; let node: AkTask = tasks[i]; let k: U32 = node.kind;
             if child == 0 {
-                let entered: Bool = mind.states[i].status != 1 || mind.states[i].stamp+1 != mind.serial;
-                mind.states[i].stamp = mind.serial; mind.visits = mind.visits+1;
-                if entered { mind.states[i].resume = 0; mind.states[i].count = 0; }
+                let entered: Bool = mind.states[base+i].status != 1 || mind.states[base+i].stamp+1 != mind.serial;
+                mind.states[base+i].stamp = mind.serial; mind.visits = mind.visits+1;
+                if entered { mind.states[base+i].resume = 0; mind.states[base+i].count = 0; }
                 if ak_task_children(k) == 0 {
                     mind.active = key;
-                    status = ak_ai_leaf(mind,scene,mesh,search,host,i,node,entered,dt);
+                    status = ak_ai_action(mind,scene,mesh,base+i,node,entered,dt,cursor);
+                    if status >= 4 {
+                        cursor.key = key; cursor.remaining = budget; cursor.status = status;
+                        return true;
+                    }
                     if status == 0 { return false; }
                 } else {
-                    if k == 23 && entered { mind.states[i].until = mind.time+node.value; }
-                    let mut first: USize = mind.states[i].first;
-                    if (k == 1 || k == 2) && mind.states[i].resume != 0 { first = mind.states[i].resume; }
-                    if (k == 7 && mind.states[i].cooldown > mind.time) || (k == 23 && mind.time >= mind.states[i].until) { first = 0; }
+                    if k == 23 && entered { mind.states[base+i].until = mind.time+node.value; }
+                    let mut first: USize = mind.states[base+i].first;
+                    if (k == 1 || k == 2) && mind.states[base+i].resume != 0 { first = mind.states[base+i].resume; }
+                    if (k == 7 && mind.states[base+i].cooldown > mind.time) || (k == 23 && mind.time >= mind.states[base+i].until) { first = 0; }
                     if first != 0 { key = first; continue; }
                     status = 3;
                 }
             } else if k <= 4 {
                 let sequence: Bool = k == 1 || k == 3;
                 if (sequence && status == 2) || (!sequence && status == 3) {
-                    let next: USize = mind.states[child-1].next;
+                    let next: USize = mind.states[base+child-1].next;
                     if next != 0 { child = 0; key = next; continue; }
                 }
-                if status == 1 { mind.states[i].resume = child; }
+                if status == 1 { mind.states[base+i].resume = child; }
             } else if k == 5 && status != 1 { status = U32(5)-status; }
             else if k == 6 && status == 2 {
-                mind.states[i].count = wrapping_add(mind.states[i].count,U32(1));
-                if node.value == 0.0 || mind.states[i].count < cast<U32>(node.value) { status = 1; }
-            } else if k == 7 && status == 2 { mind.states[i].cooldown = mind.time+dt+node.value; }
-            mind.states[i].status = status;
+                mind.states[base+i].count = wrapping_add(mind.states[base+i].count,U32(1));
+                if node.value == 0.0 || mind.states[base+i].count < cast<U32>(node.value) { status = 1; }
+            } else if k == 7 && status == 2 { mind.states[base+i].cooldown = mind.time+dt+node.value; }
+            mind.states[base+i].status = status;
             child = key; key = cast<USize>(node.parent);
         }
         for i in 0..count {
-            if mind.states[i].stamp != mind.serial { mind.states[i].status = 0; }
+            if mind.states[base+i].stamp != mind.serial { mind.states[base+i].status = 0; }
         }
-        if mind.moving != 0 && mind.states[mind.moving-1].stamp != mind.serial { mind.moving = 0; }
+        if mind.moving != 0 && mind.states[base+mind.moving-1].stamp != mind.serial { mind.moving = 0; }
         mind.status = status; mind.time = mind.time+dt;
+        cursor.key = 0;
         return true;
+    }
+
+    fn ak_ai_signal(mind: &AkMind, host: &mut AkScriptHost, code: U32, value: F64) -> Bool {
+        if len(&host.instances) == 0 { return true; }
+        let mut msg: AkMessage = zero<AkMessage>();
+        msg.kind = 9; msg.code = code; msg.source = ak_script_ref(mind.id);
+        msg.peer = ak_script_ref(mind.target); msg.channel = mind.agent.channel; msg.value = value;
+        return ak_script_send(host,zero<AkScriptRef>(),msg);
+    }
+
+    fn ak_ai_resolve(mind: &mut AkMind, mesh: &AkNavMesh, search: &mut AkSearch, host: &mut AkScriptHost,
+        cursor: AkAiCursor, sample: AkAiTrack) -> U32 {
+        if cursor.status == 5 {
+            if !ak_ai_signal(&*mind,host,cursor.code,cursor.value) { return 0; }
+            mind.emitted = mind.emitted+1;
+            return 2;
+        }
+        return ak_ai_navigate_sample(mind,mesh,search,cursor.key,cursor.goal,cursor.stop,cursor.share,sample);
+    }
+
+    fn ak_ai_leaf(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch, host: &mut AkScriptHost,
+                  index: USize, node: AkTask, entered: Bool, dt: F64) -> U32 {
+        let mut cursor: AkAiCursor = zero<AkAiCursor>();
+        cursor.key = index+1;
+        let result: U32 = ak_ai_action(mind,scene,mesh,index,node,entered,dt,&mut cursor);
+        if result < 4 { return result; }
+        cursor.status = result;
+        return ak_ai_resolve(mind,mesh,search,host,cursor,zero<AkAiTrack>());
+    }
+
+    // Only the owner has access to the script queue, path budget and mutable
+    // search caches. Resume after the suspended leaf without replaying guards,
+    // board writes, random draws, counters or events.
+    fn ak_ai_finish(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch,
+        host: &mut AkScriptHost, dt: F64, suspended: AkAiCursor, prefetch: AkAiTrack) -> Bool {
+        let mut cursor: AkAiCursor = suspended;
+        let mut sample: AkAiTrack = prefetch;
+        while cursor.key != 0 {
+            cursor.status = ak_ai_resolve(mind,mesh,search,host,cursor,sample);
+            if cursor.status == 0 { return false; }
+            sample = zero<AkAiTrack>();
+            if !ak_ai_walk(mind,scene,mesh,dt,0,&mut cursor) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_ai_evaluate(mind: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch, host: &mut AkScriptHost, dt: F64) -> Bool {
+        if len(&mind.states) != len(&scene.world.entities[cast<USize>(mind.id.index)-1].tasks) { return false; }
+        let mut cursor: AkAiCursor = zero<AkAiCursor>();
+        if !ak_ai_walk(mind,scene,mesh,dt,0,&mut cursor) { return false; }
+        return ak_ai_finish(mind,scene,mesh,search,host,dt,cursor,zero<AkAiTrack>());
     }
 }

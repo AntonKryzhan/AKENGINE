@@ -1,7 +1,7 @@
 module ak.profile_export
 import ak.profile
 import ak.residency
-import ak.pathfinding
+import ak.ai_state
 
 native {
     fn ak_prof_stream(p: &mut AkProfile, state: &AkResidency) -> Unit {
@@ -56,6 +56,22 @@ native {
         p.current.memory.navigation = ak_prof_nav_snapshot(mesh,q);
     }
 
+    // Per-tick admissions and completed worker ranges are separate from
+    // NavMesh builds. Preserve the sample when all agents are dormant.
+    fn ak_prof_ai_snapshot(ai: &AkAiWorld) -> AkPerfAi {
+        if len(&ai.minds) == 0 { return zero<AkPerfAi>(); }
+        let s: &AkAiBatchStats = &ai.batch.stats;
+        return AkPerfAi(cast<U64>(len(&ai.minds)),cast<U64>(s.jobs.lanes),cast<U64>(s.jobs.ranges),
+            cast<U64>(s.jobs.items),cast<U64>(s.jobs.waves),cast<U64>(s.active),cast<U64>(s.decisions),
+            cast<U64>(s.follows),cast<U64>(s.ordered),cast<U64>(s.motion),cast<U64>(s.messages),
+            ai.batch.waves,ai.batch.evaluated,ai.batch.moved,ai.batch.ordered);
+    }
+    fn ak_prof_ai(p: &mut AkProfile, ai: &AkAiWorld) -> Unit {
+        if ak_prof_serial(&*p) == 0 { return; }
+        ak_prof_nav(p,&ai.mesh,&ai.search);
+        p.current.memory.ai = ak_prof_ai_snapshot(ai);
+    }
+
     fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
         ak_text_append(out,utf8_bytes(key)); ak_text_unsigned(out,value);
     }
@@ -65,6 +81,23 @@ native {
     fn ak_prof_nav_metric(out: &mut Buffer<U8>, json: Bool, name: Utf8, value: U64) -> Unit {
         if json { ak_prof_field(out,name,value); return; }
         push(out,U8(32)); ak_text_append(out,utf8_bytes(name)); push(out,U8(61)); ak_text_unsigned(out,value);
+    }
+    fn ak_prof_ai_metrics(out: &mut Buffer<U8>, s: AkPerfAi, json: Bool) -> Unit {
+        if s.agents == 0 { return; }
+        ak_prof_nav_metric(out,json,"aiLanes",s.lanes);
+        ak_prof_nav_metric(out,json,"aiRanges",s.ranges);
+        ak_prof_nav_metric(out,json,"aiItems",s.items);
+        ak_prof_nav_metric(out,json,"aiWaves",s.waves);
+        ak_prof_nav_metric(out,json,"aiActive",s.active);
+        ak_prof_nav_metric(out,json,"aiDecisions",s.decisions);
+        ak_prof_nav_metric(out,json,"aiFollows",s.follows);
+        ak_prof_nav_metric(out,json,"aiOrdered",s.ordered);
+        ak_prof_nav_metric(out,json,"aiMotion",s.motion);
+        ak_prof_nav_metric(out,json,"aiMessages",s.messages);
+        ak_prof_nav_metric(out,json,"aiTotalWaves",s.total_waves);
+        ak_prof_nav_metric(out,json,"aiTotalDecisions",s.total_decisions);
+        ak_prof_nav_metric(out,json,"aiTotalMotion",s.total_motion);
+        ak_prof_nav_metric(out,json,"aiTotalOrdered",s.total_ordered);
     }
     fn ak_prof_lod_metrics(out: &mut Buffer<U8>, s: AkPerfSimLod, json: Bool) -> Unit {
         if s.mode == 0 { return; }
@@ -160,6 +193,7 @@ native {
         }
         ak_prof_lod_metrics(out,m.lod,true);
         ak_prof_nav_metrics(out,m.navigation,true);
+        ak_prof_ai_metrics(out,m.ai,true);
         ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
         ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);

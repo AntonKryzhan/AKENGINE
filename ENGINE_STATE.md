@@ -1,5 +1,13 @@
 # AK Engine State
 
+## SIM2 · Parallel AI batches
+
+Play and Player use the existing frame worker pool. Automatic sizing uses four lanes once the pool is active. Player accepts `--workers 0` for serial execution or `--workers 1` through `--workers 16`. AI keeps a single lane and small batches inline. No scene, save or script changes are required.
+
+WORLD2 and SIM1 select eligible agents first. Workers evaluate behavior trees, visibility and route samples in balanced waves of up to 1024 agents. Each range owns packed task state and a private signal list. The owner applies results in agent order, resumes suspended leaves and controls path admission, HPA* and flow caches, evictions and script delivery. A second pass computes avoidance, grounding, sweeps and turning. Transform and controller writes remain ordered, as do sweeps that can depend on an earlier collider rotation.
+
+CPU HUD shows active agents, lanes, ranges and ordered work. In `--stream-stats` and profile JSON, `aiDecisions`, `aiFollows` and `aiMotion` count worker results for decisions, intervening route samples and motion. `aiOrdered` counts agents requiring a path query, cache preparation or deferral. `aiMessages` counts queued messages. The `aiTotal*` counters accumulate across ticks. Compare serial and parallel state with `tools/aiprobe/test_ai.py`.
+
 ## SIM1 · Simulation LOD and tick budgets
 
 Nav → Sim LOD offers Off, AI and AI + scripts. Use `sim.lod ai 32 96 256 4 2 6 20 256 16 12` to set the three horizontal distances and exit margin in metres, three update periods in ticks, work units, path admissions and maximum extra delay. Near actors are eligible every tick. Defaults restores the old scene encoding. Only custom policies require AKSCENE 42. The optional AKSAVE01 section SLD1 persists deadlines, active time and outstanding path waits.

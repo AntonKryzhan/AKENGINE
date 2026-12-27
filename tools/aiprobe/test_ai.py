@@ -307,6 +307,79 @@ def test(work):
         edit(temp, reject=True)
 
 
+def test_ai_batches(work):
+    base, scene = work / "batch-base.akscene", work / "batch.akscene"
+    edited, played = work / "batch-editor.akscene", work / "batch-player.akscene"
+    checkpoint, restored, profile = work / "batch.aksave", work / "restored.aksave", work / "batch.json"
+    # Interleave shared routes, private RNG and resumable board writes. The
+    # odd population exercises partial final ranges in the job pool.
+    count, ticks = 257, 64
+    entities = SCENE.replace("AKSCENE 6", "AKSCENE 25").splitlines()
+    records = ["navsource 1 1 1 40 40 1 1"]
+    for i in range(count):
+        k = i + 6
+        x, z = (i // 2) % 8 - 12, (i // 16) - 8
+        if i % 2:
+            x += 16
+        entities.append(f'entity {k} 1 "Batch{i}" {x} 0 {z} 0 0 0 1 1 1')
+        records.append(f"agent {k} 1 1 5 4 1 3.5 15 0.15 40 360 360 0.25 0")
+        nodes = [(1, 0, 0), (14, 1, 0)]
+        if i % 2:
+            nodes.extend(((15, 1, 0), (16, 1, 0), (6, 1, 3), (17, 5, 2), (18, 1, 6)))
+        else:
+            nodes.append((20, 1, 3) if i % 16 == 0 else (9, 1, 0))
+        nodes.extend(((19, 1, k), (8, 1, 0.125)))
+        records.extend(f"task {k} 1 {kind} {parent} 2 {value} 0 0 0 0 0" for kind, parent, value in nodes)
+    base.write_text("\n".join(entities + records) + "\n", encoding="utf-8")
+    for method, policy in (("hpa", "off"), ("flow", "ai 4 8 12 1 2 4 8 96 8 12")):
+        edit(base, "nav.tiles on 32 2 96 16", f"nav.routing {method} 4", f"sim.lod {policy}", save=scene)
+        edit(scene, f"simulate {ticks}", save=edited)
+        expected = None
+        for workers in (0, 1, 4, 4):
+            output = run(PLAYER, scene, "--ticks", str(ticks), "--workers", str(workers), "--stream-stats",
+                         "--profile", profile, "--save", played, "--save-game", checkpoint)
+            stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", output)}
+            assert stats["agents"] == count and stats["btEvents"] > 0 and not stats["unreachable"]
+            if method == "flow":
+                assert stats["flowSamples"] and stats["simLodStalls"] and stats["simLodPostponed"]
+            else:
+                assert stats["hpaSearches"] and "simLodMode" not in stats
+            state = played.read_bytes()
+            assert edited.read_bytes() == state
+            # Compare the complete state, including RNG, BT resume indices,
+            # route points and SIM1 deadlines, against serial execution.
+            actual = (state, checkpoint.read_bytes(),
+                      {k: v for k, v in stats.items() if k.startswith(("bt", "simLod", "flow", "hpa"))})
+            if expected is not None:
+                assert actual == expected, (method, workers)
+            expected = actual
+            samples = [r for r in json.loads(profile.read_bytes())["akProfile"]["samples"] if r["kind"] == "tick"]
+            assert len(samples) == ticks
+            fields = {k: v for k, v in stats.items() if k.startswith("ai")}
+            assert fields["aiActive"] == count and fields == {k: samples[-1][k] for k in fields}
+            for name in ("Waves", "Decisions", "Motion", "Ordered"):
+                assert fields["aiTotal" + name] == sum(s["ai" + name] for s in samples)
+            if workers <= 1:
+                assert not any(fields["aiTotal" + name] for name in ("Waves", "Decisions", "Motion"))
+            if workers == 4:
+                assert fields["aiTotalWaves"] and fields["aiTotalDecisions"] and fields["aiTotalMotion"]
+                assert any(s["aiLanes"] == workers and s["aiRanges"] > s["aiWaves"] for s in samples)
+                assert fields["aiTotalOrdered"]
+                if policy != "off":
+                    assert any(s["aiFollows"] for s in samples)
+        # Tiled routes are rebuilt after load. Each worker configuration
+        # must consume the same saved decisions while warming its own cache.
+        resumed = None
+        for workers in (0, 4):
+            run(PLAYER, scene, "--ticks", "24", "--workers", str(workers), "--load-game", checkpoint,
+                "--save", played, "--save-game", restored)
+            actual = played.read_bytes(), restored.read_bytes()
+            assert actual[0] != state and actual[1] != expected[1]
+            if resumed is not None:
+                assert actual == resumed
+            resumed = actual
+
+
 def test_crowd(work):
     scene, a, b = work / "crowd.akscene", work / "a.akscene", work / "b.akscene"
     entities = ['AKSCENE 25', 'name "Crowd"', 'entity 1 1 "Floor" 0 0 0 0 0 0 1 1 1']
@@ -335,5 +408,6 @@ def test_crowd(work):
 with tempfile.TemporaryDirectory() as folder:
     test(Path(folder))
     test_sim_lod(Path(folder))
+    test_ai_batches(Path(folder))
     test_crowd(Path(folder))
 print("S63-S66 editor, Behavior Tree, NavMesh, player and AKPAK passed")

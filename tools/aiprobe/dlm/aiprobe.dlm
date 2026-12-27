@@ -967,7 +967,113 @@ native {
         return 0;
     }
 
+    // The first actor turns a long box across the second actor's sweep.
+    // The last actor is a driven character and must receive the desired speed.
+    fn probe_batch_bodies(lanes: USize) -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let mut ai: AkAiWorld = zero<AkAiWorld>();
+        let mut workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        let mut jobs: AkJobStats = zero<AkJobStats>();
+        ak_jobs_prepare(&mut workers,lanes+1,96);
+        scene.physics = ak_physics_default();
+        ai_plane(&mut scene,AkNavSource(1,44.0,35.0,1.0,1.0),zero<AkVec3>(),0.0);
+        for i in 0..96 {
+            let mut p: AkVec3 = AkVec3(-12.0+cast<F32>(i%12)*0.07,0.0,5.0+cast<F32>(i/12)*0.23);
+            if i == 0 { p = zero<AkVec3>(); }
+            if i == 1 { p = AkVec3(-1.9,0.0,0.0); }
+            if i == 95 { p = AkVec3(10.0,0.0,0.0); }
+            ai_plane(&mut scene,zero<AkNavSource>(),p,0.0);
+            scene.world.entities[i+1].agent = ak_agent_default();
+            push(&mut scene.world.entities[i+1].tasks,ak_task_default(21,0));
+            if i != 0 && i != 95 { continue; }
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = ak_ecs_id_at(&scene.world,i+1); b.kind = 2; b.flags = 1; b.mass = 1.0;
+            b.position = ak_ecs_position(&scene.world.entities[i+1]);
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.kind = 1; c.flags = 1; c.extent = AkVec3(0.1,1.2,2.0); c.mask = 1; c.layer = 1;
+            if i == 95 { b.kind = 1; c.body = 1; c.kind = 3; c.radius = 0.25; c.half_height = 0.5; }
+            if !ak_physics_add_body(&mut scene.physics,b) || !ak_physics_add_collider(&mut scene.physics,c) { return 262; }
+        }
+        if !ak_character_add(&mut scene.characters,&mut scene.physics,1,1,
+            AkCharacterConfig(0.01,0.0,0.0,45.0,2.0,4.0,4.0,0.0,0.0,2,0),zero<AkVec3>()) ||
+            ak_ai_open(&mut ai,&scene) != 0 { return 263; }
+        ak_ai_index(&mut ai,&scene);
+        for i in 0..96 {
+            ai.minds[i].direction = AkVec3(1.0,0.0,0.0); ai.minds[i].stride = 2.0;
+            ai.minds[i].facing = AkVec3(1.0,0.0,0.0);
+        }
+        if !ak_ai_motion_jobs(&mut scene,&mut ai,&workers,&mut jobs,0.25,false,false,96) ||
+            ai.minds[1].velocity.x > 0.0 || ai.minds[95].velocity.x <= 0.0 ||
+            scene.characters.controllers[0].desired.x != ai.minds[95].velocity.x ||
+            (lanes != 0 && ai.batch.stats.motion != 96) || (lanes == 0 && jobs.waves != 0) { return 264; }
+        return 0;
+    }
+
+    fn probe_ai_batch() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        let mut game: AkGameState = zero<AkGameState>();
+        let mut workers: AkFrameWorkers = zero<AkFrameWorkers>();
+        let n: USize = 1103;
+        let dt: F64 = 0.125;
+        ak_jobs_prepare(&mut workers,5,n);
+        ai_plane(&mut scene,AkNavSource(1,20.0,12.0,1.0,1.0),zero<AkVec3>(),0.0);
+        let target: AkEntityId = ak_ecs_id_at(&scene.world,0);
+        for i in 0..n {
+            ai_plane(&mut scene,zero<AkNavSource>(),AkVec3(1.0,0.0,0.0),0.0);
+            let e: &mut AkEntity = &mut scene.world.entities[i+1];
+            e.agent = ak_agent_default(); e.goal = target; e.agent.channel = cast<U32>(i%256);
+            push(&mut e.tasks,ak_task_default(1,0));
+            let mut add: AkTask = ak_task_default(17,1);
+            add.value = cast<F64>(i+1);
+            push(&mut e.tasks,add);
+            let mut signal: AkTask = ak_task_default(19,1);
+            signal.value = 11.0;
+            push(&mut e.tasks,signal);
+            // Home suspends at the navigation service and completes immediately.
+            // Neither the Add nor the first Emit may be replayed on resume.
+            if i%2 == 0 { push(&mut e.tasks,ak_task_default(11,1)); }
+            push(&mut e.tasks,add);
+            signal.value = 12.0;
+            push(&mut e.tasks,signal);
+        }
+        if !ak_tree_build(&mut scene.world) || ak_ai_open(&mut game.ai,&scene) != 0 { return 254; }
+        resize(&mut game.host.instances,1);
+        for tick in 0..3 {
+            resize(&mut game.host.pending,0);
+            if !ak_ai_frame_jobs(&mut scene,&mut game,dt,&workers) { return 255; }
+            let stats: AkAiBatchStats = game.ai.batch.stats;
+            if stats.jobs.waves != 2 || stats.jobs.ranges <= 2 || stats.jobs.lanes != 4 ||
+                stats.decisions != n || stats.messages != 2*n || len(&game.host.pending) != 2*n { return 257; }
+            for i in 0..n {
+                let m: &AkMind = &game.ai.minds[i];
+                let end: F64 = cast<F64>((tick+1)*2*(i+1));
+                if m.board[0] != end || m.time != dt*cast<F64>(tick+1) || m.status != 2 ||
+                    m.emitted != cast<U64>(2*(tick+1)) || m.serial != cast<U64>(tick+1) { return 258; }
+                let a: AkMessage = game.host.pending[2*i].event;
+                let b: AkMessage = game.host.pending[2*i+1].event;
+                if a.code != 11 || b.code != 12 || a.value != end-cast<F64>(i+1) || b.value != end ||
+                    a.source.index != m.id.index || b.source.index != m.id.index || a.channel != m.agent.channel ||
+                    b.peer.index != target.index || a.peer.generation != target.generation { return 259; }
+            }
+        }
+        if game.ai.batch.waves != 6 || game.ai.batch.evaluated != cast<U64>(n*3) { return 260; }
+        // Exceed the shared mailbox partway through the second agent. Commit only
+        // the successful prefix, including the first signal of that agent.
+        resize(&mut game.host.pending,4093);
+        if ak_ai_frame_jobs(&mut scene,&mut game,dt,&workers) || game.host.fault != -83 ||
+            len(&game.host.pending) != 4096 || game.host.pending[4095].event.value != 14.0 ||
+            game.ai.minds[0].emitted != 8 || game.ai.minds[1].emitted != 7 || game.ai.minds[2].serial != 3 { return 261; }
+        os_console(utf8_bytes("Parallel BT pages, ordered script delivery, navigation resume and bounded queue passed\n"),false);
+        return 0;
+    }
+
     fn main() -> I32 {
+        let bodies: I32 = probe_batch_bodies(0);
+        if bodies != 0 { return bodies; }
+        let parallel_bodies: I32 = probe_batch_bodies(4);
+        if parallel_bodies != 0 { return parallel_bodies; }
+        let parallel: I32 = probe_ai_batch();
+        if parallel != 0 { return parallel; }
         let schedule: I32 = probe_sim_lod();
         if schedule != 0 { return schedule; }
         let debt: I32 = probe_sim_debt();

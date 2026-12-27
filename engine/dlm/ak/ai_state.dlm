@@ -15,10 +15,19 @@ native {
         detour: Buffer<AkNavKey>; blocked: U64; blocked_until: F64; blocked_at: AkNavKey;
         shared: Bool; field_goal: AkNavHit; field_epoch: U64;
         bin_x: I32; bin_z: I32; neighbor: USize; controller: USize; grounded: Bool;
-        position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool;
+        position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool; sensing: Bool;
     }
     record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; source: AkNavSource; }
+    record AkAiBatchStats repr(C) {
+        jobs: AkJobStats; active: USize; decisions: USize; follows: USize; ordered: USize; motion: USize; messages: USize;
+    }
+    record AkAiWork repr(C) { index: USize; slot: USize; decide: Bool; bypass: Bool; }
+    record AkAiBatch repr(C) {
+        stats: AkAiBatchStats; waves: U64; evaluated: U64; moved: U64; ordered: U64;
+        grid: Bool; heavy: USize; drivers: Buffer<USize>; work: Buffer<AkAiWork>;
+    }
     record AkAiWorld repr(C) {
+        batch: AkAiBatch;
         mesh: AkNavMesh; stream: AkNavStream; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
         running: Buffer<USize>; groups: Buffer<AkNavGroup>; tick: U64;
         bins: Buffer<USize>; watched: Buffer<AkNavWatch>; refresh: F64; builds: U64; changes: U64;
@@ -46,6 +55,9 @@ native {
             mind.random = wrapping_add(wrapping_mul(id.index,U32(747796405)),id.generation);
             let count: USize = len(&e.tasks);
             resize(&mut mind.states,count);
+            for j in 0..count {
+                if e.tasks[j].kind == 13 || e.tasks[j].kind == 20 { mind.sensing = true; break; }
+            }
             for j in 1..count {
                 let key: USize = count-j;
                 let p: USize = cast<USize>(e.tasks[key].parent)-1;

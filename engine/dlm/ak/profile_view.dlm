@@ -282,8 +282,10 @@ native {
             ak_prof_row(h,x,183,w,warning,&line);
         } else {
             let sim_lod: Bool = p.tab == 0 && s.memory.lod.mode != 0;
+            let agents: Bool = p.tab == 0 && s.memory.ai.agents != 0;
             let mut first: I32 = 117; let mut step: I32 = 22; let mut height: I32 = 20;
-            if sim_lod { first = 113; step = 18; height = 18; }
+            if sim_lod || agents { first = 113; step = 18; height = 18; }
+            if sim_lod && agents { first = 111; step = 15; height = 15; }
             for j in 0..4 {
                 let mut top: USize = 0;
                 for i in 1..32 { if times[i] > times[top] { top = i; } }
@@ -296,6 +298,20 @@ native {
                 resize(&mut line,0); ak_prof_label(&mut line,times[top]);
                 ak_pause_text(h,AkRect(x+w-78,y,78,height),14,5,ink,slice(&line,0,len(&line)));
                 times[top] = 0;
+            }
+            if agents {
+                let ai: AkPerfAi = s.memory.ai;
+                resize(&mut line,0);
+                ak_prof_value(&mut line,"AI  ",ai.active); ak_prof_value(&mut line,"/",ai.agents);
+                if ai.ranges == 0 { ak_text_append(&mut line,utf8_bytes("   Serial")); }
+                else {
+                    ak_prof_value(&mut line,"   Lanes  ",ai.lanes);
+                    ak_prof_value(&mut line,"   Ranges  ",ai.ranges);
+                }
+                if w >= 360 { ak_prof_value(&mut line,"   Ordered  ",ai.ordered); }
+                let mut y: I32 = 185;
+                if sim_lod { y = 168; }
+                ak_prof_row(h,x,y,w,ink,&line);
             }
             if sim_lod {
                 let lod: AkPerfSimLod = s.memory.lod;

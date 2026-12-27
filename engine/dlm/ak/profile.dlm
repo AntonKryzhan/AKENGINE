@@ -58,6 +58,11 @@ native {
         flow_uses: U64; flow_evicted: U64; flow_samples: U64;
         flat: U64; fallback: U64; bridges: U64; routing: U64;
     }
+    record AkPerfAi repr(C) {
+        agents: U64; lanes: U64; ranges: U64; items: U64; waves: U64;
+        active: U64; decisions: U64; follows: U64; ordered: U64; motion: U64; messages: U64;
+        total_waves: U64; total_decisions: U64; total_motion: U64; total_ordered: U64;
+    }
     record AkPerfSimLod repr(C) {
         mode: U64; budget: U64; delay: U64; path_budget: U64; tick: U64;
         near_: U64; medium: U64; distant: U64; background: U64; pinned: U64;
@@ -74,7 +79,7 @@ native {
         allocated: U64; freed: U64; vk: U64; local: U64; host: U64; images: U64; buffers: U64;
         blocks: U64; upload: U64; vertices: U64; batches: U64; triangles: U64;
         stream_sources: USize; shared_cells: USize; retained_cells: USize;
-        navigation: AkPerfNav;
+        navigation: AkPerfNav; ai: AkPerfAi;
         sim_sources: USize; awake: USize; dormant: USize; resumed: USize; suspended: USize; region_tests: USize;
         jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
         lod: AkPerfSimLod;
@@ -385,7 +390,10 @@ native {
         }
         p.current.stamp = now; p.current.serial = p.total+1; p.current.kind = kind;
         // Between ticks renders reuse the last snapshot. Stop must retire it even when the editor no longer ticks.
-        if kind == 2 && !p.current.prep.play && p.current.memory.lod.mode != 0 { p.current.memory.lod = zero<AkPerfSimLod>(); }
+        if kind == 2 && !p.current.prep.play {
+            if p.current.memory.lod.mode != 0 { p.current.memory.lod = zero<AkPerfSimLod>(); }
+            if p.current.memory.ai.agents != 0 { p.current.memory.ai = zero<AkPerfAi>(); }
+        }
         p.current.memory.process = p.rss;
         p.current.fps10 = p.rate.fps10;
         p.current.present_ns = p.rate.interval; p.current.present95 = p.rate.p95;

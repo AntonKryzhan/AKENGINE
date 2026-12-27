@@ -150,6 +150,38 @@ native {
         return 0;
     }
 
+    fn ai_batches() -> Bool {
+        let mut p: AkProfile = zero<AkProfile>();
+        let mut ai: AkAiWorld = zero<AkAiWorld>();
+        ak_prof_open(&mut p,0); p.visible = true;
+        resize(&mut ai.minds,256);
+        ai.batch.stats = AkAiBatchStats(AkJobStats(4,12,300,2,0),240,100,20,7,180,3);
+        ai.batch.waves = 40; ai.batch.evaluated = U64(4294967301); ai.batch.moved = 1000; ai.batch.ordered = 15;
+        ak_prof_ai(&mut p,&ai);
+        ak_prof_commit(&mut p,0);
+        let s: AkPerfAi = p.last_memory.ai;
+        if s.agents != 256 || s.lanes != 4 || s.ranges != 12 || s.items != 300 || s.waves != 2 || s.active != 240 ||
+            s.decisions != 100 || s.follows != 20 || s.ordered != 7 || s.motion != 180 || s.messages != 3 ||
+            s.total_waves != 40 || s.total_decisions != ai.batch.evaluated || s.total_motion != 1000 || s.total_ordered != 15 { return false; }
+        // Render-only frames hold the last tick. Stop retires counters without rewriting the ring.
+        let mut hud: AkHud = zero<AkHud>();
+        p.current.prep.play = true; p.current.memory.lod.mode = 1;
+        ak_prof_commit(&mut p,2);
+        ak_prof_overlay(&mut hud,&p,324,270);
+        if hud.layer.bounds.w == 0 || hud.layer.bounds.y+hud.layer.bounds.h > 270 { return false; }
+        ak_prof_commit(&mut p,2);
+        if p.samples[1].memory.ai.ranges != 12 || p.last_memory.ai.agents != 0 { return false; }
+        ai.batch.stats = zero<AkAiBatchStats>();
+        ak_prof_ai(&mut p,&ai);
+        if p.current.memory.ai.agents != 256 || p.current.memory.ai.ranges != 0 { return false; }
+        resize(&mut ai.minds,0);
+        ak_prof_ai(&mut p,&ai);
+        let mut out: Buffer<U8> = buffer<U8>(0);
+        ak_prof_ai_metrics(&mut out,p.current.memory.ai,false);
+        ak_prof_ai_metrics(&mut out,p.current.memory.ai,true);
+        return len(&out) == 0 && p.samples[0].memory.ai.total_decisions == U64(4294967301);
+    }
+
     fn simulation_lod() -> Bool {
         let mut world: AkWorld = zero<AkWorld>();
         let mut p: AkProfile = zero<AkProfile>();
@@ -271,6 +303,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !ai_batches() { return 42; }
         if !simulation_lod() { return 41; }
         if !preparation() { return 40; }
         if !presentation() { return 39; }
