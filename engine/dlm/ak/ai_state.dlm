@@ -22,7 +22,12 @@ native {
         jobs: AkJobStats; active: USize; decisions: USize; follows: USize; ordered: USize; motion: USize; messages: USize;
     }
     record AkAiWork repr(C) { index: USize; slot: USize; decide: Bool; bypass: Bool; }
+    record AkAiTuning repr(C) {
+        lanes: USize; size: USize; phase: USize; parallel_: Bool;
+        serial: Array<U64,5>; pool: Array<U64,5>;
+    }
     record AkAiBatch repr(C) {
+        think: AkAiTuning; motion: AkAiTuning;
         stats: AkAiBatchStats; waves: U64; evaluated: U64; moved: U64; ordered: U64;
         grid: Bool; heavy: USize; drivers: Buffer<USize>; work: Buffer<AkAiWork>;
     }

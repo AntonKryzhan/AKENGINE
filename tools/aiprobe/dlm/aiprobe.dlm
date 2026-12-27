@@ -1009,6 +1009,34 @@ native {
         return 0;
     }
 
+    fn probe_ai_tuning() -> I32 {
+        let mut t: AkAiTuning = zero<AkAiTuning>();
+        for i in 0..13 {
+            let pool: Bool = ak_ai_dispatch(&mut t,4,256);
+            let mut elapsed: U64 = 128000;
+            if pool { elapsed = 256000; }
+            if i == 3 || i == 10 { elapsed = 9000000; }
+            ak_ai_timing(&mut t,pool,256,elapsed);
+        }
+        if t.serial[2] != 500 || t.pool[2] != 1000 { return 265; }
+        for i in 0..240 {
+            if ak_ai_dispatch(&mut t,4,300) { return 266; }
+            ak_ai_timing(&mut t,false,300,0);
+        }
+        if t.phase != 3 { return 267; }
+        for i in 0..10 {
+            let pool: Bool = ak_ai_dispatch(&mut t,4,300);
+            let mut elapsed: U64 = 300000;
+            if pool { elapsed = 60000; }
+            ak_ai_timing(&mut t,pool,300,elapsed);
+        }
+        if !ak_ai_dispatch(&mut t,4,300) || t.phase != 13 { return 268; }
+        if !ak_ai_dispatch(&mut t,4,600) || t.phase != 0 { return 269; }
+        ak_ai_timing(&mut t,true,600,0);
+        if !ak_ai_dispatch(&mut t,2,600) || t.phase != 0 { return 270; }
+        return 0;
+    }
+
     fn probe_ai_batch() -> I32 {
         let mut scene: AkScene = zero<AkScene>();
         let mut game: AkGameState = zero<AkGameState>();
@@ -1059,8 +1087,10 @@ native {
         if game.ai.batch.waves != 6 || game.ai.batch.evaluated != cast<U64>(n*3) { return 260; }
         // Exceed the shared mailbox partway through the second agent. Commit only
         // the successful prefix, including the first signal of that agent.
+        ak_jobs_prepare(&mut workers,3,n);
         resize(&mut game.host.pending,4093);
         if ak_ai_frame_jobs(&mut scene,&mut game,dt,&workers) || game.host.fault != -83 ||
+            game.ai.batch.stats.jobs.lanes != 2 || game.ai.batch.stats.decisions != 1 ||
             len(&game.host.pending) != 4096 || game.host.pending[4095].event.value != 14.0 ||
             game.ai.minds[0].emitted != 8 || game.ai.minds[1].emitted != 7 || game.ai.minds[2].serial != 3 { return 261; }
         os_console(utf8_bytes("Parallel BT pages, ordered script delivery, navigation resume and bounded queue passed\n"),false);
@@ -1068,6 +1098,8 @@ native {
     }
 
     fn main() -> I32 {
+        let tuning: I32 = probe_ai_tuning();
+        if tuning != 0 { return tuning; }
         let bodies: I32 = probe_batch_bodies(0);
         if bodies != 0 { return bodies; }
         let parallel_bodies: I32 = probe_batch_bodies(4);

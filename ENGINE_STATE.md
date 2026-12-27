@@ -6,6 +6,8 @@ Play and Player use the existing frame worker pool. Automatic sizing uses four l
 
 WORLD2 and SIM1 select eligible agents first. Workers evaluate behavior trees, visibility and route samples in balanced waves of up to 1024 agents. Each range owns packed task state and a private signal list. The owner applies results in agent order, resumes suspended leaves and controls path admission, HPA* and flow caches, evictions and script delivery. A second pass computes avoidance, grounding, sweeps and turning. Transform and controller writes remain ordered, as do sweeps that can depend on an earlier collider rotation.
 
+Decision and motion dispatch calibrate independently. Each eligible stage starts with three warm-up passes and compares five samples per mode, including publication. The median time per agent selects the mode with a 6.25% dead band. Recheck after 240 eligible passes or reset on a new lane count or a twofold workload change. Timing affects dispatch and worker counters only. It never changes SIM1 budgets, game clocks, admissions or gameplay order.
+
 CPU HUD shows active agents, lanes, ranges and ordered work. In `--stream-stats` and profile JSON, `aiDecisions`, `aiFollows` and `aiMotion` count worker results for decisions, intervening route samples and motion. `aiOrdered` counts agents requiring a path query, cache preparation or deferral. `aiMessages` counts queued messages. The `aiTotal*` counters accumulate across ticks. Compare serial and parallel state with `tools/aiprobe/test_ai.py`.
 
 ## SIM1 · Simulation LOD and tick budgets

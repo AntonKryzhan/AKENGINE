@@ -1,5 +1,6 @@
 module ak.agents
 import ak.behavior
+import std.native_os
 
 native {
     fn ak_ai_orders(world: &mut AkWorld, ai: &mut AkAiWorld) -> Unit {
@@ -239,6 +240,49 @@ native {
         return ak_ai_motion_read(scene,&ai.mesh,&ai.minds[i],ak_ai_steer(ai,i),dt,j >= ordered);
     }
 
+    // Tune dispatch, never admission or simulation time. A warm-up absorbs
+    // cold routes and the first pool wake-up. Paired ABBA samples avoid
+    // associating one mode with the same even/odd SIM1 ticks. The owner
+    // measures the whole pass, including the cost of publishing its results.
+    fn ak_ai_dispatch(t: &mut AkAiTuning, lanes: USize, n: USize) -> Bool {
+        if t.lanes != lanes || n/2 >= t.size || t.size/2 >= n {
+            *t = zero<AkAiTuning>();
+            t.lanes = lanes; t.size = n; t.parallel_ = true;
+        }
+        if t.phase < 3 || t.phase >= 13 { return t.parallel_; }
+        let pair: USize = (t.phase-3)%4;
+        return pair == 1 || pair == 2;
+    }
+
+    fn ak_ai_timing(t: &mut AkAiTuning, parallel: Bool, n: USize, elapsed: U64) -> Unit {
+        let phase: USize = t.phase;
+        t.phase = phase+1;
+        if t.phase >= 253 { t.phase = 3; }
+        if phase < 3 || phase >= 13 { return; }
+        let at: USize = (phase-3)/2;
+        let cost: U64 = elapsed/cast<U64>(n);
+        let mut i: USize = at;
+        if parallel {
+            while i > 0 && t.pool[i-1] > cost { t.pool[i] = t.pool[i-1]; i = i-1; }
+            t.pool[i] = cost;
+        } else {
+            while i > 0 && t.serial[i-1] > cost { t.serial[i] = t.serial[i-1]; i = i-1; }
+            t.serial[i] = cost;
+        }
+        if phase != 12 || t.serial[2] == 0 || t.pool[2] == 0 { return; }
+        // Keep the previous choice for near ties. Recheck after 240 eligible
+        // passes, or immediately after a lane change or a 2x workload change.
+        let margin: U64 = t.serial[2]/16;
+        if t.pool[2] < t.serial[2]-margin { t.parallel_ = true; }
+        if t.pool[2] > saturating_add(t.serial[2],margin) { t.parallel_ = false; }
+    }
+
+    fn ak_ai_record_pass(t: &mut AkAiTuning, parallel: Bool, n: USize, begin: U64) -> Unit {
+        let mut elapsed: U64 = 0;
+        if begin != 0 { elapsed = saturating_sub(os_monotonic_ns(),begin); }
+        ak_ai_timing(t,parallel,n,elapsed);
+    }
+
     fn ak_ai_motion_jobs(scene: &mut AkScene, ai: &mut AkAiWorld, workers: &AkFrameWorkers, jobs: &mut AkJobStats,
         seconds: F64, scheduled: Bool, regional: Bool, count: USize) -> Bool {
         let dt: F32 = cast<F32>(seconds);
@@ -276,7 +320,10 @@ native {
         let n: USize = len(&ai.batch.drivers);
         if n == 0 { return true; }
         let grain: USize = ak_jobs_grain(workers,n,32);
-        let parallel: Bool = (moving >= 32 || n >= 1024) && ak_jobs_parallel(workers,n,grain);
+        let eligible: Bool = (moving >= 32 || n >= 1024) && ak_jobs_parallel(workers,n,grain);
+        let parallel: Bool = eligible && ak_ai_dispatch(&mut ai.batch.motion,workers.lanes,n);
+        let mut begin: U64 = 0;
+        if eligible && ai.batch.motion.phase < 13 { begin = os_monotonic_ns(); }
         let mut work: Buffer<AkAiMotion> = zero<Buffer<AkAiMotion>>();
         if parallel {
             work = parallel_map(&workers.pool[0],0,n,grain,ak_ai_motion_job,&*scene,&*ai,dt,ordered);
@@ -297,6 +344,7 @@ native {
                 if parallel { jobs.changes = jobs.changes+1; ai.batch.stats.jobs.changes = ai.batch.stats.jobs.changes+1; }
             }
         }
+        if eligible { ak_ai_record_pass(&mut ai.batch.motion,parallel,n,begin); }
         return true;
     }
 
@@ -522,6 +570,11 @@ native {
         // Divide evenly to avoid a thin final wave. On short cheap trees
         // a caller-side pass costs less than copying state and waking lanes.
         if n == 0 { return true; }
+        let eligible: Bool = n >= 64 && (n >= 256 || ai.batch.heavy >= 16) &&
+            workers.lanes > 1 && ak_jobs_parallel(workers,n,32);
+        let parallel: Bool = eligible && ak_ai_dispatch(&mut ai.batch.think,workers.lanes,n);
+        let mut begin: U64 = 0;
+        if eligible && ai.batch.think.phase < 13 { begin = os_monotonic_ns(); }
         let waves: USize = 1+(n-1)/1024;
         let width: USize = 1+(n-1)/waves;
         let mut start: USize = 0;
@@ -535,8 +588,7 @@ native {
                 let balanced: USize = 1+(count-1)/(workers.lanes*2);
                 if balanced > grain { grain = balanced; }
             }
-            if count >= 64 && (count >= 256 || ai.batch.heavy >= 16) &&
-                workers.lanes > 1 && ak_jobs_parallel(workers,count,grain) {
+            if parallel {
                 let pages: USize = 1+(count-1)/grain;
                 let output: Buffer<AkAiPage> = parallel_map(&workers.pool[0],0,pages,1,ak_ai_decision_page,
                     &*scene,&*ai,start,end,grain,dt,len(&host.instances) != 0);
@@ -559,6 +611,7 @@ native {
             }
             start = end;
         }
+        if eligible { ak_ai_record_pass(&mut ai.batch.think,parallel,n,begin); }
         return true;
     }
 
