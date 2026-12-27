@@ -1,5 +1,6 @@
 module ak.vk_tiles
 import ak.vk_scene
+import ak.vk_profile
 
 native {
     record AkVkQuality repr(C) {
@@ -17,6 +18,9 @@ native {
         owners: Buffer<U32>; copies: Buffer<AkTileCopy>; blocked: Bool;
     }
     record AkVkTiles repr(C) {
+        warm: Bool; repin: Buffer<USize>; materials: USize; mode: U32; budget_mb: USize; upload_kb: USize; compress: Bool;
+        direct: Buffer<USize>; ready: Buffer<U8>; keys: Buffer<AkVkImageKey>;
+        threshold: USize; minimum: Array<U64,2>; bc: Bool;
         active: Bool; refine: Bool; quiet: USize; floor_mip: USize; slots: USize; clock: U64; upload_limit: USize; data_offset: U64; feedback_offset: U64;
         maps: Buffer<AkTileMap>; levels: Buffer<U32>; pools: Buffer<AkTilePool>; pages: Buffer<AkTilePage>;
         words: Buffer<U32>; requests: Buffer<U32>; pending: Buffer<U32>; stats: AkPerfTextures;
@@ -90,13 +94,63 @@ native {
         return 512;
     }
 
+    fn ak_vt_eligible(t: &AkTexture) -> Bool {
+        return t.options.codec == 0 && !t.options.point && !t.options.single && len(&t.levels) != 0;
+    }
+
     fn ak_vt_wanted(lib: &AkMeshLibrary, canvas: Bool, supported: Bool) -> Bool {
         if canvas || !supported || lib.policy.virtual_mode == 2 { return false; }
         let limit: USize = ak_vt_threshold(lib.policy);
         for i in 1..len(&lib.textures) {
-            if len(&lib.textures[i].levels) == 0 { continue; }
+            if !ak_vt_eligible(&lib.textures[i]) { continue; }
             let m: AkTextureLevel = lib.textures[i].levels[0];
             if m.width > limit || m.height > limit { return true; }
+        }
+        return false;
+    }
+
+    // The editor's async layout contains only the top level, import flags and raw bit.
+    // Reconstruct mip dimensions here so layout selection and adoption always agree.
+    fn ak_vt_project(t: &AkTexture, bc3: Bool, supported: Bool) -> U64 {
+        let mut mip: AkTextureLevel = t.levels[0];
+        let codec: U8 = t.options.codec;
+        let blocks: Bool = supported && (codec >= 2 || (codec == 0 && bc3 && !t.raw));
+        let mut bytes: U64 = 0;
+        let mut packed: U64 = 0;
+        while true {
+            bytes = bytes+cast<U64>(mip.width)*cast<U64>(mip.height)*4;
+            if blocks { packed = packed+cast<U64>(ak_bc3_size(mip)); }
+            if t.options.single || (mip.width <= 1 && mip.height <= 1) { break; }
+            mip.width = ak_texture_down_size(mip.width);
+            mip.height = ak_texture_down_size(mip.height);
+        }
+        if codec == 2 || codec == 4 { packed = packed/2; }
+        if blocks && packed+16 <= bytes { return packed; }
+        return bytes;
+    }
+
+    fn ak_vt_device_wanted(lib: &AkMeshLibrary, canvas: Bool, device: &AkVkDevice, slots: USize) -> Bool {
+        return ak_vt_layout_wanted(lib,canvas,&device.adapter,&device.memory,slots);
+    }
+
+    fn ak_vt_layout_wanted(lib: &AkMeshLibrary, canvas: Bool, adapter: &AkVkAdapter,
+        memory: &VkPhysicalDeviceMemoryProperties, slots: USize) -> Bool {
+        if canvas || !adapter.feedback || lib.policy.virtual_mode == 2 { return false; }
+        let limit: USize = ak_vt_threshold(lib.policy);
+        let budget: AkPerfTextures = ak_vt_budget(memory,lib.policy,slots);
+        let mut total: U64 = 4;
+        let mut candidate: Bool = false;
+        for i in 1..len(&lib.textures) {
+            let t: &AkTexture = &lib.textures[i];
+            if len(&t.levels) == 0 { continue; }
+            let m: AkTextureLevel = t.levels[0];
+            let eligible: Bool = ak_vt_eligible(t);
+            if eligible && (m.width > limit || m.height > limit) { return true; }
+            let size: U64 = ak_vt_project(t,lib.policy.bc3,adapter.bc3);
+            // Do not turn a narrow strip or a compact BC texture into a larger pinned page.
+            if eligible && size > 67600 && (m.width > 64 || m.height > 64) { candidate = true; }
+            total = saturating_add(total,size);
+            if candidate && total > budget.limit-budget.limit/16 { return true; }
         }
         return false;
     }
@@ -117,23 +171,220 @@ native {
         return s;
     }
 
+    record AkTileFootprint repr(C) {
+        direct: U64; table: U64; minimum: Array<U64,2>; pins: Array<USize,2>;
+        pages: USize; threshold: USize;
+    }
+    record AkTileRequirement repr(C) { width: U32; height: U32; levels: U32; format: U32; bytes: U64; }
+
+    fn ak_vt_paged(t: &AkTexture, policy: AkGpuPolicy, threshold: USize, bc: Bool) -> Bool {
+        if !ak_vt_eligible(t) { return false; }
+        let base: AkTextureLevel = t.levels[0];
+        if base.width <= threshold && base.height <= threshold { return false; }
+        let normal: USize = ak_vt_threshold(policy);
+        if base.width > normal || base.height > normal { return true; }
+        return ak_vt_project(t,policy.bc3,bc) > 67600;
+    }
+
+    fn ak_vt_edge(limit: U32) -> USize {
+        let side: USize = cast<USize>(limit)/130;
+        if side > 126 { return 126; }
+        return side;
+    }
+
+    // Smallest representable rectangle with room for all pinned tails and one evictable page.
+    fn ak_vt_floor(pinned: USize, edge: USize) -> VkExtent3D {
+        let mut best: VkExtent3D = zero<VkExtent3D>();
+        let mut area: USize = 0;
+        for x in 1..edge+1 {
+            let y: USize = (pinned+x)/x;
+            if y > edge { continue; }
+            if area == 0 || x*y < area || (x*y == area && (x+y)*130 < cast<USize>(best.width+best.height)) {
+                best = VkExtent3D(cast<U32>(x*130),cast<U32>(y*130),1);
+                area = x*y;
+            }
+        }
+        return best;
+    }
+
+    // Evaluate the layout without allocating page records. Only the winning catalogue is built.
+    fn ak_vt_estimate(lib: &AkMeshLibrary, sizes: &Buffer<U64>, adapter: &AkVkAdapter, threshold: USize) -> AkTileFootprint {
+        let mut plan: AkTileFootprint = zero<AkTileFootprint>();
+        plan.direct = sizes[0];
+        let mut words: USize = 4+len(&lib.materials)*5;
+        for i in 1..len(&lib.textures) {
+            let t: &AkTexture = &lib.textures[i];
+            if !ak_vt_paged(t,lib.policy,threshold,adapter.bc3) {
+                plan.direct = saturating_add(plan.direct,sizes[i]);
+                continue;
+            }
+            let mut family: USize = 0;
+            if t.raw { family = 1; }
+            plan.pins[family] = plan.pins[family]+1;
+            words = words+4+len(&t.levels);
+            for j in 0..len(&t.levels) {
+                let mip: AkTextureLevel = t.levels[j];
+                if mip.width <= 64 && mip.height <= 64 { break; }
+                plan.pages = plan.pages+((mip.width+127)/128)*((mip.height+127)/128);
+                if plan.pages > 4194304 { return plan; }
+            }
+        }
+        if plan.pages == 0 { return plan; }
+        plan.table = cast<U64>(words+plan.pages+(plan.pages+31)/32)*4;
+        if plan.table > cast<U64>(adapter.storage_range) { return plan; }
+        for i in 0..2 {
+            if plan.pins[i] == 0 { continue; }
+            let extent: VkExtent3D = ak_vt_floor(plan.pins[i],ak_vt_edge(adapter.image_limit));
+            if extent.width == 0 { return plan; }
+            plan.minimum[i] = cast<U64>(extent.width)*cast<U64>(extent.height)*4;
+        }
+        plan.threshold = threshold;
+        return plan;
+    }
+
+    fn ak_vt_required(p: AkTileFootprint) -> U64 {
+        return saturating_add(p.direct,p.table+p.minimum[0]+p.minimum[1]);
+    }
+
+    // Keep the original threshold when it can absorb a transfer batch. Under strong
+    // pressure retain the most headroom that fits, even on a deliberately tiny heap.
+    fn ak_vt_prefer(best: &mut AkTileFootprint, p: AkTileFootprint, limit: U64, upload: U64) -> Bool {
+        if p.threshold == 0 || ak_vt_required(p) > limit { return false; }
+        if best.threshold == 0 || ak_vt_required(p) < ak_vt_required(*best) { *best = p; }
+        let mut reserve: U64 = upload;
+        if reserve > limit/8 { reserve = limit/8; }
+        if reserve > cast<U64>(p.pages)*67600 { reserve = cast<U64>(p.pages)*67600; }
+        return limit-ak_vt_required(p) >= reserve;
+    }
+
+    // Vulkan allocation size includes tiling and alignment. Probe one unbound image
+    // per layout on cache miss, never allocate device memory just to estimate a map.
+    unsafe fn ak_vt_measure(api: &AkVkApi, device: &AkVkDevice, cache: &mut Buffer<AkTileRequirement>,
+        extent: VkExtent3D, levels: U32, format: U32, bytes: &mut U64) -> AkVkStatus {
+        let key: USize = (cast<USize>(extent.width)*31+cast<USize>(extent.height)*127+cast<USize>(levels)*17+cast<USize>(format))%len(&*cache);
+        let hit: AkTileRequirement = cache[key];
+        if hit.width == extent.width && hit.height == extent.height && hit.levels == levels && hit.format == format {
+            *bytes = hit.bytes; return ak_vk_ok();
+        }
+        let mut owner: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+        let image: &mut AkVkMemory = resource_get_mut(&mut owner);
+        let mut info: VkImageCreateInfo = zero<VkImageCreateInfo>();
+        info.sType = 14; info.imageType = 1; info.format = format;
+        info.extent = extent; info.mipLevels = levels; info.arrayLayers = 1; info.samples = 1; info.usage = 6;
+        let result: I32 = call_trusted(vkCreateImage,api.createImage,device.logical,as_raw(borrowed_ptr(&info)),
+            null<U8>(),as_raw(borrowed_ptr(&mut image.image)));
+        if result != 0 { return AkVkStatus(result,"vkCreateImage (VT preflight)"); }
+        let mut req: VkMemoryRequirements = zero<VkMemoryRequirements>();
+        call_trusted(vkGetImageMemoryRequirements,api.getImageMemoryRequirements,device.logical,image.image,as_raw(borrowed_ptr(&mut req)));
+        cache[key] = AkTileRequirement(extent.width,extent.height,levels,format,req.size);
+        *bytes = req.size;
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_vt_measure_pool(api: &AkVkApi, device: &AkVkDevice, cache: &mut Buffer<AkTileRequirement>,
+        plan: &mut AkTileFootprint) -> AkVkStatus {
+        let mut owner: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+        let table: &mut AkVkMemory = resource_get_mut(&mut owner);
+        let mut info: VkBufferCreateInfo = zero<VkBufferCreateInfo>();
+        info.sType = 12; info.size = plan.table; info.usage = 0x23;
+        let result: I32 = call_trusted(vkCreateBuffer,api.createBuffer,device.logical,as_raw(borrowed_ptr(&info)),
+            null<U8>(),as_raw(borrowed_ptr(&mut table.buffer_)));
+        if result != 0 { return AkVkStatus(result,"vkCreateBuffer (VT preflight)"); }
+        let mut req: VkMemoryRequirements = zero<VkMemoryRequirements>();
+        call_trusted(vkGetBufferMemoryRequirements,api.getBufferMemoryRequirements,device.logical,table.buffer_,as_raw(borrowed_ptr(&mut req)));
+        plan.table = req.size;
+        for i in 0..2 {
+            if plan.pins[i] == 0 { continue; }
+            let extent: VkExtent3D = ak_vt_floor(plan.pins[i],ak_vt_edge(device.adapter.image_limit));
+            let mut format: U32 = 43;
+            if i == 1 { format = 37; }
+            let status: AkVkStatus = ak_vt_measure(api,device,cache,extent,1,format,&mut plan.minimum[i]);
+            if status.result != 0 { return status; }
+        }
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_vt_prepare(api: &AkVkApi, device: &AkVkDevice, lib: &AkMeshLibrary, v: &mut AkVkTiles) -> AkVkStatus {
+        let mut cache: Buffer<AkTileRequirement> = buffer<AkTileRequirement>(257);
+        let mut sizes: Buffer<U64> = buffer<U64>(len(&lib.textures));
+        let mut direct: U64 = 0;
+        let mut threshold: USize = ak_vt_threshold(lib.policy);
+        for i in 0..len(&lib.textures) {
+            let mut extent: VkExtent3D = VkExtent3D(1,1,1);
+            let mut levels: U32 = 1;
+            let mut format: U32 = 43;
+            if i != 0 {
+                let t: &AkTexture = &lib.textures[i];
+                if len(&t.levels) == 0 || len(&t.levels) > 32 { return AkVkStatus(-1003,"Vulkan texture level count"); }
+                let base: AkTextureLevel = t.levels[0];
+                if base.width == 0 || base.height == 0 || base.width > 65536 || base.height > 65536 {
+                    return AkVkStatus(-1003,"Vulkan texture dimensions");
+                }
+                if v.active && ak_vt_paged(t,lib.policy,threshold,device.adapter.bc3) { continue; }
+                extent = VkExtent3D(cast<U32>(base.width),cast<U32>(base.height),1);
+                if extent.width > device.adapter.image_limit || extent.height > device.adapter.image_limit {
+                    return AkVkStatus(-1003,"Vulkan direct texture exceeds device image limit");
+                }
+                levels = cast<U32>(len(&t.levels));
+                if t.raw { format = 37; }
+                let bc: U32 = ak_bc_format(t,lib.policy.bc3,device.adapter.bc3);
+                if bc != 0 { format = bc; }
+            }
+            let status: AkVkStatus = ak_vt_measure(api,device,&mut cache,extent,levels,format,&mut sizes[i]);
+            if status.result != 0 { return status; }
+            direct = saturating_add(direct,sizes[i]);
+        }
+        if !v.active {
+            if direct > v.stats.limit { return AkVkStatus(-1003,"Vulkan direct texture budget exceeded"); }
+            return ak_vk_ok();
+        }
+        let mut best: AkTileFootprint = zero<AkTileFootprint>();
+        let mut upload: U64 = 4194304;
+        if lib.policy.upload_kb != 0 { upload = cast<U64>(lib.policy.upload_kb)*1024; }
+        while threshold >= 64 {
+            let mut plan: AkTileFootprint = ak_vt_estimate(lib,&sizes,&device.adapter,threshold);
+            if plan.threshold != 0 && ak_vt_required(plan) <= v.stats.limit {
+                let status: AkVkStatus = ak_vt_measure_pool(api,device,&mut cache,&mut plan);
+                if status.result != 0 { return status; }
+                if ak_vt_prefer(&mut best,plan,v.stats.limit,upload) { break; }
+            }
+            threshold = threshold/2;
+        }
+        if best.threshold == 0 { return AkVkStatus(-1003,"Vulkan VT direct maps, page table and pinned mips cannot fit"); }
+        v.threshold = best.threshold; v.minimum = best.minimum; v.bc = device.adapter.bc3;
+        return ak_vk_ok();
+    }
+
     fn ak_vt_address(slot: USize, columns: USize, x: USize, y: USize) -> U32 {
         return cast<U32>(1+x+(slot%columns)*130) | (cast<U32>(1+y+(slot/columns)*130) << 16);
     }
 
     // Mips of 64x64 and below share one pinned slot. Pack the largest at
     // the left and stack the remaining levels on the right, with gutters.
+    fn ak_vt_materials(v: &mut AkVkTiles, lib: &AkMeshLibrary) -> Bool {
+        for i in 0..len(&lib.materials) {
+            for j in 0..5 {
+                let index: USize = ak_material_image(lib.materials[i],j);
+                if index >= len(&v.maps) { return false; }
+                let mut meta: U32 = cast<U32>(v.maps[index].meta);
+                if ak_material_clamp(lib.materials[i],j) { meta = meta | U32(0x80000000); }
+                v.words[4+i*5+j] = meta;
+            }
+        }
+        return true;
+    }
+
     fn ak_vt_catalog(v: &mut AkVkTiles, lib: &AkMeshLibrary) -> Bool {
         resize(&mut v.pools,2);
         resize(&mut v.maps,len(&lib.textures));
         resize(&mut v.words,4+len(&lib.materials)*5);
-        let limit: USize = ak_vt_threshold(lib.policy);
+        if v.threshold == 0 { v.threshold = ak_vt_threshold(lib.policy); }
         for i in 1..len(&lib.textures) {
             let texture: &AkTexture = &lib.textures[i];
             let levels: USize = len(&texture.levels);
             if levels == 0 || levels > 32 { return false; }
+            if !ak_vt_paged(texture,lib.policy,v.threshold,v.bc) { continue; }
             let base: AkTextureLevel = texture.levels[0];
-            if texture.options.codec != 0 || texture.options.point || texture.options.single || (base.width <= limit && base.height <= limit) { continue; }
             let mut family: USize = 0;
             if texture.raw { family = 1; }
             let at: USize = len(&v.words);
@@ -168,15 +419,7 @@ native {
             v.pools[family].pinned = v.pools[family].pinned+1;
             v.stats.virtual_count = v.stats.virtual_count+1;
         }
-        for i in 0..len(&lib.materials) {
-            for j in 0..5 {
-                let index: USize = ak_material_image(lib.materials[i],j);
-                if index >= len(&v.maps) { return false; }
-                let mut meta: U32 = cast<U32>(v.maps[index].meta);
-                if ak_material_clamp(lib.materials[i],j) { meta = meta | U32(0x80000000); }
-                v.words[4+i*5+j] = meta;
-            }
-        }
+        if !ak_vt_materials(v,lib) { return false; }
         v.stats.pages = len(&v.pages);
         v.words[0] = cast<U32>(len(&v.words));
         v.words[1] = v.words[0]+cast<U32>(len(&v.pages));
@@ -208,11 +451,13 @@ native {
 
     unsafe fn ak_vt_atlas(api: &AkVkApi, device: &AkVkDevice, pool: &mut AkTilePool, raw: Bool,
         budget: U64, images: &mut Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>) -> AkVkStatus {
-        let mut edge: USize = cast<USize>(device.adapter.image_limit)/130;
-        if edge > 126 { edge = 126; }
+        let edge: USize = ak_vt_edge(device.adapter.image_limit);
         let mut slots: USize = cast<USize>(budget/67600);
         if slots > edge*edge { slots = edge*edge; }
         let wanted: USize = pool.pinned+pool.demand;
+        let smallest: VkExtent3D = ak_vt_floor(pool.pinned,edge);
+        let floor_slots: USize = cast<USize>(smallest.width/130)*cast<USize>(smallest.height/130);
+        let mut cache: Buffer<AkTileRequirement> = buffer<AkTileRequirement>(1);
         let mut format: U32 = 43;
         if raw { format = 37; }
         while slots > pool.pinned {
@@ -231,6 +476,18 @@ native {
             }
             if width*height <= pool.pinned { break; }
             let extent: VkExtent3D = VkExtent3D(cast<U32>(width*130),cast<U32>(height*130),1);
+            // Driver padding can consume multiple nominal slots. Downsize before
+            // allocating memory and always try the preflight rectangle last.
+            let mut bytes: U64 = 0;
+            let measured: AkVkStatus = ak_vt_measure(api,device,&mut cache,extent,1,format,&mut bytes);
+            if measured.result != 0 { return measured; }
+            if bytes > budget {
+                if width*height <= floor_slots { break; }
+                let excess: USize = cast<USize>((bytes-budget+67599)/67600);
+                slots = floor_slots;
+                if width*height-floor_slots > excess { slots = width*height-excess; }
+                continue;
+            }
             let mut owner: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
             let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),extent,format,1,6,1);
             if status.result == 0 && resource_get(&owner).bytes <= budget {
@@ -241,27 +498,209 @@ native {
                 return ak_vk_ok();
             }
             if status.result != 0 && status.result != -2 { return status; }
+            if width*height <= floor_slots { break; }
             if status.result == -2 { slots = (width*height)/2; }
             else { slots = width*height-1; }
+            if slots < floor_slots { slots = floor_slots; }
         }
         return AkVkStatus(-1003,"Vulkan texture budget cannot fit pinned mips and a streaming page");
     }
 
+    // One owner per immutable direct image. The swap owns the cache across
+    // both frame slots. Offscreen renderers own it inside their single frame.
+    record AkVkImageKey repr(C) {
+        stamp: AkTexStamp; width: U32; height: U32; levels: U32; format: U32; raw: Bool;
+    }
+    record AkVkImageEntry repr(C) {
+        key: AkVkImageKey; users: U32; next: USize; uploaded: Bool;
+    }
+    record AkVkImageCache repr(C) {
+        entries: Buffer<AkVkImageEntry>; owners: Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>;
+        shared: AkPerfMemory;
+    }
+
+    fn ak_vk_direct_format(t: &AkTexture, bc3: Bool, supported: Bool) -> U32 {
+        let format: U32 = ak_bc_format(t,bc3,supported);
+        if format != 0 { return format; }
+        if t.raw { return 37; }
+        return 43;
+    }
+
+    fn ak_vk_image_key(lib: &AkMeshLibrary, i: USize, bc3: Bool) -> AkVkImageKey {
+        if i == 0 { return AkVkImageKey(AkTexStamp(0,0),1,1,1,43,false); }
+        let t: &AkTexture = &lib.textures[i];
+        let base: AkTextureLevel = t.levels[0];
+        let format: U32 = ak_vk_direct_format(t,lib.policy.bc3,bc3);
+        return AkVkImageKey(ak_texture_stamp(t),cast<U32>(base.width),cast<U32>(base.height),cast<U32>(len(&t.levels)),format,t.raw);
+    }
+
+    fn ak_vk_key_equal(a: AkVkImageKey, b: AkVkImageKey) -> Bool {
+        return a.stamp.a == b.stamp.a && a.stamp.b == b.stamp.b && a.width == b.width &&
+            a.height == b.height && a.levels == b.levels && a.format == b.format && a.raw == b.raw;
+    }
+
+    fn ak_vk_image_bucket(key: AkVkImageKey, n: USize) -> USize {
+        return cast<USize>((key.stamp.a ^ key.stamp.b) % cast<U64>(n));
+    }
+
+    fn ak_vk_cache_take(cache: &mut AkVkImageCache) -> AkVkImageCache { return move *cache; }
+
+    fn ak_vk_cache_ready(cache: &AkVkImageCache, v: &mut AkVkTiles) -> Unit {
+        for i in 0..len(&v.direct) {
+            if cache.entries[v.direct[i]-1].uploaded { v.ready[i] = 1; }
+        }
+    }
+
+    // Only publish after a successful submit. All readers use the same
+    // ordered graphics queue, including the first draw of the second slot.
+    fn ak_vk_cache_submitted(cache: &mut AkVkImageCache, v: &AkVkTiles) -> Unit {
+        for i in 0..len(&v.direct) { cache.entries[v.direct[i]-1].uploaded = true; }
+    }
+
+    unsafe fn ak_vk_cache_bind(api: &AkVkApi, device: &AkVkDevice, lib: &AkMeshLibrary, v: &mut AkVkTiles,
+        images: &mut Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>, cache: &mut AkVkImageCache, bit: U32) -> AkVkStatus {
+        let n: USize = len(&cache.entries)*2+1;
+        let mut heads: Buffer<USize> = buffer<USize>(n);
+        // The caller retired this slot's fence. Retain all other slots,
+        // even while a streaming update reorders or removes source indices.
+        for i in 0..len(&cache.entries) {
+            let item: &mut AkVkImageEntry = &mut cache.entries[i];
+            if item.users == 0 { continue; }
+            item.users = item.users & (U32(4294967295) ^ bit);
+            let bucket: USize = ak_vk_image_bucket(item.key,n);
+            item.next = heads[bucket];
+            heads[bucket] = i+1;
+        }
+        resize(&mut v.direct,0);
+        v.stats.reused_images = 0;
+        v.stats.new_images = 0;
+        resize(&mut v.keys,len(&lib.textures));
+        for i in 0..len(&lib.textures) {
+            let key: AkVkImageKey = ak_vk_image_key(lib,i,device.adapter.bc3);
+            v.keys[i] = key;
+            if v.active && v.maps[i].meta != 0 { continue; }
+            if v.active { v.maps[i].physical = len(&v.direct); }
+            let mut cursor: USize = heads[ak_vk_image_bucket(key,n)];
+            while cursor != 0 {
+                let item: &mut AkVkImageEntry = &mut cache.entries[cursor-1];
+                if (item.users & bit) == 0 && ak_vk_key_equal(item.key,key) {
+                    item.users = item.users | bit;
+                    break;
+                }
+                cursor = item.next;
+            }
+            push(&mut v.direct,cursor);
+        }
+        // Release retired misses before allocating replacements. This bounds
+        // peak memory during a reload and avoids growing a historical cache.
+        cache.shared = zero<AkPerfMemory>();
+        for i in 0..len(&cache.entries) {
+            if cache.entries[i].users == 0 {
+                cache.owners[i] = ak_vk_memory_owner(api,device);
+            } else if cache.entries[i].users == 3 {
+                ak_vk_prof_allocation(&mut cache.shared,resource_get(&cache.owners[i]));
+            }
+        }
+        let mut hole: USize = 0;
+        let mut position: USize = 0;
+        resize(&mut v.ready,len(&v.direct));
+        for i in 0..len(&lib.textures) {
+            if v.active && v.maps[i].meta != 0 { continue; }
+            v.ready[position] = 0;
+            let key: AkVkImageKey = v.keys[i];
+            if v.direct[position] == 0 {
+                let mut owner: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+                let extent: VkExtent3D = VkExtent3D(key.width,key.height,1);
+                let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut owner),extent,key.format,key.levels,6,1);
+                if status.result != 0 { return status; }
+                while hole < len(&cache.entries) && cache.entries[hole].users != 0 { hole = hole+1; }
+                let item: AkVkImageEntry = AkVkImageEntry(key,bit,0,false);
+                if hole == len(&cache.entries) {
+                    push(&mut cache.entries,item);
+                    push(&mut cache.owners,move owner);
+                } else {
+                    cache.entries[hole] = item;
+                    cache.owners[hole] = move owner;
+                }
+                v.direct[position] = hole+1;
+                v.stats.new_images = v.stats.new_images+1;
+                hole = hole+1;
+            } else { v.stats.reused_images = v.stats.reused_images+1; }
+            let id: USize = v.direct[position]-1;
+            let mut alias: AkVkMemory = *resource_get(&cache.owners[id]);
+            alias.borrowed = true;
+            let lease: Resource<AkVkMemory,ak_vk_memory_destroy> = resource(move alias);
+            if v.warm { images[position] = move lease; }
+            else {
+                v.stats.bytes = v.stats.bytes+resource_get(&lease).bytes;
+                if v.active { push(&mut v.levels,key.levels); }
+                push(images,move lease);
+            }
+            position = position+1;
+        }
+        ak_vk_cache_ready(&*cache,v);
+        return ak_vk_ok();
+    }
+
+    // Keep an atlas only when every footprint and colour family still fits
+    // its original slot. Source edits invalidate pages for that map only.
+    fn ak_vt_compatible(v: &AkVkTiles, lib: &AkMeshLibrary, bc: Bool) -> Bool {
+        if !v.active || len(&lib.textures) != len(&v.keys) || len(&lib.materials) != v.materials ||
+            lib.policy.texture_mb != v.budget_mb || lib.policy.virtual_mode != v.mode ||
+            lib.policy.upload_kb != v.upload_kb || lib.policy.bc3 != v.compress { return false; }
+        for i in 1..len(&lib.textures) {
+            let t: &AkTexture = &lib.textures[i];
+            let key: AkVkImageKey = v.keys[i];
+            if len(&t.levels) != cast<USize>(key.levels) || t.levels[0].width != cast<USize>(key.width) ||
+                t.levels[0].height != cast<USize>(key.height) || t.raw != key.raw ||
+                ak_vt_paged(t,lib.policy,v.threshold,bc) != (v.maps[i].meta != 0) ||
+                ak_vk_direct_format(t,lib.policy.bc3,bc) != key.format { return false; }
+        }
+        return true;
+    }
+
+    fn ak_vt_invalidate(v: &mut AkVkTiles, lib: &AkMeshLibrary) -> Unit {
+        let mut dirty: Buffer<U8> = buffer<U8>(len(&v.keys));
+        for i in 1..len(&v.maps) {
+            let map: AkTileMap = v.maps[i];
+            if map.meta == 0 { continue; }
+            let stamp: AkTexStamp = ak_texture_stamp(&lib.textures[i]);
+            if stamp.a == v.keys[i].stamp.a && stamp.b == v.keys[i].stamp.b { continue; }
+            dirty[i] = 1;
+            push(&mut v.repin,i);
+        }
+        if len(&v.repin) == 0 { return; }
+        for i in 0..len(&v.pages) {
+            let page: AkTilePage = v.pages[i];
+            if page.slot == 0 || dirty[page.source] == 0 { continue; }
+            let pool: &mut AkTilePool = &mut v.pools[v.maps[page.source].pool];
+            pool.owners[page.slot-1-pool.pinned] = 0;
+            v.words[cast<USize>(v.words[0])+i] = 0;
+            v.pages[i].slot = 0;
+            v.stats.resident = v.stats.resident-1;
+        }
+    }
+
     unsafe fn ak_vt_open(api: &AkVkApi, device: &AkVkDevice, lib: &AkMeshLibrary, v: &mut AkVkTiles,
         table: &mut Resource<AkVkMemory,ak_vk_memory_destroy>, images: &mut Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>,
-        canvas: Bool, slots: USize) -> AkVkStatus {
+        canvas: Bool, slots: USize, cache: &mut AkVkImageCache, bit: U32) -> AkVkStatus {
         *v = zero<AkVkTiles>();
         v.slots = slots;
+        v.budget_mb = lib.policy.texture_mb; v.upload_kb = lib.policy.upload_kb;
+        v.materials = len(&lib.materials); v.mode = lib.policy.virtual_mode; v.compress = lib.policy.bc3;
         v.stats = ak_vt_budget(&device.memory,lib.policy,slots);
         for i in 1..len(&lib.textures) { v.stats.source = v.stats.source+cast<U64>(len(&lib.textures[i].pixels))*4; }
-        v.active = ak_vt_wanted(lib,canvas,device.adapter.feedback);
+        v.active = ak_vt_device_wanted(lib,canvas,device,slots);
+        if v.active || (!canvas && lib.policy.texture_mb != 0) {
+            let checked: AkVkStatus = ak_vt_prepare(api,device,lib,v);
+            if checked.result != 0 { return checked; }
+        }
         if !v.active {
             if ak_vk_max_texture(lib) > device.adapter.image_limit {
                 return AkVkStatus(-1003,"Vulkan texture exceeds device image limit");
             }
-            let status: AkVkStatus = ak_vk_texture_images(api,device,lib,images);
+            let status: AkVkStatus = ak_vk_cache_bind(api,device,lib,v,images,cache,bit);
             if status.result != 0 { return status; }
-            for i in 0..len(&*images) { v.stats.bytes = v.stats.bytes+resource_get(&images[i]).bytes; }
             if !canvas && lib.policy.texture_mb != 0 && v.stats.bytes > v.stats.limit {
                 return AkVkStatus(-1003,"Vulkan direct texture budget exceeded");
             }
@@ -273,32 +712,15 @@ native {
         let init: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(table),v.stats.table,0x23,false);
         if init.result != 0 { return init; }
         v.stats.bytes = resource_get(&*table).bytes;
-        for i in 0..len(&lib.textures) {
-            if v.maps[i].meta != 0 { continue; }
-            let mut size: VkExtent3D = VkExtent3D(1,1,1);
-            let mut levels: U32 = 1;
-            let mut format: U32 = 43;
-            if i != 0 {
-                let m: AkTextureLevel = lib.textures[i].levels[0];
-                size = VkExtent3D(cast<U32>(m.width),cast<U32>(m.height),1);
-                levels = cast<U32>(len(&lib.textures[i].levels));
-                if lib.textures[i].raw { format = 37; }
-                let bc: U32 = ak_bc_format(&lib.textures[i],lib.policy.bc3,device.adapter.bc3); if bc != 0 { format = bc; }
-            }
-            v.maps[i].physical = len(&*images);
-            let mut image: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
-            let status: AkVkStatus = ak_vk_image(api,device,resource_get_mut(&mut image),size,format,levels,6,1);
-            if status.result != 0 { return status; }
-            v.stats.bytes = v.stats.bytes+resource_get(&image).bytes;
-            push(&mut v.levels,levels); push(images,move image);
-        }
+        let direct: AkVkStatus = ak_vk_cache_bind(api,device,lib,v,images,cache,bit);
+        if direct.result != 0 { return direct; }
         for i in 0..2 {
             if v.pools[i].demand == 0 { continue; }
             if v.stats.bytes >= v.stats.limit { return AkVkStatus(-1003,"Vulkan virtual texture pool exhausted"); }
             let mut available: U64 = v.stats.limit-v.stats.bytes;
             if i == 0 && v.pools[1].demand > 0 {
-                let first: U64 = cast<U64>(v.pools[0].pinned+1)*67600;
-                let second: U64 = cast<U64>(v.pools[1].pinned+1)*67600;
+                let first: U64 = v.minimum[0];
+                let second: U64 = v.minimum[1];
                 if available < first+second { return AkVkStatus(-1003,"Vulkan color and data mip tails exceed budget"); }
                 available = first+(available-first-second)*cast<U64>(v.pools[0].demand)/cast<U64>(len(&v.pages));
             }
@@ -367,6 +789,12 @@ native {
             v.pools[i].blocked = false;
             if v.clock > 1 { resize(&mut v.pools[i].copies,0); }
         }
+        for i in 0..len(&v.repin) {
+            let source: USize = v.repin[i];
+            let map: AkTileMap = v.maps[source];
+            push(&mut v.pools[map.pool].copies,AkTileCopy(source,map.tail,0,0,map.top,true));
+        }
+        resize(&mut v.repin,0);
         if snapshot && v.clock == 1 {
             // A one-shot capture has no prior feedback. Prime complete mip
             // levels coarse to fine within the same transfer budget.
@@ -420,9 +848,12 @@ native {
         if first {
             resize(&mut plan.offsets,len(&lib.textures));
             plan.offsets[0] = plan.size;
+            if len(&v.ready) != 0 && v.ready[0] != 0 { plan.offsets[0] = ak_vk_no_copy(); }
             plan.size = plan.size+4;
             for i in 1..len(&lib.textures) {
                 if v.maps[i].meta != 0 { continue; }
+                let physical: USize = v.maps[i].physical;
+                if physical < len(&v.ready) && v.ready[physical] != 0 { plan.offsets[i] = ak_vk_no_copy(); continue; }
                 plan.offsets[i] = plan.size;
                 plan.size = plan.size+cast<U64>(len(&lib.textures[i].pixels))*4;
             }
@@ -436,7 +867,7 @@ native {
     fn ak_vt_shadow_space(v: &mut AkVkTiles, plan: &mut AkVkUpload, extra: U64) -> Unit {
         // Shadow and local-light tables extend the light block before all texture data.
         for i in 0..len(&plan.offsets) {
-            if plan.offsets[i] != 0 { plan.offsets[i] = plan.offsets[i]+extra; }
+            if plan.offsets[i] != 0 && plan.offsets[i] != ak_vk_no_copy() { plan.offsets[i] = plan.offsets[i]+extra; }
         }
         v.data_offset = v.data_offset+extra;
         v.feedback_offset = v.feedback_offset+extra;

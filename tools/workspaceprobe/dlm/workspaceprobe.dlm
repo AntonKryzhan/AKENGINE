@@ -613,10 +613,31 @@ native {
             }
             parallel.mode = 1;
             parallel.gpu.disabled = true;
+            parallel.gpu.failure = AkVkStatus(-1003,"Vulkan virtual texture pool exhausted");
             if !probe_view(&mut parallel,&app,288) || !parallel.scaled || parallel.detail_at == 0 { return 108; }
+            if !ak_text_equal(utf8_bytes(ak_studio_backend(&parallel)),utf8_bytes("CPU fallback")) { return 246; }
+            let mut notices: AkDesk = zero<AkDesk>();
+            ak_studio_report(&mut parallel,&mut notices);
+            ak_studio_report(&mut parallel,&mut notices);
+            if len(&notices.log) != 1 || !notices.log[0].error ||
+                !ak_edit_equal(&notices.log[0].text,utf8_bytes("CPU fallback (-1003)   Vulkan virtual texture pool exhausted")) ||
+                !ak_edit_equal(&parallel.fallback,slice(&notices.log[0].text,0,len(&notices.log[0].text))) { return 247; }
             parallel.detail_at = 1;
             if !probe_view(&mut parallel,&app,288) || parallel.scaled || parallel.detail_at != 0 { return 109; }
             if !probe_view(&mut parallel,&app,288) || parallel.renders != 3 { return 110; }
+            parallel.pass_.orthographic = true;
+            if ak_view_fallback(&parallel) { return 248; }
+            parallel.pass_.orthographic = false;
+            parallel.mode = 3;
+            if ak_view_fallback(&parallel) { return 249; }
+            parallel.mode = 1;
+            parallel.first_submit = true;
+            if !ak_text_equal(utf8_bytes(ak_studio_backend(&parallel)),utf8_bytes("Vulkan starting")) { return 250; }
+            parallel.first_submit = false;
+            let mut quality: AkGraphics = ak_graphics_defaults();
+            if !ak_graphics_assign(&mut quality,9,512) { return 251; }
+            ak_view_graphics(&mut parallel,quality,ak_graphics_policy(&quality,zero<AkGpuPolicy>()));
+            if parallel.gpu.disabled || parallel.reported != 0 || len(&parallel.fallback) != 0 { return 252; }
         }
         if !ak_post_edit(&mut app.doc,62,1.0) || !probe_view(&mut target,&app,288) { return 240; }
         if !ak_post_edit(&mut app.doc,82,1.0) || !probe_view(&mut target,&app,288) { return 241; }

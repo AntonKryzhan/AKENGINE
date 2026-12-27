@@ -191,6 +191,10 @@ native {
     }
 
     fn ak_gl_load(source: &mut AkAssetSource, path: Slice<U8>, input: Slice<U8>) -> AkGlModel {
+        return ak_gl_load_mode(source,path,input,false);
+    }
+
+    fn ak_gl_load_mode(source: &mut AkAssetSource, path: Slice<U8>, input: Slice<U8>, defer_images: Bool) -> AkGlModel {
         if ak_asset_has_extension(path,utf8_bytes(".treegen")) { return ak_treegen_load(input); }
         if ak_asset_has_extension(path,utf8_bytes(".fbx")) { return ak_fbx_load(source,path,input); }
         let mut file: AkGlFile = zero<AkGlFile>();
@@ -205,6 +209,8 @@ native {
         if !ak_gl_hierarchy(&file.json,&mut tree,&mut out.mesh.rig) || !ak_gl_skins(&file,&mut tree,&mut out.mesh.rig) ||
             !ak_gl_morph_layout(&file,&tree,&mut out.mesh.rig) || !ak_gl_clips(&file,&mut tree,&mut out.mesh.rig) { return move out; }
         out.status = -43;
+        out.materials.defer_images = defer_images;
+        out.materials.limit = 268435456-file.used;
         if !ak_gl_materials(&mut file,source,path,&mut out.materials) { return move out; }
         out.status = -44;
         if !ak_gl_geometry(&file,&tree,&mut out.mesh,len(&out.materials.entries)) { return move out; }

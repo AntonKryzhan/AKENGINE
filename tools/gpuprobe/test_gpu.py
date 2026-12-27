@@ -1,10 +1,12 @@
 """S91-S94 visibility, LOD and indirect draw regression tests."""
 import argparse
+import base64
 import json
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import zlib
 
 CUBE, SPHERE = "builtin:cube", "builtin:sphere"
 WALL = (CUBE, 0, 0, 5, 6, 3, 0.2)
@@ -165,6 +167,69 @@ def pine_impostors(root, player):
     print("Nine pines, 6300 -> 18 GBuffer triangles, one draw, coverage and mesh fallback OK")
 
 
+def shared_maps(root, player, editor):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
+
+    def inline(kind, data):
+        return "data:" + kind + ";base64," + base64.b64encode(data).decode("ascii")
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress((b"\0" + bytes((40, 150, 240, 128))*2)*2)) + chunk(b"IEND", b""))
+    points = struct.pack("<9f", -1, -1, 0, 0, 1, 0, 1, -1, 0)
+    doc = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": inline("application/octet-stream", points), "byteLength": len(points)}],
+        "bufferViews": [{"buffer": 0, "byteLength": len(points)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [-1, -1, 0], "max": [1, 1, 0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0,
+        "images": [{"uri": "leaf%20a.png"}, {"uri": inline("image/png", png)}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 0}},
+                       "normalTexture": {"index": 0}, "occlusionTexture": {"index": 0}, "emissiveTexture": {"index": 1}}],
+    }
+    for mode, cutoff, alpha in (("MASK", .25, 1), ("MASK", .75, 1), ("MASK", .75, .5), ("BLEND", .5, 1)):
+        doc["materials"].append({"alphaMode": mode, "alphaCutoff": cutoff,
+                                 "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "baseColorFactor": [1, 1, 1, alpha]}})
+    first, second = root / "a.gltf", root / "b.glb"
+    first.write_bytes(json.dumps(doc).encode("ascii"))
+    (root / "leaf a.png").write_bytes(png)
+    (root / "leaf b.png").write_bytes(png)
+    doc["samplers"] = [{"wrapS": 33071, "wrapT": 33071}]
+    doc["textures"][0]["sampler"] = 0
+    path = scene(root, "shared", [(first.name, -1, 0, 5, 1, 1, 1), (second.name, 1, 0, 5, 1, 1, 1)])
+    reference = {}
+    for name in ("b", "a"):
+        doc["images"][0]["uri"] = f"./leaf%20{name}.png"
+        data = json.dumps(doc).encode("ascii")
+        data += b" "*(-len(data) % 4)
+        second.write_bytes(struct.pack("<5I", 0x46546C67, 2, 20+len(data), len(data), 0x4E4F534A) + data)
+        # Opaque, raw, normal, blend and three distinct cutout variants.
+        # Embedded images remain owned by their respective models.
+        maps = 14 if name == "b" else 7
+        for binary in (player, editor):
+            output = root / f"{binary.stem}-{name}.bmp"
+            args = ["--renderer", "software", "--stream-stats"] if binary == player else []
+            log = run(binary, path, *args, "--render", output)
+            if binary == player:
+                total = first.stat().st_size + second.stat().st_size + maps*len(png)
+                for metric in (f"readBytes={total}", f"loaded={maps+2}", f"shared={14-maps}", "failed=0"):
+                    assert metric in log.split(), log
+            image = output.read_bytes()
+            assert image[:2] == b"BM" and image == reference.setdefault(binary, image)
+            if binary == player:
+                # Both triangles must be visible, not two identical empty frames.
+                width, height = struct.unpack_from("<II", image, 18)
+                for x in (2*width//5, 3*width//5):
+                    offset = 54 + 4*(width*(height//2)+x)
+                    assert image[offset:offset+3] != image[54:57]
+    (root / "leaf a.png").unlink()
+    run(player, path, "--stream-stats", "--render", root / "missing.bmp", reject=True)
+    print("Shared glTF/GLB maps, embedded image, sampler and alpha variants OK")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("editor", type=Path)
@@ -179,6 +244,7 @@ def main():
                 run(binary, path, "--lod-error-px", *bad, reject=True)
             run(binary, path, "--lod-error-px", "0.75", "--no-hiz", "--no-mdi", "--no-meshlets")
         print("GPU argument checks OK")
+        shared_maps(root, args.player, args.editor)
         if args.vulkan:
             visibility(root, args.player, args.editor)
             detail(root, args.player, args.editor)

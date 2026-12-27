@@ -1133,6 +1133,14 @@ native {
     }
 
     fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool) -> AkVkUpload {
+        return ak_vk_upload_masked(scene,library,deferred,textures,utf8_bytes(""));
+    }
+
+    // Zero after source 0 denotes an atlas entry. A resident direct image
+    // consumes a physical descriptor slot but has no staging range.
+    fn ak_vk_no_copy() -> U64 { return U64(18446744073709551615); }
+
+    fn ak_vk_upload_masked(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool, ready: Slice<U8>) -> AkVkUpload {
         let index_offset: U64 = cast<U64>(ak_vk_vertex_count(scene))*cast<U64>(size_of<AkVkVertex>());
         let mut element: U64 = 2;
         if scene.index_type != 0 { element = 4; }
@@ -1145,8 +1153,10 @@ native {
             plan.max_texture = ak_vk_max_texture(library);
             resize(&mut plan.offsets,len(&library.textures));
             plan.offsets[0] = geometry;
+            if len(ready) != 0 && ready[0] != 0 { plan.offsets[0] = ak_vk_no_copy(); }
             plan.size = geometry+4;
             for i in 1..len(&library.textures) {
+                if i < len(ready) && ready[i] != 0 { plan.offsets[i] = ak_vk_no_copy(); continue; }
                 plan.offsets[i] = plan.size;
                 plan.size = plan.size+cast<U64>(len(&library.textures[i].pixels))*4;
             }
@@ -1200,13 +1210,13 @@ native {
             for i in 0..len(&scene.ribbon_vertices) { points[i] = scene.ribbon_vertices[i]; }
             for i in 0..len(&scene.ribbon_indices) { strip[i] = scene.ribbon_indices[i]; }
         }
-        if len(&plan.offsets) != 0 {
+        if len(&plan.offsets) != 0 && plan.offsets[0] != ak_vk_no_copy() {
             let white_address: OpaqueHandle = handle(ptr_offset(base,cast<USize>(plan.offsets[0])));
             let white: Ptr<U32> = handle_ptr<U32>(white_address);
             *white = U32(4294967295);
         }
         for i in 1..len(&plan.offsets) {
-            if plan.offsets[i] == 0 { continue; }
+            if plan.offsets[i] == 0 || plan.offsets[i] == ak_vk_no_copy() { continue; }
             let format: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,staging.bc3);
             if format != 0 {
                 let t: &AkTexture = &library.textures[i];
@@ -1315,6 +1325,7 @@ native {
         let mut physical: USize = 0;
         for i in 0..len(&plan.offsets) {
             let start: U64 = plan.offsets[i];
+            if start == ak_vk_no_copy() { physical = physical+1; continue; }
             if i != 0 && start == 0 { continue; }
             let zero_offset: VkOffset3D = VkOffset3D(0,0,0);
             if i == 0 {

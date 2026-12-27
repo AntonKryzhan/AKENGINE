@@ -19,7 +19,7 @@ native {
         graphics: AkGraphics; policy: AkGpuPolicy;
         frame: AkFrameBuffer; pass_: AkRasterPass;
         mode: U32; gpu: AkViewGpu; active: Bool; renders: U64; stamp: AkViewStamp;
-        preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32;
+        preview: AkFrameBuffer; reduced: AkRasterPass; scaled: Bool; reported: U32; fallback: Buffer<U8>;
         detail_at: U64; resize_at: U64; detail: Bool; passes: U32;
         lighting: Buffer<Resource<AkBootThread,ak_boot_drop>>; volume: AkVolumeQueue;
         tex_jobs: Buffer<Resource<AkBootThread,ak_boot_drop>>;
@@ -45,6 +45,20 @@ native {
 
     fn ak_view_starting(target: &AkViewport) -> Bool {
         return target.first_submit || len(&target.startup) != 0;
+    }
+
+    fn ak_view_fallback(target: &AkViewport) -> Bool {
+        return (target.mode == 1 || target.mode == 2) && target.gpu.disabled && !target.active &&
+            !target.pass_.orthographic && !ak_view_starting(target);
+    }
+
+    fn ak_view_log_failure(prefix: Utf8, status: AkVkStatus) -> Unit {
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes(prefix));
+        ak_text_append(&mut line,utf8_bytes(status.operation));
+        ak_text_append(&mut line,utf8_bytes(" ("));
+        ak_text_signed(&mut line,cast<I64>(status.result));
+        ak_text_append(&mut line,utf8_bytes(")\n"));
+        os_console(slice(&line,0,len(&line)),true);
     }
 
     fn ak_view_graphics(target: &mut AkViewport, g: AkGraphics, policy: AkGpuPolicy) -> Unit {
@@ -96,6 +110,7 @@ native {
             let builds: U64 = target.gpu.builds;
             let native_: Array<USize,5> = target.gpu.native_;
             target.gpu = zero<AkViewGpu>(); target.gpu.builds = builds; target.gpu.native_ = native_; target.reported = 0;
+            resize(&mut target.fallback,0);
         }
     }
 
@@ -270,9 +285,7 @@ native {
                 target.gpu.failure = result;
                 target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
                 target.gpu.disabled = true;
-                os_console(utf8_bytes("Vulkan viewport unavailable: "),true);
-                os_console(utf8_bytes(result.operation),true);
-                os_console(utf8_bytes("\n"),true);
+                ak_view_log_failure("Vulkan viewport unavailable: ",result);
                 if target.mode == 2 { return false; }
             }
         }

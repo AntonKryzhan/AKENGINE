@@ -1664,6 +1664,10 @@ native {
                     ak_player_metric(&mut line,utf8_bytes(" clusterPeak="),cast<U64>(lamps.maximum));
                     let vt: AkPerfTextures = frame.perf.memory.textures;
                     ak_player_metric(&mut line,utf8_bytes(" textureBytes="),vt.bytes);
+                    ak_player_metric(&mut line,utf8_bytes(" textureReused="),cast<U64>(vt.reused_images));
+                    ak_player_metric(&mut line,utf8_bytes(" textureCreated="),cast<U64>(vt.new_images));
+                    ak_player_metric(&mut line,utf8_bytes(" textureSharedBytes="),vt.shared_bytes);
+                    ak_player_metric(&mut line,utf8_bytes(" textureDescriptorWrites="),cast<U64>(vt.writes));
                     ak_player_metric(&mut line,utf8_bytes(" textureBudget="),vt.limit);
                     ak_player_metric(&mut line,utf8_bytes(" virtual="),cast<U64>(vt.virtual_count));
                     ak_player_metric(&mut line,utf8_bytes(" residentPages="),cast<U64>(vt.resident));

@@ -115,9 +115,7 @@ native {
         target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
         target.gpu.disabled = true; target.active = false;
         target.stamp.valid = false; target.gpu.refine = false;
-        os_console(utf8_bytes("Vulkan editor presentation failed: "),true);
-        os_console(utf8_bytes(status.operation),true);
-        os_console(utf8_bytes("\n"),true);
+        ak_view_log_failure("Vulkan editor presentation failed: ",status);
         return target.mode != 2;
     }
 

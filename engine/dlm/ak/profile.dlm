@@ -16,6 +16,7 @@ native {
     }
     record AkPerfTextures repr(C) {
         heap: U64; limit: U64; bytes: U64; source: U64; uploaded: U64; table: U64;
+        reused_images: USize; new_images: USize; shared_bytes: U64; writes: USize;
         virtual_count: USize; pages: USize; capacity: USize; resident: USize; requests: USize;
         hits: USize; missed: USize; evictions: USize; queued: USize; streamed: USize;
         bias_half: USize; quality: USize; target_ns: U64; average: U64; pressure: Bool;

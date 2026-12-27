@@ -37,12 +37,13 @@ native {
         target: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         enabled: Bool; preview: Bool;
     }
+    record AkVkMaterialView repr(C) { view: OpaqueHandle; sampler: OpaqueHandle; }
     record AkVkDeferredFrame repr(C) {
         rt: AkRayFrame; indirect: AkRtGi;
         probes: AkVkProbes;
         volume: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         sun: AkSunCache; gather: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
-        vt: AkVkTiles; quality: AkVkQuality; submitted_ns: U64;
+        vt: AkVkTiles; cache: AkVkImageCache; quality: AkVkQuality; submitted_ns: U64;
         table: Resource<AkVkMemory,ak_vk_memory_destroy>;
         timers: Buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>;
         perf: AkPerfDraw;
@@ -68,7 +69,7 @@ native {
         tone: Resource<AkVkRenderTarget,ak_vk_target_destroy>;
         post: AkVkPostState;
         akari: AkVkAkari;
-        sets: Buffer<OpaqueHandle>;
+        sets: Buffer<OpaqueHandle>; material_views: Buffer<AkVkMaterialView>;
         size: VkExtent2D;
         present_format: U32;
         canvas: Bool;
@@ -311,7 +312,9 @@ native {
             let mut levels: U32 = 1;
             if vt.active { levels = vt.levels[i]; }
             else if i != 0 { levels = cast<U32>(len(&library.textures[i].levels)); }
-            maps[i] = ak_vk_graph_image_import(&mut graph,resource_get(&textures[i]).image,1,levels,initial);
+            let mut prior: AkVkAccess = initial;
+            if (i < len(&vt.ready) && vt.ready[i] != 0) || (vt.warm && i >= len(&vt.ready)) { prior = sampled; }
+            maps[i] = ak_vk_graph_image_import(&mut graph,resource_get(&textures[i]).image,1,levels,prior);
         }
 
         let mut staging: USize = skipped;
@@ -328,7 +331,7 @@ native {
             if drawable && scene.resident_vertices == 0 { ak_vk_graph_use(&mut graph,geometry,AkVkAccess(0x1000,0x1000,0,true,false)); }
             if vt.active {
                 ak_vk_graph_use(&mut graph,table,AkVkAccess(0x1000,0x1000,0,true,false));
-                if resident {
+                if resident || vt.warm {
                     for i in 0..2 {
                         if len(&vt.pools[i].copies) != 0 {
                             ak_vk_graph_use(&mut graph,maps[vt.pools[i].physical],AkVkAccess(0x1000,0x1000,7,true,false));
@@ -337,7 +340,10 @@ native {
                 }
             }
             if !resident {
-                for i in 0..len(&maps) { ak_vk_graph_use(&mut graph,maps[i],AkVkAccess(0x1000,0x1000,7,true,false)); }
+                for i in 0..len(&maps) {
+                    if (i < len(&vt.ready) && vt.ready[i] != 0) || (vt.warm && i >= len(&vt.ready)) { continue; }
+                    ak_vk_graph_use(&mut graph,maps[i],AkVkAccess(0x1000,0x1000,7,true,false));
+                }
             }
         }
         let color: AkVkAccess = AkVkAccess(0x400,0x100,2,true,false);
@@ -803,7 +809,7 @@ native {
         return resource(AkVkDeferredFrame(
             ak_ray_owner(api,device),ak_rtgi_owner(api,device),
             AkVkProbes(ak_vk_memory_owner(api,device),ak_vk_target_owner(api,device.logical),0,zero<AkProbeCache>()),
-            ak_vk_target_owner(api,device.logical),zero<AkSunCache>(),ak_vk_target_owner(api,device.logical),zero<AkVkTiles>(),zero<AkVkQuality>(),0,ak_vk_memory_owner(api,device),
+            ak_vk_target_owner(api,device.logical),zero<AkSunCache>(),ak_vk_target_owner(api,device.logical),zero<AkVkTiles>(),zero<AkVkImageCache>(),zero<AkVkQuality>(),0,ak_vk_memory_owner(api,device),
             buffer<Resource<AkVkTimer,ak_vk_timer_destroy>>(0),zero<AkPerfDraw>(),buffer<AkVkUi>(0),
             AkVkDeferredImages(ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),
                 ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device),ak_vk_memory_owner(api,device)),
@@ -815,7 +821,7 @@ native {
             ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
             ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),zero<AkVkPostState>(),
             AkVkAkari(ak_vk_memory_owner(api,device),buffer<Resource<AkVkRenderTarget,ak_vk_target_destroy>>(0),
-                zero<VkExtent2D>(),0,zero<AkAkariVolume>(),zero<AkAkariHistory>()),buffer<OpaqueHandle>(0),
+                zero<VkExtent2D>(),0,zero<AkAkariVolume>(),zero<AkAkariHistory>()),buffer<OpaqueHandle>(0),buffer<AkVkMaterialView>(0),
             size,present_format,false,reversed,false,false,0,0,zero<AkVkMeshCache>(),false,0,0,device.logical,device.wait_idle));
     }
 
@@ -985,10 +991,10 @@ native {
             if status.result != 0 { return status; }
         }
         if defer_images {
-            state.vt.active = ak_vt_wanted(library,state.canvas,device.adapter.feedback);
+            state.vt.active = ak_vt_device_wanted(library,state.canvas,device,state.vt.slots);
         } else {
             let slots: USize = state.vt.slots;
-            status = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots);
+            status = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots,&mut state.cache,1);
             if status.result != 0 { return status; }
         }
         status = ak_vk_create_commands(api,device,frame);
@@ -1097,10 +1103,57 @@ native {
         return status;
     }
 
+    unsafe fn ak_vk_refresh_materials(api: &AkVkApi, state: &mut AkVkDeferredFrame, library: &AkMeshLibrary,
+        reuse: Bool) -> AkVkStatus {
+        let frame: &AkVkFrame = resource_get(&state.commands);
+        let count: USize = len(&library.materials);
+        resize(&mut state.material_views,count*5);
+        state.vt.stats.writes = 0;
+        for i in 0..count {
+            let m: AkMeshMaterial = library.materials[i];
+            if state.vt.active && (!reuse || !state.vt.warm) {
+                ak_vk_ssbo_descriptor(api,state.device,state.sets[i],5,resource_get(&state.table).buffer_,state.vt.stats.table);
+            }
+            for j in 0..5 {
+                let mut index: USize = ak_material_image(m,j);
+                if state.vt.active {
+                    if index >= len(&state.vt.maps) { return AkVkStatus(-1003,"Vulkan virtual map index"); }
+                    index = state.vt.maps[index].physical;
+                }
+                if index >= len(&state.textures) { return AkVkStatus(-1003,"Vulkan material map index"); }
+                let view: OpaqueHandle = resource_get(&state.textures[index]).view;
+                let mut sampler: OpaqueHandle = frame.repeat_sampler;
+                if ak_material_clamp(m,j) { sampler = frame.clamp_sampler; }
+                let original: USize = ak_material_image(m,j);
+                if original < len(&library.textures) && library.textures[original].options.point {
+                    sampler = frame.point_repeat_sampler;
+                    if ak_material_clamp(m,j) { sampler = frame.point_clamp_sampler; }
+                }
+                let binding: USize = i*5+j;
+                let old: AkVkMaterialView = state.material_views[binding];
+                // A driver can recycle a just-freed image view handle. Require
+                // a live cache entry or retained atlas as well as equality.
+                let kept: Bool = (index < len(&state.vt.ready) && state.vt.ready[index] != 0) ||
+                    (state.vt.warm && index >= len(&state.vt.ready));
+                if reuse && kept && old.view == view && old.sampler == sampler { continue; }
+                state.material_views[binding] = AkVkMaterialView(view,sampler);
+                state.vt.stats.writes = state.vt.stats.writes+1;
+                ak_vk_write_image_descriptor(api,frame.logical,state.sets[i],cast<U32>(j),sampler,view,5);
+            }
+        }
+        return ak_vk_ok();
+    }
+
     unsafe fn ak_vk_deferred_descriptors(api: &AkVkApi, state: &mut AkVkDeferredFrame, library: &AkMeshLibrary) -> AkVkStatus {
+        let allocated: AkVkStatus = ak_vk_deferred_alloc_sets(api,state,library);
+        if allocated.result != 0 || state.canvas { return allocated; }
+        let status: AkVkStatus = ak_vk_refresh_materials(api,state,library,false);
+        if status.result != 0 { return status; }
+        return ak_vk_deferred_screen_sets(api,state);
+    }
+
+    unsafe fn ak_vk_deferred_alloc_sets(api: &AkVkApi, state: &mut AkVkDeferredFrame, library: &AkMeshLibrary) -> AkVkStatus {
         let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
-        let bindings: &mut AkVkLightDescriptors = resource_get_mut(&mut state.descriptors);
-        let views: Array<OpaqueHandle,4> = ak_vk_gbuffer_views(&state.images);
         let mut count: USize = len(&library.materials);
         if state.canvas { count = len(&state.textures)*2; }
         else if count > 858993450 { return AkVkStatus(-1003,"Vulkan material descriptor count"); }
@@ -1126,29 +1179,14 @@ native {
             }
             return ak_vk_ok();
         }
-        for i in 0..count {
-            let m: AkMeshMaterial = library.materials[i];
-            if state.vt.active {
-                ak_vk_ssbo_descriptor(api,state.device,state.sets[i],5,resource_get(&state.table).buffer_,state.vt.stats.table);
-            }
-            for j in 0..5 {
-                let mut index: USize = ak_material_image(m,j);
-                if state.vt.active {
-                    if index >= len(&state.vt.maps) { return AkVkStatus(-1003,"Vulkan virtual map index"); }
-                    index = state.vt.maps[index].physical;
-                }
-                if index >= len(&state.textures) { return AkVkStatus(-1003,"Vulkan material map index"); }
-                let view: OpaqueHandle = resource_get(&state.textures[index]).view;
-                let mut sampler: OpaqueHandle = frame.repeat_sampler;
-                if ak_material_clamp(m,j) { sampler = frame.clamp_sampler; }
-                let original: USize = ak_material_image(m,j);
-                if original < len(&library.textures) && library.textures[original].options.point {
-                    sampler = frame.point_repeat_sampler;
-                    if ak_material_clamp(m,j) { sampler = frame.point_clamp_sampler; }
-                }
-                ak_vk_write_image_descriptor(api,frame.logical,state.sets[i],cast<U32>(j),sampler,view,5);
-            }
-        }
+        return ak_vk_ok();
+    }
+
+    unsafe fn ak_vk_deferred_screen_sets(api: &AkVkApi, state: &mut AkVkDeferredFrame) -> AkVkStatus {
+        let frame: &mut AkVkFrame = resource_get_mut(&mut state.commands);
+        let bindings: &mut AkVkLightDescriptors = resource_get_mut(&mut state.descriptors);
+        let views: Array<OpaqueHandle,4> = ak_vk_gbuffer_views(&state.images);
+        let mut status: AkVkStatus = ak_vk_ok();
         status = ak_vk_set_screen_descriptors(api,frame,bindings,views,resource_get(&state.images.hdr).view);
         if status.result != 0 { return status; }
         if state.akari.bytes != 0 {
@@ -1207,19 +1245,39 @@ native {
 
     unsafe fn ak_vk_deferred_textures(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
         library: &AkMeshLibrary) -> AkVkStatus {
+        let mut cache: AkVkImageCache = ak_vk_cache_take(&mut state.cache);
+        let status: AkVkStatus = ak_vk_deferred_textures_cached(api,device,state,library,&mut cache,1);
+        state.cache = move cache;
+        return status;
+    }
+
+    unsafe fn ak_vk_deferred_textures_cached(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkDeferredFrame,
+        library: &AkMeshLibrary, cache: &mut AkVkImageCache, bit: U32) -> AkVkStatus {
         if state.pending { return AkVkStatus(1,"Vulkan texture upload pending"); }
         if len(&library.textures) > 2147483645 { return AkVkStatus(-1003,"Vulkan descriptor set count"); }
-        ak_vk_drop_sets(state);
+        let reuse: Bool = !state.canvas && resource_get(&state.commands).descriptors != ak_vk_null() &&
+            len(&state.sets) == len(&library.materials);
+        if !reuse { ak_vk_drop_sets(state); }
+        let warm: Bool = state.resident && ak_vt_compatible(&state.vt,library,device.adapter.bc3);
         state.resident = false;
         state.rt.signature = 0;
         state.indirect.clock = zero<AkRtGiClock>();
         resize(&mut state.sun.saved,0);
         resize(&mut state.sun.face_keys,0);
-        state.textures = buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0);
-        let slots: USize = state.vt.slots;
-        state.table = ak_vk_memory_owner(api,device);
-        let status: AkVkStatus = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots);
-        if status.result != 0 { return status; }
+        if warm {
+            if !ak_vt_materials(&mut state.vt,library) { return AkVkStatus(-1003,"Vulkan virtual map index"); }
+            state.vt.warm = true;
+            ak_vt_invalidate(&mut state.vt,library);
+            let bind: AkVkStatus = ak_vk_cache_bind(api,device,library,&mut state.vt,&mut state.textures,cache,bit);
+            if bind.result != 0 { return bind; }
+        } else {
+            state.textures = buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>(0);
+            let slots: USize = state.vt.slots;
+            state.table = ak_vk_memory_owner(api,device);
+            let status: AkVkStatus = ak_vt_open(api,device,library,&mut state.vt,&mut state.table,&mut state.textures,state.canvas,slots,cache,bit);
+            if status.result != 0 { return status; }
+        }
+        if reuse { return ak_vk_refresh_materials(api,state,library,true); }
         return ak_vk_deferred_descriptors(api,state,library);
     }
 
@@ -1394,7 +1452,7 @@ native {
             let first: Bool = !state.resident;
             ak_vt_schedule(&mut state.vt,capture && first,cast<F32>(state.quality.level)*0.5);
             work = ak_vt_plan(&mut state.vt,library,scene,first);
-        } else { work = ak_vk_upload_plan(scene,library,true,len(&plan.offsets)!=0); }
+        } else { work = ak_vk_upload_masked(scene,library,true,len(&plan.offsets)!=0,slice(&state.vt.ready,0,len(&state.vt.ready))); }
         let mut raster: AkGpuPolicy = library.policy;
         let mut faces: USize = len(&scene.lamps.faces);
         if state.rt.active && (raster.rays & 1) != 0 {
@@ -1730,6 +1788,7 @@ native {
             if !state.canvas && ak_film_active(state.post.settings) { ak_akari_end(&mut state.post.clock.history); }
             state.pending = true;
             state.mesh_cache.ready = state.keep_meshes;
+            if !state.resident && len(&state.cache.entries) != 0 { ak_vk_cache_submitted(&mut state.cache,&state.vt); }
             state.resident = true;
             if !state.canvas && state.rt.active { state.rt.valid = true; }
             if state.indirect.stats.bytes != 0 { state.indirect.clock = state.indirect.next; }

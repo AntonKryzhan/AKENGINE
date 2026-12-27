@@ -1,5 +1,11 @@
 # AK Engine State
 
+## WORLD1A · Texture residency and large scenes
+
+Editor and Player share external glTF images by source and import semantics. Within a Vulkan swapchain both frame slots reference the same immutable direct images. A retired slot refreshes changed images and material bindings, preserving compatible virtual atlases and invalidating edited pages. VT selects the threshold before allocating the pools, using the device requirements, page tables and pinned mip tails. Explicit --no-vt remains available.
+
+Profiler and Player --stream-stats expose textureCreated, textureReused, textureSharedBytes and textureDescriptorWrites for the last binding. Editor reports Vulkan fallback operation and code in the toolbar and Console. Scene formats and native tree impostors are unchanged. Vtprobe --surface exercises pressure, dual-slot reuse, hot reload and mode changes. Gpuprobe covers external image reuse and distinct import modes.
+
 ## VEG7 · Forest visibility, streaming and ray tracing
 
 Dense foliage shares GPU visibility masks across material draws. Moving groups reduce bounds in sets of eight on the GPU. Terrain windows prefetch the approaching strip and build incoming tiles on workers. Player --stream-stats reports samples, prefetch hits, reused tiles and pending work. --no-meshlets keeps the direct path available.

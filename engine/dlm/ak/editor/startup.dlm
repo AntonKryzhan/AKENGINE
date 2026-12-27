@@ -195,10 +195,12 @@ native {
         for i in 0..len(&library.materials) {
             if library.materials[i].surface.opacity < 1.0 { work.transparent = true; break; }
         }
-        // Device selection and VT layout need only the largest mip dimensions.
+        // Match VT layout selection on the worker without copying texture pixels.
         resize(&mut work.layout.textures,len(&library.textures));
         for i in 1..len(&library.textures) {
             if len(&library.textures[i].levels) == 0 { return AkVkStatus(-1003,"texture layout"); }
+            work.layout.textures[i].raw = library.textures[i].raw;
+            work.layout.textures[i].options = library.textures[i].options;
             push(&mut work.layout.textures[i].levels,library.textures[i].levels[0]);
         }
         work.status = AkVkStatus(-1006,"Vulkan worker did not finish");
@@ -230,7 +232,7 @@ native {
             let device: &AkVkDevice = resource_get(&host.device);
             let frame: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
             if !ak_view_compatible(frame,size,post,reversed) ||
-                frame.vt.active != ak_vt_wanted(library,false,device.adapter.feedback) {
+                frame.vt.active != ak_vt_device_wanted(library,false,device,frame.vt.slots) {
                 return AkVkStatus(4,"viewport changed");
             }
             let status: AkVkStatus = ak_vk_deferred_textures(&host.loader.api,device,frame,library);

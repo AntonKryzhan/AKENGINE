@@ -131,7 +131,7 @@ native {
         if len(&session.frames) != 0 {
             let active: &AkVkDeferredFrame = resource_get(&session.frames[0]);
             if !ak_view_compatible(active,size,world.post,source.reversed_z) ||
-                (session.generation != library.generation && active.vt.active != ak_vt_wanted(library,false,device.adapter.feedback)) {
+                (session.generation != library.generation && active.vt.active != ak_vt_device_wanted(library,false,device,active.vt.slots)) {
                 rebuild = true;
             }
         }
@@ -189,7 +189,7 @@ native {
         mark = ak_prep_end(&mut output.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
         if ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
-        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,true,!state.resident);
+        let plan: AkVkUpload = ak_vk_upload_masked(&scene,library,true,!state.resident,slice(&state.vt.ready,0,len(&state.vt.ready)));
         ak_prep_end(&mut output.perf.prep,13,mark);
         ak_prof_draw_end(&mut output.perf,5,start);
         if state.pick.preview {

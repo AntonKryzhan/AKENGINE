@@ -12,12 +12,16 @@ native {
     record AkRenderMaterialFile repr(C) { path: Buffer<U8>; entries: Buffer<AkRenderMaterialEntry>; }
     record AkRenderFileIndex repr(C) { path: Buffer<U8>; index: USize; normal: Bool; }
     record AkRenderIssue repr(C) { path: Buffer<U8>; offset: USize; status: I32; }
+    record AkRenderGlMap repr(C) {
+        key: AkAssetGuid; path: Buffer<U8>; cost: AkGlCost; index: USize; next: USize;
+    }
     record AkRenderStore repr(C) {
         library: AkMeshLibrary;
         materials: Buffer<AkRenderMaterialFile>;
         meshes: Buffer<AkRenderFileIndex>;
         textures: Buffer<AkRenderFileIndex>;
         dependencies: Buffer<AkGlBlob>;
+        gl_maps: Buffer<AkRenderGlMap>; gl_buckets: Buffer<USize>;
         issue: AkRenderIssue;
     }
 
@@ -173,6 +177,55 @@ native {
         return true;
     }
 
+    fn ak_render_gl_bucket(key: AkAssetGuid, count: USize) -> USize {
+        let hash: U64 = key.high ^ (key.low >> 32) ^ key.low;
+        return cast<USize>(hash ^ (hash >> 16)) & (count-1);
+    }
+
+    // One cache per render load, including its import sidecars. Reloading a
+    // scene replaces the store, so no reference can alias a previous mount.
+    fn ak_render_gl_map(store_: &mut AkRenderStore, source: &mut AkAssetSource, ref_: &mut AkGlMapRef,
+        limit: USize, available: USize) -> Bool {
+        let path: Slice<U8> = slice(&ref_.path,0,len(&ref_.path));
+        let key: AkAssetGuid = ak_gl_map_key(ak_asset_guid(path),ref_.usage);
+        let mut count: USize = len(&store_.gl_buckets);
+        if count != 0 {
+            let mut id: USize = store_.gl_buckets[ak_render_gl_bucket(key,count)];
+            while id != 0 {
+                let entry: &AkRenderGlMap = &store_.gl_maps[id-1];
+                if ak_asset_same_guid(entry.key,key) && ak_text_equal(slice(&entry.path,0,len(&entry.path)),path) {
+                    ref_.resolved = entry.index;
+                    ref_.cost = entry.cost;
+                    return true;
+                }
+                id = entry.next;
+            }
+        }
+        let bytes: OsRead = ak_asset_source_read(source,path,limit);
+        if bytes.status != 0 { return false; }
+        ref_.cost.encoded = len(&bytes.bytes);
+        let image: AkImage = ak_gl_bitmap(slice(&bytes.bytes,0,len(&bytes.bytes)));
+        let map: AkTexture = ak_gl_prepare_image(move image,ref_.usage,ak_texture_options(source,path),&store_.library.linear,
+            &mut ref_.cost,available);
+        if len(&map.levels) == 0 { return false; }
+        if len(&store_.gl_maps) >= count {
+            count = count*2;
+            if count < 16 { count = 16; }
+            store_.gl_buckets = buffer<USize>(count);
+            for i in 0..len(&store_.gl_maps) {
+                let slot: USize = ak_render_gl_bucket(store_.gl_maps[i].key,count);
+                store_.gl_maps[i].next = store_.gl_buckets[slot];
+                store_.gl_buckets[slot] = i+1;
+            }
+        }
+        let bucket: USize = ak_render_gl_bucket(key,count);
+        ref_.resolved = len(&store_.library.textures);
+        push(&mut store_.library.textures,move map);
+        push(&mut store_.gl_maps,AkRenderGlMap(key,ak_text_copy(path),ref_.cost,ref_.resolved,store_.gl_buckets[bucket]));
+        store_.gl_buckets[bucket] = len(&store_.gl_maps);
+        return true;
+    }
+
     fn ak_render_mesh_reference(store_: &mut AkRenderStore, source: &mut AkAssetSource, reference: Slice<U8>) -> USize {
         let builtin: U32 = ak_mesh_kind(reference);
         if builtin != 0 { return cast<USize>(builtin); }
@@ -187,8 +240,19 @@ native {
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
         if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
         if ak_gl_path(path) {
-            let mut gl: AkGlModel = ak_gl_load(source,path,slice(&bytes.bytes,0,len(&bytes.bytes)));
+            let mut gl: AkGlModel = ak_gl_load_mode(source,path,slice(&bytes.bytes,0,len(&bytes.bytes)),true);
             if gl.status != 0 { return ak_render_fail(store_,path,gl.offset,gl.status); }
+            let mut left: USize = 268435456;
+            for i in 0..len(&gl.materials.refs) {
+                let ref_: &mut AkGlMapRef = &mut gl.materials.refs[i];
+                if ref_.embedded == 0 && !ak_render_gl_map(store_,source,ref_,gl.materials.limit,left) {
+                    return ak_render_fail(store_,path,0,-43);
+                }
+                if ref_.cost.encoded > gl.materials.limit || ref_.cost.expanded > left || ref_.cost.bytes > left {
+                    return ak_render_fail(store_,path,0,-43);
+                }
+                left = left-ref_.cost.bytes;
+            }
             let empty: Buffer<USize> = buffer<USize>(0);
             ak_gl_bind(&mut store_.library,&mut gl.mesh,&mut gl.materials,&empty);
             let slot: USize = len(&store_.library.meshes);

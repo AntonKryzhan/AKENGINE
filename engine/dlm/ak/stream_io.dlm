@@ -10,12 +10,12 @@ import ak.gltf
 native {
     record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; }
     record AkDecodedAsset repr(C) {
-        gl: AkGlMaterials;
+        gl: AkGlMaterials; gl_cost: AkGlCost;
         order: AkMeshOrder;
         model: AkObjModel; materials: AkMtlData; texture: AkTexture; sections: Buffer<USize>;
     }
     record AkStreamTransfer repr(C) {
-        options: AkTextureSide;
+        options: AkTextureSide; gl_usage: AkGlUsage;
         logical: Buffer<U8>; root: Buffer<U8>; package_path: Buffer<U8>;
         path: Buffer<U8>; offset: U64; size: U64; expected: U64; hash: U64;
         bytes: Buffer<U8>; start: USize; done: USize; count: USize;
@@ -151,11 +151,13 @@ native {
             if len(&result.transfer.logical) != 0 {
                 let mut source: AkAssetSource = ak_asset_source_open(slice(&result.transfer.root,0,len(&result.transfer.root)),
                     slice(&result.transfer.package_path,0,len(&result.transfer.package_path)));
-                let gl: AkGlModel = ak_gl_load(&mut source,slice(&result.transfer.logical,0,len(&result.transfer.logical)),input);
+                let gl: AkGlModel = ak_gl_load_mode(&mut source,slice(&result.transfer.logical,0,len(&result.transfer.logical)),input,true);
                 if gl.status != 0 { result.status = gl.status; result.error_at = gl.offset; return; }
                 model.mesh = move gl.mesh;
                 model.valid = true;
                 extra = gl.materials.bytes+len(&gl.materials.entries)*size_of<AkMeshMaterial>();
+                extra = extra+len(&gl.materials.refs)*size_of<AkGlMapRef>();
+                for i in 0..len(&gl.materials.refs) { extra = extra+len(&gl.materials.refs[i].path); }
                 result.decoded.gl = move gl.materials;
             } else { model = ak_obj_parse(input); }
             if !model.valid || !ak_mesh_validate(&model.mesh,len(&model.names)+1+len(&result.decoded.gl.entries)) {
@@ -171,6 +173,15 @@ native {
             result.resident = ak_stream_mesh_size(&model)+cast<U64>(extra+
                 len(&result.decoded.order.indices)*size_of<U32>()+len(&result.decoded.order.meshlets)*size_of<AkMeshlet>());
             result.decoded.model = move model;
+        } else if result.transfer.kind == 0x40000002 {
+            let linear: Array<F32,256> = ak_texture_linear();
+            let options: AkTextureImport = ak_texture_read_side(&result.transfer.options);
+            result.decoded.gl_cost.encoded = len(input);
+            let texture: AkTexture = ak_gl_prepare_image(ak_gl_bitmap(input),result.transfer.gl_usage,options,&linear,
+                &mut result.decoded.gl_cost,268435456);
+            if len(&texture.levels) == 0 { result.status = -43; return; }
+            result.resident = cast<U64>(result.decoded.gl_cost.bytes);
+            result.decoded.texture = move texture;
         } else if result.transfer.kind == 2 || result.transfer.kind == 0x80000002 || result.transfer.kind == 0xc0000002 {
             let options: AkTextureImport = ak_texture_read_side(&result.transfer.options);
             let texture: AkTexture = ak_stream_import(input,result.transfer.format,result.transfer.kind != 2,

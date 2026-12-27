@@ -82,6 +82,136 @@ native {
         return stats.limit == 67108864 && stats.heap == 1073741824;
     }
 
+    fn vt_footprints() -> Bool {
+        let mut adapter: AkVkAdapter = zero<AkVkAdapter>();
+        let mut memory: VkPhysicalDeviceMemoryProperties = zero<VkPhysicalDeviceMemoryProperties>();
+        memory.memoryHeapCount = 1; memory.memoryHeaps[0] = VkMemoryHeap(8589934592,1);
+        adapter.image_limit = 16384; adapter.storage_range = 134217728;
+        adapter.feedback = true; adapter.bc3 = true;
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        // Metadata only, like an editor layout worker. The 512-wide imports alone
+        // fit one cache, but exceed the two-slot budget without a single large map.
+        for i in 0..104 {
+            let mut item: AkTexture = zero<AkTexture>();
+            let mut width: USize = 512;
+            if i >= 96 { width = 256; }
+            push(&mut item.levels,AkTextureLevel(0,width,width));
+            push(&mut lib.textures,move item);
+        }
+        if ak_vt_wanted(&lib,false,true) || ak_vt_layout_wanted(&lib,false,&adapter,&memory,1) ||
+            !ak_vt_layout_wanted(&lib,false,&adapter,&memory,2) || ak_vt_layout_wanted(&lib,true,&adapter,&memory,2) { return false; }
+        lib.policy.bc3 = true;
+        if ak_vt_layout_wanted(&lib,false,&adapter,&memory,2) { return false; }
+        adapter.bc3 = false;
+        if !ak_vt_layout_wanted(&lib,false,&adapter,&memory,2) { return false; }
+        lib.policy.bc3 = false;
+        adapter.feedback = false;
+        if ak_vt_layout_wanted(&lib,false,&adapter,&memory,2) { return false; }
+        adapter.feedback = true;
+        lib.policy.virtual_mode = 2;
+        if ak_vt_layout_wanted(&lib,false,&adapter,&memory,2) { return false; }
+        lib.policy.virtual_mode = 0;
+        // Add an oversized color map and complete each mip layout. An unaligned
+        // driver footprint is supplied separately from logical texel counts.
+        let mut big: AkTexture = zero<AkTexture>();
+        push(&mut big.levels,AkTextureLevel(0,1024,1024));
+        push(&mut lib.textures,move big);
+        let mut sizes: Buffer<U64> = buffer<U64>(len(&lib.textures));
+        sizes[0] = 4096;
+        for i in 1..len(&lib.textures) {
+            let t: &mut AkTexture = &mut lib.textures[i];
+            let mut n: USize = t.levels[0].width;
+            let mut offset: USize = n*n;
+            while n > 1 {
+                n = n/2;
+                push(&mut t.levels,AkTextureLevel(offset,n,n));
+                offset = offset+n*n;
+            }
+            t.raw = i%2 == 0;
+            sizes[i] = cast<U64>(((offset*4+4095)/4096)*4096);
+        }
+        let budget: AkPerfTextures = ak_vt_budget(&memory,lib.policy,2);
+        let full: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,512);
+        let middle: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,256);
+        let small: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,128);
+        let mut best: AkTileFootprint = zero<AkTileFootprint>();
+        if full.threshold != 512 || full.direct <= budget.limit || full.pages != 85 ||
+            middle.pins[0] != 49 || middle.pins[1] != 48 || middle.pages != 85+96*21 ||
+            small.pages != middle.pages+8*5 || ak_vt_prefer(&mut best,full,budget.limit,4194304) ||
+            best.threshold != 0 || !ak_vt_prefer(&mut best,middle,budget.limit,4194304) ||
+            best.threshold != 256 || best.minimum[1] < 49*67600 { return false; }
+        // No rectangle on a 3x3 device can contain ten slots, and five pinned
+        // pages fit precisely in a 3x2 atlas with one free slot.
+        let rect: VkExtent3D = ak_vt_floor(5,3);
+        let impossible: VkExtent3D = ak_vt_floor(9,3);
+        if rect.width*rect.height != 6*16900 || impossible.width != 0 { return false; }
+        adapter.image_limit = 780;
+        let narrow: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,256);
+        if narrow.threshold != 0 { return false; }
+        adapter.image_limit = 16384; adapter.storage_range = 64;
+        let tiny: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,256);
+        return tiny.threshold == 0;
+    }
+
+    fn vt_thresholds() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        vt_pattern(&mut lib,512,512,false);
+        vt_pattern(&mut lib,257,260,true);
+        vt_pattern(&mut lib,512,8,false);
+        vt_pattern(&mut lib,128,128,false);
+        vt_pattern(&mut lib,512,512,false);
+        lib.textures[5].options.codec = 3;
+        let mut sizes: Buffer<U64> = buffer<U64>(len(&lib.textures));
+        sizes[0] = 4;
+        for i in 1..len(&lib.textures) { sizes[i] = ak_vt_project(&lib.textures[i],false,true); }
+        if sizes[5] != ak_vt_project(&lib.textures[1],true,true) ||
+            sizes[1] != ak_vt_project(&lib.textures[5],true,false) || sizes[5] >= sizes[1] { return false; }
+        let mut adapter: AkVkAdapter = zero<AkVkAdapter>();
+        adapter.image_limit = 4096; adapter.storage_range = 65536; adapter.bc3 = true;
+        let plan: AkTileFootprint = ak_vt_estimate(&lib,&sizes,&adapter,64);
+        if plan.threshold != 64 || plan.pins[0] != 2 || plan.pins[1] != 1 ||
+            plan.direct != 4+sizes[3]+sizes[5] { return false; }
+        let mut tiles: AkVkTiles = zero<AkVkTiles>();
+        tiles.threshold = plan.threshold; tiles.bc = adapter.bc3;
+        if !ak_vt_catalog(&mut tiles,&lib) || tiles.stats.pages != plan.pages ||
+            tiles.stats.table != plan.table || tiles.stats.virtual_count != 3 ||
+            tiles.maps[3].meta != 0 || tiles.maps[5].meta != 0 { return false; }
+        let mut best: AkTileFootprint = zero<AkTileFootprint>();
+        let exact: U64 = ak_vt_required(plan);
+        if ak_vt_prefer(&mut best,plan,exact-1,4194304) || best.threshold != 0 { return false; }
+        if ak_vt_prefer(&mut best,plan,exact,4194304) || best.threshold != 64 { return false; }
+        lib.textures[1].options.point = true;
+        lib.textures[2].options.single = true;
+        lib.policy.virtual_mode = 1;
+        if ak_vt_paged(&lib.textures[1],lib.policy,64,true) || ak_vt_paged(&lib.textures[2],lib.policy,64,true) ||
+            ak_vt_paged(&lib.textures[5],lib.policy,64,true) { return false; }
+        lib.policy.virtual_mode = 0;
+        lib.policy.texture_mb = 1;
+        return ak_vt_threshold(lib.policy) == 128;
+    }
+
+    unsafe fn vt_preflight(api: &AkVkApi, device: &AkVkDevice) -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        vt_pattern(&mut lib,512,512,false);
+        for i in 0..8 { vt_pattern(&mut lib,256,256,i%2 == 0); }
+        let mut memory: VkPhysicalDeviceMemoryProperties = zero<VkPhysicalDeviceMemoryProperties>();
+        memory.memoryHeapCount = 1; memory.memoryHeaps[0] = VkMemoryHeap(33554432,1);
+        let mut tiles: AkVkTiles = zero<AkVkTiles>();
+        tiles.active = ak_vt_layout_wanted(&lib,false,&device.adapter,&memory,2);
+        tiles.stats = ak_vt_budget(&memory,lib.policy,2);
+        if !tiles.active || tiles.stats.limit != 2097152 { return false; }
+        let ok: AkVkStatus = ak_vt_prepare(api,device,&lib,&mut tiles);
+        if ok.result != 0 || tiles.threshold != 128 || tiles.minimum[0] < 6*67600 || tiles.minimum[1] < 5*67600 ||
+            !ak_vt_catalog(&mut tiles,&lib) || tiles.stats.virtual_count != 9 || tiles.stats.pages != 61 { return false; }
+        let mut blocked: AkVkTiles = zero<AkVkTiles>();
+        blocked.active = true; blocked.stats.limit = 65536;
+        let tight: AkVkStatus = ak_vt_prepare(api,device,&lib,&mut blocked);
+        if tight.result != -1003 || len(&blocked.maps) != 0 || len(&blocked.pages) != 0 { return false; }
+        blocked.active = false;
+        let direct: AkVkStatus = ak_vt_prepare(api,device,&lib,&mut blocked);
+        return direct.result == -1003 && len(&blocked.maps) == 0;
+    }
+
     unsafe fn vt_window() -> Bool {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         let mut world: AkWorld = zero<AkWorld>();
@@ -95,11 +225,14 @@ native {
         lib.policy.virtual_mode = 1; lib.policy.texture_mb = 4; lib.policy.upload_kb = 133;
         vt_pattern(&mut lib,515,513,false);
         vt_pattern(&mut lib,263,259,true);
+        vt_pattern(&mut lib,47,51,false);
+        lib.materials[0].maps.images[1] = 3;
         lib.materials[0].texture.index = 1; lib.materials[0].maps.images[0] = 2;
         let mut owner: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
         let native_: Array<USize,5> = array<Array<USize,5>>(3,0,0,384,256);
         if ak_vk_window_open(&mut owner,native_,&lib).result != 0 { return false; }
         let live: &mut AkVkWindow = resource_get_mut(&mut owner[0]);
+        if !vt_preflight(&live.loader.api,resource_get(&live.device)) { return false; }
         let mut profile: AkProfile = zero<AkProfile>();
         ak_prof_open(&mut profile,0);
         let layer: AkUiLayer = zero<AkUiLayer>();
@@ -109,6 +242,14 @@ native {
         for frame in 0..22 {
             if frame == 7 {
                 lib.materials[0].texture.clamp_ = true;
+                live.swap[0].reload_textures = true;
+            }
+            if frame == 9 || frame == 18 {
+                // In-place preview update, first direct and then a virtual map.
+                let mut index: USize = 3;
+                if frame == 18 { index = 1; }
+                lib.textures[index].stamp = zero<AkTexStamp>();
+                lib.textures[index].pixels[0] = U32(0xffabcdef);
                 live.swap[0].reload_textures = true;
             }
             if frame == 11 { size = VkExtent2D(352,241); }
@@ -132,6 +273,16 @@ native {
             if frame == 14 || frame == 15 {
                 if stats.virtual_count != 0 { return false; }
             } else if stats.virtual_count != 2 { return false; }
+            let swap: &AkVkWindowSwap = &live.swap[0];
+            if len(&swap.frames) != 2 || stats.shared_bytes == 0 { return false; }
+            let last: &AkVkDeferredFrame = resource_get(&swap.frames[1-swap.cursor]);
+            if frame == 1 && (stats.new_images != 0 || stats.reused_images != 2 || last.vt.ready[1] != 1) { return false; }
+            if frame >= 7 && frame <= 10 && (!last.vt.warm || last.vt.clock <= 1 || stats.writes != 1) { return false; }
+            if frame == 9 && (stats.new_images != 1 || stats.reused_images != 1 || last.vt.ready[1] != 0) { return false; }
+            if frame == 10 && (stats.new_images != 0 || stats.reused_images != 2 || last.vt.ready[1] != 1) { return false; }
+            if frame == 18 || frame == 19 {
+                if !last.vt.warm || stats.new_images != 0 || stats.writes != 0 || stats.uploaded < 67600 { return false; }
+            }
             streamed = streamed+stats.streamed;
             ak_prof_commit(&mut profile,1);
         }
@@ -141,6 +292,8 @@ native {
     fn main() -> I32 {
         if !vt_quality() { return 3; }
         if !vt_pages() { return 4; }
+        if !vt_footprints() { return 6; }
+        if !vt_thresholds() { return 7; }
         os_console(utf8_bytes("VT page tables, eviction, heap budgets, mip tails and adaptive quality OK\n"),false);
         if os_arg_count() != 0 {
             let arg: Buffer<U8> = os_arg(0);

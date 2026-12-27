@@ -6,7 +6,27 @@ import ak.geometry
 native {
     record AkTextureLevel repr(C) { offset: USize; width: USize; height: USize; }
     record AkTextureImport repr(C) { codec: U8; limit: U8; single: Bool; point: Bool; normal: Bool; }
-    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; raw: Bool; options: AkTextureImport; }
+    record AkTexStamp repr(C) { a: U64; b: U64; }
+    record AkTexture repr(C) { pixels: Buffer<U32>; levels: Buffer<AkTextureLevel>; raw: Bool; options: AkTextureImport; stamp: AkTexStamp; }
+
+    // Imported mip chains are immutable. Generated previews leave the stamp
+    // empty so an in-place edit is inspected at the next texture refresh.
+    fn ak_texture_stamp(t: &AkTexture) -> AkTexStamp {
+        if t.stamp.a != 0 || t.stamp.b != 0 { return t.stamp; }
+        let mut a: U64 = U64(14695981039346656037);
+        let mut b: U64 = U64(11400714819323198485);
+        for i in 0..len(&t.levels) {
+            let m: AkTextureLevel = t.levels[i];
+            a = wrapping_mul(a ^ cast<U64>(m.offset),U64(1099511628211));
+            b = wrapping_mul(b ^ (cast<U64>(m.width) << 32) ^ cast<U64>(m.height),U64(14029467366897019727));
+        }
+        for i in 0..len(&t.pixels) {
+            let word: U64 = cast<U64>(t.pixels[i]);
+            a = wrapping_mul(a ^ word,U64(1099511628211));
+            b = wrapping_mul(wrapping_add(b,word),U64(14029467366897019727));
+        }
+        return AkTexStamp(a,b);
+    }
 
     fn ak_texture_meta(path: Slice<U8>) -> Buffer<U8> {
         let mut file: Buffer<U8> = ak_text_copy(path);
@@ -225,6 +245,7 @@ native {
                 resize(&mut texture.levels,count);
             }
         }
+        texture.stamp = ak_texture_stamp(&texture);
         return move texture;
     }
 

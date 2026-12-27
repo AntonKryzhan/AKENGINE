@@ -101,9 +101,7 @@ native {
         return 16;
     }
 
-    fn ak_gl_uri(source: &mut AkAssetSource, owner: Slice<U8>, uri: Slice<U8>, limit: USize,
-        names: &mut Buffer<AkGlBlob>) -> Buffer<U8> {
-        if len(uri) >= 5 && ak_text_equal(slice(&uri,0,5),utf8_bytes("data:")) { return ak_gl_base64(uri,limit); }
+    fn ak_gl_uri_path(owner: Slice<U8>, uri: Slice<U8>) -> Buffer<U8> {
         let mut path: Buffer<U8> = buffer<U8>(0);
         let mut i: USize = 0;
         while i < len(uri) {
@@ -120,7 +118,13 @@ native {
             push(&mut path,c);
             i = i+1;
         }
-        let logical: Buffer<U8> = ak_asset_reference(owner,slice(&path,0,len(&path)));
+        return ak_asset_reference(owner,slice(&path,0,len(&path)));
+    }
+
+    fn ak_gl_uri(source: &mut AkAssetSource, owner: Slice<U8>, uri: Slice<U8>, limit: USize,
+        names: &mut Buffer<AkGlBlob>) -> Buffer<U8> {
+        if len(uri) >= 5 && ak_text_equal(slice(&uri,0,5),utf8_bytes("data:")) { return ak_gl_base64(uri,limit); }
+        let logical: Buffer<U8> = ak_gl_uri_path(owner,uri);
         if len(&logical) == 0 { return buffer<U8>(0); }
         let data_: OsRead = ak_asset_source_read(source,slice(&logical,0,len(&logical)),limit);
         if data_.status != 0 { return buffer<U8>(0); }

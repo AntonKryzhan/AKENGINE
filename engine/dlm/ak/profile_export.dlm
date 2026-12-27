@@ -114,6 +114,10 @@ native {
         ak_prof_field(out,"vramHeapBytes",t.heap);
         ak_prof_field(out,"textureBudget",t.limit);
         ak_prof_field(out,"textureBytes",t.bytes);
+        ak_prof_field(out,"textureReused",cast<U64>(t.reused_images));
+        ak_prof_field(out,"textureCreated",cast<U64>(t.new_images));
+        ak_prof_field(out,"textureSharedBytes",t.shared_bytes);
+        ak_prof_field(out,"textureDescriptorWrites",cast<U64>(t.writes));
         ak_prof_field(out,"textureSourceBytes",t.source);
         ak_prof_field(out,"texturePageBytes",t.uploaded);
         ak_prof_field(out,"pageTableBytes",t.table);

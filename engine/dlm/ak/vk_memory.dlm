@@ -4,7 +4,7 @@ import ak.vk_device
 native {
     record AkVkMemory repr(C) {
         logical: OpaqueHandle; buffer_: OpaqueHandle; image: OpaqueHandle; view: OpaqueHandle; memory: OpaqueHandle;
-        coherent: Bool; bytes: U64; flags: U32; bc3: Bool;
+        coherent: Bool; bytes: U64; flags: U32; bc3: Bool; borrowed: Bool;
         drop_buffer: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_image: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_view: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
@@ -16,6 +16,7 @@ native {
     }
 
     unsafe fn ak_vk_memory_destroy(resource_: &mut AkVkMemory) -> Unit guarantees(NoUnwind) {
+        if resource_.borrowed { return; }
         if resource_.view != ak_vk_null() {
             call_trusted(vkDestroyImageView,resource_.drop_view,resource_.logical,resource_.view,null<U8>());
         }
@@ -31,7 +32,7 @@ native {
     }
 
     unsafe fn ak_vk_memory_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkMemory,ak_vk_memory_destroy> {
-        return resource(AkVkMemory(device.logical,ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),false,0,0,device.adapter.bc3,
+        return resource(AkVkMemory(device.logical,ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),false,0,0,device.adapter.bc3,false,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyBuffer),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyImage),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyImageView),

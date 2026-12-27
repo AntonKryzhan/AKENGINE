@@ -72,6 +72,9 @@ native {
             job.transfer.root = ak_text_copy(slice(&source.root,0,len(&source.root)));
             job.transfer.package_path = ak_text_copy(slice(&source.package_path,0,len(&source.package_path)));
         }
+        // glTF external images use the same path checks, package verification,
+        // IO budget, worker pool and deferred eviction as ordinary texture jobs.
+        if job.kind == 0x40000002 { job.transfer.options = ak_texture_side(source,path); }
         if job.kind == 2 || job.kind == 0x80000002 || job.kind == 0xc0000002 {
             job.transfer.options = ak_texture_side(source,path);
             job.transfer.format = ak_stream_format(path);
@@ -135,12 +138,21 @@ native {
 
     fn ak_stream_request(stream: &mut AkStreaming, source: &AkAssetSource, path: Slice<U8>,
         kind: U32, priority: U32, limit: U64) -> USize {
+        return ak_stream_request_variant(stream,source,path,kind,priority,limit,zero<AkGlUsage>());
+    }
+
+    fn ak_stream_request_variant(stream: &mut AkStreaming, source: &AkAssetSource, path: Slice<U8>,
+        kind: U32, priority: U32, limit: U64, usage: AkGlUsage) -> USize {
         if len(path) == 0 { return 0; }
         let mut key: AkAssetGuid = ak_asset_guid(path);
+        if kind == 0x40000002 { key = ak_gl_map_key(key,usage); }
         if kind == 0x80000002 { key.high = key.high ^ U64(0x8000000000000000); }
         if kind == 0xc0000002 { key.high = key.high ^ U64(0xc000000000000000); }
         let mut id: USize = ak_stream_find(&*stream,path,key);
-        if id == 0 { id = ak_stream_insert(stream,source,path,key,kind,limit); }
+        if id == 0 {
+            id = ak_stream_insert(stream,source,path,key,kind,limit);
+            stream.jobs[id-1].transfer.gl_usage = usage;
+        }
         let job: &mut AkStreamJob = &mut stream.jobs[id-1];
         if job.kind != kind { return 0; }
         if job.refs == 0 {
@@ -265,7 +277,7 @@ native {
             job.required = result.resident;
             return false;
         }
-        if (job.kind >= 1 && job.kind <= 3) || job.kind == 0x80000002 || job.kind == 0xc0000002 {
+        if (job.kind >= 1 && job.kind <= 3) || job.kind == 0x40000002 || job.kind == 0x80000002 || job.kind == 0xc0000002 {
             if !ak_resource_commit_decoded(manager,job.handle_,result.resident) {
                 ak_stream_fail(job,manager,stats,-22,0);
                 return true;

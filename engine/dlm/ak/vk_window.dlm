@@ -11,7 +11,7 @@ native {
         requested: VkExtent2D;
         dirty: Bool;
         reload_textures: Bool;
-        quality: AkVkQuality;
+        quality: AkVkQuality; cache: AkVkImageCache;
     }
 
     record AkVkWindow repr(C) {
@@ -93,7 +93,7 @@ native {
             let previous: AkPost = active_frame.post.settings;
             let same_bloom: Bool = (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0);
             let same_scale: Bool = !ak_film_active(post) || post.film[6] == previous.film[6];
-            let same_vt: Bool = !current.reload_textures || active_frame.vt.active == ak_vt_wanted(library,canvas,device.adapter.feedback);
+            let same_vt: Bool = !current.reload_textures || active_frame.vt.active == ak_vt_device_wanted(library,canvas,device,slots);
             if same_vt && len(&current.frames) == slots && same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
@@ -122,6 +122,7 @@ native {
             let second: AkVkStatus = ak_vk_semaphore(wsi,device.logical,&mut swapchain.spare);
             if second.result != 0 { return second; }
         }
+        let mut cache: AkVkImageCache = zero<AkVkImageCache>();
         let mut frames: Buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>> =
             buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0);
         for i in 0..slots {
@@ -133,7 +134,9 @@ native {
                 ready.vt.slots = slots;
                 ready.post.settings = post;
             }
-            let setup: AkVkStatus = ak_vk_deferred_setup(api,device,resource_get_mut(&mut frame),library);
+            let targets: AkVkStatus = ak_vk_deferred_prepare(api,device,resource_get_mut(&mut frame),library,true);
+            if targets.result != 0 { return targets; }
+            let setup: AkVkStatus = ak_vk_deferred_textures_cached(api,device,resource_get_mut(&mut frame),library,&mut cache,U32(1) << cast<U32>(i));
             if setup.result != 0 { return setup; }
             push(&mut frames,move frame);
         }
@@ -151,7 +154,7 @@ native {
             if created.result != 0 { return created; }
             push(&mut images,move image);
         }
-        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,quality));
+        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,quality,move cache));
         return ak_vk_ok();
     }
 
@@ -208,7 +211,7 @@ native {
             state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
             state.probes.cache = zero<AkProbeCache>();
-            let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
+            let refreshed: AkVkStatus = ak_vk_deferred_textures_cached(api,device,state,library,&mut swap.cache,U32(1) << cast<U32>(slot));
             if refreshed.result != 0 { return refreshed; }
         }
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut swap.chain);
@@ -240,7 +243,9 @@ native {
         mark = ak_prep_end(&mut state.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
-        let plan: AkVkUpload = ak_vk_upload_plan(&scene,library,!camera.canvas,!state.resident);
+        let first: Bool = !state.resident;
+        if first { ak_vk_cache_ready(&swap.cache,&mut state.vt); }
+        let plan: AkVkUpload = ak_vk_upload_masked(&scene,library,!camera.canvas,first,slice(&state.vt.ready,0,len(&state.vt.ready)));
         ak_prep_end(&mut state.perf.prep,13,mark);
         ak_prof_draw_end(&mut state.perf,5,scene_start);
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
@@ -253,12 +258,17 @@ native {
             if slots == 2 {
                 m.shadows.bytes = m.shadows.bytes+peer.shadows.bytes;
                 m.textures.limit = m.textures.limit*2;
-                m.textures.bytes = m.textures.bytes+peer.textures.bytes;
+                let shared: &AkPerfMemory = &swap.cache.shared;
+                m.textures.shared_bytes = shared.images;
+                m.textures.bytes = m.textures.bytes+peer.textures.bytes-shared.images;
+                m.images = m.images-shared.images; m.vk = m.vk-shared.vk;
+                m.local = m.local-shared.local; m.host = m.host-shared.host; m.blocks = m.blocks-shared.blocks;
             }
             state.perf.memory = m;
         }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
         if sent.result != 0 { return sent; }
+        if first { ak_vk_cache_submitted(&mut swap.cache,&state.vt); }
         if swap.refresh != 0 { swap.refresh = swap.refresh-1; }
         if slots == 2 {
             // Acquire semaphores follow submission fences. Present semaphores follow swapchain images.

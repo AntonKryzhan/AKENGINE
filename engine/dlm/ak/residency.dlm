@@ -184,6 +184,10 @@ native {
         let mut limit: U64 = 268435456;
         if kind == 3 { limit = 16777216; }
         let id: USize = ak_stream_request(&mut state.stream,source,path,kind,demand.priority,limit);
+        return ak_residency_ready(state,demand,path,id);
+    }
+
+    fn ak_residency_ready(state: &mut AkResidency, demand: AkCellDemand, path: Slice<U8>, id: USize) -> USize {
         if id == 0 { return ak_residency_error(state,demand,path,-14,0); }
         if id > len(&state.links) {
             let mut size: USize = len(&state.links)*2;
@@ -265,7 +269,10 @@ native {
         let id: USize = ak_residency_need(state,source,demand,logical,kind);
         if id == 0 { return 0; }
         if !demand.draw { return 1; }
-        let at: USize = id-1;
+        return ak_residency_bind_texture(state,id-1);
+    }
+
+    fn ak_residency_bind_texture(state: &mut AkResidency, at: USize) -> USize {
         if state.links[at].index != 0 { return state.links[at].index; }
         let index: USize = len(&state.library.textures);
         let texture: AkTexture = ak_residency_take_texture(&mut state.stream.jobs[at].decoded);
@@ -402,6 +409,40 @@ native {
         return ready;
     }
 
+    fn ak_residency_take_refs(gl: &mut AkGlMaterials) -> Buffer<AkGlMapRef> { return move gl.refs; }
+
+    fn ak_residency_gl_maps(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand, at: USize) -> Bool {
+        if len(&state.stream.jobs[at].decoded.gl.refs) == 0 { return true; }
+        // Inserting a dependency can relocate jobs. Keep only the parent index
+        // and move its reference list out until all requests have been issued.
+        let mut refs: Buffer<AkGlMapRef> = ak_residency_take_refs(&mut state.stream.jobs[at].decoded.gl);
+        let mut ready: Bool = true;
+        for i in 0..len(&refs) {
+            if refs[i].embedded != 0 { continue; }
+            let path: Slice<U8> = slice(&refs[i].path,0,len(&refs[i].path));
+            let id: USize = ak_stream_request_variant(&mut state.stream,source,path,0x40000002,demand.priority,268435456,refs[i].usage);
+            if ak_residency_ready(state,demand,path,id) == 0 { ready = false; continue; }
+            refs[i].cost = state.stream.jobs[id-1].decoded.gl_cost;
+            refs[i].resolved = id;
+        }
+        if ready && !ak_gl_maps_fit(&refs,state.stream.jobs[at].decoded.gl.limit) {
+            let path: Buffer<U8> = ak_text_copy(slice(&state.stream.jobs[at].path,0,len(&state.stream.jobs[at].path)));
+            ak_residency_error(state,demand,slice(&path,0,len(&path)),-43,0);
+            ready = false;
+        }
+        // Publish only complete meshes. A prefetch never consumes a library
+        // slot or removes pixels from the decoded job.
+        if ready && demand.draw {
+            for i in 0..len(&refs) {
+                if refs[i].embedded != 0 { continue; }
+                let index: USize = ak_residency_bind_texture(state,refs[i].resolved-1);
+                refs[i].resolved = index;
+            }
+        }
+        state.stream.jobs[at].decoded.gl.refs = move refs;
+        return ready;
+    }
+
     fn ak_residency_mesh(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
         reference: Slice<U8>) -> USize {
         let builtin: U32 = ak_mesh_kind(reference);
@@ -412,7 +453,9 @@ native {
         let link: AkDrawLink = state.links[at];
         if link.resolved && (link.visible || !demand.draw) { return link.index; }
         let gl: Bool = len(&state.stream.jobs[at].decoded.gl.entries) != 0;
-        let ready: Bool = gl || ak_residency_sections(state,source,demand,at);
+        let mut ready: Bool = false;
+        if gl { ready = ak_residency_gl_maps(state,source,demand,at); }
+        else { ready = ak_residency_sections(state,source,demand,at); }
         let mut index: USize = 0;
         if ready && demand.draw {
             index = len(&state.library.meshes);
