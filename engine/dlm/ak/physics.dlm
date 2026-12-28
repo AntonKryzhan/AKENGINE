@@ -108,6 +108,7 @@ native {
         stats: AkPhysicsStats;
         measures: Buffer<AkPhysicsMeasure>; event_measures: Buffer<AkPhysicsMeasure>;
         swept_hits: Buffer<AkPhysicsImpact>;
+        query: AkQueryIndex;
     }
 
     fn ak_physics_default() -> AkPhysicsWorld {
@@ -145,6 +146,7 @@ native {
         entry.rotation = ak_physics_unit_rotation(entry.rotation);
         entry.driven = false;
         world.entity_to_body[index] = len(&world.bodies) + 1;
+        world.query.active = false;
         push(&mut world.bodies,entry);
         return true;
     }
@@ -168,6 +170,7 @@ native {
             !is_finite(m.hardness) || m.hardness < 0.0 || m.hardness > 1000.0 ||
             m.friction_combine > 3 || m.restitution_combine > 3 ||
             (collider.barrier.preset != 0 && (m.density <= 0.0 || !ak_barrier_valid(collider.barrier))) { return false; }
+        world.query.active = false;
         push(&mut world.colliders,collider);
         return true;
     }
@@ -242,6 +245,321 @@ native {
 
     fn ak_physics_axis_before(cell_a: I64, local_a: F64, cell_b: I64, local_b: F64) -> Bool {
         return cell_a < cell_b || (cell_a == cell_b && local_a < local_b);
+    }
+
+    // Threaded, depth-first BVH. The next sibling is reached by jumping to
+    // stop, so workers need neither a traversal stack nor shared scratch.
+    record AkQueryNode repr(C) {
+        box_: AkPhysicsProxy; stop: USize; parent: USize; changed: U64;
+    }
+    record AkQueryTree repr(C) {
+        leaves: Buffer<AkPhysicsProxy>; order: Buffer<USize>; slots: Buffer<USize>;
+        nodes: Buffer<AkQueryNode>; serial: U64; builds: U64; refits: U64; edits: USize; unsafe_bounds: USize;
+    }
+    record AkQueryStamp repr(C) {
+        position: AkWorldPosition; rotation: AkQuat; local: AkQuat; center: AkVec3; half: AkVec3;
+        radius: F32; height: F32; id: AkEntityId; body: USize; kind: U32; shape: U32; flags: U32;
+        enabled: Bool; cut: USize; fragmented: Bool;
+    }
+    record AkQueryFragments repr(C) { parts: Buffer<AkCutBlock>; }
+    record AkQueryIndex repr(C) {
+        fragments: Buffer<AkQueryFragments>;
+        tree: AkQueryTree; stamps: Buffer<AkQueryStamp>; heads: Buffer<USize>; links: Buffer<USize>;
+        active: Bool;
+    }
+    record AkQueryList repr(C) {
+        inline_: Array<USize,32>; spill: Buffer<U64>; count: USize; linear: Bool; first: USize;
+    }
+
+    fn ak_query_equal(a: AkWorldPosition, b: AkWorldPosition) -> Bool {
+        return ak_world_cells_equal(a.cell,b.cell) && a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+    fn ak_query_vec(a: AkVec3, b: AkVec3) -> Bool {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+    fn ak_query_quat(a: AkQuat, b: AkQuat) -> Bool {
+        return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+    }
+
+    fn ak_query_canonical(p: AkWorldPosition) -> Bool {
+        return p.x >= -512.0 && p.x < 512.0 && p.y >= -512.0 && p.y < 512.0 && p.z >= -512.0 && p.z < 512.0;
+    }
+    fn ak_query_safe(p: AkPhysicsProxy) -> Bool {
+        return ak_query_canonical(p.low) && ak_query_canonical(p.high);
+    }
+    fn ak_query_join(a: AkPhysicsProxy, b: AkPhysicsProxy) -> AkPhysicsProxy {
+        let mut lo: AkWorldPosition = a.low;
+        let mut hi: AkWorldPosition = a.high;
+        if ak_physics_axis_before(b.low.cell.x,b.low.x,lo.cell.x,lo.x) { lo.cell.x = b.low.cell.x; lo.x = b.low.x; }
+        if ak_physics_axis_before(b.low.cell.y,b.low.y,lo.cell.y,lo.y) { lo.cell.y = b.low.cell.y; lo.y = b.low.y; }
+        if ak_physics_axis_before(b.low.cell.z,b.low.z,lo.cell.z,lo.z) { lo.cell.z = b.low.cell.z; lo.z = b.low.z; }
+        if ak_physics_axis_before(hi.cell.x,hi.x,b.high.cell.x,b.high.x) { hi.cell.x = b.high.cell.x; hi.x = b.high.x; }
+        if ak_physics_axis_before(hi.cell.y,hi.y,b.high.cell.y,b.high.y) { hi.cell.y = b.high.cell.y; hi.y = b.high.y; }
+        if ak_physics_axis_before(hi.cell.z,hi.z,b.high.cell.z,b.high.z) { hi.cell.z = b.high.cell.z; hi.z = b.high.z; }
+        return AkPhysicsProxy(lo,hi,0);
+    }
+    fn ak_query_intersects(a: &AkPhysicsProxy, b: &AkPhysicsProxy) -> Bool {
+        return !ak_physics_axis_before(a.high.cell.x,a.high.x,b.low.cell.x,b.low.x) &&
+            !ak_physics_axis_before(b.high.cell.x,b.high.x,a.low.cell.x,a.low.x) &&
+            !ak_physics_axis_before(a.high.cell.z,a.high.z,b.low.cell.z,b.low.z) &&
+            !ak_physics_axis_before(b.high.cell.z,b.high.z,a.low.cell.z,a.low.z) &&
+            !ak_physics_axis_before(a.high.cell.y,a.high.y,b.low.cell.y,b.low.y) &&
+            !ak_physics_axis_before(b.high.cell.y,b.high.y,a.low.cell.y,a.low.y);
+    }
+
+    // Use cell comparisons for rejection. Only the partition heuristic uses
+    // floating-point distances, measured relative to the current node.
+    fn ak_query_partition(t: &mut AkQueryTree, start: USize, end: USize, box_: AkPhysicsProxy) -> USize {
+        let span: AkWorldDelta = ak_world_delta(box_.high,box_.low,1024.0);
+        let mut axis: USize = 0;
+        let mut width: F64 = span.x;
+        if span.z > width { axis = 2; width = span.z; }
+        if span.y > width { axis = 1; width = span.y; }
+        let mut split: USize = start;
+        for i in start..end {
+            let id: USize = t.order[i];
+            let item: &AkPhysicsProxy = &t.leaves[id];
+            let a: AkWorldDelta = ak_world_delta(item.low,box_.low,1024.0);
+            let b: AkWorldDelta = ak_world_delta(item.high,box_.low,1024.0);
+            let mut middle: F64 = a.x+b.x;
+            if axis == 1 { middle = a.y+b.y; }
+            if axis == 2 { middle = a.z+b.z; }
+            if middle < width {
+                t.order[i] = t.order[split]; t.order[split] = id; split = split+1;
+            }
+        }
+        // Coincident centroids and outliers must still have bounded depth.
+        let minimum: USize = 1+(end-start-1)/8;
+        if split-start < minimum || end-split < minimum { return start+(end-start)/2; }
+        return split;
+    }
+
+    fn ak_query_build(t: &mut AkQueryTree) -> Unit {
+        let count: USize = len(&t.leaves);
+        t.builds = wrapping_add(t.builds,U64(1));
+        t.serial = wrapping_add(t.serial,U64(1));
+        t.edits = 0; t.unsafe_bounds = 0;
+        resize(&mut t.nodes,0);
+        if count < 16 { return; }
+        resize(&mut t.slots,count); resize(&mut t.order,count);
+        for i in 0..count {
+            t.order[i] = i;
+            if !ak_query_safe(t.leaves[i]) { t.unsafe_bounds = t.unsafe_bounds+1; }
+        }
+        // Every full binary subtree of k leaves occupies exactly 2*k-1
+        // nodes. While building, collider holds the first partition index.
+        let total: USize = 2*count-1;
+        resize(&mut t.nodes,total);
+        t.nodes[0].box_.collider = 0; t.nodes[0].stop = total; t.nodes[0].parent = 0;
+        for i in 0..total {
+            let first: USize = t.nodes[i].box_.collider;
+            let end: USize = first+(t.nodes[i].stop-i+1)/2;
+            let id: USize = t.order[first];
+            t.nodes[i].changed = t.serial;
+            let mut box_: AkPhysicsProxy = t.leaves[id];
+            if end == first+1 {
+                t.slots[id] = i; t.nodes[i].box_ = box_; continue;
+            }
+            for j in first+1..end { box_ = ak_query_join(box_,t.leaves[t.order[j]]); }
+            let split: USize = ak_query_partition(t,first,end,box_);
+            let right: USize = i+2*(split-first);
+            t.nodes[i].box_ = box_;
+            t.nodes[i+1].box_.collider = first; t.nodes[i+1].stop = right; t.nodes[i+1].parent = i;
+            t.nodes[right].box_.collider = split; t.nodes[right].stop = t.nodes[i].stop; t.nodes[right].parent = i;
+        }
+    }
+
+    fn ak_query_refit(t: &mut AkQueryTree, id: USize, value: AkPhysicsProxy) -> Unit {
+        t.serial = wrapping_add(t.serial,U64(1));
+        t.refits = wrapping_add(t.refits,U64(1));
+        if len(&t.nodes) == 0 { t.leaves[id] = value; return; }
+        if !ak_query_safe(t.leaves[id]) { t.unsafe_bounds = t.unsafe_bounds-1; }
+        if !ak_query_safe(value) { t.unsafe_bounds = t.unsafe_bounds+1; }
+        t.leaves[id] = value;
+        let mut at: USize = t.slots[id];
+        t.nodes[at].box_ = value; t.nodes[at].changed = t.serial;
+        while at != 0 {
+            at = t.nodes[at].parent;
+            let right: USize = t.nodes[at+1].stop;
+            t.nodes[at].box_ = ak_query_join(t.nodes[at+1].box_,t.nodes[right].box_);
+            t.nodes[at].changed = t.serial;
+        }
+        t.edits = t.edits+1;
+    }
+
+    fn ak_query_stamp(b: &AkPhysicsBody, c: &AkPhysicsCollider, cuts: &Buffer<AkCutVolume>) -> AkQueryStamp {
+        let mut s: AkQueryStamp = AkQueryStamp(b.position,b.rotation,c.rotation,c.center,c.extent,c.radius,c.half_height,
+            b.entity,c.body,b.kind,c.kind,c.flags,ak_physics_enabled(*b),c.cut,false);
+        if c.cut != 0 && c.cut <= len(cuts) {
+            let cut: &AkCutVolume = &cuts[c.cut-1];
+            s.fragmented = cut.remaining != cut.initial;
+        }
+        return s;
+    }
+
+    fn ak_query_same(a: &AkQueryStamp, b: &AkQueryStamp) -> Bool {
+        return a.body == b.body && a.shape == b.shape && a.kind == b.kind && a.flags == b.flags && a.enabled == b.enabled &&
+            a.id.index == b.id.index && a.id.generation == b.id.generation && ak_query_equal(a.position,b.position) &&
+            ak_query_quat(a.rotation,b.rotation) && ak_query_quat(a.local,b.local) && ak_query_vec(a.center,b.center) &&
+            ak_query_vec(a.half,b.half) && a.radius == b.radius && a.height == b.height &&
+            a.cut == b.cut && a.fragmented == b.fragmented;
+    }
+
+    // Equal counts of surviving blocks can describe different holes.
+    fn ak_query_fragments(q: &mut AkQueryIndex, cuts: &Buffer<AkCutVolume>, s: AkQueryStamp) -> Bool {
+        if !s.fragmented { return false; }
+        if len(&q.fragments) < len(cuts) { resize(&mut q.fragments,len(cuts)); }
+        let blocks: &Buffer<AkCutBlock> = &cuts[s.cut-1].blocks;
+        let parts: &mut Buffer<AkCutBlock> = &mut q.fragments[s.cut-1].parts;
+        let mut changed: Bool = len(parts) != len(blocks);
+        if changed { resize(parts,len(blocks)); }
+        for j in 0..len(blocks) {
+            if !changed && ak_query_vec(parts[j].center,blocks[j].center) && ak_query_vec(parts[j].half,blocks[j].half) { continue; }
+            changed = true;
+            parts[j] = blocks[j];
+        }
+        return changed;
+    }
+
+    fn ak_query_box(origin: AkWorldPosition, box_: AkAabb, index: USize) -> AkPhysicsProxy {
+        // Preserve the linear cast's cell-relative rounding for noncanonical inputs.
+        if !ak_query_canonical(origin) { return AkPhysicsProxy(origin,origin,index); }
+        let scale: AkVec3 = AkVec3(ak_pc_max(abs(box_.minimum.x),abs(box_.maximum.x)),
+            ak_pc_max(abs(box_.minimum.y),abs(box_.maximum.y)),ak_pc_max(abs(box_.minimum.z),abs(box_.maximum.z)));
+        let pad: AkVec3 = ak_geo_add(AkVec3(0.0001,0.0001,0.0001),ak_geo_scale(scale,0.000002));
+        return AkPhysicsProxy(ak_world_add_offset(origin,ak_geo_subtract(box_.minimum,pad),1024.0),
+            ak_world_add_offset(origin,ak_geo_add(box_.maximum,pad),1024.0),index);
+    }
+
+    fn ak_query_leaf(b: AkPhysicsBody, c: AkPhysicsCollider, i: USize) -> AkPhysicsProxy {
+        return ak_query_box(b.position,ak_pc_bounds(ak_physics_shape(b,c,zero<AkVec3>())),i);
+    }
+
+    fn ak_query_relink(q: &mut AkQueryIndex, bodies: USize) -> Unit {
+        resize(&mut q.heads,bodies); resize(&mut q.links,len(&q.stamps));
+        for i in 0..bodies { q.heads[i] = 0; }
+        for j in 0..len(&q.stamps) {
+            let i: USize = len(&q.stamps)-1-j;
+            let slot: USize = q.stamps[i].body;
+            q.links[i] = q.heads[slot]; q.heads[slot] = i+1;
+        }
+    }
+
+    // Read scopes publish an immutable snapshot. Refresh the exact pose and
+    // geometry on entry, including changes made outside the game setters.
+    fn ak_query_begin(w: &mut AkPhysicsWorld) -> Unit {
+        let q: &mut AkQueryIndex = &mut w.query;
+        let n: USize = len(&w.colliders);
+        let size: USize = len(&w.bodies);
+        let rebuild: Bool = len(&q.stamps) != n || q.tree.builds == 0;
+        let mut remap: Bool = rebuild || len(&q.heads) != size;
+        if rebuild { resize(&mut q.stamps,n); resize(&mut q.tree.leaves,n); }
+        for i in 0..n {
+            let c: &AkPhysicsCollider = &w.colliders[i];
+            let b: &AkPhysicsBody = &w.bodies[c.body];
+            let s: AkQueryStamp = ak_query_stamp(b,c,&w.cuts);
+            let changed: Bool = s.fragmented && ak_query_fragments(q,&w.cuts,s);
+            if !rebuild && !changed && ak_query_same(&q.stamps[i],&s) { continue; }
+            if !rebuild && q.stamps[i].body != c.body { remap = true; }
+            q.stamps[i] = s;
+            let leaf: AkPhysicsProxy = ak_query_leaf(*b,*c,i);
+            if rebuild { q.tree.leaves[i] = leaf; }
+            else { ak_query_refit(&mut q.tree,i,leaf); }
+        }
+        if remap { ak_query_relink(q,size); }
+        if rebuild || (n >= 16 && q.tree.edits >= n*8) { ak_query_build(&mut q.tree); }
+        q.active = true;
+    }
+
+    fn ak_query_end(w: &mut AkPhysicsWorld) -> Unit { w.query.active = false; }
+
+    fn ak_query_body(w: &mut AkPhysicsWorld, slot: USize) -> Unit {
+        let q: &mut AkQueryIndex = &mut w.query;
+        if !q.active || slot >= len(&q.heads) { return; }
+        let b: &AkPhysicsBody = &w.bodies[slot];
+        let mut at: USize = q.heads[slot];
+        while at != 0 {
+            let i: USize = at-1;
+            at = q.links[i];
+            let c: &AkPhysicsCollider = &w.colliders[i];
+            let s: AkQueryStamp = ak_query_stamp(b,c,&w.cuts);
+            let changed: Bool = s.fragmented && ak_query_fragments(q,&w.cuts,s);
+            if !changed && ak_query_same(&q.stamps[i],&s) { continue; }
+            q.stamps[i] = s;
+            ak_query_refit(&mut q.tree,i,ak_query_leaf(*b,*c,i));
+        }
+    }
+
+    fn ak_query_range(origin: AkWorldPosition, start: AkVec3, travel: AkVec3, radius: F32) -> AkPhysicsProxy {
+        let end: AkVec3 = ak_geo_add(start,travel);
+        let r: AkVec3 = AkVec3(radius,radius,radius);
+        return ak_query_box(origin,AkAabb(ak_geo_subtract(ak_geo_min(start,end),r),ak_geo_add(ak_geo_max(start,end),r)),0);
+    }
+
+    // Closest-hit ties, capsule penetration and overlap cursors are defined
+    // by source order. Keep short lists on the stack and sort dense spills
+    // with the existing deterministic physics sorter, without truncation.
+    fn ak_query_gather(t: &AkQueryTree, region: AkPhysicsProxy, active: Bool, total: USize, first: USize, overlap: Bool,
+        list: &mut AkQueryList) -> Unit {
+        list.first = first;
+        if !active || len(&t.nodes) == 0 || t.unsafe_bounds != 0 || !ak_query_safe(region) {
+            list.linear = true; list.count = saturating_sub(total,first); return;
+        }
+        let mut i: USize = 0;
+        let mut hits: USize = 0;
+        while i < len(&t.nodes) {
+            let node: &AkQueryNode = &t.nodes[i];
+            if !ak_query_intersects(&node.box_,&region) { i = node.stop; continue; }
+            i = i+1;
+            if i != node.stop { continue; }
+            // An overlap returns one result per call. Count even the leaves
+            // before the cursor to avoid repeatedly sorting a dense region.
+            if overlap {
+                hits = hits+1;
+                if hits > 8 { list.linear = true; list.count = saturating_sub(total,first); return; }
+            }
+            if node.box_.collider < first { continue; }
+            let id: USize = node.box_.collider;
+            if list.count < 32 {
+                let mut k: USize = list.count;
+                while k > 0 && list.inline_[k-1] > id { list.inline_[k] = list.inline_[k-1]; k = k-1; }
+                list.inline_[k] = id;
+            } else {
+                if list.count == 32 {
+                    for j in 0..32 { push(&mut list.spill,cast<U64>(list.inline_[j])); }
+                }
+                push(&mut list.spill,cast<U64>(id));
+            }
+            list.count = list.count+1;
+        }
+        if list.count > 32 { ak_physics_pair_sort(&mut list.spill); }
+    }
+    fn ak_query_id(list: &AkQueryList, at: USize) -> USize {
+        if list.linear { return list.first+at; }
+        if list.count <= 32 { return list.inline_[at]; }
+        return cast<USize>(list.spill[at]);
+    }
+
+    // The last winner must still exist at its sampled pose. For every
+    // other leaf only newly intersecting or changed candidates can turn a
+    // previous clear ray into a blocked one or supersede the winner.
+    fn ak_query_unchanged(t: &AkQueryTree, region: AkPhysicsProxy, version: U64, winner: USize,
+        stamps: &Buffer<AkQueryStamp>, exclude: AkEntityId, physical: Bool) -> Bool {
+        if version == t.serial { return true; }
+        if version > t.serial || len(&t.nodes) == 0 || t.unsafe_bounds != 0 || !ak_query_safe(region) { return false; }
+        if winner != 0 && (winner > len(&t.slots) || t.nodes[t.slots[winner-1]].changed > version) { return false; }
+        let mut i: USize = 0;
+        while i < len(&t.nodes) {
+            let node: &AkQueryNode = &t.nodes[i];
+            if node.changed <= version || !ak_query_intersects(&node.box_,&region) { i = node.stop; continue; }
+            i = i+1;
+            if i != node.stop { continue; }
+            if !physical { return false; }
+            let s: &AkQueryStamp = &stamps[node.box_.collider];
+            if s.enabled && (s.flags & U32(3)) == 1 &&
+                (s.id.index != exclude.index || s.id.generation != exclude.generation) { return false; }
+        }
+        return true;
     }
 
     fn ak_physics_proxy_before(a: AkPhysicsProxy, b: AkPhysicsProxy) -> Bool {
@@ -416,7 +734,10 @@ native {
         let probing: Bool = ak_geo_length_squared(travel) == 0.0;
         let mut best: AkPhysicsCapsuleSweep = zero<AkPhysicsCapsuleSweep>();
         best.value.time = 1.0;
-        for i in 0..len(&world.colliders) {
+        let mut list: AkQueryList = zero<AkQueryList>();
+        ak_query_gather(&world.query.tree,ak_query_box(origin,AkAabb(low,high),0),world.query.active,len(&world.colliders),0,false,&mut list);
+        for k in 0..list.count {
+            let i: USize = ak_query_id(&list,k);
             let c: AkPhysicsCollider = world.colliders[i];
             if c.body == skip || c.body == source.body || !ak_physics_collision_enabled(c) || !ak_physics_filter(source,c) ||
                 ((c.flags & U32(2)) != 0 && (flags & U32(1)) == 0) { continue; }
@@ -471,11 +792,21 @@ native {
     // An overlap cursor advances in collider order. Sweeps always pick the closest hit.
     fn ak_physics_query(world: &AkPhysicsWorld, origin: AkWorldPosition, travel: AkVec3, radius: F32,
         flags: U32, excluded: AkEntityId, layers: U32, unfiltered: Bool, overlap: Bool, cursor: USize) -> AkPhysicsHit {
+        let mut tested: USize = 0;
+        return ak_physics_query_count(world,origin,travel,radius,flags,excluded,layers,unfiltered,overlap,cursor,&mut tested);
+    }
+    fn ak_physics_query_count(world: &AkPhysicsWorld, origin: AkWorldPosition, travel: AkVec3, radius: F32,
+        flags: U32, excluded: AkEntityId, layers: U32, unfiltered: Bool, overlap: Bool, cursor: USize, tested: &mut USize) -> AkPhysicsHit {
         let mut hit: AkPhysicsHit = zero<AkPhysicsHit>();
         if cursor >= len(&world.colliders) { return hit; }
         if !ak_world_is_finite(origin) || !ak_geo_vec_finite(travel) || !is_finite(radius) || radius < 0.0 { return hit; }
         hit.time = 1.0;
-        for i in cursor..len(&world.colliders) {
+        let mut list: AkQueryList = zero<AkQueryList>();
+        let region: AkPhysicsProxy = ak_query_range(origin,zero<AkVec3>(),travel,radius);
+        ak_query_gather(&world.query.tree,region,world.query.active,len(&world.colliders),cursor,overlap,&mut list);
+        *tested = list.count;
+        for k in 0..list.count {
+            let i: USize = ak_query_id(&list,k);
             let collider: AkPhysicsCollider = world.colliders[i];
             if !unfiltered && (layers & collider.layer) == 0 { continue; }
             let body: AkPhysicsBody = world.bodies[collider.body];
@@ -556,7 +887,14 @@ native {
         shape: &mut USize) -> AkPhysicsHit {
         let mut best: AkPhysicsHit = zero<AkPhysicsHit>();
         best.time = 1.0;
-        for i in 0..len(&world.colliders) {
+        if index >= len(&world.bodies) { return best; }
+        // Body links preserve authored order even for noncontiguous shapes.
+        let mut next: USize = 1;
+        if world.query.active { next = world.query.heads[index]; }
+        while next != 0 && next <= len(&world.colliders) {
+            let i: USize = next-1;
+            if world.query.active { next = world.query.links[i]; }
+            else { next = next+1; }
             let source: AkPhysicsCollider = world.colliders[i];
             if source.body != index || !ak_physics_collision_enabled(source) || (source.flags & U32(2)) != 0 { continue; }
             if source.kind == 3 && source.radius > 0.0 {
@@ -574,7 +912,11 @@ native {
             }
             if radius <= 0.0 { continue; }
             world.stats.sweeps = world.stats.sweeps + 1;
-            for j in 0..len(&world.colliders) {
+            let mut list: AkQueryList = zero<AkQueryList>();
+            let region: AkPhysicsProxy = ak_query_range(body.position,point,travel,radius);
+            ak_query_gather(&world.query.tree,region,world.query.active,len(&world.colliders),0,false,&mut list);
+            for k in 0..list.count {
+                let j: USize = ak_query_id(&list,k);
                 let target: AkPhysicsCollider = world.colliders[j];
                 if target.body == index || !ak_physics_collision_enabled(target) || (target.flags & U32(2)) != 0 ||
                     !ak_physics_filter(source,target) { continue; }
@@ -613,7 +955,10 @@ native {
             if ak_geo_length_squared(travel) <= 0.000000000001 { break; }
             let mut hit: AkPhysicsHit = zero<AkPhysicsHit>();
             let mut source: USize = 0;
-            if ccd { hit = ak_physics_ccd_shape(world,slot,body,travel,&mut source); }
+            if ccd {
+                if !world.query.active && len(&world.colliders) >= 16 { ak_query_begin(world); }
+                hit = ak_physics_ccd_shape(world,slot,body,travel,&mut source);
+            }
             if !hit.hit {
                 body.position = ak_world_add_offset(body.position,travel,1024.0);
                 break;
@@ -635,6 +980,7 @@ native {
             remaining = remaining*(1.0-hit.time);
         }
         world.bodies[slot] = body;
+        if world.query.active { ak_query_body(world,slot); }
     }
 
     fn ak_physics_manifold(world: &AkPhysicsWorld, a: AkPhysicsBody, ca: AkPhysicsCollider, b: AkPhysicsBody, cb: AkPhysicsCollider,
@@ -957,6 +1303,7 @@ native {
             world.supported[i] = false;
             ak_physics_integrate(world,i,dt);
         }
+        ak_query_end(world);
         ak_physics_broadphase(world,dt);
         ak_physics_build_contacts(world,dt);
         ak_physics_warm_start(world);

@@ -182,6 +182,44 @@ native {
         return len(&out) == 0 && p.samples[0].memory.ai.total_decisions == U64(4294967301);
     }
 
+    fn spatial_queries() -> Bool {
+        let mut p: AkProfile = zero<AkProfile>();
+        let mut physics: AkPhysicsWorld = zero<AkPhysicsWorld>();
+        let mut ai: AkAiWorld = zero<AkAiWorld>();
+        let mut hud: AkHud = zero<AkHud>();
+        // A script-only scene still reports the collider tree.
+        resize(&mut physics.query.tree.nodes,15);
+        physics.query.tree.builds = 3; physics.query.tree.refits = U64(4294967301);
+        ak_prof_open(&mut p,0); p.visible = true;
+        ak_prof_spatial(&mut p,&physics,&ai);
+        ak_prof_commit(&mut p,0);
+        let index: AkPerfSpatial = p.last_memory.spatial;
+        if !ak_prof_spatial_active(index) || index.nodes != 15 || index.builds != 3 || index.refits != U64(4294967301) || index.checks != 0 { return false; }
+        ak_prof_overlay(&mut hud,&p,540,300);
+        resize(&mut ai.minds,64); resize(&mut ai.vision.tree.nodes,7);
+        ai.vision.tree.builds = 2;
+        ai.vision.stats.checks = 120; ai.vision.stats.hits = 90; ai.vision.stats.invalid = 6;
+        ai.vision.stats.rays = 26; ai.vision.stats.candidates = 37; ai.vision.stats.volumes = 19; ai.vision.stats.linear = 4;
+        let start: U64 = p.origin;
+        for i in 0..4 { ak_prof_cpu(&mut p,i,start,cast<U64>(i+1)*1000000); }
+        p.current.memory.lod.mode = 1; p.current.prep.play = true;
+        ak_prof_ai(&mut p,&ai); ak_prof_spatial(&mut p,&physics,&ai);
+        ak_prof_commit(&mut p,2);
+        let s: AkPerfSpatial = p.last_memory.spatial;
+        if s.sight_nodes != 7 || s.sight_builds != 2 || s.checks != 120 || s.hits != 90 || s.invalid != 6 ||
+            s.rays != 26 || s.candidates != 37 || s.volumes != 19 || s.linear != 4 { return false; }
+        p.frozen = true; ai.vision.stats.hits = 91;
+        ak_prof_spatial(&mut p,&physics,&ai);
+        ak_prof_overlay(&mut hud,&p,324,270);
+        if hud.layer.bounds.w == 0 || hud.layer.bounds.y+hud.layer.bounds.h > 270 || p.current.memory.spatial.hits != 90 { return false; }
+        p.frozen = false;
+        ak_prof_commit(&mut p,2);
+        let mut out: Buffer<U8> = buffer<U8>(0);
+        ak_prof_spatial_metrics(&mut out,p.last_memory.spatial,true);
+        ak_prof_spatial_metrics(&mut out,p.last_memory.spatial,false);
+        return len(&out) == 0 && p.samples[0].memory.spatial.checks == 0 && p.samples[1].memory.spatial.hits == 90;
+    }
+
     fn simulation_lod() -> Bool {
         let mut world: AkWorld = zero<AkWorld>();
         let mut p: AkProfile = zero<AkProfile>();
@@ -303,6 +341,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !spatial_queries() { return 43; }
         if !ai_batches() { return 42; }
         if !simulation_lod() { return 41; }
         if !preparation() { return 40; }

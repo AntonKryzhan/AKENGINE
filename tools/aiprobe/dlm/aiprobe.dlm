@@ -1097,7 +1097,215 @@ native {
         return 0;
     }
 
+    fn probe_query_world(origin: AkWorldPosition) -> AkPhysicsWorld {
+        let mut w: AkPhysicsWorld = ak_physics_default();
+        for i in 0..101 {
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            b.entity = AkEntityId(cast<U32>(i+1),7); b.flags = 1; b.mass = 1.0;
+            c.body = i; c.flags = 1; c.layer = 1; c.mask = 0xffffffff;
+            c.kind = 1; c.extent = AkVec3(0.5,1.2,0.6); c.radius = 0.3; c.half_height = 0.4;
+            // Identical boxes at indices one and two enforce collider-order ties.
+            let mut offset: AkVec3 = AkVec3(2.0,0.0,0.0);
+            if i == 0 { offset.x = -4.0; b.kind = 2; c.kind = 3; }
+            if i > 2 {
+                let angle: F32 = cast<F32>(i*29);
+                offset = AkVec3(cast<F32>(i%19)-9.0,cast<F32>(i%5)*0.5,3.0+cast<F32>(i/19));
+                if i > 95 { offset.z = -8192.0*cast<F32>(i-95); }
+                b.kind = cast<U32>(i%3); b.dormant = i%13 == 0;
+                b.rotation = ak_transform_quat_from_euler(AkVec3(angle,angle*0.4,0.0));
+                c.kind = cast<U32>(i%4); c.layer = U32(1) << cast<U32>(i%32);
+                c.center = AkVec3(0.2,0.0,-0.1);
+                c.rotation = ak_transform_quat_from_euler(AkVec3(0.0,0.0,angle));
+                if i%7 == 0 { c.flags = 3; }
+                if i%11 == 0 { c.flags = 5; }
+                if i%17 == 0 { c.layer = 0; }
+                if i%23 == 0 { c.flags = 0; }
+                if i%29 == 0 { b.flags = 0; }
+            }
+            b.position = ak_world_add_offset(origin,offset,1024.0);
+            if !ak_physics_add_body(&mut w,b) || !ak_physics_add_collider(&mut w,c) { return zero<AkPhysicsWorld>(); }
+        }
+        // A non-adjacent second shape on the CCD body reaches the boxes first.
+        let mut extra: AkPhysicsCollider = w.colliders[0];
+        extra.kind = 0; extra.center.x = 0.625;
+        if !ak_physics_add_collider(&mut w,extra) { return zero<AkPhysicsWorld>(); }
+        return move w;
+    }
+
+    fn probe_query_same(a: AkPhysicsHit, b: AkPhysicsHit) -> Bool {
+        return a.hit == b.hit && a.time == b.time && a.collider == b.collider &&
+            a.entity.index == b.entity.index && a.entity.generation == b.entity.generation &&
+            a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z &&
+            ak_world_cells_equal(a.point.cell,b.point.cell) && a.point.x == b.point.x &&
+            a.point.y == b.point.y && a.point.z == b.point.z;
+    }
+
+    fn probe_query_compare(w: &mut AkPhysicsWorld, ref_: &mut AkPhysicsWorld, origin: AkWorldPosition) -> I32 {
+        let none: AkVec3 = zero<AkVec3>();
+        let axis: AkVec3 = AkVec3(1.0,0.0,0.0);
+        let ray: AkVec3 = AkVec3(12.0,0.0,0.0);
+        let a: AkPhysicsHit = ak_physics_raycast(&*w,origin,axis,12.0,14);
+        let b: AkPhysicsHit = ak_physics_raycast(&*ref_,origin,axis,12.0,14);
+        if !probe_query_same(a,b) { return 271; }
+        let mut cursor: USize = 0;
+        let mut overlaps: USize = 0;
+        while cursor <= len(&w.colliders) {
+            let left: AkPhysicsHit = ak_physics_query(&*w,origin,none,18.0,15,w.bodies[0].entity,0xffffffff,false,true,cursor);
+            let right: AkPhysicsHit = ak_physics_query(&*ref_,origin,none,18.0,15,ref_.bodies[0].entity,0xffffffff,false,true,cursor);
+            if !probe_query_same(left,right) { return 272; }
+            if !left.hit { break; }
+            if left.collider < cursor { return 273; }
+            cursor = left.collider+1; overlaps = overlaps+1;
+        }
+        if overlaps <= 64 { return 274; }
+        for i in 0..128 {
+            let mut point: AkWorldPosition = ak_world_add_offset(origin,AkVec3(-11.0,cast<F32>(i%6)*0.4,
+                cast<F32>(i%25)*0.4-0.5),1024.0);
+            if i >= 123 { point = w.bodies[i-27].position; }
+            let delta: AkVec3 = AkVec3(23.0,0.2,-0.3);
+            let flags: U32 = cast<U32>(i%16);
+            let radius: F32 = cast<F32>(i%4)*0.18;
+            let mask: U32 = U32(0x80000001) | (U32(1) << cast<U32>(i%32));
+            let skip: AkEntityId = AkEntityId(2,cast<U32>(7+i%2));
+            let indexed: AkPhysicsHit = ak_physics_query(&*w,point,delta,radius,flags,skip,mask,i%3 == 0,false,i%5);
+            let linear: AkPhysicsHit = ak_physics_query(&*ref_,point,delta,radius,flags,skip,mask,i%3 == 0,false,i%5);
+            if !probe_query_same(indexed,linear) { return 275; }
+        }
+        for i in 0..3 {
+            let mut travel: AkVec3 = ray;
+            let mut point: AkWorldPosition = w.bodies[0].position;
+            if i == 1 { point = w.bodies[2].position; travel = none; }
+            if i == 2 { point = ak_world_add_offset(origin,AkVec3(-8.0,0.0,5.0),1024.0); }
+            let src: AkPhysicsCollider = w.colliders[0];
+            let x: AkPhysicsCapsuleSweep = ak_physics_sweep_except(&*w,src,point,travel,15,none,0.0,i);
+            let y: AkPhysicsCapsuleSweep = ak_physics_sweep_except(&*ref_,src,point,travel,15,none,0.0,i);
+            if !probe_query_same(x.value,y.value) || x.separation != y.separation || (i == 0 && !x.value.hit) { return 276; }
+        }
+        let mut first: USize = 0; let mut second: USize = 0;
+        let source: AkPhysicsBody = w.bodies[0];
+        let x: AkPhysicsHit = ak_physics_ccd_shape(w,0,source,ray,&mut first);
+        let y: AkPhysicsHit = ak_physics_ccd_shape(ref_,0,source,ray,&mut second);
+        if !x.hit || !probe_query_same(x,y) || first != 101 || first != second || w.stats.sweeps != ref_.stats.sweeps { return 277; }
+        return 0;
+    }
+
+    fn probe_query_index() -> I32 {
+        // Cross a cell boundary beyond the range of exactly representable double cell IDs.
+        let origin: AkWorldPosition = AkWorldPosition(AkWorldCell(-9007199254740995,0,8400000000),511.75,0.0,-511.75);
+        let mut w: AkPhysicsWorld = probe_query_world(origin);
+        let mut ref_: AkPhysicsWorld = probe_query_world(origin);
+        if len(&w.colliders) != 102 || len(&ref_.colliders) != 102 { return 278; }
+        ak_query_begin(&mut w);
+        if !w.query.active || w.query.tree.builds == 0 || ref_.query.active { return 279; }
+        let builds: U64 = w.query.tree.builds; let refits: U64 = w.query.tree.refits;
+        let dir: AkVec3 = AkVec3(1.0,0.0,0.0);
+        let hit: AkPhysicsHit = ak_physics_raycast(&w,origin,dir,12.0,14);
+        if !hit.hit || hit.collider != 1 || hit.time != 0.125 { return 280; }
+        let before: I32 = probe_query_compare(&mut w,&mut ref_,origin);
+        if before != 0 { return before; }
+        w.bodies[1].position = w.bodies[100].position;
+        ref_.bodies[1] = w.bodies[1];
+        ak_query_body(&mut w,1);
+        if ak_physics_raycast(&w,origin,dir,12.0,14).collider != 2 { return 281; }
+        w.bodies[0].position = ak_world_add_offset(origin,AkVec3(-6.0,0.0,0.0),1024.0);
+        ref_.bodies[0] = w.bodies[0];
+        ak_query_body(&mut w,0);
+        let moved: I32 = probe_query_compare(&mut w,&mut ref_,origin);
+        if moved != 0 { return moved; }
+        if w.query.tree.builds != builds || w.query.tree.refits <= refits { return 282; }
+        ak_query_end(&mut w);
+        if w.query.active { return 283; }
+        // Out-of-scope direct writes must remain visible both before and after re-entry.
+        w.bodies[1].position = w.bodies[2].position;
+        ref_.bodies[1] = w.bodies[1];
+        if !probe_query_same(hit,ak_physics_raycast(&w,origin,dir,12.0,14)) { return 284; }
+        ak_query_begin(&mut w);
+        let after: I32 = probe_query_compare(&mut w,&mut ref_,origin);
+        ak_query_end(&mut w);
+        if after != 0 { return after; }
+        os_console(utf8_bytes("Indexed ray, sphere, overlap cursors, capsule, CCD and sparse refit parity passed\n"),false);
+        return 0;
+    }
+
+    fn probe_sight_cache() -> I32 {
+        let mut scene: AkScene = zero<AkScene>();
+        ai_plane(&mut scene,zero<AkNavSource>(),zero<AkVec3>(),0.0);
+        let mut mesh: AkNavMesh = zero<AkNavMesh>();
+        mesh.profile.height = 2.0;
+        let mut m: AkMind = zero<AkMind>();
+        m.id = AkEntityId(1,1); m.target = AkEntityId(2,1); m.agent = ak_agent_default();
+        let goal: AkVec3 = AkVec3(0.0,0.0,12.0);
+        let mut map: AkSightMap = zero<AkSightMap>();
+        let mut probe: AkSightProbe = zero<AkSightProbe>();
+        for i in 0..32 {
+            let mut b: AkPhysicsBody = zero<AkPhysicsBody>();
+            b.entity = AkEntityId(cast<U32>(i+3),1); b.flags = 1; b.mass = 1.0;
+            b.position = ak_world_add_offset(mesh.origin,AkVec3(5.0+cast<F32>(i),1.5,6.0),1024.0);
+            let mut c: AkPhysicsCollider = zero<AkPhysicsCollider>();
+            c.kind = 1; c.body = i; c.flags = 1; c.extent = AkVec3(0.5,0.5,0.5);
+            if !ak_physics_add_body(&mut scene.physics,b) || !ak_physics_add_collider(&mut scene.physics,c) { return 285; }
+            let shape: AkPhysicsShape = ak_physics_shape(b,c,AkVec3(40.0+cast<F32>(i),1.5,6.0));
+            push(&mut mesh.volumes,AkNavVolume(shape,0.0,0));
+        }
+        ak_query_begin(&mut scene.physics);
+        ak_sight_prepare(&mut map,&mesh);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.rays != 1 ||
+            probe.stats.candidates != 0 || probe.stats.volumes != 0 { return 286; }
+        scene.physics.bodies[1].position.z = 3.0;
+        ak_query_body(&mut scene.physics,1);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.hits != 1 { return 287; }
+        // The previous winner leaving the ray is as significant as a new arrival.
+        scene.physics.bodies[0].position.x = 0.0;
+        ak_query_body(&mut scene.physics,0);
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.memo.winner != 1 { return 288; }
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.hits != 2 { return 289; }
+        scene.physics.bodies[0].position.x = 8.0;
+        ak_query_body(&mut scene.physics,0);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.rays != 3 { return 290; }
+        scene.physics.bodies[0].position.x = 0.0; scene.physics.colliders[0].flags = 3;
+        ak_query_body(&mut scene.physics,0);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.hits != 3 { return 291; }
+        scene.physics.colliders[0].flags = 5;
+        ak_query_body(&mut scene.physics,0);
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.rays != 4 { return 292; }
+        m.target = scene.physics.bodies[0].entity;
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) { return 293; }
+        m.target.generation = 2;
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.rays != 6 { return 294; }
+        if ak_ai_visibility(&scene,&mesh,&m,goal,5.0,&map,&mut probe) { return 295; }
+        scene.world.entities[0].transform.value.rotation.y = 180.0;
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) { return 296; }
+        scene.world.entities[0].transform.value.rotation.y = 0.0;
+        mesh.volumes[0].shape.box_.center.x = 0.0;
+        ak_sight_prepare(&mut map,&mesh);
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || !probe.memo.wall || probe.stats.rays != 6 { return 297; }
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.hits != 4 { return 298; }
+        mesh.volumes[0].cost = 2.0;
+        ak_sight_prepare(&mut map,&mesh);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) || probe.stats.rays != 7 { return 299; }
+        // A hole moves without changing either the number of fragments or their volume.
+        m.target = AkEntityId(2,1);
+        let mut cut: AkCutVolume = zero<AkCutVolume>();
+        cut.initial = 4; cut.remaining = 1;
+        push(&mut cut.blocks,AkCutBlock(zero<AkVec3>(),AkVec3(0.1,0.1,0.1)));
+        push(&mut scene.physics.cuts,move cut);
+        scene.physics.colliders[0].cut = 1;
+        ak_query_body(&mut scene.physics,0);
+        if ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) { return 300; }
+        ak_query_end(&mut scene.physics);
+        scene.physics.cuts[0].blocks[0].center.x = 0.35;
+        ak_query_begin(&mut scene.physics);
+        if !ak_ai_visibility(&scene,&mesh,&m,goal,20.0,&map,&mut probe) { return 301; }
+        ak_query_end(&mut scene.physics);
+        return 0;
+    }
+
     fn main() -> I32 {
+        let sight: I32 = probe_sight_cache();
+        if sight != 0 { return sight; }
+        let queries: I32 = probe_query_index();
+        if queries != 0 { return queries; }
         let tuning: I32 = probe_ai_tuning();
         if tuning != 0 { return tuning; }
         let bodies: I32 = probe_batch_bodies(0);

@@ -270,6 +270,13 @@ native {
     }
 
     fn ak_character_carry(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld) -> Bool {
+        let active: Bool = world.query.active;
+        let ok: Bool = ak_character_carry_indexed(system,world);
+        if !active { ak_query_end(world); }
+        return ok;
+    }
+
+    fn ak_character_carry_indexed(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld) -> Bool {
         for i in 0..len(&system.controllers) {
             let c: AkCharacterController = system.controllers[i];
             if (c.flags & U32(1)) == 0 || c.ground_state != 1 || !c.ground.hit ||
@@ -282,6 +289,7 @@ native {
             if distance < 0.000001 { continue; }
             let origin: AkWorldPosition = world.bodies[c.body].position;
             let hull: AkPhysicsCollider = world.colliders[c.collider];
+            if !world.query.active && len(&world.colliders) >= 16 { ak_query_begin(world); }
             let hit: AkPhysicsCapsuleSweep = ak_physics_sweep_except(&*world,hull,origin,movement,c.config.query_flags,
                 zero<AkVec3>(),0.0,support);
             system.stats.sweeps = saturating_add(system.stats.sweeps,U64(1));
@@ -298,6 +306,7 @@ native {
             let next: AkWorldPosition = ak_world_add_offset(origin,offset,1024.0);
             if !ak_world_is_finite(next) { return false; }
             world.bodies[c.body].position = next;
+            if world.query.active { ak_query_body(world,c.body); }
             system.controllers[i].ground.point = ak_world_add_offset(c.ground.point,offset,1024.0);
             system.controllers[i].support_origin = world.bodies[support].position;
         }
@@ -379,6 +388,14 @@ native {
 
     fn ak_character_advance_scene(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld, command: AkCharacterInput,
         dt: F32, entities: &AkWorld) -> Bool {
+        let active: Bool = world.query.active;
+        let ok: Bool = ak_character_advance_indexed(system,world,command,dt,entities);
+        if !active { ak_query_end(world); }
+        return ok;
+    }
+
+    fn ak_character_advance_indexed(system: &mut AkCharacterSystem, world: &mut AkPhysicsWorld, command: AkCharacterInput,
+        dt: F32, entities: &AkWorld) -> Bool {
         if !is_finite(dt) || dt <= 0.0 { return false; }
         system.stats.updated = 0;
         system.stats.grounded = 0;
@@ -386,6 +403,7 @@ native {
         for i in 0..len(&system.controllers) {
             let mut c: AkCharacterController = system.controllers[i];
             if (c.flags & U32(1)) == 0 || !ak_physics_running(world.bodies[c.body]) { continue; }
+            if !world.query.active && len(&world.colliders) >= 16 { ak_query_begin(world); }
             if command.active && command.jump && (c.flags & U32(2)) != 0 { c.queued = 0.14; }
             let mut moved: AkCharacterMove = ak_character_move(&*world,c,command,dt,&mut system.stats);
             ak_character_land_field(entities,&*world,c,&mut moved,&system.field);
@@ -442,6 +460,7 @@ native {
             if !ak_world_is_finite(moved.position) || !ak_geo_vec_finite(moved.velocity) { return false; }
             world.bodies[c.body].position = moved.position;
             world.bodies[c.body].velocity = moved.velocity;
+            if world.query.active { ak_query_body(world,c.body); }
             system.controllers[i].ground = moved.ground;
             system.controllers[i].ground_state = moved.state;
             system.controllers[i].collisions = moved.collisions;

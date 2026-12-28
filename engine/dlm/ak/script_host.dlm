@@ -19,6 +19,7 @@ native {
         pause: Bool; break_tick: U64; break_code: U32; break_event: Bool; stopped: Bool;
         held: U64; pressed: U64; slot_request: U32; level_request: AkScriptSignal; rate: F64;
         break_instance: USize; break_phase: U32; hit: USize; hit_phase: U32;
+        query_before: Bool; query_after: Bool; query_warm: Bool; queried: Bool;
     }
 
     fn ak_script_ref(id: AkEntityId) -> AkScriptRef { return AkScriptRef(id.index,id.generation); }
@@ -270,9 +271,37 @@ native {
         if !world_api { return ak_script_call(run,c); }
         if run == zero<RawFnPtr>() { return -1; }
         let mut world: AkScriptWorld = ak_script_world(scene,c.entity);
+        return ak_script_call_world(run,&mut world,c);
+    }
+
+    // The v2 read callback may have concurrent callers. Only publish a hint
+    // here. The simulation owner alone can build or refit after dispatch.
+    record AkScriptReads repr(C) { scene: OpaqueHandle; queried: AtomicBool; }
+    unsafe fn ak_script_watch_read(raw: OpaqueHandle, request: Ptr<AkWorldRequest>, size: USize) -> I32 {
+        if size != size_of<AkWorldRequest>() || request == null<AkWorldRequest>() { return -3; }
+        let reads: Ptr<AkScriptReads> = handle_ptr<AkScriptReads>(raw);
+        if reads == null<AkScriptReads>() { return -3; }
+        if (*request).op == 4 || (*request).op == 5 { atomic_store(&(*reads).queried,true,Relaxed); }
+        return ak_script_read_world((*reads).scene,request,size);
+    }
+
+    fn ak_script_watch(run: RawFnPtr, scene: &AkScene, c: &mut AkScriptContext, queried: &mut Bool) -> I32 {
+        if run == zero<RawFnPtr>() { return -1; }
+        let mut world: AkScriptWorld = ak_script_world(scene,c.entity);
+        let reads: AkScriptReads = AkScriptReads(world.scene,atomic<Bool>(false));
+        unsafe {
+            world.scene = handle(as_raw(borrowed_ptr(&reads)));
+            world.read = fn_ptr(ak_script_watch_read);
+        }
+        let status: I32 = ak_script_call_world(run,&mut world,c);
+        *queried = atomic_load(&reads.queried,Relaxed);
+        return status;
+    }
+
+    fn ak_script_call_world(run: RawFnPtr, world: &mut AkScriptWorld, c: &mut AkScriptContext) -> I32 {
         unsafe {
             let result: I32 = call_trusted(ak_script_v2,run,as_raw(borrowed_ptr(c)),size_of<AkScriptContext>(),
-                as_raw(borrowed_ptr(&mut world)),size_of<AkScriptWorld>(),size_of<AkWorldRequest>());
+                as_raw(borrowed_ptr(world)),size_of<AkScriptWorld>(),size_of<AkWorldRequest>());
             if result != 1 { if result == 0 { return -2; } return result; }
         }
         return c.output.fault;
@@ -361,6 +390,7 @@ native {
             h.instances = move staged;
             h.images = move next;
         }
+        h.query_before = false; h.query_after = false; h.query_warm = false;
         h.revision = rev; h.rejected = 0;
         return 0;
     }

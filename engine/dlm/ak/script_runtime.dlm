@@ -351,7 +351,14 @@ native {
         c.pressed = h.pressed; c.held = h.held; c.score = game.score;
         if input.jump { c.jump = 1; }
         h.instances[i].last_phase = phase;
-        let status: I32 = ak_script_dispatch(h.images[0].run,h.images[0].world_api,&*scene,&mut c);
+        let mut status: I32 = 0;
+        if phase != 6 && h.images[0].world_api && len(&scene.physics.colliders) >= 16 {
+            // Cold reads retain the ordered scan. A second callback in this
+            // phase, or a warm phase on the next tick, can use the tree.
+            if !scene.physics.query.active && (h.query_warm || h.queried) { ak_query_begin(&mut scene.physics); }
+            if !h.queried { status = ak_script_watch(h.images[0].run,&*scene,&mut c,&mut h.queried); }
+            else { status = ak_script_dispatch(h.images[0].run,true,&*scene,&mut c); }
+        } else { status = ak_script_dispatch(h.images[0].run,h.images[0].world_api,&*scene,&mut c); }
         h.calls = wrapping_add(h.calls,U64(1));
         if status != 0 { return ak_script_fault(h,i,phase,status); }
         if !ak_script_finite(c.state) || !ak_script_output_valid(&*scene,&c.output) { return ak_script_fault(h,i,phase,-27); }

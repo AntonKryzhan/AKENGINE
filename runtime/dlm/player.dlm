@@ -664,6 +664,14 @@ native {
         os_console(slice(&line,0,len(&line)),false);
     }
 
+    fn ak_player_spatial_info(physics: &AkPhysicsWorld, ai: &AkAiWorld) -> Unit {
+        let s: AkPerfSpatial = ak_prof_spatial_snapshot(physics,ai);
+        if !ak_prof_spatial_active(s) { return; }
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Spatial"));
+        ak_prof_spatial_metrics(&mut line,s,false);
+        push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+    }
+
     fn ak_player_forest_info(f: &AkFoliage) -> Unit {
         if !f.active { return; }
         let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Forest"));
@@ -961,13 +969,14 @@ native {
                 scene.world.weather = weather;
                 if !redraw || profile.current.status == 2 {
                     ak_prof_stream(profile,&*state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,1);
+                    ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,1);
                 }
                 if !redraw {
                     next_draw = frame_start+ak_user_interval(&u.preferences);
                     ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
                     if report && state.costs.total%120 == 0 {
                         ak_player_stream_info(state); ak_player_region_info(&*scene); ak_player_forest_info(&scene.world.foliage);
+                        ak_player_spatial_info(&scene.physics,&game.ai);
                     }
                 }
             }
@@ -1490,7 +1499,7 @@ native {
                 step = step+1;
                 if flow.mode != 0 {
                     ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,0);
+                    ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,0);
                     start_tick = start_tick+1;
                     if media.mixer.record_ {
                         let exact: F64 = media.fraction+dt*48000.0;
@@ -1561,7 +1570,7 @@ native {
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     ak_prof_end(profile,1,stream_start);
                     ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-                    ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,0);
+                    ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,0);
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
@@ -1599,6 +1608,7 @@ native {
         if media.mixer.record_ && (samples != cast<U64>(expected) || os_commit_writer(&mut writers[0]) != 0) { return 1; }
         if args.stream_stats {
             ak_player_game_info(&game,len(&scene.world.pieces));
+            ak_player_spatial_info(&scene.physics,&game.ai);
             ak_player_region_info(&scene);
             ak_player_forest_info(&scene.world.foliage);
             if media.frames != 0 { ak_player_media_info(&media); }
@@ -1636,7 +1646,7 @@ native {
             let stream_start: U64 = ak_prof_start(&*profile);
             ak_residency_drain(&mut state,&source,&scene.world,view.position);
             ak_prof_end(profile,1,stream_start); ak_prof_stream(profile,&state); ak_prof_regions(profile,&scene.world);
-            ak_prof_ai(profile,&game.ai); ak_prof_commit(profile,3);
+            ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,3);
             if ak_player_stream_error(&state) { return 1; }
             if args.stream_stats && (summary || save_only) {
                 if len(&scene.world.regions) != 0 && len(&state.terrain_owners) != 0 {

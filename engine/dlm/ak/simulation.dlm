@@ -485,7 +485,13 @@ native {
         ak_game_begin(game,&*scene);
         game.arsenal.processed = 0;
         let custom: Bool = len(&game.host.instances) != 0;
-        if custom && !ak_script_before(game,scene,command,dt) { return false; }
+        if custom {
+            game.host.query_warm = game.host.query_before; game.host.queried = false;
+            let ok: Bool = ak_script_before(game,scene,command,dt);
+            game.host.query_before = game.host.queried;
+            ak_query_end(&mut scene.physics);
+            if !ok { return false; }
+        }
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }
         if len(&game.nodes) != 0 && !ak_scripts_motion(game,scene,command,dt) { return false; }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
@@ -507,7 +513,13 @@ native {
             ak_damage_step(scene,game,dt);
             if !ak_damage_notify(scene,game) { return false; }
         }
-        if custom && !ak_script_after(game,scene,command,dt) { return false; }
+        if custom {
+            game.host.query_warm = game.host.query_after; game.host.queried = false;
+            let ok: Bool = ak_script_after(game,scene,command,dt);
+            game.host.query_after = game.host.queried;
+            ak_query_end(&mut scene.physics);
+            if !ok { return false; }
+        }
         if custom && len(&game.arsenal.strikes) != 0 { ak_cut_flush(scene,game,workers); }
         if linked && !ak_simulation_family_jobs(scene,game,workers) { return false; }
         if len(&game.actions.pending) != 0 { ak_body_flush(&mut scene.physics,&mut game.actions); }

@@ -63,6 +63,10 @@ native {
         active: U64; decisions: U64; follows: U64; ordered: U64; motion: U64; messages: U64;
         total_waves: U64; total_decisions: U64; total_motion: U64; total_ordered: U64;
     }
+    record AkPerfSpatial repr(C) {
+        nodes: U64; builds: U64; refits: U64; sight_nodes: U64; sight_builds: U64;
+        checks: U64; hits: U64; invalid: U64; rays: U64; candidates: U64; volumes: U64; linear: U64;
+    }
     record AkPerfSimLod repr(C) {
         mode: U64; budget: U64; delay: U64; path_budget: U64; tick: U64;
         near_: U64; medium: U64; distant: U64; background: U64; pinned: U64;
@@ -82,7 +86,7 @@ native {
         navigation: AkPerfNav; ai: AkPerfAi;
         sim_sources: USize; awake: USize; dormant: USize; resumed: USize; suspended: USize; region_tests: USize;
         jobs: AkJobStats; ecs: AkJobStats; slots: USize; prepared: U64;
-        lod: AkPerfSimLod;
+        lod: AkPerfSimLod; spatial: AkPerfSpatial;
     }
     record AkPerfSpan repr(C) { start: U64; ns: U64; serial: U64; group: USize; gpu: Bool; }
     record AkPerfGpu repr(C) {
@@ -393,6 +397,7 @@ native {
         if kind == 2 && !p.current.prep.play {
             if p.current.memory.lod.mode != 0 { p.current.memory.lod = zero<AkPerfSimLod>(); }
             if p.current.memory.ai.agents != 0 { p.current.memory.ai = zero<AkPerfAi>(); }
+            p.current.memory.spatial = zero<AkPerfSpatial>();
         }
         p.current.memory.process = p.rss;
         p.current.fps10 = p.rate.fps10;

@@ -72,6 +72,21 @@ native {
         p.current.memory.ai = ak_prof_ai_snapshot(ai);
     }
 
+    // Physics queries can run without AI. Copy only scalar counters into
+    // the ring, never the live trees or the agent cache.
+    fn ak_prof_spatial_snapshot(physics: &AkPhysicsWorld, ai: &AkAiWorld) -> AkPerfSpatial {
+        let s: &AkSightStats = &ai.vision.stats;
+        return AkPerfSpatial(cast<U64>(len(&physics.query.tree.nodes)),physics.query.tree.builds,physics.query.tree.refits,
+            cast<U64>(len(&ai.vision.tree.nodes)),ai.vision.tree.builds,s.checks,s.hits,s.invalid,s.rays,s.candidates,s.volumes,s.linear);
+    }
+    fn ak_prof_spatial_active(s: AkPerfSpatial) -> Bool {
+        return s.nodes != 0 || s.builds != 0 || s.refits != 0 || s.sight_nodes != 0 || s.sight_builds != 0 || s.checks != 0;
+    }
+    fn ak_prof_spatial(p: &mut AkProfile, physics: &AkPhysicsWorld, ai: &AkAiWorld) -> Unit {
+        if ak_prof_serial(&*p) == 0 { return; }
+        p.current.memory.spatial = ak_prof_spatial_snapshot(physics,ai);
+    }
+
     fn ak_prof_value(out: &mut Buffer<U8>, key: Utf8, value: U64) -> Unit {
         ak_text_append(out,utf8_bytes(key)); ak_text_unsigned(out,value);
     }
@@ -98,6 +113,21 @@ native {
         ak_prof_nav_metric(out,json,"aiTotalDecisions",s.total_decisions);
         ak_prof_nav_metric(out,json,"aiTotalMotion",s.total_motion);
         ak_prof_nav_metric(out,json,"aiTotalOrdered",s.total_ordered);
+    }
+    fn ak_prof_spatial_metrics(out: &mut Buffer<U8>, s: AkPerfSpatial, json: Bool) -> Unit {
+        if !ak_prof_spatial_active(s) { return; }
+        ak_prof_nav_metric(out,json,"queryNodes",s.nodes);
+        ak_prof_nav_metric(out,json,"queryBuilds",s.builds);
+        ak_prof_nav_metric(out,json,"queryRefits",s.refits);
+        ak_prof_nav_metric(out,json,"sightNodes",s.sight_nodes);
+        ak_prof_nav_metric(out,json,"sightBuilds",s.sight_builds);
+        ak_prof_nav_metric(out,json,"sightChecks",s.checks);
+        ak_prof_nav_metric(out,json,"sightHits",s.hits);
+        ak_prof_nav_metric(out,json,"sightInvalid",s.invalid);
+        ak_prof_nav_metric(out,json,"sightRays",s.rays);
+        ak_prof_nav_metric(out,json,"sightCandidates",s.candidates);
+        ak_prof_nav_metric(out,json,"sightVolumes",s.volumes);
+        ak_prof_nav_metric(out,json,"sightLinear",s.linear);
     }
     fn ak_prof_lod_metrics(out: &mut Buffer<U8>, s: AkPerfSimLod, json: Bool) -> Unit {
         if s.mode == 0 { return; }
@@ -194,6 +224,7 @@ native {
         ak_prof_lod_metrics(out,m.lod,true);
         ak_prof_nav_metrics(out,m.navigation,true);
         ak_prof_ai_metrics(out,m.ai,true);
+        ak_prof_spatial_metrics(out,m.spatial,true);
         ak_prof_field(out,"live",m.active); ak_prof_field(out,"pending",m.pending); ak_prof_field(out,"failures",m.failures);
         ak_prof_field(out,"stagingAllocated",m.allocated); ak_prof_field(out,"stagingFreed",m.freed);
         ak_prof_field(out,"vkAllocated",m.vk); ak_prof_field(out,"vkDeviceLocal",m.local); ak_prof_field(out,"vkHostVisible",m.host);

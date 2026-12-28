@@ -1,5 +1,13 @@
 # AK Engine State
 
+## SIM3 · Spatial queries and visibility
+
+Play and Player share a stackless BVH for rays, sweeps, overlaps, character probes and CCD. The owner checks poses and shapes at query phase boundaries and refits changed leaves, including in-phase movement and fracture geometry. Candidates retain collider order for ties and overlap cursors. Small sets, dense overlap iteration and unscoped calls keep the linear path. ABI v2 scripts request indexing through a read hint. Workers never mutate the tree.
+
+Only agents with a visibility guard allocate a memo. Range and FOV are checked on each evaluation. Exact eye, travel, observer and target generations, a separate tree of blocking navigation volumes, and changed subtrees in both indexes validate reuse. The previous blocker is checked even if it left the segment. SIM2 workers return private results for ordered publication. Trees and memos are runtime-only and start cold after load. AKSCENE, AKSAVE01 and script ABI versions are unchanged.
+
+CPU HUD, profile JSON and `--stream-stats` expose query and sight node counts, builds, refits, checks, cache hits, invalidations, physical rays, candidate counts, volume tests and linear scans. Counters include queries after the range and FOV gates.
+
 ## SIM2 · Parallel AI batches
 
 Play and Player use the existing frame worker pool. Automatic sizing uses four lanes once the pool is active. Player accepts `--workers 0` for serial execution or `--workers 1` through `--workers 16`. AI keeps a single lane and small batches inline. No scene, save or script changes are required.

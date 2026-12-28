@@ -574,6 +574,7 @@ native {
         if len(&session.original_assets) != 0 { ak_prof_stream(p,&session.resident); }
         ak_prof_regions(p,&doc.live.scene.world);
         ak_prof_ai(p,&session.game.ai);
+        ak_prof_spatial(p,&doc.live.scene.physics,&session.game.ai);
         return ok;
     }
 }

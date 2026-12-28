@@ -114,6 +114,7 @@ native {
                 body.sleep_time = 0.0;
             }
         }
+        if scene.physics.query.active && b < len(&scene.physics.bodies) { ak_query_body(&mut scene.physics,b); }
         return true;
     }
 
@@ -148,7 +149,10 @@ native {
             r.z-360.0*floor((r.z+180.0)/360.0));
         ak_ecs_set_transform(entity,transform);
         let b: USize = ak_physics_body_slot(&scene.physics,id);
-        if b < len(&scene.physics.bodies) { scene.physics.bodies[b].rotation = ak_transform_quat_from_euler(transform.rotation); }
+        if b < len(&scene.physics.bodies) {
+            scene.physics.bodies[b].rotation = ak_transform_quat_from_euler(transform.rotation);
+            if scene.physics.query.active { ak_query_body(&mut scene.physics,b); }
+        }
         return true;
     }
 

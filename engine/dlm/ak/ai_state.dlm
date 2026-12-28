@@ -15,7 +15,7 @@ native {
         detour: Buffer<AkNavKey>; blocked: U64; blocked_until: F64; blocked_at: AkNavKey;
         shared: Bool; field_goal: AkNavHit; field_epoch: U64;
         bin_x: I32; bin_z: I32; neighbor: USize; controller: USize; grounded: Bool;
-        position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool; sensing: Bool;
+        position: AkVec3; direction: AkVec3; facing: AkVec3; velocity: AkVec3; moved: Bool; sensing: Bool; sensor: USize;
     }
     record AkNavWatch repr(C) { id: AkEntityId; pose: AkEulerTransform; position: AkWorldPosition; source: AkNavSource; }
     record AkAiBatchStats repr(C) {
@@ -29,9 +29,22 @@ native {
     record AkAiBatch repr(C) {
         think: AkAiTuning; motion: AkAiTuning;
         stats: AkAiBatchStats; waves: U64; evaluated: U64; moved: U64; ordered: U64;
-        grid: Bool; heavy: USize; drivers: Buffer<USize>; work: Buffer<AkAiWork>;
+        grid: Bool; sensing: Bool; heavy: USize; drivers: Buffer<USize>; work: Buffer<AkAiWork>;
+    }
+    record AkSightStats repr(C) {
+        checks: U64; hits: U64; invalid: U64; rays: U64; candidates: U64; volumes: U64; linear: U64;
+    }
+    record AkSightMemo repr(C) {
+        valid: Bool; visible: Bool; wall: Bool; source: AkEntityId; target: AkEntityId;
+        eye: AkVec3; travel: AkVec3; version: U64; build: U64; winner: USize; walls: U64; layout: U64;
+    }
+    record AkSightProbe repr(C) { memo: AkSightMemo; stats: AkSightStats; }
+    record AkSightMap repr(C) {
+        tree: AkQueryTree; stats: AkSightStats; origin: AkWorldPosition;
+        geometry: Buffer<AkNavVolume>; entries: Buffer<AkSightMemo>;
     }
     record AkAiWorld repr(C) {
+        vision: AkSightMap;
         batch: AkAiBatch;
         mesh: AkNavMesh; stream: AkNavStream; search: AkSearch; minds: Buffer<AkMind>; lookup: Buffer<USize>;
         running: Buffer<USize>; groups: Buffer<AkNavGroup>; tick: U64;
@@ -61,7 +74,13 @@ native {
             let count: USize = len(&e.tasks);
             resize(&mut mind.states,count);
             for j in 0..count {
-                if e.tasks[j].kind == 13 || e.tasks[j].kind == 20 { mind.sensing = true; break; }
+                if e.tasks[j].kind == 20 { mind.sensing = true; }
+                if e.tasks[j].kind == 13 {
+                    mind.sensing = true;
+                    push(&mut ai.vision.entries,zero<AkSightMemo>());
+                    mind.sensor = len(&ai.vision.entries);
+                    break;
+                }
             }
             for j in 1..count {
                 let key: USize = count-j;

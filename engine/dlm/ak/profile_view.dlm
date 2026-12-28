@@ -54,7 +54,13 @@ native {
     }
 
     fn ak_prof_graph(h: &mut AkHud, p: &AkProfile, x: I32, w: I32, ink: U32) -> Unit {
-        ak_pause_fill(h,AkRect(x,62,w,49),0xff08101b,3);
+        ak_prof_graph_sized(h,p,x,w,ink,49);
+    }
+
+    fn ak_prof_graph_sized(h: &mut AkHud, p: &AkProfile, x: I32, w: I32, ink: U32, height: I32) -> Unit {
+        ak_pause_fill(h,AkRect(x,62,w,height),0xff08101b,3);
+        let bottom: I32 = 62+height;
+        let pixels: F64 = cast<F64>(height-1);
         let width: USize = cast<USize>(w);
         let count: USize = len(&p.samples);
         let mut columns: USize = count;
@@ -75,14 +81,14 @@ native {
             if p.tab == 4 { value = s.cpu[5]; }
             let mut color: U32 = ink;
             if p.tab != 2 && value > p.budget { color = 0xffffb957; }
-            if p.frozen && i+p.selected+1 == count { ak_pause_fill(h,AkRect(at,62,2,49),0xffeef6ff,0); color = 0xffffffff; }
+            if p.frozen && i+p.selected+1 == count { ak_pause_fill(h,AkRect(at,62,2,height),0xffeef6ff,0); color = 0xffffffff; }
             if value == 0 || next <= at { continue; }
             if value > scale { value = scale; }
-            let bar: I32 = ak_ui_max(1,cast<I32>(floor(cast<F64>(value)*48.0/cast<F64>(scale))));
-            ak_pause_fill(h,AkRect(at,111-bar,next-at,bar),color,0);
+            let bar: I32 = ak_ui_max(1,cast<I32>(floor(cast<F64>(value)*pixels/cast<F64>(scale))));
+            ak_pause_fill(h,AkRect(at,bottom-bar,next-at,bar),color,0);
         }
         if p.tab != 2 {
-            let y: I32 = 111-cast<I32>(floor(48.0*cast<F64>(p.budget)/cast<F64>(scale)));
+            let y: I32 = bottom-cast<I32>(floor(pixels*cast<F64>(p.budget)/cast<F64>(scale)));
             ak_pause_fill(h,AkRect(x,y,w,1),0xb2ffc771,0);
         }
     }
@@ -260,7 +266,11 @@ native {
             }
         }
         ak_prof_row(h,x,37,w,0xffedf3fe,&line);
-        ak_prof_graph(h,p,x,w,ink);
+        let sim_lod: Bool = p.tab == 0 && s.memory.lod.mode != 0;
+        let agents: Bool = p.tab == 0 && s.memory.ai.agents != 0;
+        let spatial: Bool = p.tab == 0 && ak_prof_spatial_active(s.memory.spatial);
+        if spatial && sim_lod && agents { ak_prof_graph_sized(h,p,x,w,ink,33); }
+        else { ak_prof_graph(h,p,x,w,ink); }
         if p.tab == 2 {
             let m: AkPerfMemory = s.memory;
             resize(&mut line,0); ak_prof_mb(&mut line,"Vulkan  ",m.vk); ak_prof_mb(&mut line,"    Local  ",m.local);
@@ -281,11 +291,10 @@ native {
             if stats.pressure || m.failures != 0 || m.textures.pressure { warning = 0xffffb957; }
             ak_prof_row(h,x,183,w,warning,&line);
         } else {
-            let sim_lod: Bool = p.tab == 0 && s.memory.lod.mode != 0;
-            let agents: Bool = p.tab == 0 && s.memory.ai.agents != 0;
             let mut first: I32 = 117; let mut step: I32 = 22; let mut height: I32 = 20;
-            if sim_lod || agents { first = 113; step = 18; height = 18; }
-            if sim_lod && agents { first = 111; step = 15; height = 15; }
+            if sim_lod || agents || spatial { first = 113; step = 18; height = 18; }
+            if (sim_lod && agents) || (spatial && (sim_lod || agents)) { first = 111; step = 15; height = 15; }
+            if spatial && sim_lod && agents { first = 95; }
             for j in 0..4 {
                 let mut top: USize = 0;
                 for i in 1..32 { if times[i] > times[top] { top = i; } }
@@ -298,6 +307,24 @@ native {
                 resize(&mut line,0); ak_prof_label(&mut line,times[top]);
                 ak_pause_text(h,AkRect(x+w-78,y,78,height),14,5,ink,slice(&line,0,len(&line)));
                 times[top] = 0;
+            }
+            if spatial {
+                let q: AkPerfSpatial = s.memory.spatial;
+                resize(&mut line,0);
+                ak_prof_value(&mut line,"Query nodes  ",q.nodes);
+                if q.checks != 0 {
+                    let percent: U64 = cast<U64>(floor(cast<F64>(q.hits)*100.0/cast<F64>(q.checks)));
+                    ak_prof_value(&mut line,"   LOS cache  ",percent);
+                    push(&mut line,U8(37));
+                    if w >= 360 { ak_prof_value(&mut line,"   Rays  ",q.rays); }
+                } else {
+                    ak_prof_value(&mut line,"   Builds  ",q.builds);
+                    if w >= 360 { ak_prof_value(&mut line,"   Refits  ",q.refits); }
+                }
+                let mut y: I32 = 185;
+                if sim_lod || agents { y = 168; }
+                if sim_lod && agents { y = 153; }
+                ak_prof_row(h,x,y,w,ink,&line);
             }
             if agents {
                 let ai: AkPerfAi = s.memory.ai;

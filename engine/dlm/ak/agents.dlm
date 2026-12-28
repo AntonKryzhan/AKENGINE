@@ -400,10 +400,11 @@ native {
     record AkAiDecision repr(C) {
         cursor: AkAiCursor; ok: Bool; base: USize; first: USize; end: USize;
         board: Array<F64,16>; status: U32; active: USize; moving: USize; random: U32;
-        emitted: U64; visits: U64; facing: AkVec3;
+        emitted: U64; visits: U64; facing: AkVec3; probe: USize;
     }
     record AkAiPage repr(C) {
         results: Buffer<AkAiDecision>; states: Buffer<AkTaskState>; events: Buffer<AkAiSignal>; tracks: Buffer<AkAiTrack>;
+        sensors: Buffer<AkSightProbe>;
     }
 
     fn ak_ai_prefetch(m: &AkMind, ai: &AkAiWorld, scene: &AkScene, decide: Bool, cursor: AkAiCursor) -> AkAiTrack {
@@ -436,15 +437,21 @@ native {
         if last > end { last = end; }
         let mut count: USize = 0;
         let mut nodes: USize = 0;
+        let mut sensors: USize = 0;
         for j in first..last {
             let w: AkAiWork = ai.batch.work[j];
-            if w.decide { count = count+1; nodes = nodes+len(&ai.minds[w.index].states); }
+            if w.decide {
+                count = count+1; nodes = nodes+len(&ai.minds[w.index].states);
+                if ai.minds[w.index].sensor != 0 { sensors = sensors+1; }
+            }
         }
         let mut page: AkAiPage = zero<AkAiPage>();
         let mut m: AkMind = zero<AkMind>();
         resize(&mut m.states,nodes);
         resize(&mut page.tracks,last-first);
         resize(&mut page.results,count);
+        resize(&mut page.sensors,sensors);
+        let mut sensor: USize = 0;
         let mut base: USize = 0;
         let mut next: USize = 0;
         for j in first..last {
@@ -463,13 +470,19 @@ native {
                 let n: USize = len(&src.states);
                 for i in 0..n { m.states[base+i] = src.states[i]; }
                 out.base = base; out.first = len(&page.events);
+                let mut sight: AkSightProbe = zero<AkSightProbe>();
+                if src.sensor != 0 { sight.memo = ai.vision.entries[src.sensor-1]; }
                 let mut ok: Bool = n == len(&scene.world.entities[cast<USize>(m.id.index)-1].tasks);
                 while ok {
-                    ok = ak_ai_walk(&mut m,scene,&ai.mesh,dt,base,&mut cursor);
+                    ok = ak_ai_walk_cached(&mut m,scene,&ai.mesh,dt,base,&mut cursor,&ai.vision,&mut sight);
                     if !ok || cursor.key == 0 || cursor.status != 5 { break; }
                     if scripted { push(&mut page.events,AkAiSignal(cursor.code,cursor.value)); }
                     m.emitted = m.emitted+1;
                     cursor.status = 2;
+                }
+                if src.sensor != 0 {
+                    page.sensors[sensor] = sight;
+                    sensor = sensor+1; out.probe = sensor;
                 }
                 out.end = len(&page.events); out.ok = ok; out.cursor = cursor;
                 out.board = m.board; out.status = m.status; out.active = m.active; out.moving = m.moving;
@@ -483,13 +496,15 @@ native {
     }
 
     fn ak_ai_publish(m: &mut AkMind, scene: &AkScene, mesh: &AkNavMesh, search: &mut AkSearch,
-        host: &mut AkScriptHost, dt: F64, page: &AkAiPage, at: USize, sample: AkAiTrack) -> Bool {
+        host: &mut AkScriptHost, dt: F64, page: &AkAiPage, at: USize, sample: AkAiTrack,
+        map: &AkSightMap, probe: &mut AkSightProbe) -> Bool {
         let d: &AkAiDecision = &page.results[at];
         // An exceptional leaf or a queue reaching its limit must fail at the
         // exact sequential instruction, including the preceding side effects.
         if !d.ok || len(&host.pending)+(d.end-d.first) > 4096 {
-            return ak_ai_evaluate(m,scene,mesh,search,host,dt);
+            return ak_ai_evaluate_cached(m,scene,mesh,search,host,dt,map,probe);
         }
+        if d.probe != 0 { *probe = page.sensors[d.probe-1]; }
         for j in d.first..d.end {
             let signal: AkAiSignal = page.events[j];
             if !ak_ai_signal(&*m,host,signal.code,signal.value) { return false; }
@@ -498,12 +513,12 @@ native {
         m.board = d.board; m.status = d.status; m.active = d.active; m.moving = d.moving;
         m.random = d.random; m.serial = m.serial+1; m.emitted = d.emitted; m.visits = d.visits; m.facing = d.facing;
         if d.cursor.key == 0 { m.time = m.time+dt; return true; }
-        return ak_ai_finish(m,scene,mesh,search,host,dt,d.cursor,sample);
+        return ak_ai_finish_cached(m,scene,mesh,search,host,dt,d.cursor,sample,map,probe);
     }
 
     fn ak_ai_admissions(ai: &mut AkAiWorld, w: &AkWorld, dt: F64, count: USize, regional: Bool, scheduled: Bool) -> Unit {
         resize(&mut ai.batch.work,0);
-        ai.batch.heavy = 0;
+        ai.batch.heavy = 0; ai.batch.sensing = false;
         for j in 0..count {
             let mut i: USize = j;
             if regional { i = ai.running[j]; }
@@ -527,6 +542,7 @@ native {
                     continue;
                 }
             }
+            if job.decide && m.sensor != 0 { ai.batch.sensing = true; }
             if (job.decide && m.sensing) || (!job.decide && m.route.method == 3 && m.route.status == 1) {
                 ai.batch.heavy = ai.batch.heavy+1;
             }
@@ -545,10 +561,13 @@ native {
         let before: U64 = ai.search.queries;
         let serial: U64 = ai.search.flow.serial;
         if job.decide {
+            let mut sight: AkSightProbe = zero<AkSightProbe>();
+            if m.sensor != 0 { sight.memo = ai.vision.entries[m.sensor-1]; }
             if parallel {
-                if !ak_ai_publish(m,&*scene,&ai.mesh,&mut ai.search,host,dt,page,decision,sample) { return false; }
+                if !ak_ai_publish(m,&*scene,&ai.mesh,&mut ai.search,host,dt,page,decision,sample,&ai.vision,&mut sight) { return false; }
                 ai.batch.stats.decisions = ai.batch.stats.decisions+1;
-            } else if !ak_ai_evaluate(m,&*scene,&ai.mesh,&mut ai.search,host,dt) { return false; }
+            } else if !ak_ai_evaluate_cached(m,&*scene,&ai.mesh,&mut ai.search,host,dt,&ai.vision,&mut sight) { return false; }
+            if m.sensor != 0 { ak_sight_commit(&mut ai.vision,m.sensor,&sight); }
             wake = m.moving != 0 && (m.route.status == 6 || m.route.status == 0);
         } else {
             wake = ak_ai_continue_sample(m,&*scene,&ai.mesh,&mut ai.search,dt,sample);
@@ -631,8 +650,12 @@ native {
         if regional { count = len(&ai.running); }
         let pending: USize = len(&game.host.pending);
         ak_ai_admissions(ai,&scene.world,seconds,count,regional,scheduled);
+        if ai.batch.sensing {
+            ak_sight_prepare(&mut ai.vision,&ai.mesh);
+            ak_query_begin(&mut scene.physics);
+        }
         if !ak_ai_think(ai,scene,&mut game.host,seconds,scheduled,workers,&mut game.jobs) {
-            ai.search.quota = 0; game.host.fault = -83; return false;
+            ak_query_end(&mut scene.physics); ai.search.quota = 0; game.host.fault = -83; return false;
         }
         ai.batch.stats.messages = len(&game.host.pending)-pending;
         if scheduled {
@@ -643,10 +666,12 @@ native {
             ai.search.quota = 0;
         }
         if ai.batch.grid && !grid { ak_ai_reindex(ai,&*scene,count,regional); }
+        if ai.batch.grid && !scene.physics.query.active && len(&scene.physics.colliders) >= 16 { ak_query_begin(&mut scene.physics); }
         let old: U64 = ai.changes;
         if !ak_ai_motion_jobs(scene,ai,workers,&mut game.jobs,seconds,scheduled,regional,count) {
-            game.host.fault = -83; return false;
+            ak_query_end(&mut scene.physics); game.host.fault = -83; return false;
         }
+        ak_query_end(&mut scene.physics);
         if ai.changes != old { game.changed = true; }
         ai.batch.waves = saturating_add(ai.batch.waves,cast<U64>(ai.batch.stats.jobs.waves));
         ai.batch.evaluated = saturating_add(ai.batch.evaluated,cast<U64>(ai.batch.stats.decisions));

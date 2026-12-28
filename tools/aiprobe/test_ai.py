@@ -380,6 +380,127 @@ def test_ai_batches(work):
             resumed = actual
 
 
+def test_visibility(work):
+    scene, played, trace = work / "sight.akscene", work / "sight-play.akscene", work / "sight.json"
+    checkpoint, saved = work / "sight-mid.aksave", work / "sight-end.aksave"
+    fields = ("queryNodes", "queryBuilds", "queryRefits", "sightNodes", "sightBuilds", "sightChecks",
+              "sightHits", "sightInvalid", "sightRays", "sightCandidates", "sightVolumes", "sightLinear")
+    # Solid collider, nav obstacle, trigger with collidable target, and crossing lane.
+    groups = (19, 23, 31, 37)
+    entities, records = [], []
+
+    def add(name, x, y, z, angle=0):
+        k = len(entities) + 1
+        entities.append(f'entity {k} 1 "{name}{k}" {x} {y} {z} 0 {angle} 0 1 1 1')
+        return k
+
+    def box(k, flags=1, speed=0):
+        records.extend((f"body {k} 1 {int(speed != 0)} 1 1 0 0 0.5 0 0 0 {speed} 0 0 0 0 0",
+                        f"collider {k} 1 1 {flags} 1 4294967295 4294967295 0 0 0 0 0 0 1 "
+                        "0.4 2 0.9 1 0 0 0 0.6 0.5 0 0 1000 1 0 0",
+                        f"navsource {k} 1 5 1 1 1 1"))
+
+    records.append(f"navsource {add('Floor', 0, 0, 0)} 1 1 32 32 1 1")
+    records.append(f"camera {add('Camera', 0, 1, -12)} 1 60 0.05 500 1")
+    for z, count in zip((-9, -3, 3, 9), groups):
+        target = add("Goal", 8, 0, z)
+        if z == 3:
+            box(target)
+        for j in range(count):
+            k = add("Guard", -8-j/8, 0, z, 90)
+            records.extend((f"agent {k} 1 1 0 {target} 1 3.5 15 0.15 25 120 360 0.25 0",
+                            f"task {k} 1 1 0 0 0 0 0 0 0 0", f"task {k} 1 13 1 0 0 0 0 0 0 0",
+                            f"task {k} 1 19 1 0 1 0 0 0 0 0"))
+    moving_target = target
+
+    # Place most obstacles away from the rays to exercise pruning.
+    for i in range(40):
+        box(add("Far", 30+i, 1.4, 0, i*3))
+        records.append(f"navsource {add('Remote', -30-i, 1.4, 0, i*2)} 1 2 1 2 2 1")
+    box(add("Solid", 0, 1.4, -9, 37))
+    records.append(f"navsource {add('Block', 0, 1.4, -3, 51)} 1 2 1 2 2 1")
+    box(add("Trigger", 0, 1.4, 3), flags=3)
+
+    def write(tiled=False):
+        data = ["AKSCENE 40" if tiled else "AKSCENE 25", 'name "Sight"'] + entities + records
+        if tiled:
+            data.append("navtiles 1 16 1 96 4")
+        scene.write_text("\n".join(data) + "\n", encoding="utf-8")
+
+    def sample(workers, ticks, events, output, *args):
+        report = run(PLAYER, scene, "--workers", str(workers), "--ticks", str(ticks), "--stream-stats",
+                     "--profile", trace, "--save", played, "--save-game", output, *args)
+        stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", report)}
+        assert stats["btEvents"] == events, (workers, ticks, stats["btEvents"], events)
+        assert stats["btVisits"] == 2 * sum(groups) * stats["ticks"] + events
+        samples = [s for s in json.loads(trace.read_bytes())["akProfile"]["samples"] if s["kind"] == "tick"]
+        assert len(samples) == ticks
+        assert max(s["aiLanes"] for s in samples) == workers
+        for key in fields:
+            assert stats[key] == samples[-1][key], (key, stats[key], samples[-1][key])
+            if not key.endswith("Nodes"):
+                assert all(a[key] <= b[key] for a, b in zip(samples, samples[1:])), key
+        assert stats["queryNodes"] and stats["sightNodes"] and stats["queryBuilds"] and stats["sightBuilds"]
+        assert [s["sightChecks"] for s in samples] == [sum(groups)*i for i in range(1, ticks+1)]
+        assert samples[0]["sightHits"] == 0
+        return (played.read_bytes(), output.read_bytes()), stats
+
+    visible = sum(groups[2:])
+    write()
+    expected = None
+    for workers in (0, 4):
+        state, stats = sample(workers, 16, 16*visible, saved)
+        assert stats["sightHits"] == 15*sum(groups) and stats["sightRays"] == sum(groups)-groups[1]
+        assert stats["sightLinear"] == 0 and not stats["sightInvalid"]
+        assert 0 < stats["sightVolumes"] < 8*sum(groups) and 0 < stats["sightCandidates"] < 8*sum(groups)
+        if expected is not None:
+            assert state == expected
+        expected = state
+
+    # Target motion alone must invalidate a ray. The goal crosses the stationary
+    # box at t=16 and is in front of its near face from tick 17 onwards.
+    fixed = len(records)
+    box(add("Door", 0, 1.4, 9))
+    records.append(f"body {moving_target} 1 1 1 1 0 0 0.5 0 -30 0 0 0 0 0 0 0")
+    write()
+    _, stats = sample(4, 24, 24*groups[2] + 7*groups[3], saved)
+    assert stats["sightInvalid"] == 23*groups[3]
+    entities.pop()
+    del records[fixed:]
+
+    # The moving nav volume is refreshed every eight ticks on a legacy bake
+    # and every tick on a streaming mesh, including while tiles are loading.
+    door = add("Barrier", 0, 1.4, 7)
+    records.extend((f"body {door} 1 1 1 1 0 0 0.5 0 0 0 15 0 0 0 0 0", f"navsource {door} 1 2 0.8 1.8 2 1"))
+    # Recheck lane four at each overlapping update and once on exit.
+    # A change in this volume must leave the other three lanes cached.
+    for tiled, blocked, changed in ((False, 8, 2), (True, 7, 8)):
+        write(tiled)
+        _, stats = sample(4, 24, 24*visible - blocked*groups[3], saved)
+        assert stats["bakes"] > 1 and stats["sightInvalid"] == changed*groups[3]
+        assert stats["sightHits"] == 23*sum(groups) - changed*groups[3]
+    entities.pop()
+    del records[fixed:]
+
+    # At 60 Hz the door advances 0.25 m per tick, crossing lane four
+    # on ticks 9..15 (zero-based). Resume mid-crossing with a different pool.
+    box(add("Door", 0, 1.4, 6), speed=15)
+    write()
+    events = 32*visible - 7*groups[3]
+    full, stats = sample(0, 32, events, saved)
+    # Only lane four is invalidated, including the first tick after the
+    # previous closest collider has left the ray.
+    assert stats["sightInvalid"] == 8*groups[3] and stats["queryRefits"] == 31
+    parallel, batch = sample(4, 32, events, saved)
+    assert parallel == full
+    assert all(batch[key] == stats[key] for key in fields)
+    edit(scene, "simulate 32", save=played)
+    assert played.read_bytes() == full[0]
+    sample(0, 12, 12*visible - 3*groups[3], checkpoint)
+    resumed, _ = sample(4, 20, events, saved, "--load-game", checkpoint)
+    assert resumed == full
+
+
 def test_crowd(work):
     scene, a, b = work / "crowd.akscene", work / "a.akscene", work / "b.akscene"
     entities = ['AKSCENE 25', 'name "Crowd"', 'entity 1 1 "Floor" 0 0 0 0 0 0 1 1 1']
@@ -409,5 +530,6 @@ with tempfile.TemporaryDirectory() as folder:
     test(Path(folder))
     test_sim_lod(Path(folder))
     test_ai_batches(Path(folder))
+    test_visibility(Path(folder))
     test_crowd(Path(folder))
 print("S63-S66 editor, Behavior Tree, NavMesh, player and AKPAK passed")
