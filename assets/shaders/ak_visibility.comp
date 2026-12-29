@@ -1,4 +1,14 @@
 #version 450
+#ifdef AK_DLM_BATCH
+#extension GL_GOOGLE_include_directive : require
+#ifdef AK_DLM_SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#define DLM_SUBGROUP
+#endif
+#endif
 
 layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 4) buffer Scene { uint data[]; };
@@ -304,6 +314,9 @@ void emitTerrain(uint lane, uint job, vec2 tangent) {
 
 // One command covers up to 2048 instances. Prefix the lane masks in source
 // order so equal-depth geometry remains deterministic on all subgroup sizes.
+#ifdef AK_DLM_BATCH
+#include "ak_emit_dlm.glsl"
+#else
 void emitDraw(uint lane, uint group, vec2 tangent) {
     uint job = word(3114)+group*20u;
     if (word(job+9u)==0xffffffffu) { emitTerrain(lane,job,tangent); return; }
@@ -365,11 +378,17 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
     }
 }
 
+#endif
+
 void main() {
     uint lane = gl_LocalInvocationID.x;
     vec2 tangent = vec2(scalar(4),scalar(5));
+#ifdef AK_DLM_EMIT_ONLY
+    emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);
+#else
     if (work.phase==0u) {
         lightBins(lane,gl_WorkGroupID.xy,tangent);
     } else if (work.phase==1u) selectLod(lane,work.first+gl_WorkGroupID.x,tangent);
     else emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);
+#endif
 }

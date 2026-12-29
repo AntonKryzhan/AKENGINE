@@ -462,6 +462,41 @@ native {
         return true;
     }
 
+    // Pack the same 64-byte ABI as ak_gpu_write_object. Word 15 is patched
+    // by the owner for canopy and joint data after all worker lanes join.
+    fn ak_gpu_object_words(o: AkGpuObject) -> Simd<U32,16> guarantees(ThreadSafe) {
+        let row: Array<U32,16> = array<Array<U32,16>>(bits(o.rotation.x),bits(o.rotation.y),bits(o.rotation.z),bits(o.rotation.w),
+            bits(o.position.x),bits(o.position.y),bits(o.position.z),bits(o.radius),
+            bits(o.scale.x),bits(o.scale.y),bits(o.scale.z),o.key << 8,
+            bits(o.center.x),bits(o.center.y),bits(o.center.z),0);
+        return simd_load(&row,0);
+    }
+
+    fn ak_gpu_pack_row(i: USize, items: &Buffer<AkGpuObject>, order: &Buffer<USize>,
+        first: USize, sorted: Bool) -> Simd<U32,16> guarantees(ThreadSafe) {
+        let mut row: USize = first+i;
+        if sorted { row = order[row]; }
+        return ak_gpu_object_words(items[row]);
+    }
+
+    fn ak_gpu_pack_parallel(words: &mut Buffer<U32>, offsets: &mut Buffer<U32>, start: USize, n: USize,
+        items: &Buffer<AkGpuObject>, order: &Buffer<USize>, first: USize, sorted: Bool,
+        workers: &AkFrameWorkers, jobs: &mut AkJobStats) -> Bool {
+        let grain: USize = ak_jobs_grain(workers,n,64);
+        if n < 512 || !ak_jobs_parallel(workers,n,grain) { return false; }
+        assert(start <= 4294967295 && n <= (USize(4294967295)-start)/16);
+        if len(offsets) < n+1 { resize(offsets,n+1); }
+        let step: Simd<U32,8> = simd_iota<Simd<U32,8>>() * simd_splat(16);
+        for j in 0..((n+1)/8) {
+            let at: USize = j*8;
+            simd_store(offsets,at,step+simd_splat(U32(start+at*16)));
+        }
+        for j in ((n+1)/8*8)..(n+1) { offsets[j] = U32(start+j*16); }
+        parallel_scatter_into(&workers.pool[0],&*offsets,n,grain,ak_gpu_pack_row,words,items,order,first,sorted);
+        ak_jobs_record(jobs,workers,n,grain);
+        return true;
+    }
+
     fn ak_gpu_write_object(words: &mut Buffer<U32>, at: USize, o: AkGpuObject) -> Unit {
         words[at] = bits(o.rotation.x); words[at+1] = bits(o.rotation.y);
         words[at+2] = bits(o.rotation.z); words[at+3] = bits(o.rotation.w);

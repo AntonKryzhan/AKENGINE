@@ -16,7 +16,7 @@
     "AkVec3": "c6eebed734953065baf113092a75641b317ee6f714810f31940004b8e29e829a",
     "AkWorldRequest": "da3cd73e3ec08c89f2f747718f5ec9d62baa105defcc5f0f00e1ab68e86aecfe"
   },
-  "lib_sha256": "785be1cfdaae0c221d92b958da5eb80513bc37c628bf20bffb465fdda881477c",
+  "lib_sha256": "a3f37db86c0bdc2775f04f88c171a33b78193ac2753eb04f04e1429cd063b99a",
   "records": {
     "AkBehaviourInfo": "f52e4f619daaa3a8b0bf0df9d1be363a4c7acdb9977770d55693732e002a11ea",
     "AkMessage": "271dec93fa6d43a98aee42d8d8afdb8e0b0eb59e6dd1c015f7e45fdca922d5d1",
@@ -32,6 +32,6 @@
     "AkScriptWorld": "54d9ea0d6f23b0ba56a7957cf1f8cc40bf0377602d50b20b1178c30a689074b1",
     "AkWorldRequest": "90b2a4b9daa67474738851cb01ef420c64ab01d13cbcece0515237fbaff5022d"
   },
-  "revision": "05cbce93a07e51b3e14c44b30079874cdb83ebb0",
+  "revision": "82375b044d1d3ad15be5a4e04c17c8df92a824b2",
   "version": "dlm 0.152.1"
 }

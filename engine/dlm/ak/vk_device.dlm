@@ -5,6 +5,7 @@ import std.native_os
 native {
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
+        device_type: U32; vendor_id: U32; device_id: U32; driver_version: U32; wave_size: U32;
         physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool; bc3: Bool;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
@@ -113,6 +114,10 @@ native {
         return 0;
     }
 
+    fn ak_vk_batch_wave_supported(size: U32, stages: U32, operations: U32) -> Bool {
+        return size >= 2 && size <= 64 && U32(64) % size == 0 && (stages & 32) != 0 && (operations & 29) == 29;
+    }
+
     unsafe fn ak_vk_pick_adapter(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
         lights_size: U64, query: AkVkSurfaceQuery) -> AkVkStatus {
         let mut physicals: Buffer<OpaqueHandle> = buffer<OpaqueHandle>(0);
@@ -166,7 +171,15 @@ native {
             if score > device.adapter.score {
                 device.rt.enabled = rays.alignment != 0;
                 device.rt.limits = rays;
-                device.adapter = AkVkAdapter(physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
+                let mut wave: U32 = 0;
+                if device.rt.capable && properties.apiVersion >= 0x401000 {
+                    let mut sub: VkSubgroupProperties = VkSubgroupProperties(1000094000,null<U8>(),0,0,0,0);
+                    let mut info: VkProperties2 = VkProperties2(1000059001,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut sub)))),properties);
+                    call_trusted(vkGetPhysicalDeviceProperties2,device.rt.properties,physical,as_raw(borrowed_ptr(&mut info)));
+                    if ak_vk_batch_wave_supported(sub.size,sub.stages,sub.operations) { wave = sub.size; }
+                }
+                device.adapter = AkVkAdapter(properties.deviceType,properties.vendorID,properties.deviceID,properties.driverVersion,wave,
+                    physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
                     queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false);
             }
         }

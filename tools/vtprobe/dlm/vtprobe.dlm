@@ -62,7 +62,12 @@ native {
         if v.stats.uploaded != 135200 || v.stats.streamed != 0 || v.maps[1].tail != 2 ||
             v.maps[2].tail != 3 || v.words[v.maps[1].meta+6] != ak_vt_address(0,3,0,0) { return false; }
         v.requests[0] = 7;
-        ak_vt_schedule(&mut v,false,0.0);
+        ak_vt_prepare_upload(&mut v,false,0.0);
+        let queued: U64 = v.stats.uploaded;
+        ak_vt_prepare_upload(&mut v,false,0.0);
+        if !v.unsubmitted || v.clock != 2 || queued != 135200 || v.stats.uploaded != queued ||
+            len(&v.pools[0].copies) != 2 { return false; }
+        v.unsubmitted = false;
         if v.stats.requests != 3 || v.stats.queued != 1 || v.stats.resident != 2 ||
             v.pages[0].slot == 0 || v.pages[1].slot == 0 || v.pages[2].slot != 0 { return false; }
         let keep: USize = v.pages[1].slot;

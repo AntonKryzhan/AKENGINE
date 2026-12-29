@@ -94,7 +94,8 @@ native {
             let same_bloom: Bool = (post.enabled && post.values[2] > 0.0) == (previous.enabled && previous.values[2] > 0.0);
             let same_scale: Bool = !ak_film_active(post) || post.film[6] == previous.film[6];
             let same_vt: Bool = !current.reload_textures || active_frame.vt.active == ak_vt_device_wanted(library,canvas,device,slots);
-            if same_vt && len(&current.frames) == slots && same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
+            let same_visibility: Bool = canvas || active_frame.batch.requested == library.policy.visibility;
+            if same_visibility && same_vt && len(&current.frames) == slots && same_scale && ak_vk_film_compatible(post,previous) && active_frame.canvas == canvas && active_frame.reversed == reversed && same_bloom && ak_akari_enabled(post) == ak_akari_enabled(previous) && !current.dirty && current.requested.width == requested.width && current.requested.height == requested.height {
                 return ak_vk_ok();
             }
         }
@@ -167,13 +168,17 @@ native {
         let mut timeout: U64 = 0;
         if finish { timeout = U64(18446744073709551615); }
         let mut ready: AkVkStatus = ak_vk_ok();
-        for i in 0..len(&swap.frames) {
+        let slots: USize = len(&swap.frames);
+        for i in 0..slots {
+            // A reload may span two submissions. Retire the old fence but
+            // never feed its requests or exposure into a replacement scene.
+            let stale: Bool = swap.reload_textures || (i+slots-swap.cursor)%slots < swap.refresh;
             let frame: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frames[i]);
             if !frame.pending { continue; }
-            let status: AkVkStatus = ak_vk_deferred_wait(api,frame,timeout);
+            let status: AkVkStatus = ak_vk_deferred_retire(api,frame,timeout,!stale);
             if status.result == 0 {
                 if frame.perf.serial != 0 { ak_prof_gpu(profile,&frame.perf.gpu); }
-                ak_quality_sample(&mut swap.quality,frame.submitted_ns,frame.vt.stats.pressure);
+                if !stale { ak_quality_sample(&mut swap.quality,frame.submitted_ns,frame.vt.stats.pressure); }
                 frame.perf.gpu.status = 0;
             } else if !finish && (status.result == 1 || status.result == 2) {
                 if i == swap.cursor { ready = status; }
@@ -207,6 +212,9 @@ native {
         state.post.settings.film[6] = scale;
         if swap.reload_textures { swap.refresh = slots; swap.reload_textures = false; }
         if swap.refresh != 0 {
+            for i in 0..len(&state.vt.requests) { state.vt.requests[i] = 0; }
+            state.vt.refine = false;
+            state.post.focus = 0.0;
             state.akari.history.frame = 0;
             state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
@@ -252,7 +260,7 @@ native {
             image.image,image.framebuffer,false);
         if recorded.result != 0 { return recorded; }
         if serial != 0 {
-            let mut m: AkPerfMemory = ak_vk_profile_memory(&*state,&scene,&plan,device.adapter.indirect_limit);
+            let mut m: AkPerfMemory = ak_vk_profile_memory(&*state,&scene,&plan,&device.adapter);
             m.slots = slots; m.vk = m.vk+peer.vk; m.local = m.local+peer.local; m.host = m.host+peer.host;
             m.images = m.images+peer.images; m.buffers = m.buffers+peer.buffers; m.blocks = m.blocks+peer.blocks;
             if slots == 2 {

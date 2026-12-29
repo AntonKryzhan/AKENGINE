@@ -594,7 +594,11 @@ native {
         if status.result != 0 { return status; }
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
-        let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
+        return ak_shadow_mapped(c,resource_get(&owner).address_);
+    }
+
+    unsafe fn ak_shadow_mapped(c: &mut AkSunCache, mapped: OpaqueHandle) -> AkVkStatus {
+        let base: Ptr<U8> = handle_ptr<U8>(mapped);
         let ptr: Ptr<U8> = ptr_offset(base,cast<USize>(c.destination));
         let src: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr)),24);
         for i in 0..24 {

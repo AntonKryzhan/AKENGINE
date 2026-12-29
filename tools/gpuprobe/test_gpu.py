@@ -173,6 +173,17 @@ def clusters(root, player):
         print(name, row["meshletsRejected"], "of 49 meshlets rejected, identical pixels")
 
 
+def sparse_scene(root):
+    # Cross 32-, 64- and 2048-instance boundaries with holes in every visibility mask.
+    objects = []
+    for i in range(2117):
+        z = (5, 20, 70, 5)[i % 4]
+        x = 20 if i % 4 == 3 else (i//4 % 23-11)*z*.06
+        y = (i//92-11)*z*.038
+        objects.append((SPHERE, x, y, z, 1, 1, 1))
+    return scene(root, "sparse", objects)
+
+
 def instances(root, player):
     path = scene(root, "instances", [(CUBE, (i % 64-32)*.11, (i//64 % 32-16)*.11, 7+i//2048, .085, .085, .085)
                                      for i in range(8193)])
@@ -181,14 +192,7 @@ def instances(root, player):
     assert raw == image and row["lod0"] == ref["lod0"] == 8193 and row["visibleTriangles"] == 8193*12
     assert row["indirectCalls"] == row["indirectCommands"] == row["nonemptyDraws"] == 5
     print("8193 instances, 5 draws, serial and parallel identical")
-    # Cross 32-, 64- and 2048-instance boundaries with holes in every visibility mask.
-    objects = []
-    for i in range(2117):
-        z = (5, 20, 70, 5)[i % 4]
-        x = 20 if i % 4 == 3 else (i//4 % 23-11)*z*.06
-        y = (i//92-11)*z*.038
-        objects.append((SPHERE, x, y, z, 1, 1, 1))
-    path = scene(root, "sparse", objects)
+    path = sparse_scene(root)
     row, image = capture(player, path)
     ref, raw = capture(player, path, "--no-mdi", "--no-meshlets", "--workers", "0")
     assert raw == image and row["frustumRejected"] == 529 and row["meshletsTested"] > 2048

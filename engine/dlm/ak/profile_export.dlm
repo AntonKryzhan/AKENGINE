@@ -323,6 +323,9 @@ native {
         ak_prof_field(out,"qualityTargetNs",t.target_ns);
         ak_prof_field(out,"qualityAverageNs",t.average);
         let v: AkPerfVisibility = m.visibility;
+        ak_prof_field(out,"visibilityPath",cast<U64>(v.path)); ak_prof_field(out,"readbackBytes",v.readback_bytes);
+        ak_prof_field(out,"vkDeviceType",cast<U64>(v.device_type)); ak_prof_field(out,"vkVendorId",cast<U64>(v.vendor_id));
+        ak_prof_field(out,"vkDeviceId",cast<U64>(v.device_id)); ak_prof_field(out,"vkDriverVersion",cast<U64>(v.driver_version));
         ak_prof_field(out,"gpuInstances",cast<U64>(v.instances)); ak_prof_field(out,"hiZOccluders",cast<U64>(v.seeds));
         ak_prof_field(out,"meshletCommands",cast<U64>(v.clusters)); ak_prof_field(out,"indirectCommands",cast<U64>(v.indirect));
         ak_prof_field(out,"indirectCalls",cast<U64>(v.calls));

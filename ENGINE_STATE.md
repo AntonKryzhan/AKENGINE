@@ -1,5 +1,9 @@
 # AK Engine State
 
+## DLM S08.3-S10 - Vulkan visibility and frame uploads
+
+Player keeps `--visibility reference` by default. `cpu` packs instance data with SIMD and the worker pool. `shared` and `subgroup` compact draw lists in the existing Vulkan graph. `auto` samples GPU timings per frame slot. Regenerate the two modules with `scripts/compile_visibility.py` and the pinned SDK. Run `tools/s10probe/s10.py` with the previous and current Player for fixed-camera comparisons. Software Vulkan parity does not establish hardware performance.
+
 ## FX11 · Vegetation stability and ray reflections
 
 The Vulkan path filters meadow coverage at the raster footprint, damps undersampled ground and leaf detail, and preserves ambient and local lighting on Forward+ grass. Film tonemapping limits high-contrast vegetation spikes before sharpening. Contact shadows, AKARI, RTGI and reflections use consistent sample offsets with FSR. Water uses its own surface depth for temporal reconstruction. The direct editor view softens sparse selection edges and allows up to four refinement frames at rest.

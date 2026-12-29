@@ -275,6 +275,7 @@ native {
         let mut args: AkPlayerArgs = zero<AkPlayerArgs>();
         let mut location: Buffer<U8> = buffer<U8>(0);
         let count: USize = os_arg_count();
+        let mut visibility_set: Bool = false;
         let mut i: USize = 0;
         while i < count {
             let item: Buffer<U8> = os_arg(i);
@@ -432,6 +433,17 @@ native {
                 if i == count || len(&args.trace) != 0 { return move args; }
                 args.trace = os_arg(i); i = i+1;
                 if !ak_asset_has_extension(slice(&args.trace,0,len(&args.trace)),utf8_bytes(".json")) { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--visibility")) {
+                if i == count || visibility_set { return move args; }
+                let raw: Buffer<U8> = os_arg(i); i = i+1;
+                let path: Slice<U8> = slice(&raw,0,len(&raw));
+                if ak_text_equal(path,utf8_bytes("reference")) { args.gpu.visibility = 0; }
+                else if ak_text_equal(path,utf8_bytes("cpu")) { args.gpu.visibility = 1; }
+                else if ak_text_equal(path,utf8_bytes("shared")) { args.gpu.visibility = 2; }
+                else if ak_text_equal(path,utf8_bytes("subgroup")) { args.gpu.visibility = 3; }
+                else if ak_text_equal(path,utf8_bytes("auto")) { args.gpu.visibility = 4; }
+                else { return move args; }
+                visibility_set = true;
             } else if ak_text_equal(text,utf8_bytes("--no-hiz")) {
                 args.gpu.no_hiz = true;
             } else if ak_text_equal(text,utf8_bytes("--no-meshlets")) {
@@ -1510,7 +1522,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let mut args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--walk] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--walk] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--visibility reference|cpu|shared|subgroup|auto] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }

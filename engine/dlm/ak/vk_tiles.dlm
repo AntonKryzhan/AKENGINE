@@ -21,7 +21,7 @@ native {
         warm: Bool; repin: Buffer<USize>; materials: USize; mode: U32; budget_mb: USize; upload_kb: USize; compress: Bool;
         direct: Buffer<USize>; ready: Buffer<U8>; keys: Buffer<AkVkImageKey>;
         threshold: USize; minimum: Array<U64,2>; bc: Bool;
-        active: Bool; refine: Bool; quiet: USize; floor_mip: USize; slots: USize; clock: U64; upload_limit: USize; data_offset: U64; feedback_offset: U64;
+        active: Bool; unsubmitted: Bool; refine: Bool; quiet: USize; floor_mip: USize; slots: USize; clock: U64; upload_limit: USize; data_offset: U64; feedback_offset: U64;
         maps: Buffer<AkTileMap>; levels: Buffer<U32>; pools: Buffer<AkTilePool>; pages: Buffer<AkTilePage>;
         words: Buffer<U32>; requests: Buffer<U32>; pending: Buffer<U32>; stats: AkPerfTextures;
     }
@@ -645,7 +645,7 @@ native {
     // Keep an atlas only when every footprint and colour family still fits
     // its original slot. Source edits invalidate pages for that map only.
     fn ak_vt_compatible(v: &AkVkTiles, lib: &AkMeshLibrary, bc: Bool) -> Bool {
-        if !v.active || len(&lib.textures) != len(&v.keys) || len(&lib.materials) != v.materials ||
+        if !v.active || v.unsubmitted || len(&lib.textures) != len(&v.keys) || len(&lib.materials) != v.materials ||
             lib.policy.texture_mb != v.budget_mb || lib.policy.virtual_mode != v.mode ||
             lib.policy.upload_kb != v.upload_kb || lib.policy.bc3 != v.compress { return false; }
         for i in 1..len(&lib.textures) {
@@ -776,6 +776,14 @@ native {
         v.words[base+page] = ak_vt_address(slot,pool.columns,0,0);
         push(&mut pool.copies,AkTileCopy(p.source,p.mip,p.x,p.y,slot,false));
         return true;
+    }
+
+    // Scheduling changes the CPU page table before encoding can fail. Keep
+    // the exact copies for retries until the queue accepts that table.
+    fn ak_vt_prepare_upload(v: &mut AkVkTiles, snapshot: Bool, bias: F32) -> Unit {
+        if v.unsubmitted { return; }
+        ak_vt_schedule(v,snapshot,bias);
+        v.unsubmitted = true;
     }
 
     fn ak_vt_schedule(v: &mut AkVkTiles, snapshot: Bool, bias: F32) -> Unit {
@@ -913,7 +921,12 @@ native {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,storage);
         let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if status.result != 0 { return status; }
-        let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
+        ak_vt_stage_write(v,resource_get(&owner).address_,lib);
+        return ak_vk_mapped_sync(api,storage,false);
+    }
+
+    unsafe fn ak_vt_stage_write(v: &AkVkTiles, mapped: OpaqueHandle, lib: &AkMeshLibrary) -> Unit {
+        let base: Ptr<U8> = handle_ptr<U8>(mapped);
         let start: USize = cast<USize>(v.data_offset);
         let mut table: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr_offset(base,start))),len(&v.words));
         for i in 0..len(&v.words) { table[i] = v.words[i]; }
@@ -925,18 +938,23 @@ native {
                 at = at+67600;
             }
         }
-        return ak_vk_mapped_sync(api,storage,false);
     }
 
     unsafe fn ak_vt_record(api: &AkVkApi, cmd: OpaqueHandle, v: &AkVkTiles, table: OpaqueHandle, staging: OpaqueHandle,
         images: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>) -> Unit {
+        let mut scratch: Buffer<VkBufferImageCopy> = buffer<VkBufferImageCopy>(0);
+        ak_vt_record_regions(api,cmd,v,table,staging,images,&mut scratch);
+    }
+
+    unsafe fn ak_vt_record_regions(api: &AkVkApi, cmd: OpaqueHandle, v: &AkVkTiles, table: OpaqueHandle, staging: OpaqueHandle,
+        images: &Buffer<Resource<AkVkMemory,ak_vk_memory_destroy>>, regions: &mut Buffer<VkBufferImageCopy>) -> Unit {
         let block: VkBufferCopy = VkBufferCopy(v.data_offset,0,v.stats.table);
         call_trusted(vkCmdCopyBuffer,api.cmdCopyBuffer,cmd,staging,table,1,as_raw(borrowed_ptr(&block)));
         let mut at: U64 = v.data_offset+v.stats.table;
         for i in 0..2 {
             let pool: &AkTilePool = &v.pools[i];
             if len(&pool.copies) == 0 { continue; }
-            let mut regions: Buffer<VkBufferImageCopy> = buffer<VkBufferImageCopy>(len(&pool.copies));
+            if len(regions) < len(&pool.copies) { resize(regions,len(&pool.copies)); }
             for j in 0..len(&pool.copies) {
                 let slot: USize = pool.copies[j].slot;
                 let pos: VkOffset3D = VkOffset3D(cast<I32>((slot%pool.columns)*130),cast<I32>((slot/pool.columns)*130),0);
@@ -944,7 +962,7 @@ native {
                 at = at+67600;
             }
             call_trusted(vkCmdCopyBufferToImage,api.cmdCopyBufferToImage,cmd,staging,resource_get(&images[pool.physical]).image,7,
-                cast<U32>(len(&regions)),data(&regions));
+                cast<U32>(len(&pool.copies)),data(regions));
         }
     }
 
@@ -954,7 +972,11 @@ native {
         if status.result != 0 { return status; }
         let sync: AkVkStatus = ak_vk_mapped_sync(api,staging,true);
         if sync.result != 0 { return sync; }
-        let base: Ptr<U8> = handle_ptr<U8>(resource_get(&owner).address_);
+        return ak_vt_mapped_feedback(v,resource_get(&owner).address_);
+    }
+
+    unsafe fn ak_vt_mapped_feedback(v: &mut AkVkTiles, mapped: OpaqueHandle) -> AkVkStatus {
+        let base: Ptr<U8> = handle_ptr<U8>(mapped);
         let ptr: Ptr<U8> = ptr_offset(base,cast<USize>(v.feedback_offset));
         let src: ForeignBuffer<U32> = foreign(handle_ptr<U32>(handle(ptr)),len(&v.requests));
         let base_: USize = cast<USize>(v.words[0]);

@@ -172,4 +172,111 @@ native {
             as_raw(borrowed_ptr(&range)));
         return AkVkStatus(status,"vkFlushMappedMemoryRanges");
     }
+
+    // One arena per fence-backed frame slot. Replacing the allocation is only
+    // legal after its queue submission completes, even if the scene was discarded.
+    record AkVkUploadArena repr(C) {
+        mapping: AkVkMapping; atom: U64; used: U64; spare: USize;
+        regions: Buffer<VkBufferImageCopy>;
+        wait: FnPtr<OpaqueHandle,U32,Ptr<OpaqueHandle>,U32,U64,I32>;
+    }
+
+    unsafe fn ak_vk_upload_arena(api: &AkVkApi, logical: OpaqueHandle) -> AkVkUploadArena {
+        return AkVkUploadArena(ak_vk_mapping(api,logical,ak_vk_null()),1,0,0,buffer<VkBufferImageCopy>(0),
+            fn_ptr_cast<FnPtr<OpaqueHandle,U32,Ptr<OpaqueHandle>,U32,U64,I32>>(api.waitForFences));
+    }
+
+    fn ak_vk_stage_target(capacity: U64, bytes: U64, spare: &mut USize) -> U64 {
+        // Release large first-load slabs only after a sustained smaller working set.
+        if capacity >= 8388608 && bytes <= capacity/4 {
+            *spare = *spare+1;
+            if *spare < 16 { return capacity; }
+        } else {
+            *spare = 0;
+            if bytes <= capacity { return capacity; }
+        }
+        *spare = 0;
+        if bytes == 0 || bytes > U64(18446744073709551615)-4259840 { return bytes; }
+        let mut slack: U64 = bytes/4;
+        if slack > 4194304 { slack = 4194304; }
+        return ((bytes+slack+65535)/65536)*65536;
+    }
+
+    unsafe fn ak_vk_stage_reserve(api: &AkVkApi, device: &AkVkDevice, arena: &mut AkVkUploadArena,
+        owner: &mut Resource<AkVkMemory,ak_vk_memory_destroy>, capacity: &mut U64,
+        bytes: U64, usage: U32, pending: Bool) -> AkVkStatus {
+        if pending { return AkVkStatus(-1006,"Vulkan staging still in flight"); }
+        let target: U64 = ak_vk_stage_target(*capacity,bytes,&mut arena.spare);
+        if target == *capacity { arena.used = bytes; return ak_vk_ok(); }
+        let mut desired: U64 = target;
+        for attempt in 0..2 {
+            let mut replacement: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+            let mut mapping: AkVkMapping = ak_vk_mapping(api,device.logical,ak_vk_null());
+            let mut atom: U64 = 1;
+            if desired != 0 {
+                let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut replacement),desired,usage,true);
+                if status.result == 0 {
+                    mapping.memory = resource_get(&replacement).memory;
+                    status = ak_vk_map(api,&mut mapping);
+                }
+                if status.result != 0 {
+                    if status.result != -1 && status.result != -2 && status.result != -5 { return status; }
+                    if bytes <= *capacity { arena.used = bytes; return ak_vk_ok(); }
+                    if desired == bytes { return status; }
+                    desired = bytes;
+                    continue;
+                }
+                if !resource_get(&replacement).coherent {
+                    let mut properties: VkPhysicalDeviceProperties = zero<VkPhysicalDeviceProperties>();
+                    call_trusted(vkGetPhysicalDeviceProperties,api.getPhysicalDeviceProperties,device.adapter.physical,
+                        as_raw(borrowed_ptr(&mut properties)));
+                    atom = properties.limits.nonCoherentAtomSize;
+                }
+            }
+            ak_vk_unmap(&mut arena.mapping);
+            *owner = move replacement;
+            *capacity = desired;
+            arena.mapping = mapping;
+            arena.atom = atom;
+            arena.used = bytes;
+            return ak_vk_ok();
+        }
+        return AkVkStatus(-1002,"Vulkan staging reserve");
+    }
+
+    fn ak_vk_stage_fits(arena: &AkVkUploadArena, start: U64, bytes: U64) -> Bool {
+        return arena.mapping.address_ != ak_vk_null() && start <= arena.used && bytes <= arena.used-start;
+    }
+
+    // A non-coherent interval starts at an atom boundary and may end at the
+    // allocation's last byte. Rounding must not overflow near UINT64_MAX.
+    fn ak_vk_stage_range(bytes: U64, atom: U64, first: U64, end: U64) -> VkMappedMemoryRange {
+        let mut range: VkMappedMemoryRange = zero<VkMappedMemoryRange>();
+        if first >= end || end > bytes || atom == 0 { return range; }
+        range.sType = 6;
+        range.offset = first-first%atom;
+        let pad: U64 = (atom-end%atom)%atom;
+        let mut limit: U64 = bytes;
+        if pad <= bytes-end { limit = end+pad; }
+        range.size = limit-range.offset;
+        return range;
+    }
+
+    unsafe fn ak_vk_stage_sync(api: &AkVkApi, arena: &AkVkUploadArena, memory: &AkVkMemory,
+        first: U64, end: U64, readback: Bool) -> AkVkStatus {
+        if first > end || end > arena.used || arena.used > memory.bytes || memory.memory != arena.mapping.memory ||
+            arena.mapping.address_ == ak_vk_null() { return AkVkStatus(-1002,"Vulkan staging range"); }
+        if first == end || memory.coherent { return ak_vk_ok(); }
+        let mut range: VkMappedMemoryRange = ak_vk_stage_range(memory.bytes,arena.atom,first,end);
+        if range.size == 0 { return AkVkStatus(-1002,"Vulkan staging alignment"); }
+        range.memory = memory.memory;
+        if readback {
+            let status: I32 = call_trusted(vkInvalidateMappedMemoryRanges,api.invalidateMappedMemoryRanges,
+                memory.logical,1,as_raw(borrowed_ptr(&range)));
+            return AkVkStatus(status,"vkInvalidateMappedMemoryRanges");
+        }
+        let status: I32 = call_trusted(vkFlushMappedMemoryRanges,api.flushMappedMemoryRanges,memory.logical,1,
+            as_raw(borrowed_ptr(&range)));
+        return AkVkStatus(status,"vkFlushMappedMemoryRanges");
+    }
 }

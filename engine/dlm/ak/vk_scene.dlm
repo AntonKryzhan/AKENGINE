@@ -30,7 +30,7 @@ native {
     record AkVkMeshCache repr(C) {
         height: USize; plants: Buffer<AkPlantAtlas>;
         ray_shadows: Bool;
-        history: AkGpuHistory; grass: Buffer<AkGrassOrder>;
+        history: AkGpuHistory; grass: Buffer<AkGrassOrder>; pack_offsets: Buffer<U32>;
         ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; atlas: Buffer<U32>; pine_key: U64;
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
@@ -742,12 +742,26 @@ native {
                 let objects: USize = len(&scene.gpu.words);
                 if objects > 268435455 { return AkVkStatus(-1003,"Vulkan instance storage"); }
                 resize(&mut scene.gpu.words,objects+count*16);
+                let cpu_pack: Bool = library.policy.visibility == 1;
+                let mut packed: Bool = false;
+                if cpu_pack && count >= 512 {
+                    if grass || forest {
+                        packed = ak_gpu_pack_parallel(&mut scene.gpu.words,&mut cache.pack_offsets,objects,count,
+                            &bucket.objects,&cache.grass[i].order,first,true,&library.workers,&mut scene.jobs);
+                    } else {
+                        packed = ak_gpu_pack_parallel(&mut scene.gpu.words,&mut cache.pack_offsets,objects,count,
+                            &bucket.objects,&bucket.ray_order,first,false,&library.workers,&mut scene.jobs);
+                    }
+                }
                 for k in 0..count {
                     let mut row: USize = first+k;
                     if grass || forest { row = cache.grass[i].order[row]; }
                     let item: AkGpuObject = bucket.objects[row];
                     largest = ak_geo_max_scalar(largest,ak_geo_max_scalar(abs(item.scale.x),ak_geo_max_scalar(abs(item.scale.y),abs(item.scale.z))));
-                    ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item);
+                    if !packed {
+                        if cpu_pack { simd_store(&mut scene.gpu.words,objects+k*16,ak_gpu_object_words(item)); }
+                        else { ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item); }
+                    }
                     if mode == 4 { scene.gpu.words[objects+k*16+15] = U32(0x80000000) | cast<U32>(geometry.canopy); }
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
@@ -1385,7 +1399,12 @@ native {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
         let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if status.result != 0 { return status; }
-        let mapped: OpaqueHandle = resource_get(&owner).address_;
+        ak_vk_stage_write(resource_get(&owner).address_,staging.bc3,plan,scene,library,extra,slices);
+        return ak_vk_mapped_sync(api,staging,false);
+    }
+
+    unsafe fn ak_vk_stage_write(mapped: OpaqueHandle, bc3: Bool, plan: &AkVkUpload, scene: &AkVkScene,
+        library: &AkMeshLibrary, extra: Slice<U32>, slices: USize) -> Unit {
         let base: Ptr<U8> = handle_ptr<U8>(mapped);
         if plan.geometry != 0 {
             let mut vertices: ForeignBuffer<AkVkVertex> = foreign(handle_ptr<AkVkVertex>(mapped),len(&scene.vertices));
@@ -1416,7 +1435,7 @@ native {
         }
         for i in 1..len(&plan.offsets) {
             if plan.offsets[i] == 0 || plan.offsets[i] == ak_vk_no_copy() { continue; }
-            let format: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,staging.bc3);
+            let format: U32 = ak_bc_format(&library.textures[i],library.policy.bc3,bc3);
             if format != 0 {
                 let t: &AkTexture = &library.textures[i];
                 let aligned: USize = (cast<USize>(plan.offsets[i])+15)/16*16;
@@ -1488,7 +1507,6 @@ native {
             let mut target: ForeignBuffer<AkVkLight> = foreign(handle_ptr<AkVkLight>(light_start),len(&scene.lights));
             for i in 0..len(&scene.lights) { target[i] = scene.lights[i]; }
         }
-        return ak_vk_mapped_sync(api,staging,false);
     }
 
     unsafe fn ak_vk_texture_images(api: &AkVkApi, device: &AkVkDevice, library: &AkMeshLibrary,
