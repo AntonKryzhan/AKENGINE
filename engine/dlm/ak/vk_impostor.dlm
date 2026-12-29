@@ -25,7 +25,7 @@ native {
         let mut device: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
         let mut status: AkVkStatus = ak_vk_device_open(api,resource_get_mut(&mut device),VkExtent2D(128,128),1,16);
         if status.result != 0 { return status; }
-        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,resource_get(&device).logical);
+        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,resource_get(&device));
         let dev: &AkVkDevice = resource_get(&device);
         let mut owner: Resource<AkVkFrame,ak_vk_frame_destroy> = ak_vk_frame_owner(api,dev);
         let f: &mut AkVkFrame = resource_get_mut(&mut owner);

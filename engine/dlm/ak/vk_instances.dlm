@@ -6,7 +6,10 @@ native {
     record AkCasterPose repr(C) { orientation: AkQuat; origin: AkVec3; }
     record AkGpuObject repr(C) {
         caster: AkCasterPose;
-        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3; pose: USize; key: U32; stamp: U64; moving: Bool; bent: Bool; site: U64;
+        rotation: AkQuat; position: AkVec3; radius: F32; scale: AkVec3; center: AkVec3;
+        // Reuse the alignment gaps in the 128-byte row. Direct packet callers
+        // can still supply a transform without a world-space caster.
+        cell_origin: AkVec3; pose: USize; key: U32; moving: Bool; bent: Bool; cell_space: Bool; stamp: U64; site: U64;
     }
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,9>; canopy: USize; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
@@ -16,11 +19,12 @@ native {
         palettes: Buffer<U32>; resident: Bool;
     }
     record AkGpuCall repr(C) {
-        command: USize; visible: USize; source: USize; casters: U32; commands: USize;
+        command: USize; visible: USize; source: USize; casters: U32; commands: USize; count_slot: USize;
     }
     record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
     record AkGpuPacket repr(C) {
         terrain_patches: USize; terrain_jobs: USize; terrain_metrics: USize;
+        compact_first: USize; compactions: USize;
         words: Buffer<U32>; groups: USize; shadow: U32; quality: U32;
         live_groups: USize; mask_groups: USize; mask_words: USize; seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
     }
@@ -137,8 +141,14 @@ native {
         // The low byte stores visibility. Film still accepts only the first
         // 2048 exact FP16 keys, but the editor can identify the full 24-bit range.
         if slot < 16777214 { key = cast<U32>(slot+2); }
-        return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,pose,key,
-            ak_sun_stamp(origin,t,camera.position.cell,binding),moving,false,site),1);
+        // Derive the TLAS translation directly from the authoritative pose.
+        // Adding the eye back to a rounded view vector would drift on a pan.
+        let mut cell: AkVec3 = ak_world_local_float(origin);
+        if !ak_world_cells_equal(origin.cell,camera.position.cell) {
+            cell = ak_world_relative(origin,AkWorldPosition(camera.position.cell,0.0,0.0,0.0),1024.0);
+        }
+        return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,cell,pose,key,moving,false,true,
+            ak_sun_stamp(origin,t,camera.position.cell,binding),site),1);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,

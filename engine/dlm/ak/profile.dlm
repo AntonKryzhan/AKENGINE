@@ -16,6 +16,7 @@ native {
         measured: Bool; counts: Array<U32,16>;
         path: U32; readback_bytes: U64;
         device_type: U32; vendor_id: U32; device_id: U32; driver_version: U32;
+        wave: USize; counted_calls: USize; counted_slots: USize; packet_saved: U64;
     }
     record AkPerfTextures repr(C) {
         heap: U64; limit: U64; bytes: U64; source: U64; uploaded: U64; table: U64;

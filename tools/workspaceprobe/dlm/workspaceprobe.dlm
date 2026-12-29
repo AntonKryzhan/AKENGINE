@@ -605,6 +605,20 @@ native {
         return false;
     }
 
+    // Geometry IDs are sampled before the FSR resolve. Only a silhouette
+    // may cross a pixel center under a subpixel shift in either direction.
+    fn probe_near_id(ids: &Buffer<U32>, width: USize, i: USize, id: U32) -> Bool {
+        let x: USize = i%width;
+        let y: USize = i/width;
+        for v in saturating_sub(y,USize(1))..(y+2) {
+            if v >= len(ids)/width { break; }
+            for u in saturating_sub(x,USize(1))..(x+2) {
+                if u < width && (*ids)[v*width+u] == id { return true; }
+            }
+        }
+        return false;
+    }
+
     fn probe_viewport(mode: U32) -> I32 {
         let mut app: AkEditor = zero<AkEditor>();
         app.view = ak_view_default();
@@ -720,12 +734,14 @@ native {
         if !ak_post_edit(&mut app.doc,15,0.0) || !probe_view(&mut target,&app,288) { return 243; }
         if !ak_post_edit(&mut app.doc,82,0.0) || !ak_post_edit(&mut app.doc,83,0.0) ||
             !probe_view(&mut target,&app,288) { return 244; }
-        // A Game profile can enable TAA even with zero authored history.
-        // Force fresh frames so a cached viewport cannot mask unstable coverage.
+        // A Game profile can enable FSR Native AA on an unfiltered scene.
+        // Compare every ID again after a full eight-phase Halton cycle.
         let mut profile: AkGraphics = ak_graphics_defaults();
         let authored: AkPost = ak_post_defaults();
         if authored.values[13] != 0.0 || !ak_graphics_assign(&mut profile,42,2) { return 231; }
         let mut stable: Buffer<U32> = buffer<U32>(288*144);
+        let mut phase: Buffer<U32> = buffer<U32>(288*144);
+        let mut jitter: Bool = false;
         for k in 0..10 {
             if k == 0 { app.doc.live.scene.world.post = authored; }
             if k == 1 {
@@ -735,15 +751,30 @@ native {
             app.doc.library.canvas_time = cast<F64>(k)/60.0;
             target.stamp.valid = false;
             if !probe_view(&mut target,&app,288) { return 233; }
+            if target.active && k != 0 {
+                if len(&target.gpu.live) == 0 { return 234; }
+                let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+                if len(&session.frames) == 0 { return 234; }
+                let frame: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                let active: Bool = len(&frame.post.fsr) != 0 && ak_fsr_mode(frame.post.settings) == 1;
+                if k == 1 { jitter = active; }
+                if jitter != active { return 234; }
+            } else if jitter { return 234; }
             for i in 0..len(&stable) {
-                if k == 0 { stable[i] = target.pass_.ids[i]; }
-                else if stable[i] != target.pass_.ids[i] { return 234; }
+                let current: U32 = target.pass_.ids[i];
+                if k == 0 { stable[i] = current; }
+                else if stable[i] != current && (!jitter || !probe_near_id(&stable,288,i,current) ||
+                    !probe_near_id(&target.pass_.ids,288,i,stable[i])) { return 234; }
+                if k == 1 { phase[i] = current; }
+                if k == 9 && phase[i] != current { return 234; }
             }
         }
         app.view.yaw = app.view.yaw+10.0;
         if !probe_view(&mut target,&app,288) { return 235; }
         let mut moved: Bool = false;
-        for i in 0..len(&stable) { if stable[i] != target.pass_.ids[i] { moved = true; break; } }
+        for i in 0..len(&stable) {
+            if !probe_near_id(&stable,288,i,target.pass_.ids[i]) { moved = true; break; }
+        }
         if !moved { return 236; }
         app.view.ortho = true;
         if !ak_view_render(&mut target,&app,288,144) || target.active || len(&target.pass_.ids) != 288*144 { return 105; }
@@ -1219,7 +1250,8 @@ native {
                 if i == 5 { expected = expected+4; }
                 if i == 7 { expected = expected-2; }
                 if len(&state.post.passes) != expected { return 180; }
-                if i == 14 && stats.tlas != 2 { return 181; }
+                // Frame 14 turns only the camera. The TLAS stays in cell space.
+                if i == 14 && (stats.tlas != 0 || stats.upload != 0) { return 181; }
                 if i == 15 && (len(&state.akari.volume.links) == 0 || state.akari.volume.seconds != 1.1) { return 182; }
             }
         }
@@ -1241,6 +1273,9 @@ native {
             if !probe_number(&mut app,168+k,"1e20") || !probe_number(&mut app,168+k,"-999999.25") ||
                 !probe_number(&mut app,168+k,"1,58") || !ak_post_valid(app.doc.live.scene.world.post) { return 181; }
         }
+        if !probe_number(&mut app,181,"0.85") || app.doc.live.scene.world.post.values[13] != 0.85 ||
+            !probe_number(&mut app,181,"1") || app.doc.live.scene.world.post.values[13] != ak_fsr_value(1) ||
+            !probe_number(&mut app,181,"1,58") || app.doc.live.scene.world.post.values[13] != ak_fsr_value(2) { return 181; }
         for k in 0..11 {
             if !probe_number(&mut app,157+k,"1e20") || !probe_number(&mut app,157+k,"-999999.25") ||
                 !ak_weather_valid(app.doc.live.scene.world.weather) { return 182; }

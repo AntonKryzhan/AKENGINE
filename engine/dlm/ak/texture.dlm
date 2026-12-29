@@ -211,7 +211,13 @@ native {
         texture.pixels = move image.pixels;
         texture.raw = raw;
         if raw {
-            for i in 0..len(&texture.pixels) { texture.pixels[i] = texture.pixels[i] | U32(0xff000000); }
+            let alpha: Simd<U32,16> = simd_splat(U32(0xff000000));
+            let blocks: USize = len(&texture.pixels)/16;
+            for b in 0..blocks {
+                let rgba: Simd<U32,16> = simd_load(&texture.pixels,b*16);
+                simd_store(&mut texture.pixels,b*16,rgba | alpha);
+            }
+            for i in (blocks*16)..len(&texture.pixels) { texture.pixels[i] = texture.pixels[i] | U32(0xff000000); }
         }
         resize(&mut texture.pixels,total);
         for level in 1..len(&texture.levels) {
@@ -258,7 +264,12 @@ native {
         if base.offset != 0 || base.width == 0 || base.height == 0 || base.height > size/base.width { return; }
         let total: USize = base.width*base.height;
         let mut covered: USize = 0;
-        for i in 0..total {
+        let cut: Simd<U32,16> = simd_splat(U32(0x80000000));
+        for b in 0..(total/16) {
+            let rgba: Simd<U32,16> = simd_load(&texture.pixels,b*16);
+            covered = covered+mask_count(rgba >= cut);
+        }
+        for i in (total-total%16)..total {
             if texture.pixels[i] >> 24 >= 128 { covered = covered+1; }
         }
         if covered == 0 || covered == total { return; }

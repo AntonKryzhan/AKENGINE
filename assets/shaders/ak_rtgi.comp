@@ -127,7 +127,7 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
     float bias=akRayBias(s.p);
     vec3 start=s.p+n*(2.0*bias);
     rayQueryEXT q;
-    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,start,bias,d,akRayRange());
+    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,akRtOrigin(start),bias,akRtDirection(d),akRayRange());
     while (rayQueryProceedEXT(q)) {
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
         if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
@@ -164,7 +164,7 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
         local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
         hitUV=akRtUV(m,tri,b);
     }
-    vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
+    vec3 hitN=akUnit(akRtToView(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true))),-d);
     if (dot(hitN,d)>0.0) hitN=-hitN;
     s.meta.z=1u;
     s.hit=vec4(start+d*rayQueryGetIntersectionTEXT(q,true),0);

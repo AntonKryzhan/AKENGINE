@@ -172,6 +172,25 @@ def clusters(root, player):
             assert raw == image and unclipped["meshletsRejected"] == 0
         print(name, row["meshletsRejected"], "of 49 meshlets rejected, identical pixels")
 
+    # Cross the 64-command scan boundary with empty and partially filled
+    # meshlets. The reference bypasses compaction and uses one draw per slot.
+    triangles = []
+    for i in range(2048):
+        x, y, k = (i % 64-32)/4, (i//64-16)/4, 3*i+1
+        triangles += [f"v {x} {y} 0", f"v {x} {y+.2} 0", f"v {x+.2} {y} 0", f"f {k} {k+1} {k+2}"]
+    (root / "tiles.obj").write_text("\n".join(triangles)+"\n", encoding="ascii")
+    path = scene(root, "tiles", [("tiles.obj", x, 0, 10, 2, 1, 1) for x in (-22, -18, -13)])
+    row, image = capture(player, path, frames=2)
+    ref, raw = capture(player, path, "--no-mdi")
+    assert image == raw and 0 < row["nonemptyDraws"] < row["indirectCommands"] and row["indirectCommands"] > 64
+    assert ref["indirectCalls"] == ref["indirectCommands"] and ref["countedCalls"] == ref["countedSlots"] == 0
+    for field in ("meshletsTested", "meshletsRejected", "nonemptyDraws", "visibleTriangles"):
+        assert row[field] == ref[field], field
+    if row["countedCalls"]:
+        assert row["waveVisibility"] == 1 and row["countedCalls"] == row["indirectCalls"] == 1
+        assert row["countedSlots"] == row["indirectCommands"]
+    print("Ordered sparse commands", row["nonemptyDraws"], "of", row["indirectCommands"], "identical pixels")
+
 
 def sparse_scene(root):
     # Cross 32-, 64- and 2048-instance boundaries with holes in every visibility mask.

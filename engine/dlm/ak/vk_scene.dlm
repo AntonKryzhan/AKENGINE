@@ -26,7 +26,7 @@ native {
     }
     // Describes the combined device-local buffer owned by one fenced frame.
     // Retain rigid view transforms separately from the device geometry layout.
-    record AkPlantAtlas repr(C) { key: U64; blocks: Buffer<U32>; }
+    record AkPlantAtlas repr(C) { key: U64; blocks: Buffer<U32>; attributes: Buffer<U32>; }
     record AkVkMeshCache repr(C) {
         height: USize; plants: Buffer<AkPlantAtlas>;
         ray_shadows: Bool;
@@ -35,7 +35,15 @@ native {
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
     }
+    // Packet indices are in U32s. Only host-authored, GPU-read-only ranges
+    // may persist. Visibility masks, indirect commands and FX scratch never do.
+    record AkVkSpan repr(C) { at: USize; count: USize; mesh: USize; kind: U32; key: U64; }
+    record AkVkPacketCache repr(C) {
+        valid: Bool; lights: USize; spans: Buffer<AkVkSpan>; objects: Buffer<U32>;
+        holes: Buffer<AkVkSpan>; copies: Buffer<VkBufferCopy>; saved: U64;
+    }
     record AkVkScene repr(C) {
+        spans: Buffer<AkVkSpan>;
         keep_meshes: Bool; resident_vertices: USize; resident_indices: USize;
         ribbon_vertices: Buffer<AkVkVertex>; ribbon_indices: Buffer<U32>;
         direct_ids: Buffer<U32>;
@@ -242,29 +250,43 @@ native {
         push(&mut sun.casters,AkSunCaster(item.caster,center,x,y,r,r,r,item.stamp,mode==0,visible,object,draw,count));
     }
 
+    fn ak_vk_plant_copy(dst: &mut Buffer<U32>, offset: USize, src: Slice<U32>) -> Unit {
+        let blocks: USize = len(src)/16;
+        for i in 0..blocks {
+            let values: Simd<U32,16> = simd_load(&src,i*16);
+            simd_store(dst,offset+i*16,values);
+        }
+        for i in (blocks*16)..len(src) { (*dst)[offset+i] = src[i]; }
+    }
+
     // DLM resize grows to the requested length. Reserve the complete static
     // packet before filling it so every indirect group keeps its original offsets.
     // Per-frame offsets are relative to the visibility packet. The compressed
     // species table lives across frames and survives changes to the camera.
     fn ak_vk_plant_packet(words: &mut Buffer<U32>, cache: &mut AkVkMeshCache, mesh: &AkMesh, lib: &AkMeshLibrary, base: I32, w: AkWeather) -> USize {
         let c: &AkCanopy = &mesh.canopy;
+        let original: USize = len(&c.tint);
+        if original != len(&c.wind) { return 0; }
+        let count: USize = original+len(&c.splats);
         let mut slot: USize = len(&cache.plants);
         for i in 0..len(&cache.plants) { if cache.plants[i].key == c.key { slot = i; break; } }
-        if slot == len(&cache.plants) {
+        let reused: Bool = slot < len(&cache.plants);
+        if !reused {
             if slot >= 128 { slot = cast<USize>(c.key%128); }
             else { resize(&mut cache.plants,slot+1); }
             cache.plants[slot].key = c.key;
+            cache.plants[slot].attributes = buffer<U32>(0);
             if c.ground_cover { resize(&mut cache.plants[slot].blocks,0); }
             else { cache.plants[slot].blocks = ak_oct_tree(mesh,lib); }
         }
-        let blocks: &Buffer<U32> = &cache.plants[slot].blocks;
+        let block_count: USize = len(&cache.plants[slot].blocks);
         let at: USize = len(words);
-        let atlas: USize = at+24+2*len(&c.tint);
-        if atlas+len(blocks) > 268435455 { return 0; }
-        resize(words,atlas+len(blocks));
-        if len(blocks) != 0 { (*words)[at] = cast<U32>(atlas); }
+        let atlas: USize = at+24+2*count;
+        if atlas+block_count > 268435455 { return 0; }
+        resize(words,atlas+block_count);
+        if block_count != 0 { (*words)[at] = cast<U32>(atlas); }
         (*words)[at+1] = cast<U32>(base);
-        (*words)[at+2] = cast<U32>(len(&c.tint)); (*words)[at+3] = bits(c.height);
+        (*words)[at+2] = cast<U32>(count); (*words)[at+3] = bits(c.height);
         let center: AkVec3 = ak_geo_center(mesh.bounds);
         (*words)[at+4] = bits(center.x); (*words)[at+5] = bits(center.y); (*words)[at+6] = bits(center.z);
         (*words)[at+7] = bits(c.strength); (*words)[at+8] = bits(c.direction); (*words)[at+9] = bits(c.speed);
@@ -275,11 +297,33 @@ native {
             (ak_texture_byte(ak_leaf_light(w,1)*0.5) << 8) | (ak_texture_byte(ak_leaf_light(w,2)*0.5) << 16) |
             (ak_texture_byte(ak_leaf_light(w,3)*0.5) << 24);
         (*words)[at+15] = c.underside;
-        for j in 0..len(&c.tint) {
-            (*words)[at+24+2*j] = c.tint[j];
-            (*words)[at+25+2*j] = c.wind[j];
+        // Only the attributes are immutable under the TreeGen content key.
+        // Keep per-frame offsets, weather and material controls out of the cache.
+        if len(&cache.plants[slot].attributes) == 2*count {
+            ak_vk_plant_copy(words,at+24,slice(&cache.plants[slot].attributes,0,2*count));
+        } else {
+            for j in 0..original {
+                (*words)[at+24+2*j] = c.tint[j];
+                (*words)[at+25+2*j] = c.wind[j];
+            }
+            for j in 0..len(&c.splats) {
+                (*words)[at+24+2*(original+j)] = c.splats[j].tint;
+                (*words)[at+25+2*(original+j)] = c.splats[j].wind;
+            }
+            // Admit large, recurring species only. A single-use capture should
+            // not pay for a second copy. Cap packed attributes at 32 MiB.
+            if reused && count >= 4096 {
+                let mut total: USize = 2*count;
+                for i in 0..len(&cache.plants) {
+                    if i != slot { total = total+len(&cache.plants[i].attributes); }
+                }
+                if total <= 8388608 {
+                    cache.plants[slot].attributes = buffer<U32>(2*count);
+                    ak_vk_plant_copy(&mut cache.plants[slot].attributes,0,slice(&*words,at+24,2*count));
+                }
+            }
         }
-        for j in 0..len(blocks) { (*words)[atlas+j] = blocks[j]; }
+        ak_vk_plant_copy(words,atlas,slice(&cache.plants[slot].blocks,0,block_count));
         return at;
     }
 
@@ -302,7 +346,7 @@ native {
             let mut levels: USize = 1+len(&mesh.levels);
             if mesh.canopy.key != 0 {
                 levels = levels+1;
-                if bucket.next == 0 { words = words+24+len(&mesh.vertices)*2+93312; }
+                if bucket.next == 0 { words = words+24+(len(&mesh.vertices)+len(&mesh.canopy.splats))*2+93312; }
             } else if levels > 3 || (index >= 4 && index <= 6) { levels = 3; }
             let chunks: USize = (n+2047)/2048;
             words = words+n*17+sections*levels*(n+25*chunks);
@@ -313,7 +357,21 @@ native {
                     words = words+len(&mesh.rig.weights)*2+len(&mesh.rig.morph.deltas)*7;
                 }
             }
-            if !lib.policy.no_clusters && len(&mesh.meshlets) > sections && remaining > 0 && len(&mesh.rig.weights) == 0 {
+            if !lib.policy.no_clusters && len(&mesh.canopy.crown) != 0 && bucket.binding.material == 0 {
+                let extra: USize = 2*len(&mesh.canopy.crown);
+                let mut pairs: USize = extra*n;
+                if pairs > remaining { pairs = remaining; }
+                remaining = remaining-pairs;
+                words = words+pairs+extra*25*chunks;
+            }
+            if !lib.policy.no_clusters && mesh.canopy.ground_cover && bucket.binding.material == 0 {
+                let jobs: USize = len(&mesh.canopy.meadow);
+                let mut pairs: USize = jobs*n;
+                if pairs > remaining { pairs = remaining; }
+                words = words+pairs+25*jobs*chunks;
+                remaining = remaining-pairs;
+            }
+            if mesh.canopy.key == 0 && !lib.policy.no_clusters && len(&mesh.meshlets) > sections && remaining > 0 && len(&mesh.rig.weights) == 0 {
                 let extra: USize = len(&mesh.meshlets)-sections;
                 let mut pairs: USize = n*extra;
                 if pairs > remaining { pairs = remaining; }
@@ -390,8 +448,8 @@ native {
             if collector.buckets[i].next != 0 { continue; }
             let index: USize = collector.buckets[i].binding.mesh;
             let mesh: &AkMesh = &lib.meshes[index];
-            vertices = vertices+len(&mesh.vertices);
-            indices = indices+len(&mesh.indices);
+            vertices = vertices+len(&mesh.vertices)+len(&mesh.canopy.splats);
+            indices = indices+len(&mesh.indices)+len(&mesh.canopy.reduced);
             if index >= 4 && index <= 6 {
                 // Upper bounds for the two generated LODs (capsule, sphere or cylinder).
                 vertices = vertices+13*10+9*8;
@@ -473,9 +531,9 @@ native {
         if list+n > 268435455 { return false; }
         resize(&mut scene.gpu.words,list+n);
         let root: AkGpuRange = geometry.ranges[0];
-        let gpu: AkGpuCall = AkGpuCall(commands,list,object,1,n);
+        let gpu: AkGpuCall = AkGpuCall(commands,list,object,1,n,0);
         push(&mut stream.jobs,AkGpuEmit(object,n,choice,commands,list,start,AkGpuRange(cast<U32>(geometry.levels),0,root.base),
-            4294967295,false,false,zero<AkAabb>()));
+            4294967295,false,false,zero<AkAabb>(),0,0.0));
         push(&mut scene.draws,AkVkDraw(root.first,root.count,root.base,material,gpu,slot));
         scene.gpu.terrain_patches = scene.gpu.terrain_patches+n;
         scene.gpu.terrain_jobs = scene.gpu.terrain_jobs+1;
@@ -584,7 +642,8 @@ native {
                 }
                 resize(&mut scene.gpu.words,at+1+len(&cache.atlas));
                 scene.gpu.words[at] = cast<U32>(len(&cache.atlas));
-                for k in 0..len(&cache.atlas) { scene.gpu.words[at+1+k] = cache.atlas[k]; }
+                ak_vk_plant_copy(&mut scene.gpu.words,at+1,slice(&cache.atlas,0,len(&cache.atlas)));
+                ak_vk_span(scene,at+1,len(&cache.atlas),9,1,cache.pine_key);
                 pine = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
                 if reuse { break; }
                 for k in 0..4 {
@@ -634,6 +693,24 @@ native {
                     }
                 }
                 if mesh.canopy.key != 0 {
+                    // Optional cluster indices follow all authored LODs. Keep the
+                    // billboard last so the vertex shader can identify it by ID.
+                    let nv: USize = len(&scene.vertices);
+                    let ni: USize = len(&scene.indices);
+                    if nv+len(&mesh.canopy.splats)+4 > 2147483647 || ni+len(&mesh.canopy.reduced)+6 > 4294967295 {
+                        return AkVkStatus(-1003,"Vulkan canopy range");
+                    }
+                    resize(&mut scene.vertices,nv+len(&mesh.canopy.splats));
+                    for k in 0..len(&mesh.canopy.splats) {
+                        let v: AkMeshVertex = mesh.canopy.splats[k].point;
+                        scene.vertices[nv+k] = AkVkVertex(v.position,v.normal,v.u,v.v);
+                    }
+                    resize(&mut scene.indices,ni+len(&mesh.canopy.reduced));
+                    for k in 0..len(&mesh.canopy.reduced) {
+                        let id: U32 = mesh.canopy.reduced[k];
+                        if id > 65535 { scene.index_type = 1; }
+                        scene.indices[ni+k] = id;
+                    }
                     geometry.ranges[geometry.levels] = AkGpuRange(cast<U32>(len(&scene.indices)),6,cast<I32>(len(&scene.vertices)));
                     let span: F32 = ak_oct_span(mesh);
                     for k in 0..4 {
@@ -645,8 +722,9 @@ native {
                 }
                 collector.geometry[index] = geometry;
             }
-            // Only vertex/index ranges persist. Skin and morph offsets belong to this frame's packet.
+            // Skin and morph offsets belong to this frame even when the data is resident.
             if geometry.skin == 0 && len(&mesh.rig.weights) != 0 {
+                let rig_start: USize = len(&scene.gpu.words);
                 if len(&mesh.rig.morph.deltas) != 0 {
                     geometry.morph = ak_gpu_shapes(&mut scene.gpu.words,&mesh.rig);
                     if geometry.morph == 0 { return AkVkStatus(-1003,"Vulkan morph storage"); }
@@ -655,6 +733,8 @@ native {
                 if len(&mesh.rig.extra) != 0 { geometry.sets = 2; }
                 geometry.skin = ak_gpu_weights(&mut scene.gpu.words,&mesh.rig,geometry.sets);
                 if geometry.skin == 0 { return AkVkStatus(-1003,"Vulkan skin weights"); }
+                let rig_words: USize = len(&scene.gpu.words)-rig_start;
+                ak_vk_span(scene,rig_start,rig_words,index,2,library.geometry_epoch);
                 collector.geometry[index] = geometry;
             }
             if len(&mesh.patches) != 0 {
@@ -664,7 +744,7 @@ native {
                 if choices+n > 268435455 { return AkVkStatus(-1003,"Vulkan terrain objects"); }
                 resize(&mut scene.gpu.words,choices+n);
                 for k in 0..n { ak_gpu_write_object(&mut scene.gpu.words,objects+16*k,bucket.objects[k]); }
-                group = ak_gpu_tiles(&mut scene.gpu,group,objects,n,choices,mesh,index,1,1,0);
+                group = ak_gpu_tiles(&mut scene.gpu,group,objects,n,choices,mesh,index,1,1,0,0.0);
                 for k in 0..n {
                     if !ak_vk_terrain_draw(scene,&mut stream,mesh,geometry,bucket.objects[k],objects+k*16,choices+k,
                         library.materials[material],material,camera,!library.policy.no_hiz,!cache.ray_shadows && !library.policy.no_shadows) {
@@ -692,6 +772,9 @@ native {
                 if geometry.canopy == 0 {
                     geometry.canopy = ak_vk_plant_packet(&mut scene.gpu.words,cache,mesh,library,geometry.ranges[0].base,world.weather);
                     if geometry.canopy == 0 { return AkVkStatus(-1003,"Vulkan plant descriptor"); }
+                    let attributes: USize = geometry.canopy+24;
+                    let plant_words: USize = len(&scene.gpu.words)-attributes;
+                    ak_vk_span(scene,attributes,plant_words,index,3,mesh.canopy.key);
                     if mesh.canopy.ground_cover {
                         if meadow == 0 { meadow = ak_meadow_grid(world,&mut scene.gpu.words); }
                         if meadow == 0 { return AkVkStatus(-1003,"Meadow needs a terrain"); }
@@ -762,7 +845,12 @@ native {
                         if cpu_pack { simd_store(&mut scene.gpu.words,objects+k*16,ak_gpu_object_words(item)); }
                         else { ak_gpu_write_object(&mut scene.gpu.words,objects+k*16,item); }
                     }
-                    if mode == 4 { scene.gpu.words[objects+k*16+15] = U32(0x80000000) | cast<U32>(geometry.canopy); }
+                    if mode == 4 {
+                        scene.gpu.words[objects+k*16+15] = U32(0x80000000) | cast<U32>(geometry.canopy);
+                        if !library.policy.no_clusters && sections {
+                            scene.gpu.words[objects+k*16+11] = scene.gpu.words[objects+k*16+11] | U32(2);
+                        }
+                    }
                     if item.pose != 0 && !ak_gpu_palette(&mut scene.gpu.words,objects+k*16,geometry,&collector.poses[item.pose-1]) {
                         return AkVkStatus(-1003,"Vulkan joint palette");
                     }
@@ -779,6 +867,7 @@ native {
                         ak_gpu_seed(&mut scene.gpu,item,objects+k*16,camera,geometry.ranges[0],slot);
                     }
                 }
+                ak_vk_span(scene,objects,count*16,index,0,0);
                 let choices: USize = len(&scene.gpu.words);
                 // Two U32 masks per 64 plants and real LOD. All sections consume
                 // the same ordered lanes, including the final partial group.
@@ -791,7 +880,7 @@ native {
                     scene.gpu.mask_words = scene.gpu.mask_words+scratch;
                 }
                 resize(&mut scene.gpu.words,choices+scratch);
-                group = ak_gpu_tiles(&mut scene.gpu,group,objects,count,choices,mesh,index,geometry.levels,mode,stride);
+                group = ak_gpu_tiles(&mut scene.gpu,group,objects,count,choices,mesh,index,geometry.levels,mode,stride,largest);
                 let mut cursor: USize = 0;
                 for j in 0..parts {
                     let begin: USize = cursor;
@@ -803,7 +892,17 @@ native {
                     } else { cursor = len(&mesh.meshlets); }
                     let range: AkGpuRange = ak_gpu_section(geometry,mesh,section,0);
                     let split: Bool = mode == 1 && !library.policy.no_clusters;
-                    let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices,stride);
+                    let mut gpu: AkGpuCall = zero<AkGpuCall>();
+                    if mode == 4 && !library.policy.no_clusters && sections && !ak_material_blends(library.materials[slot].surface) {
+                        if mesh.canopy.ground_cover {
+                            gpu = ak_gpu_meadow_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,objects,count,choices,stride);
+                        } else {
+                            gpu = ak_gpu_crown_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,objects,count,choices,stride);
+                        }
+                    }
+                    if gpu.command == 0 {
+                        gpu = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices,stride);
+                    }
                     if gpu.command == 0 { return AkVkStatus(-1003,"Vulkan indirect storage"); }
                     if mode != 0 && !mesh.canopy.ground_cover && geometry.levels > 1 && !library.policy.no_shadows {
                         let id: USize = caster+j;
@@ -859,6 +958,24 @@ native {
             return AkVkStatus(-1003,"Vulkan visibility storage");
         }
         scene.gpu.words[29] = cast<U32>(group);
+        // Only the opaque pass consumes these spans. Every command (including
+        // firstInstance) is regenerated by emit before the in-place scan.
+        scene.gpu.compact_first = len(&scene.gpu.words);
+        scene.gpu.compactions = 0;
+        if !scene.gpu.single_draw && scene.gpu.emits != 0 {
+            for i in 0..len(&scene.draws) {
+                let gpu: AkGpuCall = scene.draws[i].gpu;
+                if gpu.command == 0 || gpu.commands < 8 || gpu.commands > 2048 ||
+                    ak_material_blends(scene.draws[i].material.surface) { continue; }
+                let slot: USize = len(&scene.gpu.words);
+                if slot > 268435452 { break; }
+                push(&mut scene.gpu.words,cast<U32>(gpu.command));
+                push(&mut scene.gpu.words,cast<U32>(gpu.commands));
+                push(&mut scene.gpu.words,U32(0));
+                scene.draws[i].gpu.count_slot = slot+2;
+                scene.gpu.compactions = scene.gpu.compactions+1;
+            }
+        }
         return ak_vk_ok();
     }
 
@@ -1087,7 +1204,7 @@ native {
             let mut base: USize = len(&scene.vertices); let mut start: USize = len(&scene.indices);
             if scene.keep_meshes { base = ak_vk_vertex_count(&*scene)-4; start = ak_vk_index_count(&*scene)-6; }
             m.surface.particle = true; m.surface.blend = true; m.surface.opacity = 1.0; m.effect = f.blend;
-            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,n,0,0),material));
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,n,0,0,0),material));
             if !scene.keep_meshes { ak_vk_vfx_quad(scene,p,m.diffuse); }
             scene.fx_particles = scene.fx_particles+n; scene.fx_jobs = scene.fx_jobs+1;
             if scene.fx_particles == 65536 { break; }
@@ -1270,7 +1387,15 @@ native {
             ak_vk_decals(&mut scene,world,camera,library);
             scene.gpu.words[30] = cast<U32>(len(&scene.draws));
             scene.gpu.words[31] = cast<U32>(ak_vk_vertex_count(&scene));
-            if world.weather.enabled || library.policy.probes != 0 || len(&library.programs) != 0 {
+            if library.policy.rays != 0 {
+                // The ray scene uses world axes relative to the current 1024 m cell.
+                // Keep the eye next to the projection, independent of weather.
+                let local_eye: AkVec3 = ak_world_local_float(camera.position);
+                scene.gpu.words[3118] = bits(local_eye.x);
+                scene.gpu.words[3119] = bits(local_eye.y);
+                scene.gpu.words[3120] = bits(local_eye.z);
+            }
+            if world.weather.enabled || library.policy.rays != 0 || library.policy.probes != 0 || len(&library.programs) != 0 {
                 let q: AkQuat = AkQuat(-camera.view.x,-camera.view.y,-camera.view.z,camera.view.w);
                 let eye: AkVec3 = ak_world_relative(camera.position,zero<AkWorldPosition>(),1024.0);
                 scene.gpu.words[6320] = bits(eye.x);
@@ -1345,6 +1470,89 @@ native {
         return size;
     }
 
+    fn ak_vk_span(scene: &mut AkVkScene, at: USize, count: USize, mesh: USize, kind: U32, key: U64) -> Unit {
+        if scene.keep_meshes && count >= 512 && len(&scene.spans) < 1024 {
+            push(&mut scene.spans,AkVkSpan(at,count,mesh,kind,key));
+        }
+    }
+
+    // A page is 64 transforms. Compare the encoded words, including previous
+    // poses and camera-relative offsets, so neither a hash collision nor a
+    // moving origin can leave stale transforms in device memory.
+    fn ak_vk_page_equal(src: &Buffer<U32>, at: USize, old: &Buffer<U32>, offset: USize, count: USize) -> Bool {
+        for i in 0..(count/16) {
+            let a: Simd<U32,16> = simd_load(src,at+i*16);
+            let b: Simd<U32,16> = simd_load(old,offset+i*16);
+            if simd_reduce_max(simd_xor(a,b)) != 0 { return false; }
+        }
+        return count%16 == 0;
+    }
+
+    fn ak_vk_keep_span(c: &mut AkVkPacketCache, at: USize, count: USize) -> Unit {
+        let n: USize = len(&c.holes);
+        if n != 0 && c.holes[n-1].at+c.holes[n-1].count == at {
+            c.holes[n-1].count = c.holes[n-1].count+count;
+        } else if n < 256 { push(&mut c.holes,AkVkSpan(at,count,0,0,0)); }
+    }
+
+    // One history per fenced allocation. An unsuccessful encode or submit
+    // must leave it invalid even if all CPU copies were already prepared.
+    fn ak_vk_packet_ranges(c: &mut AkVkPacketCache, scene: &AkVkScene, base: U64, bytes: U64, same_buffer: Bool) -> Unit {
+        let reuse: Bool = c.valid && same_buffer && scene.resident_vertices != 0 && c.lights == len(&scene.lights);
+        c.valid = false;
+        c.saved = 0;
+        c.lights = len(&scene.lights);
+        resize(&mut c.holes,0);
+        resize(&mut c.copies,0);
+        let previous: USize = len(&c.spans);
+        resize(&mut c.spans,len(&scene.spans));
+        let mut needed: USize = 0;
+        for i in 0..len(&scene.spans) {
+            let r: AkVkSpan = scene.spans[i];
+            if r.kind == 0 && needed+r.count <= 4194304 { needed = needed+r.count; }
+        }
+        let old: USize = len(&c.objects);
+        resize(&mut c.objects,needed);
+        let mut offset: USize = 0;
+        for i in 0..len(&scene.spans) {
+            let r: AkVkSpan = scene.spans[i];
+            let last: AkVkSpan = c.spans[i];
+            c.spans[i] = r;
+            let match_: Bool = reuse && i < previous && last.at == r.at && last.count == r.count &&
+                last.mesh == r.mesh && last.kind == r.kind && last.key == r.key;
+            if r.kind != 0 {
+                if match_ { ak_vk_keep_span(c,r.at,r.count); }
+            } else if offset+r.count <= needed {
+                // Remember the previous CPU shadow offset as well as the GPU
+                // address. Earlier buckets may have changed size independently.
+                c.spans[i].key = cast<U64>(offset);
+                let check: Bool = reuse && i < previous && last.at == r.at && last.count == r.count &&
+                    last.kind == 0 && last.key == cast<U64>(offset) && offset+r.count <= old;
+                for j in 0..((r.count+1023)/1024) {
+                    let pos: USize = j*1024;
+                    let mut n: USize = r.count-pos;
+                    if n > 1024 { n = 1024; }
+                    if check && ak_vk_page_equal(&scene.gpu.words,r.at+pos,&c.objects,offset+pos,n) {
+                        ak_vk_keep_span(c,r.at+pos,n);
+                    } else {
+                        ak_vk_plant_copy(&mut c.objects,offset+pos,slice(&scene.gpu.words,r.at+pos,n));
+                    }
+                }
+                offset = offset+r.count;
+            } else { c.spans[i].key = ak_vk_no_copy(); }
+        }
+        let prefix: U64 = 16+cast<U64>(c.lights)*64;
+        let mut from_: U64 = 0;
+        for i in 0..len(&c.holes) {
+            let skip: U64 = prefix+cast<U64>(c.holes[i].at)*4;
+            let size: U64 = cast<U64>(c.holes[i].count)*4;
+            if skip > from_ { push(&mut c.copies,VkBufferCopy(base+from_,from_,skip-from_)); }
+            from_ = skip+size;
+            c.saved = c.saved+size;
+        }
+        if bytes > from_ { push(&mut c.copies,VkBufferCopy(base+from_,from_,bytes-from_)); }
+    }
+
     fn ak_vk_upload_plan(scene: &AkVkScene, library: &AkMeshLibrary, deferred: Bool, textures: Bool) -> AkVkUpload {
         return ak_vk_upload_masked(scene,library,deferred,textures,utf8_bytes(""));
     }
@@ -1396,15 +1604,21 @@ native {
 
     unsafe fn ak_vk_stage_packet(api: &AkVkApi, staging: &AkVkMemory, plan: &AkVkUpload, scene: &AkVkScene,
         library: &AkMeshLibrary, extra: Slice<U32>, slices: USize) -> AkVkStatus {
+        let empty: Buffer<AkVkSpan> = buffer<AkVkSpan>(0);
+        return ak_vk_stage_ranges(api,staging,plan,scene,library,extra,slices,&empty);
+    }
+
+    unsafe fn ak_vk_stage_ranges(api: &AkVkApi, staging: &AkVkMemory, plan: &AkVkUpload, scene: &AkVkScene,
+        library: &AkMeshLibrary, extra: Slice<U32>, slices: USize, holes: &Buffer<AkVkSpan>) -> AkVkStatus {
         let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,staging);
         let status: AkVkStatus = ak_vk_map(api,resource_get_mut(&mut owner));
         if status.result != 0 { return status; }
-        ak_vk_stage_write(resource_get(&owner).address_,staging.bc3,plan,scene,library,extra,slices);
+        ak_vk_stage_write(resource_get(&owner).address_,staging.bc3,plan,scene,library,extra,slices,holes);
         return ak_vk_mapped_sync(api,staging,false);
     }
 
     unsafe fn ak_vk_stage_write(mapped: OpaqueHandle, bc3: Bool, plan: &AkVkUpload, scene: &AkVkScene,
-        library: &AkMeshLibrary, extra: Slice<U32>, slices: USize) -> Unit {
+        library: &AkMeshLibrary, extra: Slice<U32>, slices: USize, holes: &Buffer<AkVkSpan>) -> Unit {
         let base: Ptr<U8> = handle_ptr<U8>(mapped);
         if plan.geometry != 0 {
             let mut vertices: ForeignBuffer<AkVkVertex> = foreign(handle_ptr<AkVkVertex>(mapped),len(&scene.vertices));
@@ -1417,7 +1631,7 @@ native {
                 if count%2 != 0 { narrow[count] = 0; }
             } else {
                 let mut indices: ForeignBuffer<U32> = foreign(handle_ptr<U32>(index_address),count);
-                for i in 0..count { indices[i] = scene.indices[i]; }
+                ak_vk_stage_words(&mut indices,0,slice(&scene.indices,0,count));
             }
         }
         if len(&scene.ribbon_indices) != 0 {
@@ -1481,12 +1695,18 @@ native {
             let total: USize = len(&scene.gpu.words)+len(extra);
             let mut storage: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),total);
             let mut packet: MutSlice<U32> = mut_slice(&mut storage,0,total);
-            let blocks: USize = len(&scene.gpu.words)/16;
-            for i in 0..blocks {
-                let v: Simd<U32,16> = simd_load(&scene.gpu.words,i*16);
-                simd_store(&mut packet,i*16,v);
+            let mut begin: USize = 0;
+            for j in 0..(len(holes)+1) {
+                let mut end: USize = len(&scene.gpu.words);
+                if j < len(holes) { end = (*holes)[j].at; }
+                let blocks: USize = (end-begin)/16;
+                for i in 0..blocks {
+                    let v: Simd<U32,16> = simd_load(&scene.gpu.words,begin+i*16);
+                    simd_store(&mut packet,begin+i*16,v);
+                }
+                for i in (begin+blocks*16)..end { packet[i] = scene.gpu.words[i]; }
+                if j < len(holes) { begin = end+(*holes)[j].count; }
             }
-            for i in (blocks*16)..len(&scene.gpu.words) { packet[i] = scene.gpu.words[i]; }
             if len(&scene.gpu.words) >= 6352 {
                 packet[6329] = cast<U32>(len(&scene.gpu.words)+len(extra));
                 packet[6332] = cast<U32>(slices);

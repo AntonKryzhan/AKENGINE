@@ -20,6 +20,10 @@ native {
 
     fn ak_view_attach(target: &mut AkViewport, surface: Array<USize,5>) -> Unit {
         // Retire any prior offscreen capture before attaching or releasing the native window.
+        if len(&target.gpu.live) != 0 {
+            let session: &AkViewSession = resource_get(&target.gpu.live[0]);
+            if len(&session.host) != 0 { ak_vk_window_store(resource_get(&session.host[0])); }
+        }
         target.gpu.live = buffer<Resource<AkViewSession,ak_view_finish>>(0);
         target.first_submit = false;
         resize(&mut target.startup,0);

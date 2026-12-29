@@ -89,6 +89,67 @@ native {
     }
 
 
+    fn plant_area(mesh: &AkMesh, ids: &Buffer<U32>, first: USize, count: USize, bounds: AkAabb) -> F64 {
+        let n: USize = len(&mesh.vertices);
+        let mut area: F64 = 0.0;
+        for j in 0..(count/3) {
+            let mut points: Array<AkVec3,3> = zero<Array<AkVec3,3>>();
+            for k in 0..3 {
+                let id: USize = cast<USize>(ids[first+j*3+k]);
+                if id >= n+len(&mesh.canopy.splats) { return -1.0; }
+                let mut p: AkVec3 = zero<AkVec3>();
+                if id < n { p = mesh.vertices[id].position; }
+                else { p = mesh.canopy.splats[id-n].point.position; }
+                if !ak_geo_vec_finite(p) || p.x < bounds.minimum.x || p.x > bounds.maximum.x ||
+                    p.y < bounds.minimum.y || p.y > bounds.maximum.y || p.z < bounds.minimum.z || p.z > bounds.maximum.z { return -1.0; }
+                points[k] = p;
+            }
+            area = area+cast<F64>(ak_geo_length(ak_geo_cross(ak_geo_subtract(points[1],points[0]),ak_geo_subtract(points[2],points[0]))));
+        }
+        return area;
+    }
+
+    // Every split replaces one complete material range. A voxel pair must
+    // preserve total triangle area even when the two cards differ in size.
+    fn plant_crown(mesh: &AkMesh, extra: &mut USize, jobs: &mut USize) -> Bool {
+        let nodes: &Buffer<AkCrownCluster> = &mesh.canopy.crown;
+        let mut used: USize = 0;
+        let mut i: USize = 0;
+        while i < len(nodes) {
+            let n: AkCrownCluster = (*nodes)[i];
+            if n.section >= len(&mesh.ranges) || n.level > len(&mesh.levels) { return false; }
+            let mut span: AkMeshRange = mesh.ranges[n.section];
+            if n.level > 0 { span = mesh.levels[n.level-1].ranges[n.section]; }
+            let mut next: USize = span.first;
+            let mut count: USize = 0;
+            while i < len(nodes) {
+                let node: AkCrownCluster = (*nodes)[i];
+                if node.section != n.section || node.level != n.level { break; }
+                if node.first != next || node.count == 0 || node.count%3 != 0 || node.coarse != used ||
+                    node.size >= node.count || node.size%3 != 0 || !ak_geo_valid_aabb(node.bounds) { return false; }
+                next = next+node.count;
+                used = used+node.size;
+                count = count+1;
+                if next > span.first+span.count || used > len(&mesh.canopy.reduced) { return false; }
+                let mut area: F64 = 0.0;
+                if n.level == 0 { area = plant_area(mesh,&mesh.indices,node.first,node.count,node.bounds); }
+                else { area = plant_area(mesh,&mesh.levels[n.level-1].indices,node.first,node.count,node.bounds); }
+                if area < 0.0 { return false; }
+                if node.size != 0 {
+                    count = count+1;
+                    let reduced: F64 = plant_area(mesh,&mesh.canopy.reduced,node.coarse,node.size,node.bounds);
+                    if reduced < 0.0 || !is_finite(node.error) || node.error <= 0.0 { return false; }
+                    if n.level != 0 && abs(reduced-area) > area*0.0003+0.000001 { return false; }
+                } else if node.error != 0.0 { return false; }
+                i = i+1;
+            }
+            if next != span.first+span.count { return false; }
+            *extra = *extra+count-1;
+            *jobs = *jobs+count;
+        }
+        return used == len(&mesh.canopy.reduced);
+    }
+
     fn main() -> I32 {
         if os_arg_count() != 1 { return 1; }
         let path: Buffer<U8> = os_arg(0);
@@ -110,6 +171,11 @@ native {
             if len(&level.ranges) != len(&tree.mesh.ranges) { return 6; }
             for i in 0..len(&level.indices) { if cast<USize>(level.indices[i]) >= n { return 7; } }
         }
+        let mut extra: USize = 0;
+        let mut jobs: USize = 0;
+        if !plant_crown(&tree.mesh,&mut extra,&mut jobs) { return 35; }
+        os_console(utf8_bytes("crown nodes / extra draws / merged vertices: "),false);
+        plant_number(len(&tree.mesh.canopy.crown)); plant_number(extra); plant_number(len(&tree.mesh.canopy.splats));
         let mut lib: AkMeshLibrary = ak_mesh_library();
         lib.generation = 1;
         let slot: USize = len(&lib.meshes);
@@ -130,14 +196,19 @@ native {
             push(&mut lib.bindings,AkMeshBinding(slot,0));
         }
         let cam: AkRasterCamera = ak_raster_camera(&world,512,288,true);
-        for j in 0..2 {
+        for j in 0..4 {
+            if j == 3 { lib.policy.no_clusters = true; extra = 0; jobs = 0; }
             let scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
             if scene.status.result != 0 || len(&scene.draws) != len(&lib.meshes[slot].ranges) ||
-                scene.gpu.emits != len(&scene.draws)*(lods+1) || len(&cache.plants) != 1 { return 8; }
+                scene.gpu.emits != len(&scene.draws)*(lods+1)+extra || len(&cache.plants) != 1 ||
+                cast<USize>(scene.gpu.words[3109]) != jobs { return 8; }
             if len(&cache.plants[0].blocks) != 93312 { return 9; }
             if j == 1 && len(&scene.vertices) != 0 { return 10; }
+            let packed: USize = 2*(n+len(&lib.meshes[slot].canopy.splats));
+            if j == 2 && packed >= 8192 && packed <= 8388608 && len(&cache.plants[0].attributes) != packed { return 36; }
             cache.ready = scene.keep_meshes;
         }
+        lib.policy.no_clusters = false;
         let blocks: &Buffer<U32> = &cache.plants[0].blocks;
         for face in 0..81 {
             let mut covered: Bool = false;

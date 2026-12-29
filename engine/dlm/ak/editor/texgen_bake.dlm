@@ -244,7 +244,7 @@ native {
         let mut device: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
         let mut status: AkVkStatus = ak_vk_device_open(&api,resource_get_mut(&mut device),VkExtent2D(128,128),1,16);
         if status.result != 0 { return status; }
-        let target: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(&api,resource_get(&device).logical);
+        let target: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(&api,resource_get(&device));
         push(&mut t.gpu,AkTexGpu(move loader,move device,move target));
         return ak_vk_ok();
     }

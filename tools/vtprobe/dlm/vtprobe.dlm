@@ -195,6 +195,80 @@ native {
         return ak_vt_threshold(lib.policy) == 128;
     }
 
+    fn vt_sparse() -> Bool {
+        let mut scene: AkVkScene = zero<AkVkScene>();
+        let mut cache: AkVkPacketCache = zero<AkVkPacketCache>();
+        scene.keep_meshes = true;
+        scene.gpu.words = buffer<U32>(12288);
+        for i in 0..12288 { scene.gpu.words[i] = cast<U32>(i+1); }
+        ak_vk_span(&mut scene,6400,1027,1,3,77);
+        ak_vk_span(&mut scene,7500,3072,2,0,0);
+        let bytes: U64 = 49168;
+        ak_vk_packet_ranges(&mut cache,&scene,80,bytes,true);
+        if cache.saved != 0 || len(&cache.copies) != 1 || cache.copies[0].size != bytes { return false; }
+        scene.resident_vertices = 3;
+        cache.valid = true;
+        ak_vk_packet_ranges(&mut cache,&scene,40,bytes,true);
+        if cache.saved != 16396 || len(&cache.copies) != 3 || cache.copies[0].srcOffset != 40 ||
+            cache.copies[0].size != 25616 || cache.copies[1].dstOffset != 29724 { return false; }
+        // One changed word in the middle page. Check all offsets and that
+        // both neighbouring pages and the non-aligned canopy remain resident.
+        scene.gpu.words[8524] = 0;
+        cache.valid = true;
+        ak_vk_packet_ranges(&mut cache,&scene,4,bytes,true);
+        if cache.saved != 12300 || len(&cache.copies) != 4 || cache.copies[2].size != 4096 ||
+            cache.copies[2].srcOffset != 34116 || cache.copies[2].dstOffset != 34112 { return false; }
+        scene.spans[0].key = 78;
+        cache.valid = true;
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
+        if cache.saved != 12288 || len(&cache.copies) != 2 { return false; }
+        // No submit, reallocated buffer, changed light prefix and new geometry.
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
+        if cache.saved != 0 { return false; }
+        cache.valid = true;
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes,false);
+        if cache.saved != 0 { return false; }
+        cache.valid = true;
+        resize(&mut scene.lights,1);
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes+64,true);
+        if cache.saved != 0 { return false; }
+        cache.valid = true;
+        scene.resident_vertices = 0;
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes+64,true);
+        return cache.saved == 0 && len(&cache.copies) == 1 && cache.copies[0].size == bytes+64;
+    }
+
+    unsafe fn vt_growth(api: &AkVkApi, device: &AkVkDevice) -> Bool {
+        let mut memory: Resource<AkVkMemory,ak_vk_memory_destroy> = ak_vk_memory_owner(api,device);
+        let mut capacity: U64 = 0;
+        let mut changes: USize = 0;
+        for i in 0..257 {
+            let n: U64 = 4096+cast<U64>(i)*4;
+            let before: U64 = capacity;
+            let status: AkVkStatus = ak_vk_frame_reserve(api,device,&mut memory,&mut capacity,n,1,true);
+            if status.result != 0 || capacity < n { return false; }
+            if capacity != before { changes = changes+1; }
+        }
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Frame buffer allocations for 257 sizes: "));
+        ak_text_unsigned(&mut line,cast<U64>(changes));
+        push(&mut line,U8(10));
+        os_console(slice(&line,0,len(&line)),false);
+        if changes != 2 { return false; }
+        let gpu: &AkVkMemory = resource_get(&memory);
+        let mut owner: Resource<AkVkMapping,ak_vk_unmap> = ak_vk_map_owner(api,gpu);
+        if ak_vk_map(api,resource_get_mut(&mut owner)).result != 0 { return false; }
+        let mut dst: ForeignBuffer<U32> = foreign(handle_ptr<U32>(resource_get(&owner).address_),256);
+        let mut words: Buffer<U32> = buffer<U32>(224);
+        for i in 0..224 { words[i] = cast<U32>(i+1); }
+        for n in 0..194 {
+            dst[1] = 0; dst[n+2] = 0;
+            ak_vk_stage_words(&mut dst,2,slice(&words,1,n));
+            if dst[1] != 0 || dst[n+2] != 0 { return false; }
+            for i in 0..n { if dst[i+2] != words[i+1] { return false; } }
+        }
+        return true;
+    }
+
     unsafe fn vt_preflight(api: &AkVkApi, device: &AkVkDevice) -> Bool {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         vt_pattern(&mut lib,512,512,false);
@@ -237,6 +311,7 @@ native {
         let native_: Array<USize,5> = array<Array<USize,5>>(3,0,0,384,256);
         if ak_vk_window_open(&mut owner,native_,&lib).result != 0 { return false; }
         let live: &mut AkVkWindow = resource_get_mut(&mut owner[0]);
+        if !vt_growth(&live.loader.api,resource_get(&live.device)) { return false; }
         if !vt_preflight(&live.loader.api,resource_get(&live.device)) { return false; }
         let mut profile: AkProfile = zero<AkProfile>();
         ak_prof_open(&mut profile,0);
@@ -291,10 +366,46 @@ native {
             streamed = streamed+stats.streamed;
             ak_prof_commit(&mut profile,1);
         }
-        return ak_vk_window_poll(live,&mut profile,true).result == 0 && streamed > 0;
+        if streamed == 0 || ak_vk_window_poll(live,&mut profile,true).result != 0 { return false; }
+        // Reject a frame after successful acquire, then retry at the same size.
+        let limit: U32 = resource_get(&live.device).adapter.storage_range;
+        { let device: &mut AkVkDevice = resource_get_mut(&mut live.device); device.adapter.storage_range = 1; }
+        let start: U64 = os_monotonic_ns();
+        while true {
+            let status: AkVkStatus = ak_vk_window_draw_profile(live,size,&world,camera,&lib,true,&layer,&mut profile);
+            if status.result == -1003 { break; }
+            if (status.result != 1 && status.result != 2) || os_monotonic_ns()-start > 10000000000 { return false; }
+        }
+        { let device: &mut AkVkDevice = resource_get_mut(&mut live.device); device.adapter.storage_range = limit; }
+        if !live.swap[0].dirty { return false; }
+        while true {
+            let status: AkVkStatus = ak_vk_window_draw_profile(live,size,&world,camera,&lib,true,&layer,&mut profile);
+            if status.result == 0 || status.result == 1000001003 { break; }
+            if (status.result != 1 && status.result != 2) || os_monotonic_ns()-start > 20000000000 { return false; }
+        }
+        if ak_vk_window_poll(live,&mut profile,true).result != 0 { return false; }
+        // Exercise the single-history path with a moving view. The chain must
+        // retire the old two-slot allocations at the transition.
+        live.limit = 1;
+        lib.generation = 11;
+        for i in 0..8 {
+            let mut next: AkRasterCamera = camera;
+            next.tangent_y = next.tangent_y+cast<F32>(i)*0.001;
+            let tick: U64 = os_monotonic_ns();
+            while true {
+                let draw: AkVkStatus = ak_vk_window_draw_profile(live,size,&world,next,&lib,true,&layer,&mut profile);
+                if draw.result == 0 || draw.result == 1000001003 { break; }
+                if (draw.result != 1 && draw.result != 2) || os_monotonic_ns()-tick > 20000000000 { return false; }
+            }
+            if len(&live.swap[0].frames) != 1 || !resource_get(&live.swap[0].frames[0]).pending { return false; }
+            ak_prof_commit(&mut profile,1);
+        }
+        return ak_vk_window_poll(live,&mut profile,true).result == 0;
     }
 
     fn main() -> I32 {
+        if !vt_sparse() { return 8; }
+        os_console(utf8_bytes("Sparse packet, moved transforms, resize and submission rollback OK\n"),false);
         if !vt_quality() { return 3; }
         if !vt_pages() { return 4; }
         if !vt_footprints() { return 6; }
@@ -304,7 +415,7 @@ native {
             let arg: Buffer<U8> = os_arg(0);
             if os_arg_count() != 1 || !ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--surface")) { return 2; }
             unsafe { if !vt_window() { return 5; } }
-            os_console(utf8_bytes("VT color and raw maps, 22 WSI frames, hot reload, resize and mode changes OK\n"),false);
+            os_console(utf8_bytes("VT color and raw maps, 31 WSI frames (two and one slot), hot reload, resize, mode changes and failed-frame recovery OK\n"),false);
         }
         return 0;
     }

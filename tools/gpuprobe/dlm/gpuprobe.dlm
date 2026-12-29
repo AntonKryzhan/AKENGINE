@@ -70,7 +70,7 @@ native {
         for i in 0..count {
             let at: USize = table+i*20;
             if scene.gpu.words[at+6] != first || scene.gpu.words[at+9] != 0 || scene.gpu.words[at+10] != 1 ||
-                scene.gpu.words[at+5] != cast<U32>(i*3) || scene.gpu.words[at+7] > 288 { return false; }
+                scene.gpu.words[at+5] != cast<U32>(i*3) || scene.gpu.words[at+7] > 288 || scene.gpu.words[at+15] != 0 { return false; }
             first = first+scene.gpu.words[at+7];
         }
         let range: AkGpuRange = AkGpuRange(0,first,0);
@@ -129,6 +129,9 @@ native {
         if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
         post.settings.enabled = true; post.settings.values[13] = 1.0;
         post.clock.history.frame = 1; post.clock.valid = true;
+        // FSR alone reuses bindings. Metered film alternates the history views.
+        if ak_vk_post_refresh(&mut post) { return false; }
+        post.settings.film[1] = 1.0;
         if !ak_vk_post_refresh(&mut post) || ak_vk_post_refresh(&mut post) { return false; }
         post.clock.history.frame = 2;
         if !ak_vk_post_refresh(&mut post) { return false; }

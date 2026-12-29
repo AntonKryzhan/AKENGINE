@@ -851,7 +851,7 @@ native {
         status = ak_vk_set_layout(api,dev.logical,slice(&map,0,3),&mut f.set_layout);
         if status.result != 0 { return status; }
         if len(&session.scopes) == 0 {
-            let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,dev.logical);
+            let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,dev);
             let code: Array<U32,1450> = ak_vk_editor_scopes_shader();
             status = ak_vk_compute_program(api,resource_get_mut(&mut program),f.set_layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }

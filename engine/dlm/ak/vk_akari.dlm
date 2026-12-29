@@ -173,7 +173,7 @@ native {
 
     unsafe fn ak_vk_akari_pipeline(api: &AkVkApi, device: &AkVkDevice, state: &mut AkVkAkari, binding: OpaqueHandle,
         code: Slice<U32>) -> AkVkStatus {
-        let mut owner: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device.logical);
+        let mut owner: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device);
         {
             let target: &mut AkVkRenderTarget = resource_get_mut(&mut owner);
             let sets: Array<OpaqueHandle,1> = array<Array<OpaqueHandle,1>>(binding);
@@ -183,7 +183,7 @@ native {
             if shader.result != 0 { return shader; }
             let stage: VkPipelineShaderStageCreateInfo = VkPipelineShaderStageCreateInfo(18,null<U8>(),0,32,target.vertex,data(utf8_bytes("main\0")),null<U8>());
             let info: VkComputePipelineCreateInfo = VkComputePipelineCreateInfo(29,null<U8>(),0,stage,target.layout,ak_vk_null(),-1);
-            let result: I32 = call_trusted(vkCreateComputePipelines,api.createComputePipelines,device.logical,ak_vk_null(),1,
+            let result: I32 = call_trusted(vkCreateComputePipelines,api.createComputePipelines,device.logical,device.cache.handle_,1,
                 as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut target.pipeline)));
             if result != 0 { return AkVkStatus(result,"vkCreateComputePipelines AKARI"); }
         }

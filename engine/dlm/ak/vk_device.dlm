@@ -1,12 +1,125 @@
 module ak.vk_device
 import ak.vk_rt_abi
+import ak.install_os
 import std.native_os
 
 native {
+    trust "vulkan";
+    record VkPipelineCacheCreateInfo repr(C) {
+        sType: U32; pNext: Ptr<U8>; flags: U32; initialDataSize: USize; pInitialData: Ptr<U8>;
+    }
+    extern "C" fn vkCreatePipelineCache(device: OpaqueHandle, info: Ptr<VkPipelineCacheCreateInfo>, allocator: Ptr<U8>,
+        cache: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkGetPipelineCacheData(device: OpaqueHandle, cache: OpaqueHandle, size: Ptr<USize>,
+        bytes: Ptr<U8>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkDestroyPipelineCache(device: OpaqueHandle, cache: OpaqueHandle, allocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
+
+    record AkVkCache repr(C) {
+        handle_: OpaqueHandle; vendor: U32; chip: U32; driver: U32; uuid: Array<U8,16>;
+        seed_bytes: USize; seed_hash: U64;
+    }
+
+    // Driver binaries belong in the user's cache, never beside a project or scene.
+    unsafe fn ak_vk_cache_path(cache: &AkVkCache, create: Bool) -> Buffer<U8> {
+        let mut path: Buffer<U8> = buffer<U8>(0);
+        if os_path_separator(U8(92)) {
+            path = ak_install_value(utf8_bytes("LOCALAPPDATA"));
+            if len(&path) < 3 || path[1] != 58 || path[2] != 47 { return buffer<U8>(0); }
+        } else {
+            path = ak_install_value(utf8_bytes("XDG_CACHE_HOME"));
+            if len(&path) == 0 || path[0] != 47 {
+                path = ak_install_value(utf8_bytes("HOME"));
+                if len(&path) == 0 || path[0] != 47 { return buffer<U8>(0); }
+                ak_text_append(&mut path,utf8_bytes("/.cache"));
+            }
+        }
+        ak_text_append(&mut path,utf8_bytes("/AKEngine/Vulkan"));
+        if create && os_make_directories(slice(&path,0,len(&path))) != 0 { return buffer<U8>(0); }
+        push(&mut path,U8(47));
+        ak_asset_hex(&mut path,cast<U64>(cache.vendor),8);
+        ak_asset_hex(&mut path,cast<U64>(cache.chip),8);
+        ak_text_append(&mut path,utf8_bytes(".akpc"));
+        return move path;
+    }
+
+    fn ak_vk_cache_field(bytes: Slice<U8>, at: USize, n: USize) -> U64 {
+        let mut value: U64 = 0;
+        for i in 0..n { value = value | (cast<U64>(bytes[at+i]) << cast<U64>(i*8)); }
+        return value;
+    }
+
+    // VK_PIPELINE_CACHE_HEADER_VERSION_ONE is 32 bytes, little endian on all hosts.
+    fn ak_vk_cache_compatible(cache: &AkVkCache, blob: Slice<U8>) -> Bool {
+        if len(blob) < 32 || len(blob) > 67108864 || ak_vk_cache_field(blob,0,4) != 32 ||
+            ak_vk_cache_field(blob,4,4) != 1 || ak_vk_cache_field(blob,8,4) != cast<U64>(cache.vendor) ||
+            ak_vk_cache_field(blob,12,4) != cast<U64>(cache.chip) { return false; }
+        for i in 0..16 { if blob[16+i] != cache.uuid[i] { return false; } }
+        return true;
+    }
+
+    // AKP1 wrapper protects against stale drivers, architecture changes, truncation and corruption.
+    fn ak_vk_cache_valid(cache: &AkVkCache, file: Slice<U8>) -> Bool {
+        if len(file) < 56 || len(file) > 67108888 || ak_vk_cache_field(file,0,4) != 0x31504b41 ||
+            ak_vk_cache_field(file,4,4) != cast<U64>(cache.driver) || ak_vk_cache_field(file,8,4) != cast<U64>(len(file)-24) ||
+            ak_vk_cache_field(file,12,4) != cast<U64>(size_of<USize>()) { return false; }
+        let blob: Slice<U8> = slice(&file,24,len(file)-24);
+        return ak_vk_cache_compatible(cache,blob) && ak_vk_cache_field(file,16,8) == ak_asset_hash(blob,14695981039346656037);
+    }
+
+    unsafe fn ak_vk_cache_open(api: &AkVkApi, logical: OpaqueHandle, physical: OpaqueHandle, cache: &mut AkVkCache) -> Unit {
+        let mut props: VkPhysicalDeviceProperties = zero<VkPhysicalDeviceProperties>();
+        call_trusted(vkGetPhysicalDeviceProperties,api.getPhysicalDeviceProperties,physical,as_raw(borrowed_ptr(&mut props)));
+        cache.vendor = props.vendorID; cache.chip = props.deviceID;
+        cache.driver = props.driverVersion; cache.uuid = props.pipelineCacheUUID;
+        let path: Buffer<U8> = ak_vk_cache_path(&*cache,false);
+        let mut info: VkPipelineCacheCreateInfo = VkPipelineCacheCreateInfo(17,null<U8>(),0,0,null<U8>());
+        let mut pipeline: OpaqueHandle = handle(null<U8>());
+        if len(&path) != 0 {
+            let read: OsRead = os_file_read(slice(&path,0,len(&path)),67108888);
+            let file: Slice<U8> = slice(&read.bytes,0,len(&read.bytes));
+            if read.status == 0 && ak_vk_cache_valid(&*cache,file) {
+                info.initialDataSize = len(file)-24;
+                info.pInitialData = ptr_offset(data(file),24);
+                if call_trusted(vkCreatePipelineCache,api.createPipelineCache,logical,as_raw(borrowed_ptr(&info)),
+                    null<U8>(),as_raw(borrowed_ptr(&mut pipeline))) == 0 {
+                    cache.handle_ = pipeline; cache.seed_bytes = info.initialDataSize; cache.seed_hash = ak_vk_cache_field(file,16,8);
+                    return;
+                }
+                info.initialDataSize = 0; info.pInitialData = null<U8>();
+            }
+        }
+        if call_trusted(vkCreatePipelineCache,api.createPipelineCache,logical,as_raw(borrowed_ptr(&info)),
+            null<U8>(),as_raw(borrowed_ptr(&mut pipeline))) == 0 { cache.handle_ = pipeline; }
+    }
+
+    // Called once after the last pipeline builder has returned. Never serialize in the render loop.
+    unsafe fn ak_vk_cache_store(api: &AkVkApi, logical: OpaqueHandle, cache: &AkVkCache) -> Bool {
+        if cache.handle_ == handle(null<U8>()) { return false; }
+        let mut size: USize = 0;
+        if call_trusted(vkGetPipelineCacheData,api.getPipelineCacheData,logical,cache.handle_,
+            as_raw(borrowed_ptr(&mut size)),null<U8>()) != 0 || size < 32 || size > 67108864 { return false; }
+        let mut file: Buffer<U8> = buffer<U8>(size+24);
+        if call_trusted(vkGetPipelineCacheData,api.getPipelineCacheData,logical,cache.handle_,
+            as_raw(borrowed_ptr(&mut size)),ptr_offset(data(&mut file),24)) != 0 || size != len(&file)-24 { return false; }
+        let mut digest: U64 = 0;
+        {
+            let blob: Slice<U8> = slice(&file,24,size);
+            if !ak_vk_cache_compatible(cache,blob) { return false; }
+            digest = ak_asset_hash(blob,14695981039346656037);
+        }
+        if size == cache.seed_bytes && digest == cache.seed_hash { return true; }
+        let fields: Array<U64,3> = array<Array<U64,3>>(U64(0x31504b41) | (cast<U64>(cache.driver) << 32),
+            cast<U64>(size) | (cast<U64>(size_of<USize>()) << 32),digest);
+        for i in 0..24 { file[i] = cast<U8>((fields[i/8] >> cast<U64>((i%8)*8)) & U64(255)); }
+        let path: Buffer<U8> = ak_vk_cache_path(cache,true);
+        return len(&path) != 0 && os_file_write_atomic(slice(&path,0,len(&path)),slice(&file,0,len(&file))) == 0;
+    }
+
     record AkVkStatus repr(C) { result: I32; operation: Utf8; }
     record AkVkAdapter repr(C) {
         device_type: U32; vendor_id: U32; device_id: U32; driver_version: U32; wave_size: U32;
         physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool; bc3: Bool;
+        subgroups: Bool; draw_count: RawFnPtr;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
@@ -15,6 +128,7 @@ native {
         wait_idle: FnPtr<OpaqueHandle,I32>;
         destroy_device: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
         destroy_instance: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
+        cache: AkVkCache; destroy_cache: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
     }
 
     fn ak_vk_null() -> OpaqueHandle { return handle(null<U8>()); }
@@ -23,6 +137,9 @@ native {
     unsafe fn ak_vk_device_destroy(device: &mut AkVkDevice) -> Unit guarantees(NoUnwind) {
         if device.logical != ak_vk_null() {
             call_trusted(vkDeviceWaitIdle,device.wait_idle,device.logical);
+            if device.cache.handle_ != ak_vk_null() {
+                call_trusted(vkDestroyPipelineCache,device.destroy_cache,device.logical,device.cache.handle_,null<U8>());
+            }
             call_trusted(vkDestroyDevice,device.destroy_device,device.logical,null<U8>());
         }
         if device.instance != ak_vk_null() {
@@ -34,7 +151,8 @@ native {
         return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),zero<AkRayApi>(),
             zero<VkPhysicalDeviceMemoryProperties>(),false,fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(api.deviceWaitIdle),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyDevice),
-            fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyInstance)));
+            fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyInstance),zero<AkVkCache>(),
+            fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyPipelineCache)));
     }
 
     unsafe fn ak_vk_queues(api: &AkVkApi, physical: OpaqueHandle, query: AkVkSurfaceQuery) -> AkVkQueues {
@@ -171,16 +289,9 @@ native {
             if score > device.adapter.score {
                 device.rt.enabled = rays.alignment != 0;
                 device.rt.limits = rays;
-                let mut wave: U32 = 0;
-                if device.rt.capable && properties.apiVersion >= 0x401000 {
-                    let mut sub: VkSubgroupProperties = VkSubgroupProperties(1000094000,null<U8>(),0,0,0,0);
-                    let mut info: VkProperties2 = VkProperties2(1000059001,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut sub)))),properties);
-                    call_trusted(vkGetPhysicalDeviceProperties2,device.rt.properties,physical,as_raw(borrowed_ptr(&mut info)));
-                    if ak_vk_batch_wave_supported(sub.size,sub.stages,sub.operations) { wave = sub.size; }
-                }
-                device.adapter = AkVkAdapter(properties.deviceType,properties.vendorID,properties.deviceID,properties.driverVersion,wave,
+                device.adapter = AkVkAdapter(properties.deviceType,properties.vendorID,properties.deviceID,properties.driverVersion,0,
                     physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
-                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false);
+                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false,false,zero<RawFnPtr>());
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -271,6 +382,37 @@ native {
         return true;
     }
 
+    // The visibility variant and counted draws are independent of RT/FSR.
+    // Keep the original shader and fixed MDI for older loaders and devices.
+    unsafe fn ak_vk_visibility_support(api: &AkVkApi, device: &mut AkVkDevice) -> Bool {
+        if !device.rt.capable { return false; }
+        let physical: OpaqueHandle = device.adapter.physical;
+        let mut base: VkPhysicalDeviceProperties = zero<VkPhysicalDeviceProperties>();
+        call_trusted(vkGetPhysicalDeviceProperties,api.getPhysicalDeviceProperties,physical,as_raw(borrowed_ptr(&mut base)));
+        if base.apiVersion < 0x401000 { return false; }
+        let mut subgroup: VkSubgroupProperties = VkSubgroupProperties(1000094000,null<U8>(),0,0,0,0);
+        let mut properties: VkProperties2 = VkProperties2(1000059001,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut subgroup)))),base);
+        call_trusted(vkGetPhysicalDeviceProperties2,device.rt.properties,physical,as_raw(borrowed_ptr(&mut properties)));
+        // Compute, basic, arithmetic, ballot. The shader handles partially populated waves.
+        if (subgroup.stages & 32) == 0 || (subgroup.operations & 13) != 13 ||
+            subgroup.size < 4 || subgroup.size > 64 { return false; }
+        device.adapter.subgroups = true;
+        if ak_vk_batch_wave_supported(subgroup.size,subgroup.stages,subgroup.operations) {
+            device.adapter.wave_size = subgroup.size;
+        }
+        if device.adapter.indirect_limit <= 1 { return false; }
+        let mut count: U32 = 0;
+        if call_trusted(vkEnumerateDeviceExtensionProperties,device.rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>()) != 0 || count == 0 || count > 4096 { return false; }
+        let mut items: Buffer<VkExtensionProperties> = buffer<VkExtensionProperties>(cast<USize>(count));
+        if call_trusted(vkEnumerateDeviceExtensionProperties,device.rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),data(&mut items)) != 0 { return false; }
+        for i in 0..cast<USize>(count) {
+            if ak_ray_extension(&items[i],"VK_KHR_draw_indirect_count") { return true; }
+        }
+        return false;
+    }
+
     unsafe fn ak_vk_logical_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
         lights_size: U64, query: AkVkSurfaceQuery) -> AkVkStatus {
         let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture,lights_size,query);
@@ -279,7 +421,7 @@ native {
         let queues: Array<VkDeviceQueueCreateInfo,2> = array<Array<VkDeviceQueueCreateInfo,2>>(
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.queue_family,1,as_raw(borrowed_ptr(&priority))),
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
-        let mut names: Array<Ptr<U8>,7> = zero<Array<Ptr<U8>,7>>();
+        let mut names: Array<Ptr<U8>,8> = zero<Array<Ptr<U8>,8>>();
         let query_: VkRayQueryFeatures = VkRayQueryFeatures(1000348013,null<U8>(),1);
         let accel: VkAccelerationFeatures = VkAccelerationFeatures(1000150013,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&query_)))),1,0,0,0,0);
         let addr: VkAddressFeatures = VkAddressFeatures(1000257000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&accel)))),1,0,0);
@@ -323,6 +465,11 @@ native {
             names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_KHR_swapchain\0"));
             logical.enabledExtensionCount = logical.enabledExtensionCount+1;
         }
+        let mut counted: Bool = lights_size != 0 && ak_vk_visibility_support(api,device);
+        if counted {
+            names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_KHR_draw_indirect_count\0"));
+            logical.enabledExtensionCount = logical.enabledExtensionCount+1;
+        }
         // Chain optional FSR features ahead of the existing ray-query chain, preserving a clean fallback.
         let original: VkDeviceCreateInfo = logical;
         let mut storage: VkStorage16Features = VkStorage16Features(1000083000,null<U8>(),0,0,0,0);
@@ -363,10 +510,21 @@ native {
             created = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
                 as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
         }
+        if created != 0 && counted {
+            counted = false;
+            logical.enabledExtensionCount = logical.enabledExtensionCount-1;
+            created = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
+                as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
+        }
         if created != 0 { return AkVkStatus(created,"vkCreateDevice"); }
+        if counted {
+            device.adapter.draw_count = call_trusted(vkGetDeviceProcAddr,device.rt.get,device.logical,
+                data(utf8_bytes("vkCmdDrawIndexedIndirectCountKHR\0")));
+        }
         if device.rt.enabled && !ak_ray_load(&mut device.rt,device.logical) { return AkVkStatus(-1004,"Vulkan ray query entry points"); }
         call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.queue_family,0,
             as_raw(borrowed_ptr(&mut device.queue)));
+        ak_vk_cache_open(api,device.logical,device.adapter.physical,&mut device.cache);
         device.present = device.queue;
         if device.adapter.present_family != device.adapter.queue_family {
             call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.present_family,0,

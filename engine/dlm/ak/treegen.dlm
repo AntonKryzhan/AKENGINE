@@ -3,6 +3,206 @@ import ak.fbx
 import std.json
 
 native {
+    // Derived once per TGE1 resource. Only the raster path sees the extra
+    // indices. Collision, the ray BVH and the shadow caster keep source IDs.
+    record AkCrownBuild repr(C) {
+        nodes: Buffer<AkCrownCluster>; indices: Buffer<U32>; verts: Buffer<AkCrownVertex>;
+    }
+
+    fn ak_crown_triangle(out: &mut Buffer<U32>, base: U32, a: U32, b: U32, c: U32) -> Unit {
+        push(out,base+a); push(out,base+b); push(out,base+c);
+    }
+
+    // Folded leaves have two columns of quads sharing the middle rib.
+    // Keep all four outer corners, the atlas rectangle and the tip weights.
+    fn ak_crown_folded(mesh: &AkMesh, ids: &Buffer<U32>, node: &mut AkCrownCluster, build: &mut AkCrownBuild) -> Bool {
+        let pattern: Array<U32,12> = array<Array<U32,12>>(0,1,4,0,4,3,1,2,5,1,5,4);
+        let mut worst: F32 = 0.0;
+        for j in 0..(node.count/12) {
+            let start: USize = node.first+j*12;
+            let base: U32 = ids[start];
+            for k in 0..12 { if ids[start+k] != base+pattern[k] { return false; } }
+            for edge in 0..2 {
+                let left: USize = cast<USize>(base)+edge*3;
+                let a: AkMeshVertex = mesh.vertices[left];
+                let b: AkMeshVertex = mesh.vertices[left+1];
+                let c: AkMeshVertex = mesh.vertices[left+2];
+                if abs(a.u+c.u-2.0*b.u) > 0.001 || abs(a.v+c.v-2.0*b.v) > 0.001 { return false; }
+                let middle: AkVec3 = ak_geo_scale(ak_geo_add(a.position,c.position),0.5);
+                worst = ak_geo_max_scalar(worst,ak_geo_length_squared(ak_geo_subtract(b.position,middle)));
+            }
+        }
+        for j in 0..(node.count/12) {
+            let base: U32 = ids[node.first+j*12];
+            ak_crown_triangle(&mut build.indices,base,0,2,5);
+            ak_crown_triangle(&mut build.indices,base,0,5,3);
+        }
+        node.error = ak_geo_max_scalar(0.00001,sqrt(worst));
+        node.size = node.count/2;
+        return true;
+    }
+
+    record AkCrownCard repr(C) { base: U32; center: AkVec3; normal: AkVec3; area: F32; }
+    fn ak_crown_card(mesh: &AkMesh, base: U32) -> AkCrownCard {
+        let i: USize = cast<USize>(base);
+        let a: AkVec3 = mesh.vertices[i].position;
+        let b: AkVec3 = mesh.vertices[i+1].position;
+        let c: AkVec3 = mesh.vertices[i+2].position;
+        let d: AkVec3 = mesh.vertices[i+3].position;
+        let n: AkVec3 = ak_geo_cross(ak_geo_subtract(b,a),ak_geo_subtract(d,a));
+        let m: AkVec3 = ak_geo_cross(ak_geo_subtract(d,a),ak_geo_subtract(c,a));
+        let mid: AkVec3 = ak_geo_scale(ak_geo_add(ak_geo_add(a,b),ak_geo_add(c,d)),0.25);
+        let normal: AkVec3 = ak_geo_normalize(ak_geo_add(n,m),zero<AkVec3>());
+        return AkCrownCard(base,mid,normal,ak_geo_length(n)+ak_geo_length(m));
+    }
+
+    fn ak_crown_coord(value: F32) -> USize {
+        return cast<USize>(ak_math_clamp(floor(value),0.0,23.0));
+    }
+
+    // Pair within a 3-D cell only. Avoid mixing nearly perpendicular cards.
+    // The larger card supplies UVs, wind, colour and normals. Its two triangles
+    // grow by sqrt(combined area / source area), at most sqrt(2).
+    fn ak_crown_merge(mesh: &AkMesh, a: AkCrownCard, b: AkCrownCard, build: &mut AkCrownBuild,
+        node: &mut AkCrownCluster) -> U32 {
+        let mut source: AkCrownCard = a;
+        if b.area > a.area { source = b; }
+        let pos: AkVec3 = ak_geo_scale(ak_geo_add(ak_geo_scale(a.center,a.area),ak_geo_scale(b.center,b.area)),1.0/(a.area+b.area));
+        let ratio: F32 = sqrt((a.area+b.area)/source.area);
+        let index: U32 = cast<U32>(len(&mesh.vertices)+len(&build.verts));
+        let mut growth: F32 = 0.0;
+        for i in 0..4 {
+            let id: USize = cast<USize>(source.base)+i;
+            let mut v: AkMeshVertex = mesh.vertices[id];
+            let offset: AkVec3 = ak_geo_subtract(v.position,source.center);
+            v.position = ak_geo_add(pos,ak_geo_scale(offset,ratio));
+            node.bounds = ak_geo_expand(node.bounds,v.position);
+            growth = ak_geo_max_scalar(growth,ak_geo_length_squared(offset));
+            push(&mut build.verts,AkCrownVertex(v,mesh.canopy.tint[id],mesh.canopy.wind[id]));
+        }
+        let shift: F32 = ak_geo_length(ak_geo_subtract(a.center,b.center))*source.area/(a.area+b.area);
+        node.error = ak_geo_max_scalar(node.error,shift+sqrt(growth)*(ratio-1.0));
+        return index;
+    }
+
+    fn ak_crown_voxels(mesh: &AkMesh, ids: &Buffer<U32>, node: &mut AkCrownCluster, build: &mut AkCrownBuild) -> Unit {
+        let cards: USize = node.count/6;
+        let pattern: Array<U32,6> = array<Array<U32,6>>(0,1,3,0,3,2);
+        for j in 0..cards {
+            let at: USize = node.first+j*6;
+            for k in 0..6 { if ids[at+k] != ids[at]+pattern[k] { return; } }
+        }
+        let low: AkVec3 = mesh.bounds.minimum;
+        let size: AkVec3 = ak_geo_size(mesh.bounds);
+        let span: F32 = ak_geo_max_scalar(size.y,ak_geo_max_scalar(size.x,size.z));
+        if span <= 0.0001 { return; }
+        let mut grid: Buffer<U32> = buffer<U32>(13824);
+        let mut leaves: Buffer<AkCrownCard> = buffer<AkCrownCard>(cards);
+        let mut keep: Buffer<U32> = buffer<U32>(cards);
+        let before: USize = len(&build.verts);
+        let full: AkAabb = node.bounds;
+        for j in 0..cards {
+            let a: AkCrownCard = ak_crown_card(mesh,ids[node.first+j*6]);
+            leaves[j] = a;
+            keep[j] = a.base+1;
+            if a.area <= 0.00000001 { continue; }
+            let p: AkVec3 = ak_geo_scale(ak_geo_subtract(a.center,low),24.0/span);
+            let cell: USize = ak_crown_coord(p.x)+24*ak_crown_coord(p.y)+576*ak_crown_coord(p.z);
+            let other: USize = cast<USize>(grid[cell]);
+            if other != 0 {
+                let b: AkCrownCard = leaves[other-1];
+                if abs(ak_geo_dot(a.normal,b.normal)) >= 0.45 && ak_geo_min_scalar(a.area,b.area) >= 0.4*ak_geo_max_scalar(a.area,b.area) {
+                    keep[other-1] = ak_crown_merge(mesh,a,b,build,node)+1;
+                    keep[j] = 0;
+                    grid[cell] = 0;
+                    continue;
+                }
+            }
+            grid[cell] = cast<U32>(j+1);
+        }
+        // A sparse crown gains nothing from another indirect draw.
+        if (len(&build.verts)-before)*2 < cards {
+            resize(&mut build.verts,before);
+            node.bounds = full; node.error = 0.0;
+            return;
+        }
+        for j in 0..cards {
+            if keep[j] == 0 { continue; }
+            let base: U32 = keep[j]-1;
+            ak_crown_triangle(&mut build.indices,base,0,1,3);
+            ak_crown_triangle(&mut build.indices,base,0,3,2);
+        }
+        node.size = len(&build.indices)-node.coarse;
+        node.error = ak_geo_max_scalar(0.00001,node.error);
+    }
+
+    fn ak_crown_section(mesh: &AkMesh, ids: &Buffer<U32>, part: AkMeshRange, section: USize, level: USize,
+        build: &mut AkCrownBuild) -> Unit {
+        if part.count < 1152 || len(&build.nodes) >= 256 { return; }
+        let kind: U32 = mesh.canopy.tint[cast<USize>(ids[part.first])] >> 30;
+        if kind != 1 && kind != 2 { return; }
+        let folded: Bool = kind == 1 && level == 0 && part.count%12 == 0;
+        let voxels: Bool = kind == 1 && level == len(&mesh.levels) && part.count%6 == 0;
+        let mut limit: USize = 24576;
+        if level != 0 { limit = 49152; }
+        if voxels { limit = 24576; }
+        if part.count <= limit && !folded && !voxels { return; }
+        if len(&build.nodes)+(part.count+limit-1)/limit > 256 { return; }
+        let mut first: USize = part.first;
+        let end: USize = first+part.count;
+        while first < end {
+            let mut count: USize = end-first;
+            if count > limit { count = limit; }
+            let mut node: AkCrownCluster = AkCrownCluster(section,level,first,count,ak_geo_empty_aabb(),len(&build.indices),0,0.0);
+            let mut normal2: F32 = 1.0;
+            for j in first..(first+count) {
+                let v: AkMeshVertex = mesh.vertices[cast<USize>(ids[j])];
+                node.bounds = ak_geo_expand(node.bounds,v.position);
+                normal2 = ak_geo_max_scalar(normal2,ak_geo_length_squared(v.normal));
+            }
+            if len(&build.indices)+count <= 2097152 {
+                let mut done: Bool = false;
+                if folded && count >= 12 { done = ak_crown_folded(mesh,ids,&mut node,build); }
+                if !done && voxels && count >= 1152 && len(&build.verts)+count/3 <= 131072 {
+                    ak_crown_voxels(mesh,ids,&mut node,build);
+                }
+            }
+            // Bound both bend and flutter in the same local space as instanceTransform.
+            let drift: F32 = mesh.canopy.strength*(0.291*ak_geo_min_scalar(1.0,mesh.canopy.height*0.55)+
+                mesh.canopy.flutter*(0.29*sqrt(normal2)+0.11))+0.0001;
+            let pad: AkVec3 = AkVec3(drift,drift,drift);
+            node.bounds.minimum = ak_geo_subtract(node.bounds.minimum,pad);
+            node.bounds.maximum = ak_geo_add(node.bounds.maximum,pad);
+            push(&mut build.nodes,node);
+            first = first+count;
+        }
+    }
+
+    fn ak_crown_build(mesh: &mut AkMesh) -> Unit {
+        let mut b: AkCrownBuild = zero<AkCrownBuild>();
+        for s in 0..len(&mesh.ranges) {
+            ak_crown_section(&*mesh,&mesh.indices,mesh.ranges[s],s,0,&mut b);
+            for j in 0..len(&mesh.levels) {
+                let lod: &AkMeshLod = &mesh.levels[j];
+                ak_crown_section(&*mesh,&lod.indices,lod.ranges[s],s,j+1,&mut b);
+            }
+        }
+        // Keep the parent bounds conservative without changing the radius
+        // used for LOD, physics, ray geometry or shadow selection.
+        let mut pad: F32 = 0.21;
+        for j in 0..len(&b.nodes) {
+            let a: AkVec3 = ak_geo_subtract(mesh.bounds.minimum,b.nodes[j].bounds.minimum);
+            let z: AkVec3 = ak_geo_subtract(b.nodes[j].bounds.maximum,mesh.bounds.maximum);
+            pad = ak_geo_max_scalar(pad,ak_geo_max_scalar(a.x,z.x));
+            pad = ak_geo_max_scalar(pad,ak_geo_max_scalar(a.y,z.y));
+            pad = ak_geo_max_scalar(pad,ak_geo_max_scalar(a.z,z.z));
+        }
+        mesh.canopy.padding = pad;
+        mesh.canopy.crown = move b.nodes;
+        mesh.canopy.reduced = move b.indices;
+        mesh.canopy.splats = move b.verts;
+    }
+
     // TGE1 planes are little endian and can start at any byte after the JSON header.
     fn ak_tree_float(data_: Slice<U8>, at: USize) -> F32 { return from_bits<F32>(ak_image_le32(data_,at)); }
     fn ak_tree_vec(data_: Slice<U8>, at: USize) -> AkVec3 {
@@ -102,15 +302,24 @@ native {
                 if w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > (len(data_)-out.offset)/4 ||
                     w*h > (268435456-out.materials.bytes)/4 { return false; }
                 let mut pixels: Buffer<U32> = buffer<U32>(w*h);
-                for i in 0..w*h {
-                    let mut rgba: U32 = ak_image_le32(data_,out.offset+i*4);
-                    if m == 2 {
-                        // Keep authored occlusion (R) and roughness (G). The
-                        // metallic channel stays zero for these dielectrics.
-                        if kind != 0 { rgba = (rgba & U32(65535)) | U32(0xff000000); }
-                        else { rgba = (rgba & U32(65280)) | U32(0xff0000ff); }
-                    }
-                    pixels[i] = rgba;
+                // Keep authored occlusion and roughness on foliage. Load bytes
+                // before the bitcast because the JSON prefix is unaligned.
+                let mut keep: U32 = 4294967295;
+                let mut fill: U32 = 0;
+                if m == 2 {
+                    keep = 65535; fill = U32(0xff000000);
+                    if kind == 0 { keep = 65280; fill = U32(0xff0000ff); }
+                }
+                let mask: Simd<U32,16> = simd_splat(keep);
+                let flag: Simd<U32,16> = simd_splat(fill);
+                let blocks: USize = (w*h)/16;
+                for b in 0..blocks {
+                    let bytes: Simd<U8,64> = simd_load(&data_,out.offset+b*64);
+                    let rgba: Simd<U32,16> = simd_bitcast(bytes);
+                    simd_store(&mut pixels,b*16,(rgba & mask) | flag);
+                }
+                for i in (blocks*16)..(w*h) {
+                    pixels[i] = (ak_image_le32(data_,out.offset+i*4) & keep) | fill;
                 }
                 out.offset = out.offset+w*h*4;
                 let mut image: AkTexture = ak_texture_build_semantic(AkImage(w,h,move pixels,true),&linear,m != 0,m == 1);
@@ -156,7 +365,15 @@ native {
         }
         let first: USize = len(&level.indices);
         resize(&mut level.indices,first+count);
-        for i in 0..count {
+        let limit: Simd<U32,16> = simd_splat(cast<U32>(n));
+        let offset: Simd<U32,16> = simd_splat(cast<U32>(base));
+        for b in 0..(count/16) {
+            let bytes: Simd<U8,64> = simd_load(&data_,at+n*48+b*64);
+            let indices: Simd<U32,16> = simd_bitcast(bytes);
+            if mask_any(indices >= limit) { return false; }
+            simd_store(&mut level.indices,first+b*16,indices+offset);
+        }
+        for i in (count-count%16)..count {
             let index: U32 = ak_image_le32(data_,at+n*48+i*4);
             if cast<USize>(index) >= n { return false; }
             level.indices[first+i] = cast<U32>(base)+index;
@@ -164,6 +381,64 @@ native {
         level.ranges[mat] = AkMeshRange(first,count,mat);
         out.offset = at+n*48+count*4;
         return true;
+    }
+
+    // These tags and quantized root offsets follow meadowTransform. Keep the
+    // original ranges intact, including equal-depth order and shared indices.
+    fn ak_meadow_kind(wind: U32) -> U32 {
+        let tag: U32 = wind >> 24;
+        if tag <= 5 { return 3; }
+        if tag <= 20 { return 4; }
+        if tag >= 222 { return 5; }
+        return 6;
+    }
+
+    fn ak_meadow_runs(mesh: &AkMesh, indices: &Buffer<U32>, level: USize, out: &mut Buffer<AkMeadowCluster>) -> Bool {
+        if len(indices) == 0 || len(indices)%3 != 0 { return false; }
+        let mut run: AkMeadowCluster = zero<AkMeadowCluster>();
+        for i in 0..(len(indices)/3) {
+            let first: USize = i*3;
+            let mut kind: U32 = 0;
+            let mut roots: AkAabb = ak_geo_empty_aabb();
+            let mut reach: F32 = 0.0;
+            for j in 0..3 {
+                let v: USize = cast<USize>(indices[first+j]);
+                let w: U32 = mesh.canopy.wind[v];
+                if j == 0 { kind = ak_meadow_kind(w); }
+                else if kind != ak_meadow_kind(w) { return false; }
+                let x: F32 = (cast<F32>(w & 255)-128.0)*0.007;
+                let z: F32 = (cast<F32>((w >> 8) & 255)-128.0)*0.007;
+                let p: AkVec3 = mesh.vertices[v].position;
+                roots = ak_geo_expand(roots,AkVec3(p.x-x,p.y,p.z-z));
+                reach = ak_geo_max_scalar(reach,x*x+z*z);
+            }
+            let joined: AkAabb = ak_geo_union(run.roots,roots);
+            let span: AkVec3 = ak_geo_size(joined);
+            // Dense blades come from local Studio tiles. Broad strips and
+            // dispersed reeds instead share a single range per material run.
+            if run.kind != kind || (kind <= 4 && (span.x > 2.5 || span.z > 2.5 || run.count >= 18432)) {
+                if run.count != 0 { push(out,run); }
+                if len(out) >= 128 { return false; }
+                run = AkMeadowCluster(first,3,level,kind,roots,reach);
+            } else {
+                run.count = run.count+3;
+                run.roots = joined;
+                run.reach = ak_geo_max_scalar(run.reach,reach);
+            }
+        }
+        push(out,run);
+        return true;
+    }
+
+    fn ak_meadow_clusters(mesh: &mut AkMesh) -> Unit {
+        if len(&mesh.ranges) != 1 || len(&mesh.indices) < 768 { return; }
+        let mut runs: Buffer<AkMeadowCluster> = buffer<AkMeadowCluster>(0);
+        if !ak_meadow_runs(&*mesh,&mesh.indices,0,&mut runs) { return; }
+        for i in 0..len(&mesh.levels) {
+            if !ak_meadow_runs(&*mesh,&mesh.levels[i].indices,i+1,&mut runs) { return; }
+        }
+        for i in 0..len(&runs) { runs[i].reach = sqrt(runs[i].reach); }
+        mesh.canopy.meadow = move runs;
     }
 
     fn ak_treegen_load(data_: Slice<U8>) -> AkGlModel {
@@ -213,8 +488,12 @@ native {
             if !is_finite(pad) || pad < 0.0 || pad > 1000.0 { return move out; }
             out.mesh.bounds.minimum.y = out.mesh.bounds.minimum.y-pad;
             out.mesh.bounds.maximum.y = out.mesh.bounds.maximum.y+pad;
+            ak_meadow_clusters(&mut out.mesh);
         }
-        if !out.mesh.canopy.ground_cover { ak_tree_exposure(&mut out.mesh); }
+        if !out.mesh.canopy.ground_cover {
+            ak_tree_exposure(&mut out.mesh);
+            ak_crown_build(&mut out.mesh);
+        }
         out.mesh.canopy.key = ak_asset_hash(data_,U64(0x5645473300000001)) | U64(1);
         out.status = 0;
         return move out;

@@ -25,10 +25,20 @@ native {
     record AkMeshLod repr(C) {
         indices: Buffer<U32>; ranges: Buffer<AkMeshRange>; error: F32;
     }
+    record AkMeadowCluster repr(C) {
+        first: USize; count: USize; level: USize; kind: U32; roots: AkAabb; reach: F32;
+    }
+    record AkCrownVertex repr(C) { point: AkMeshVertex; tint: U32; wind: U32; }
+    record AkCrownCluster repr(C) {
+        section: USize; level: USize; first: USize; count: USize; bounds: AkAabb;
+        coarse: USize; size: USize; error: F32;
+    }
     record AkCanopy repr(C) {
+        crown: Buffer<AkCrownCluster>; reduced: Buffer<U32>; splats: Buffer<AkCrownVertex>;
         key: U64; ground_cover: Bool; height: F32; strength: F32; direction: F32; speed: F32; flutter: F32; hz: F32;
         transmission: F32; underside: U32;
         below: Array<F32,8>; tint: Buffer<U32>; wind: Buffer<U32>; capsules: Buffer<AkPlantCapsule>;
+        meadow: Buffer<AkMeadowCluster>; padding: F32;
     }
     record AkTerrainBlock repr(C) { bounds: AkAabb; first: USize; count: USize; }
     record AkTerrainPatch repr(C) {

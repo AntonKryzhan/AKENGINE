@@ -1,6 +1,7 @@
 module ak.terrain
 import ak.shader_graph
 import ak.transform
+import ak.text
 
 native {
     record AkForestDynamics repr(C) {
@@ -39,13 +40,25 @@ native {
         return r;
     }
 
+    // Copy full cache lines. Terrain masks and (cells+1)^2 grids usually
+    // have a partial final block, including the last row of 257x257 tiles.
+    fn ak_land_words(src: &Buffer<U32>) -> Buffer<U32> {
+        let mut dst: Buffer<U32> = buffer<U32>(len(src));
+        let blocks: USize = len(src)/16;
+        for b in 0..blocks {
+            let v: Simd<U32,16> = simd_load(src,b*16);
+            simd_store(&mut dst,b*16,v);
+        }
+        for i in (blocks*16)..len(src) { dst[i] = src[i]; }
+        return move dst;
+    }
+
     fn ak_land_layer_copy(src: &AkLandLayer) -> AkLandLayer {
         let mut dst: AkLandLayer = zero<AkLandLayer>();
         dst.channel = src.channel; dst.repeats = src.repeats;
-        resize(&mut dst.pixels,len(&src.pixels)); resize(&mut dst.mask,len(&src.mask)); resize(&mut dst.pbr,len(&src.pbr));
-        for i in 0..len(&src.pixels) { dst.pixels[i] = src.pixels[i]; }
-        for i in 0..len(&src.mask) { dst.mask[i] = src.mask[i]; }
-        for i in 0..len(&src.pbr) { dst.pbr[i] = src.pbr[i]; }
+        dst.pixels = ak_land_words(&src.pixels);
+        dst.pbr = ak_land_words(&src.pbr);
+        dst.mask = ak_text_copy(slice(&src.mask,0,len(&src.mask)));
         return move dst;
     }
     // Slots 1..20 hold trees, 21..40 ground cover. Only occupied slots
@@ -106,9 +119,13 @@ native {
 
     fn ak_terrain_copy(t: &AkTerrain) -> AkTerrain {
         let mut h: Buffer<F32> = buffer<F32>(len(&t.heights));
-        for i in 0..len(&h) { h[i] = t.heights[i]; }
-        let mut paint: Buffer<U32> = buffer<U32>(len(&t.paint));
-        for i in 0..len(&paint) { paint[i] = t.paint[i]; }
+        let blocks: USize = len(&h)/16;
+        for b in 0..blocks {
+            let v: Simd<F32,16> = simd_load(&t.heights,b*16);
+            simd_store(&mut h,b*16,v);
+        }
+        for i in (blocks*16)..len(&h) { h[i] = t.heights[i]; }
+        let paint: Buffer<U32> = ak_land_words(&t.paint);
         let mut nodes: Buffer<AkLandNode> = buffer<AkLandNode>(len(&t.nodes));
         for i in 0..len(&nodes) { nodes[i] = t.nodes[i]; }
         let mut layers: Buffer<AkLandLayer> = buffer<AkLandLayer>(0);
@@ -124,7 +141,8 @@ native {
     }
 
     fn ak_terrain_sample(t: &AkTerrain, x: F32, z: F32) -> AkTerrainPoint {
-        if t.cells == 0 || !is_finite(x) || !is_finite(z) || abs(x) > t.span*0.5 || abs(z) > t.span*0.5 { return zero<AkTerrainPoint>(); }
+        if !ak_terrain_valid(t.cells,t.span) || len(&t.heights) != (t.cells+1)*(t.cells+1) ||
+            !is_finite(x) || !is_finite(z) || abs(x) > t.span*0.5 || abs(z) > t.span*0.5 { return zero<AkTerrainPoint>(); }
         let scale: F32 = cast<F32>(t.cells)/t.span;
         let u: F32 = (x+t.span*0.5)*scale;
         let v: F32 = (z+t.span*0.5)*scale;
@@ -483,6 +501,7 @@ native {
         let u: F32 = (x+t.span*0.5)*scale;
         let v: F32 = (z+t.span*0.5)*scale;
         let reach: F32 = radius*scale;
+        if !(reach > 0.0) { return false; }
         let l: USize = cast<USize>(ak_math_clamp(floor(u-reach),0.0,cast<F32>(t.cells)));
         let r: USize = cast<USize>(ak_math_clamp(ceil(u+reach),0.0,cast<F32>(t.cells)))+1;
         let a: USize = cast<USize>(ak_math_clamp(floor(v-reach),0.0,cast<F32>(t.cells)));

@@ -4,6 +4,32 @@
 
 Player keeps `--visibility reference` by default. `cpu` packs instance data with SIMD and the worker pool. `shared` and `subgroup` compact draw lists in the existing Vulkan graph. `auto` samples GPU timings per frame slot. Regenerate the two modules with `scripts/compile_visibility.py` and the pinned SDK. Run `tools/s10probe/s10.py` with the previous and current Player for fixed-camera comparisons. Software Vulkan parity does not establish hardware performance.
 
+## FX13–FX15 · Vulkan scene uploads, visibility and pipeline reuse
+
+FX13 keeps immutable canopy blocks, pine atlases, rig weights and morph tables in the fenced scene buffer. Instance pages use an exact SIMD comparison of packed transforms. A new device allocation, layout change or failed submission invalidates reuse. Camera movement inside a 1024 m cell can reuse unchanged RT instances, including their TLAS transforms. Rays convert between view space and the current cell in the shader.
+
+FX14 selects the subgroup visibility shader when the Vulkan device supports the required compute operations. Eligible opaque batches use an ordered scan and VK_KHR_draw_indirect_count. The fixed-count path remains available and transparency keeps the authored order. Profiles export waveVisibility, countedCalls, countedSlots and packetSavedBytes. Counted slots measure candidate capacity before compaction.
+
+FX15 persists validated pipeline data under AKEngine/Vulkan in the local application cache. A missing, incompatible or corrupt entry starts cold. The single-slot player may collect a CPU scene packet while the previous frame is pending. Device writes, history advancement and image acquisition remain fence ordered. No scene or material conversion is required.
+
+Run vtprobe --surface, shadowprobe --rt and --rtgi, tools/gpuprobe/test_gpu.py and the pipeline cache probe in tools/gpuprobe/dlm/cache.dlm. Rebuild visibility with scripts/compile_akari.py and the ray variants with scripts/compile_fx9.py.
+
+## ST1 · Stability and CPU cost on FX12
+
+Sky, LUT and camera shot edits keep reversible field changes alongside the existing Post FX history. Structural edits still retain full snapshots. The FSR number field accepts legacy weights and rounds mode entries. Terrain sampling rejects incomplete grids and brushes with a zero effective radius.
+
+Pending resource releases are coalesced, paused streaming lanes resume when their budgets return and loose reads skip unused digests. Scene and package verification stay active. Vulkan retries retire an acquired chain after failed recording, refresh each texture slot once and reserve bounded space for growing frame buffers. SIMD covers terrain and byte copies, TGE1 map and index import, alpha masks and mapped U32 uploads.
+
+Run tools/streamingprobe/dlm/streamprobe.dlm from the repository root. Additional regression coverage lives in veg8probe/stability, fx9probe/postswitch, fx9probe/switchbench with the scene path and --sky, workspaceprobe --land and vtprobe --surface. No scene or asset conversion is required.
+
+## FX12 · Clustered TreeGen foliage on FX11
+
+Vulkan Deferred uses Graphics → Graphics → Meshlets and Graphics → Quality → LOD error (px). The default budget is 1.5 render pixels. Lower values retain more detail. The budget also affects terrain. Use --no-meshlets to compare the original draws. Keep multi-draw indirect enabled where supported.
+
+The TGE1 loader builds per-species clusters from ordered material ranges. The GPU first selects an authored level per instance, then tests its clusters against the frustum and available Hi-Z. Fine and coarse alternatives share wind-expanded bounds and a projected error test. Folded leaf cards reuse the corners. On the last mesh tier, compatible leaves within a 24³ grid cell can share an area-preserving textured quad. Error estimates use rest geometry. This uses triangle rasterization and the existing impostor atlas. No voxel rasterizer, virtual geometry pages or branch micro-instancing are required. Custom topology keeps its original triangles. The Meadow path accounts for plant fade, terrain height and submerged roots. Extra geometry and cached attributes trade memory for less work per frame. The original shadow, ray and collision geometry stays independent.
+
+No project, scene or asset conversion is needed. The visibility module is embedded by the ak_visibility.comp entry in scripts/compile_veg8.py. Run tools/vegetationprobe/dlm on Oak.treegen and tools/veg8probe/dlm/skyprobe.dlm on Meadow.treegen. For cooked Alderwater run python projects/Alderwater/check_fx12.py GAME PLAYER --baseline FX11_PLAYER --frames 24 --out results. Omitting --baseline compares Meshlets off and on in the same binary. The fixed views use 1280 × 720 with virtual textures and FSR off. Oak keeps shadows. Compare visibleTriangles, vkPeak and medianGpuMs separately.
+
 ## FX11 · Vegetation stability and ray reflections
 
 The Vulkan path filters meadow coverage at the raster footprint, damps undersampled ground and leaf detail, and preserves ambient and local lighting on Forward+ grass. Film tonemapping limits high-contrast vegetation spikes before sharpening. Contact shadows, AKARI, RTGI and reflections use consistent sample offsets with FSR. Water uses its own surface depth for temporal reconstruction. The direct editor view softens sparse selection edges and allows up to four refinement frames at rest.

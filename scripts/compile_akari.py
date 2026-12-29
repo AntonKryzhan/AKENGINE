@@ -15,6 +15,8 @@ def emit(source, name, caller, module=None, define=None, collection=None, ray=Fa
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / "shader.spv"
         flags = ["-D" + define, "-g0"] if define else ["-Os"]
+        if define == "AK_VIS_WAVE":
+            flags = ["--target-env", "vulkan1.1", "-Os", "-D" + define]
         if ray:
             variant = "-DAK_RAY_COMPOSITE" if source == "ak_film.frag" else "-DAK_RAY"
             flags = ["--target-env", "vulkan1.2", "--glsl-version", "460", variant, "-g0"]
@@ -23,7 +25,8 @@ def emit(source, name, caller, module=None, define=None, collection=None, ray=Fa
         flags.extend("-D" + flag for flag in extra_defines)
         subprocess.run(["glslangValidator", "-V", *flags, source, "-o", str(binary)],
                        cwd=root / "assets/shaders", check=True)
-        subprocess.run(["spirv-val", "--target-env", "vulkan1.2" if ray else "vulkan1.0", str(binary)], check=True)
+        target = "vulkan1.2" if ray else "vulkan1.1" if define == "AK_VIS_WAVE" else "vulkan1.0"
+        subprocess.run(["spirv-val", "--target-env", target, str(binary)], check=True)
         data = binary.read_bytes()
     size = len(data) // 4
     words = struct.unpack(f"<{size}I", data)
@@ -47,6 +50,8 @@ def emit(source, name, caller, module=None, define=None, collection=None, ray=Fa
     modules[path], count = re.subn(r"Array<U32,\d+>(?= = " + function + r"\(\))", kind, text)
     assert count == 1
     print(name, size)
+    if name == "visibility":
+        emit(source, "visibility_wave", caller, module, define="AK_VIS_WAVE", collection=collection)
 
 
 def visibility():

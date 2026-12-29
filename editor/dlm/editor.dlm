@@ -550,7 +550,7 @@ native {
         if !args.headless && !app.quit {
             status = ak_editor_window(&mut app,&mut canvas,&mut target);
             ak_editor_event("Editor window closed",status);
-        }
+        } else if len(&target.gpu.live) != 0 { ak_view_attach(&mut target,zero<Array<USize,5>>()); }
         if app.play.active && !ak_play_stop(&mut app.play,&mut app.doc,false) { return 1; }
         if status == 0 && !ak_prof_save(&app.perf,slice(&args.trace,0,len(&args.trace))) { return 1; }
         return status;

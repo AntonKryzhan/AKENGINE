@@ -5,8 +5,12 @@ import ak.vk_vfx_shaders
 import ak.vk_volume_shader
 
 native {
-    unsafe fn ak_vk_compute_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,17165> = ak_vk_visibility_shader();
+    unsafe fn ak_vk_compute_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle, waves: Bool) -> AkVkStatus {
+        if waves {
+            let fast: Array<U32,32203> = ak_vk_visibility_wave_shader();
+            return ak_vk_compute_program(api,target,binding,slice(&fast,0,len(&fast)));
+        }
+        let code: Array<U32,25286> = ak_vk_visibility_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
@@ -39,7 +43,7 @@ native {
         let name: Slice<U8> = utf8_bytes("main\0");
         let stage: VkPipelineShaderStageCreateInfo = VkPipelineShaderStageCreateInfo(18,null<U8>(),0,32,target.vertex,data(name),null<U8>());
         let info: VkComputePipelineCreateInfo = VkComputePipelineCreateInfo(29,null<U8>(),0,stage,target.layout,ak_vk_null(),-1);
-        let result: I32 = call_trusted(vkCreateComputePipelines,api.createComputePipelines,target.logical,ak_vk_null(),1,
+        let result: I32 = call_trusted(vkCreateComputePipelines,api.createComputePipelines,target.logical,target.pipeline_cache,1,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(&mut target.pipeline)));
         return AkVkStatus(result,"vkCreateComputePipelines");
     }

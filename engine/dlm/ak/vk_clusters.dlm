@@ -4,7 +4,7 @@ import ak.vk_instances
 native {
     record AkGpuEmit repr(C) {
         source: USize; count: USize; choices: USize; command: USize; visible: USize; first: USize;
-        range: AkGpuRange; lod: USize; masks: Bool; cluster: Bool; bounds: AkAabb;
+        range: AkGpuRange; lod: USize; masks: Bool; cluster: Bool; bounds: AkAabb; detail: U32; error: F32;
     }
     record AkGpuStream repr(C) { jobs: Buffer<AkGpuEmit>; pairs: USize; clusters: USize; }
 
@@ -84,8 +84,14 @@ native {
         let mut keys: Buffer<U32> = buffer<U32>(n);
         let mut scratch: Buffer<USize> = buffer<USize>(n);
         for i in 0..n {
-            let p: AkVec3 = bucket.objects[i].caster.origin;
-            keys[i] = ak_grass_spread(origin.x+cast<F64>(p.x)) | (ak_grass_spread(origin.z+cast<F64>(p.z)) << 1);
+            // Keep exact four-metre boundaries stable across independent views.
+            let item: &AkGpuObject = &bucket.objects[i];
+            if item.cell_space {
+                keys[i] = ak_grass_spread(cast<F64>(item.cell_origin.x)) | (ak_grass_spread(cast<F64>(item.cell_origin.z)) << 1);
+            } else {
+                let p: AkVec3 = item.caster.origin;
+                keys[i] = ak_grass_spread(origin.x+cast<F64>(p.x)) | (ak_grass_spread(origin.z+cast<F64>(p.z)) << 1);
+            }
             g.order[i] = i;
         }
         for pass_ in 0..4 {
@@ -142,7 +148,7 @@ native {
     }
 
     fn ak_gpu_tiles(packet: &mut AkGpuPacket, group: USize, objects: USize, count: USize, choices: USize,
-        mesh: &AkMesh, index: USize, levels: USize, mode: U32, stride: USize) -> USize {
+        mesh: &AkMesh, index: USize, levels: USize, mode: U32, stride: USize, largest: F32) -> USize {
         let e: AkVec3 = ak_geo_extents(mesh.bounds);
         let low: F32 = ak_gpu_lod_error(mesh,index,1);
         let mut high: F32 = ak_gpu_lod_error(mesh,index,2);
@@ -159,6 +165,15 @@ native {
             if stride != 0 { packet.words[at+3] = cast<U32>(choices+i*2); }
             packet.words[at+15] = cast<U32>(stride);
             packet.words[at+4] = bits(low); packet.words[at+5] = bits(high);
+            if mode == 4 {
+                let mut pad: F32 = 0.21;
+                if (packet.words[objects+11] & U32(2)) != 0 { pad = ak_geo_max_scalar(pad,mesh.canopy.padding); }
+                packet.words[at+4] = bits(pad);
+                if pad > 0.22 && packet.words[at+7] == 1 {
+                    let r: F32 = from_bits<F32>(packet.words[at+14]);
+                    packet.words[at+14] = bits(r+1.733*largest*(pad-0.22));
+                }
+            }
             packet.words[at+6] = mode;
             packet.words[at+8] = bits(e.x); packet.words[at+9] = bits(e.y); packet.words[at+10] = bits(e.z);
         }
@@ -179,6 +194,108 @@ native {
             range.count = cast<U32>(span.count);
         }
         return range;
+    }
+
+    // Expand only the selected patch tier. A contiguous run and its root
+    // bounds are shared by all instances, including the short final tile.
+    fn ak_gpu_meadow_emit(packet: &mut AkGpuPacket, stream: &mut AkGpuStream, mesh: &AkMesh,
+        geometry: AkGpuGeometry, section: USize, objects: USize, count: USize, choices: USize, stride: USize) -> AkGpuCall {
+        let runs: &Buffer<AkMeadowCluster> = &mesh.canopy.meadow;
+        let n: USize = len(runs);
+        if section != 0 || count == 0 || count > 2048 || n == 0 || n > 128 || len(&mesh.ranges) != 1 ||
+            geometry.levels != 1+len(&mesh.levels) || stream.pairs+n*count > 2097152 { return zero<AkGpuCall>(); }
+        let start: USize = len(&packet.words);
+        let list: USize = start+n*5;
+        let finish: USize = list+n*count;
+        if finish > 268435455 { return zero<AkGpuCall>(); }
+        let mut expected: USize = 0;
+        let mut level: USize = 0;
+        for i in 0..n {
+            let run: AkMeadowCluster = (*runs)[i];
+            if level >= geometry.levels || run.level != level || run.first != expected || run.count == 0 { return zero<AkGpuCall>(); }
+            expected = expected+run.count;
+            if expected == cast<USize>(geometry.ranges[level].count) { level = level+1; expected = 0; }
+        }
+        if level != geometry.levels || expected != 0 { return zero<AkGpuCall>(); }
+        resize(&mut packet.words,finish);
+        stream.pairs = stream.pairs+n*count;
+        stream.clusters = stream.clusters+n;
+        for i in 0..n {
+            let run: AkMeadowCluster = (*runs)[i];
+            let mut range: AkGpuRange = geometry.ranges[run.level];
+            range.first = range.first+cast<U32>(run.first);
+            range.count = cast<U32>(run.count);
+            let mut lod: USize = run.level;
+            if lod >= 3 { lod = lod+2; }
+            push(&mut stream.jobs,AkGpuEmit(objects,count,choices+stride*run.level,start+i*5,list+i*count,
+                i*count,range,lod,stride != 0,true,run.roots,run.kind,run.reach));
+        }
+        return AkGpuCall(start,list,objects,cast<U32>(count),n,0);
+    }
+
+    // Keep one indirect array per original material. Each authored tier is
+    // either complete or fully covered by ordered children. A signed error
+    // selects one member of each fine/coarse pair in the visibility shader.
+    fn ak_gpu_crown_emit(packet: &mut AkGpuPacket, stream: &mut AkGpuStream, mesh: &AkMesh,
+        geometry: AkGpuGeometry, section: USize, objects: USize, count: USize, choices: USize, stride: USize) -> AkGpuCall {
+        let nodes: &Buffer<AkCrownCluster> = &mesh.canopy.crown;
+        let real: USize = 1+len(&mesh.levels);
+        if count == 0 || count > 2048 || section >= len(&mesh.ranges) || len(nodes) == 0 ||
+            geometry.levels < real || real > 8 { return zero<AkGpuCall>(); }
+        let mut first: Array<USize,9> = zero<Array<USize,9>>();
+        let mut sizes: Array<USize,9> = zero<Array<USize,9>>();
+        let mut jobs: USize = geometry.levels;
+        let mut active: USize = 0;
+        for i in 0..len(nodes) {
+            let node: AkCrownCluster = (*nodes)[i];
+            if node.section != section { continue; }
+            let k: USize = node.level;
+            if k >= real || node.count == 0 || node.coarse+node.size > len(&mesh.canopy.reduced) { return zero<AkGpuCall>(); }
+            if sizes[k] == 0 { first[k] = i; jobs = jobs-1; }
+            sizes[k] = sizes[k]+1;
+            jobs = jobs+1;
+            active = active+1;
+            if node.size != 0 { jobs = jobs+1; active = active+1; }
+        }
+        if active == 0 || stream.pairs+active*count > 2097152 { return zero<AkGpuCall>(); }
+        let start: USize = len(&packet.words);
+        let list: USize = start+jobs*5;
+        let finish: USize = list+jobs*count;
+        if finish > 268435455 { return zero<AkGpuCall>(); }
+        resize(&mut packet.words,finish);
+        stream.pairs = stream.pairs+active*count;
+        stream.clusters = stream.clusters+active;
+        let coarse: U32 = geometry.ranges[real].first-cast<U32>(len(&mesh.canopy.reduced));
+        let mut j: USize = 0;
+        for k in 0..geometry.levels {
+            let plane: USize = choices+stride*k;
+            let mut lod: USize = k;
+            if k >= 3 { lod = k+2; }
+            if sizes[k] == 0 {
+                let range: AkGpuRange = ak_gpu_section(geometry,mesh,section,k);
+                push(&mut stream.jobs,AkGpuEmit(objects,count,plane,start+j*5,list+j*count,j*count,
+                    range,lod,stride != 0,false,zero<AkAabb>(),0,0.0));
+                j = j+1;
+                continue;
+            }
+            for m in 0..sizes[k] {
+                let node: AkCrownCluster = (*nodes)[first[k]+m];
+                let mut range: AkGpuRange = geometry.ranges[k];
+                range.first = range.first+cast<U32>(node.first);
+                range.count = cast<U32>(node.count);
+                push(&mut stream.jobs,AkGpuEmit(objects,count,plane,start+j*5,list+j*count,j*count,
+                    range,lod,stride != 0,true,node.bounds,2,node.error));
+                j = j+1;
+                if node.size != 0 {
+                    range.first = coarse+cast<U32>(node.coarse);
+                    range.count = cast<U32>(node.size);
+                    push(&mut stream.jobs,AkGpuEmit(objects,count,plane,start+j*5,list+j*count,j*count,
+                        range,lod,stride != 0,true,node.bounds,2,-node.error));
+                    j = j+1;
+                }
+            }
+        }
+        return AkGpuCall(start,list,objects,cast<U32>(count),jobs,0);
     }
 
     // Only partition a complete, contiguous LOD0 section. Bound the scratch
@@ -215,9 +332,9 @@ native {
                 let mut from_: USize = choices+first;
                 if stride != 0 { from_ = choices+first/32; }
                 push(&mut stream.jobs,AkGpuEmit(objects+first*16,n,from_,header+j*5,
-                    visible+first,first,full,0,stride != 0,false,zero<AkAabb>()));
+                    visible+first,first,full,0,stride != 0,false,zero<AkAabb>(),0,0.0));
             }
-            return AkGpuCall(header,visible,objects,2048,jobs);
+            return AkGpuCall(header,visible,objects,2048,jobs,0);
         }
         let mut clusters: USize = 0;
         if split {
@@ -249,9 +366,9 @@ native {
             let plane: USize = choices+stride*lod;
             // 3 and 4 are reserved for frustum and occlusion rejects.
             if lod >= 3 { lod = lod+2; }
-            push(&mut stream.jobs,AkGpuEmit(objects,count,plane,start+i*5,list+i*count,i*count,range,lod,stride != 0,i<clusters,bounds));
+            push(&mut stream.jobs,AkGpuEmit(objects,count,plane,start+i*5,list+i*count,i*count,range,lod,stride != 0,i<clusters,bounds,0,0.0));
         }
-        return AkGpuCall(start,list,objects,cast<U32>(count),commands);
+        return AkGpuCall(start,list,objects,cast<U32>(count),commands,0);
     }
 
     fn ak_gpu_finish(packet: &mut AkGpuPacket, stream: &AkGpuStream, camera: AkRasterCamera, policy: AkGpuPolicy) -> Bool {
@@ -301,6 +418,10 @@ native {
                 let center: AkVec3 = ak_geo_center(job.bounds);
                 let extent: AkVec3 = ak_geo_extents(job.bounds);
                 packet.words[at+10] = 1;
+                if job.detail != 0 {
+                    packet.words[at+10] = job.detail;
+                    packet.words[at+15] = bits(job.error);
+                }
                 packet.words[at+12] = bits(center.x); packet.words[at+13] = bits(center.y); packet.words[at+14] = bits(center.z);
                 packet.words[at+16] = bits(extent.x); packet.words[at+17] = bits(extent.y); packet.words[at+18] = bits(extent.z);
             }

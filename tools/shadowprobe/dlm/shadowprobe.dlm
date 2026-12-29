@@ -383,8 +383,49 @@ native {
             full.shapes[0].primitives == 55 && len(&full.shapes) == 72;
     }
 
+    fn ray_camera() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.policy.rays = 7;
+        let mut world: AkWorld = zero<AkWorld>();
+        let cell: AkWorldCell = AkWorldCell(8000000000,-7000000000,6000000000);
+        shadow_object(&mut world,&mut lib,zero<AkVec3>(),AkVec3(-2.0,1.5,0.8));
+        ak_ecs_set_position(&mut world.entities[0],AkWorldPosition(cell,511.875,21.0,-7.25),true);
+        world.entities[0].transform.value.rotation = AkVec3(31.0,-40.0,3.0);
+        let mut cam: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let mut cache: AkVkMeshCache = zero<AkVkMeshCache>();
+        let mut layout_: U64 = 0;
+        let mut previous: U64 = 0;
+        let mut transforms: U64 = 0;
+        for i in 0..16 {
+            let f: F32 = cast<F32>(i);
+            cam.position = ak_world_normalize(AkWorldPosition(cell,511.0+cast<F64>(i)*0.125,20.0+cast<F64>(i)*0.03,-14.75),1024.0);
+            cam.view = ak_transform_quat_from_euler(AkVec3(f,-2.0*f,0.5*f));
+            if i == 13 { ak_ecs_set_position(&mut world.entities[0],AkWorldPosition(cell,511.625,21.0,-7.25),true); }
+            let scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
+            if scene.status.result != 0 || len(&scene.gpu.words) < 6352 { return false; }
+            let mut p: AkRayPacket = zero<AkRayPacket>();
+            if ak_ray_packet(&mut p,&scene.ray_objects,&lib,1048576).result != 0 || len(&p.objects) != 1 { return false; }
+            let mut placement: U64 = 1;
+            let key: U64 = ak_ray_keys(&scene.ray_objects,&lib,&mut placement);
+            // A cell rebase and an object edit each require exactly one update.
+            let changed: Bool = i == 0 || i == 8 || i == 13;
+            if (i != 0 && key != layout_) || (previous != placement) != changed || (transforms != p.transforms) != changed { return false; }
+            layout_ = key; previous = placement; transforms = p.transforms;
+            let m: Array<F32,12> = p.objects[0].matrix;
+            let eye: AkVec3 = AkVec3(from_bits<F32>(scene.gpu.words[3118]),from_bits<F32>(scene.gpu.words[3119]),from_bits<F32>(scene.gpu.words[3120]));
+            let axes: AkQuat = AkQuat(from_bits<F32>(scene.gpu.words[6292]),from_bits<F32>(scene.gpu.words[6293]),
+                from_bits<F32>(scene.gpu.words[6294]),from_bits<F32>(scene.gpu.words[6295]));
+            let o: AkGpuObject = scene.ray_objects.buckets[0].objects[0];
+            let hit: AkVec3 = ak_geo_add(eye,ak_geo_rotate(axes,o.position));
+            if ak_geo_length(ak_geo_subtract(hit,AkVec3(m[3],m[7],m[11]))) > 0.0001 { return false; }
+            let dir: AkVec3 = ak_geo_rotate(axes,ak_geo_rotate(o.rotation,AkVec3(o.scale.x,0.0,0.0)));
+            if ak_geo_length(ak_geo_subtract(dir,AkVec3(m[0],m[4],m[8]))) > 0.00001 { return false; }
+        }
+        return true;
+    }
+
     fn ray_model() -> Bool {
-        if !ray_plants() { return false; }
+        if !ray_plants() || !ray_camera() { return false; }
         if size_of<AkRayInstance>() != 64 || size_of<VkRtBuildInfo>() != 80 || size_of<VkRtGeometry>() != 96 ||
             size_of<VkRtCreateInfo>() != 64 || size_of<VkRtSizes>() != 40 || size_of<VkRtWrite>() != 32 { return false; }
         let mut lib: AkMeshLibrary = ak_mesh_library();
@@ -399,8 +440,8 @@ native {
             len(&packet.shapes) != 1 || len(&packet.objects) != 2 || packet.shapes[0].primitives != 12 { return false; }
         let m: AkRayInstance = packet.objects[1];
         let o: AkGpuObject = scene.ray_objects.buckets[0].objects[1];
-        let x: AkVec3 = ak_geo_rotate(o.rotation,AkVec3(-1.0,0.0,0.0));
-        if abs(m.matrix[0]-x.x) > 0.00001 || m.matrix[3] != o.position.x || m.matrix[11] != o.position.z ||
+        let x: AkVec3 = ak_geo_rotate(o.caster.orientation,AkVec3(-1.0,0.0,0.0));
+        if abs(m.matrix[0]-x.x) > 0.00001 || m.matrix[3] != o.cell_origin.x || m.matrix[11] != o.cell_origin.z ||
             m.reference != 0 || (m.custom >> 24) != 255 || (m.flags >> 24) != 5 { return false; }
         let mut small: AkRayPacket = zero<AkRayPacket>();
         return ak_ray_packet(&mut small,&scene.ray_objects,&lib,64).result == -1003;
@@ -436,7 +477,10 @@ native {
             if i == 6 { lib.materials[0].diffuse.x = 0.1; }
             if i == 7 { lib.materials[0].effect = 1; }
             if i == 8 { lib.canvas_time = 0.4; }
-            if i == 10 { camera.position.x = 0.75; }
+            if i == 10 {
+                camera.position.x = 0.75;
+                camera.view = ak_transform_quat_from_euler(AkVec3(0.0,4.0,0.0));
+            }
             if i == 11 { world.entities[0].components = 1; world.entities[1].components = 1; }
             if i == 13 { world.entities[1].components = 17; }
             if i == 14 { state.rt.valid = false; }
@@ -453,7 +497,8 @@ native {
                 if r.blas != 1 || r.instances != 3 || r.triangles != 12 || r.builds != 1 || r.tlas != 1 { return 90; }
             }
             if (i == 1 || i == 3 || i == 9 || i == 12) && (last != hash || cast<USize>(r.tlas)+r.builds+r.refits != 0 || r.upload != 0) { return 91; }
-            if (i == 2 || i == 4 || i == 10) && (r.builds+r.refits != 0 || r.tlas != 2 || r.upload != cast<U64>(r.instances)*64 || last == hash) { return 92; }
+            if (i == 2 || i == 4) && (r.builds+r.refits != 0 || r.tlas != 2 || r.upload != cast<U64>(r.instances)*64 || last == hash) { return 92; }
+            if i == 10 && (r.builds+r.refits != 0 || r.tlas != 0 || r.upload != 0 || last == hash) { return 137; }
             if i == 4 && first != hash { return 93; }
             if i == 5 && (r.instances != 2 || r.tlas != 1 || r.builds != 0) { return 94; }
             if i == 6 && (r.tlas != 0 || r.upload == 0 || r.builds != 0) { return 95; }
@@ -653,6 +698,7 @@ native {
             ak_probe_near_edit(0,ak_geo_empty_aabb()) { return 102; }
         if !rtgi_model() { return 101; }
         if !ray_model() { return 100; }
+        os_console(utf8_bytes("RT cell transforms, camera motion, world rebase and object invalidation passed\n"),false);
         if !shadow_model() { return 3; }
         if !local_model() { return 4; }
         let probes: I32 = probe_model();

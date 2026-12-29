@@ -329,6 +329,10 @@ native {
         ak_prof_field(out,"gpuInstances",cast<U64>(v.instances)); ak_prof_field(out,"hiZOccluders",cast<U64>(v.seeds));
         ak_prof_field(out,"meshletCommands",cast<U64>(v.clusters)); ak_prof_field(out,"indirectCommands",cast<U64>(v.indirect));
         ak_prof_field(out,"indirectCalls",cast<U64>(v.calls));
+        ak_prof_field(out,"waveVisibility",cast<U64>(v.wave));
+        ak_prof_field(out,"countedCalls",cast<U64>(v.counted_calls));
+        ak_prof_field(out,"countedSlots",cast<U64>(v.counted_slots));
+        ak_prof_field(out,"packetSavedBytes",v.packet_saved);
         ak_prof_field(out,"terrainPatches",cast<U64>(v.patches));
         if v.measured {
             ak_prof_field(out,"terrainLod0",cast<U64>(v.terrain[0])); ak_prof_field(out,"terrainLod1",cast<U64>(v.terrain[1]));

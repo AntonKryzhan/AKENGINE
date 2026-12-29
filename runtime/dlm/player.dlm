@@ -1053,7 +1053,10 @@ native {
                     if !redraw && ak_vk_window_refine(resource_get(&swap[0])) { redraw = true; }
                 }
             }
-            if flow.mode == 6 { return 0; }
+            if flow.mode == 6 {
+                if gpu { ak_vk_window_store(resource_get(&swap[0])); }
+                return 0;
+            }
             let level_start: U64 = ak_prof_start(&*profile);
             let last_progress: U32 = flow.progress;
             let last_mode: U32 = flow.mode;

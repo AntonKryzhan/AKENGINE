@@ -11,7 +11,7 @@ native {
         vertex_mode: U8; colors: U32; depth_test: Bool; depth_write: Bool; blend: Bool; reversed: Bool;
     }
     record AkVkFrame repr(C) {
-        logical: OpaqueHandle; commands: OpaqueHandle;
+        logical: OpaqueHandle; pipeline_cache: OpaqueHandle; commands: OpaqueHandle;
         pool: OpaqueHandle;
         fence: OpaqueHandle;
         render_pass: OpaqueHandle;
@@ -92,7 +92,7 @@ native {
 
     unsafe fn ak_vk_frame_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkFrame,ak_vk_frame_destroy> {
         let void_: OpaqueHandle = ak_vk_null();
-        return resource(AkVkFrame(device.logical,void_,void_,void_,void_,void_,void_,void_,void_,void_,
+        return resource(AkVkFrame(device.logical,device.cache.handle_,void_,void_,void_,void_,void_,void_,void_,void_,void_,
             void_,void_,void_,void_,void_,void_,void_,void_,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyCommandPool),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyFence),
@@ -212,7 +212,7 @@ native {
         return ak_vk_shader_module(api,frame.logical,slice(&frag,0,len(&frag)),&mut frame.fragment);
     }
 
-    unsafe fn ak_vk_graphics_pipeline(api: &AkVkApi, device: OpaqueHandle, target: AkVkGraphicsInfo,
+    unsafe fn ak_vk_graphics_pipeline(api: &AkVkApi, device: OpaqueHandle, cache: OpaqueHandle, target: AkVkGraphicsInfo,
         pipeline: &mut OpaqueHandle) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("main\0");
         let shaders: Array<VkPipelineShaderStageCreateInfo,2> = array<Array<VkPipelineShaderStageCreateInfo,2>>(
@@ -277,7 +277,7 @@ native {
         info.layout = target.layout;
         info.renderPass = target.pass_;
         info.basePipelineIndex = -1;
-        let result: I32 = call_trusted(vkCreateGraphicsPipelines,api.createGraphicsPipelines,device,ak_vk_null(),1,
+        let result: I32 = call_trusted(vkCreateGraphicsPipelines,api.createGraphicsPipelines,device,cache,1,
             as_raw(borrowed_ptr(&info)),null<U8>(),as_raw(borrowed_ptr(pipeline)));
         return AkVkStatus(result,"vkCreateGraphicsPipelines");
     }
@@ -285,7 +285,7 @@ native {
     unsafe fn ak_vk_graphics(api: &AkVkApi, frame: &mut AkVkFrame, size: VkExtent2D, reversed: Bool) -> AkVkStatus {
         let target: AkVkGraphicsInfo = AkVkGraphicsInfo(size,frame.render_pass,frame.pipeline_layout,frame.vertex,frame.fragment,
             1,1,true,true,false,reversed);
-        return ak_vk_graphics_pipeline(api,frame.logical,target,&mut frame.pipeline);
+        return ak_vk_graphics_pipeline(api,frame.logical,frame.pipeline_cache,target,&mut frame.pipeline);
     }
 
     unsafe fn ak_vk_sampler(api: &AkVkApi, device: OpaqueHandle, clamp_: Bool, filter: U32, sampler: &mut OpaqueHandle) -> I32 {

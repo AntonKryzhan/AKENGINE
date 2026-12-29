@@ -326,6 +326,8 @@ native {
     extern "C" fn vkCreateComputePipelines(device: OpaqueHandle, pipelineCache: OpaqueHandle, createInfoCount: U32,
         pCreateInfos: Ptr<VkComputePipelineCreateInfo>, pAllocator: Ptr<U8>, pPipelines: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDispatch(commandBuffer: OpaqueHandle, x: U32, y: U32, z: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdDrawIndexedIndirectCountKHR(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,
+        countBuffer: OpaqueHandle, countOffset: U64, maxDrawCount: U32, stride: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDrawIndexedIndirect(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,
         count: U32, stride: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateGraphicsPipelines(device: OpaqueHandle, pipelineCache: OpaqueHandle, createInfoCount: U32,
@@ -427,6 +429,9 @@ native {
         destroyDescriptorSetLayout: RawFnPtr;
         createPipelineLayout: RawFnPtr;
         destroyPipelineLayout: RawFnPtr;
+        createPipelineCache: RawFnPtr;
+        getPipelineCacheData: RawFnPtr;
+        destroyPipelineCache: RawFnPtr;
         createGraphicsPipelines: RawFnPtr;
         destroyPipeline: RawFnPtr;
         createDescriptorPool: RawFnPtr;
@@ -513,6 +518,9 @@ native {
                 os_library_procedure(library,utf8_bytes("vkDestroyDescriptorSetLayout")),
                 os_library_procedure(library,utf8_bytes("vkCreatePipelineLayout")),
                 os_library_procedure(library,utf8_bytes("vkDestroyPipelineLayout")),
+                os_library_procedure(library,utf8_bytes("vkCreatePipelineCache")),
+                os_library_procedure(library,utf8_bytes("vkGetPipelineCacheData")),
+                os_library_procedure(library,utf8_bytes("vkDestroyPipelineCache")),
                 os_library_procedure(library,utf8_bytes("vkCreateGraphicsPipelines")),
                 os_library_procedure(library,utf8_bytes("vkDestroyPipeline")),
                 os_library_procedure(library,utf8_bytes("vkCreateDescriptorPool")),
@@ -593,6 +601,9 @@ native {
         if api.destroyDescriptorSetLayout == zero<RawFnPtr>() { return "vkDestroyDescriptorSetLayout"; }
         if api.createPipelineLayout == zero<RawFnPtr>() { return "vkCreatePipelineLayout"; }
         if api.destroyPipelineLayout == zero<RawFnPtr>() { return "vkDestroyPipelineLayout"; }
+        if api.createPipelineCache == zero<RawFnPtr>() { return "vkCreatePipelineCache"; }
+        if api.getPipelineCacheData == zero<RawFnPtr>() { return "vkGetPipelineCacheData"; }
+        if api.destroyPipelineCache == zero<RawFnPtr>() { return "vkDestroyPipelineCache"; }
         if api.createGraphicsPipelines == zero<RawFnPtr>() { return "vkCreateGraphicsPipelines"; }
         if api.destroyPipeline == zero<RawFnPtr>() { return "vkDestroyPipeline"; }
         if api.createDescriptorPool == zero<RawFnPtr>() { return "vkCreateDescriptorPool"; }

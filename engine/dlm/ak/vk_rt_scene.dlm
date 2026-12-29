@@ -7,7 +7,7 @@ native {
         topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool; thin: Bool;
         source: USize; revision: U64;
     }
-    // VkAccelerationStructureInstanceKHR, row-major object-to-view transform.
+    // VkAccelerationStructureInstanceKHR, row-major object-to-cell transform.
     record AkRayInstance repr(C) { matrix: Array<F32,12>; custom: U32; flags: U32; reference: U64; }
     record AkRaySection repr(C) {
         bucket: USize; shape: USize; material: USize; opaque: Bool;
@@ -22,10 +22,20 @@ native {
         rest: Buffer<USize>; bends: Buffer<U32>; wind_base: USize; room: USize; clusters: USize;
     }
 
+    fn ak_ray_origin(item: &AkGpuObject) -> AkVec3 {
+        if item.cell_space { return item.cell_origin; }
+        return item.position;
+    }
+
+    fn ak_ray_orientation(item: &AkGpuObject) -> AkQuat {
+        if item.cell_space { return item.caster.orientation; }
+        return item.rotation;
+    }
+
     fn ak_ray_transform(item: AkGpuObject, shape: USize, material: USize, opaque: Bool) -> AkRayInstance {
         // Scaled basis columns of ak_geo_rotate. Normalize once per instance
         // and keep the multiplication order of each nonzero component.
-        let q: AkQuat = ak_geo_quat_normalize(item.rotation);
+        let q: AkQuat = ak_geo_quat_normalize(ak_ray_orientation(&item));
         let u: AkVec3 = AkVec3(q.x,q.y,q.z);
         let d: F32 = q.w*q.w-ak_geo_dot(u,u);
         let w: F32 = 2.0*q.w;
@@ -34,7 +44,7 @@ native {
         let x: AkVec3 = AkVec3(q.x*a+s.x*d,q.y*a+(q.z*s.x)*w,q.z*a-(q.y*s.x)*w);
         let y: AkVec3 = AkVec3(q.x*b-(q.z*s.y)*w,q.y*b+s.y*d,q.z*b+(q.x*s.y)*w);
         let z: AkVec3 = AkVec3(q.x*c+(q.y*s.z)*w,q.y*c-(q.x*s.z)*w,q.z*c+s.z*d);
-        let p: AkVec3 = item.position;
+        let p: AkVec3 = ak_ray_origin(&item);
         let mut flags: U32 = 0x01000000;
         if opaque { flags = flags | 0x04000000; }
         return AkRayInstance(array<Array<F32,12>>(x.x,y.x,z.x,p.x,x.y,y.y,z.y,p.y,x.z,y.z,z.z,p.z),
@@ -111,8 +121,8 @@ native {
             for j in 0..len(&group.objects) {
                 let obj: AkGpuObject = group.objects[j];
                 let s: AkVec3 = obj.scale;
-                h = ak_sun_vec(ak_sun_vec(h,obj.position),s);
-                let q: AkQuat = obj.rotation;
+                h = ak_sun_vec(ak_sun_vec(h,ak_ray_origin(&obj)),s);
+                let q: AkQuat = ak_ray_orientation(&obj);
                 h = ak_sun_mix(ak_sun_vec(h,AkVec3(q.x,q.y,q.z)),cast<U64>(bits(q.w)));
                 if abs(s.x) < 0.0000001 || abs(s.y) < 0.0000001 || abs(s.z) < 0.0000001 { return 0; }
                 if len(&batch.poses) != 0 {
@@ -341,11 +351,12 @@ native {
         return true;
     }
 
-    // Reconstruct a translation-only cluster in world axes. The TLAS applies
-    // the view rotation once, so a camera pan does not refit the local BLAS.
+    // The BLAS already contains the per-plant rotations in world axes.
+    // Place it at the anchor without applying the anchor's own rotation.
     fn ak_ray_cluster_root(anchor: AkGpuObject) -> AkGpuObject {
         let mut item: AkGpuObject = anchor;
-        item.rotation = ak_geo_quat_multiply(anchor.rotation,ak_akari_inverse(anchor.caster.orientation));
+        if item.cell_space { item.caster.orientation = ak_geo_quat_identity(); }
+        else { item.rotation = ak_geo_quat_multiply(anchor.rotation,ak_akari_inverse(anchor.caster.orientation)); }
         item.scale = AkVec3(1.0,1.0,1.0);
         return item;
     }
@@ -365,7 +376,8 @@ native {
         *points = 1;
         for i in 0..n {
             let obj: AkGpuObject = group.objects[(*order)[first+i]];
-            let pos: AkVec3 = ak_geo_subtract(obj.caster.origin,anchor.caster.origin);
+            let mut pos: AkVec3 = ak_geo_subtract(obj.caster.origin,anchor.caster.origin);
+            if anchor.cell_space && obj.cell_space { pos = ak_geo_subtract(obj.cell_origin,anchor.cell_origin); }
             let q: AkQuat = ak_geo_quat_normalize(obj.caster.orientation);
             let m: AkMat4 = ak_transform_trs(pos,q,obj.scale);
             let box_: AkAabb = ak_transform_aabb(m,bounds);

@@ -26,7 +26,7 @@ native {
         status = ak_vk_shader_module(api,f.logical,slice(&fs,0,len(&fs)),&mut f.fragment);
         if status.result != 0 { return status; }
         let info: AkVkGraphicsInfo = AkVkGraphicsInfo(size,pass_,f.pipeline_layout,f.vertex,f.fragment,0,1,false,false,true,false);
-        status = ak_vk_graphics_pipeline(api,device.logical,info,&mut f.pipeline);
+        status = ak_vk_graphics_pipeline(api,device.logical,device.cache.handle_,info,&mut f.pipeline);
         if status.result != 0 { return status; }
         status = ak_vk_descriptor_pool(api,f,1,1,1);
         if status.result != 0 { return status; }

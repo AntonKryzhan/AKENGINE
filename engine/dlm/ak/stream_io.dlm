@@ -125,6 +125,9 @@ native {
             len(&mesh.ranges)*(size_of<AkMeshRange>()+size_of<USize>()) + len(&mesh.meshlets)*size_of<AkMeshlet>() +
             (len(&model.libraries)+len(&model.names))*size_of<AkObjName>();
         size = size+len(&mesh.canopy.tint)*8+len(&mesh.canopy.capsules)*size_of<AkPlantCapsule>();
+        size = size+len(&mesh.canopy.meadow)*size_of<AkMeadowCluster>();
+        size = size+len(&mesh.canopy.crown)*size_of<AkCrownCluster>()+len(&mesh.canopy.reduced)*4+
+            len(&mesh.canopy.splats)*size_of<AkCrownVertex>();
         size = size+ak_gl_rig_size(&mesh.rig);
         for i in 0..len(&mesh.levels) {
             let lod: &AkMeshLod = &mesh.levels[i];
@@ -212,7 +215,7 @@ native {
         let step: OsReadStep = os_file_read_at(physical,io.offset+cast<U64>(io.done),&mut io.bytes,start,io.count);
         if step.status != 0 { return step; }
         if step.count != io.count { return OsReadStep(step.count,-7); }
-        io.hash = ak_asset_hash(slice(&io.bytes,start,step.count),io.hash);
+        if io.expected != 0 { io.hash = ak_asset_hash(slice(&io.bytes,start,step.count),io.hash); }
         io.done = io.done+step.count;
         if cast<U64>(io.done) == io.size && io.expected != 0 && io.expected != io.hash {
             return OsReadStep(step.count,-9);

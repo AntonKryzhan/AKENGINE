@@ -251,10 +251,8 @@ native {
         if !ak_post_valid(p) { p = d; }
         if page == 8 {
             if !ak_shot_available(&app.doc) { return false; }
-            let mut next: AkEditState = ak_edit_branch(&app.doc.live);
-            next.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].shot = zero<AkShot>();
             app.fx_solo = 0;
-            return ak_edit_apply(&mut app.doc,move next,false,false);
+            return ak_edit_shot_commit(&mut app.doc,zero<AkShot>());
         } else if page == 12 {
             p.values[13] = d.values[13]; p.film[13] = d.film[13];
             app.fx_saved[13] = 0.0; app.fx_saved[51] = 0.0;

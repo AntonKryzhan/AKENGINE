@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
+import struct
 import subprocess
 import sys
 
@@ -97,12 +99,23 @@ def analyze(profile, mode, warmup, frames):
         "uploadBytes": [r["upload"] for r in warm],
     }
     adapter = None
-    if mode != "stock":
+    if mode != "stock" or all(key in last for key in ADAPTER):
         adapter = {key: last[key] for key in ADAPTER}
         require(all(all(r[k] == v for k, v in adapter.items()) for r in rows), "Changing adapter")
         require(any(adapter.values()), "Missing Vulkan adapter ID")
+    if mode != "stock" or "readbackBytes" in last:
         require(last["readbackBytes"] > 0, "Missing captured frame readback counter")
         measures["readbackBytes"] = [r["readbackBytes"] for r in warm]
+    fx = {}
+    if "waveVisibility" in last:
+        for r in rows:
+            require(r["waveVisibility"] in (0, 1) and
+                    0 <= r["countedCalls"] <= r["indirectCalls"] and
+                    r["countedCalls"] <= r["countedSlots"] <= r["indirectCommands"] and
+                    bool(r["countedCalls"]) == bool(r["countedSlots"]),
+                    f"Invalid indirect draw accounting on frame {r['id']}")
+        fx = {k: last[k] for k in ("waveVisibility", "countedCalls", "countedSlots")}
+        measures["packetSavedBytes"] = [r["packetSavedBytes"] for r in warm]
     return {
         "warm": {key: percentiles(values) for key, values in measures.items()},
         "gpuPassNs": {key: percentiles([r["gpu"][key] for r in warm]) for key in last["gpu"]
@@ -117,7 +130,7 @@ def analyze(profile, mode, warmup, frames):
         "paths": sorted({r["visibilityPath"] for r in rows}) if mode != "stock" else None,
         "measuredPaths": sorted({r["visibilityPath"] for r in warm}) if mode != "stock" else None,
         "qualityStep": last["qualityStep"], "adapter": adapter,
-        "counters": counters,
+        "counters": counters, "fx": fx,
     }
 
 
@@ -140,10 +153,19 @@ def capture(executable, scene, assets, settings, out, mode, args):
     require(not proc.returncode and not any(s in output for s in
             (b"Validation Error", b"DLM native error", b"VUID-", b"SYNC-HAZARD")),
             f"Failed {mode} ({proc.returncode}), see {out}/log.txt")
+    streaming = re.search(rb"(?m)^Streaming updates=.*", output)
+    require(streaming and re.search(rb"\bfailed=0\b", streaming[0]) and
+            re.search(rb"\bblocked=0\b", streaming[0]), f"Missing or failed asset streaming in {out}/log.txt")
     row = analyze(json.loads((out / "trace.json").read_bytes())["akProfile"], mode, args.warmup, args.frames)
     image = out / "view.bmp"
     with image.open("rb") as stream:
-        require(stream.read(2) == b"BM" and image.stat().st_size > 1024, f"Invalid {image}")
+        header = stream.read(34)
+        require(len(header) == 34, f"Truncated {image}")
+        magic, offset, width, height, planes, bits, compression = struct.unpack("<2s8xI4xiiHHI", header)
+        require((magic, planes, bits, compression) == (b"BM", 1, 32, 0) and width > 0 and height != 0
+                and offset >= 54 and image.stat().st_size == offset + width * abs(height) * 4,
+                f"Invalid {image}")
+        row["resolution"] = [width, abs(height)]
     row.update(mode=mode, command=command, imageSha256=digest(image), sceneSha256=digest(scene),
                settingsSha256=digest(settings) if settings else None)
     return row
@@ -156,6 +178,9 @@ def same_work(reference, row):
             if field == "counters":
                 detail = ", ".join(k for k in COUNTERS if reference[field][k] != row[field][k])
             raise ValueError(f"{row['mode']} differs from {reference['mode']} in {detail}")
+    for field in ("countedCalls", "countedSlots"):
+        if field in reference["fx"] and field in row["fx"]:
+            require(reference["fx"][field] == row["fx"][field], f"{row['mode']} changed {field}")
 
 
 def compare(runs, modes):
@@ -175,7 +200,7 @@ def compare(runs, modes):
     return result
 
 
-def run(args):
+def run(args, progress=None):
     out = args.out.resolve()
     require(not out.exists(), f"Output directory already exists: {out}")
     modes = list(args.modes)
@@ -209,6 +234,8 @@ def run(args):
         "workers": args.workers, "repeat": args.repeat, "modes": modes,
         "workload": "synthetic" if args.smoke else "Alderwater", "views": {},
     }
+    if args.baseline:
+        require(manifest["playerSha256"] != manifest["baselineSha256"], "Baseline and current Player are identical")
     adapter = None
     for view in views:
         folder = out / view
@@ -224,7 +251,10 @@ def run(args):
             for mode in modes if i % 2 == 0 else reversed(modes):
                 exe = args.baseline.resolve() if mode == "stock" else player
                 target = folder / f"{i+1:02d}-{mode}"
-                print(target, flush=True)
+                if progress:
+                    progress(view, i + 1, mode)
+                else:
+                    print(target, flush=True)
                 row = capture(exe, scene, assets, settings, target, mode, args)
                 if mode == "auto" and not args.smoke:
                     require(len(row["measuredPaths"]) == 1, f"{target}: adaptive visibility still sampling")
@@ -233,6 +263,11 @@ def run(args):
                     require(adapter == row["adapter"], f"{target}: changed GPU or driver")
                 if runs:
                     same_work(runs[0], row)
+                if args.smoke:
+                    c = row["counters"]
+                    require(c["gpuInstances"] == 2117 and c["frustumRejected"] == 529 and
+                            c["meshletsTested"] > 2048 and min(c[f"lod{i}"] for i in range(3)) > 0,
+                            f"{target}: incomplete sparse visibility workload")
                 runs.append(row)
         manifest["views"][view] = {"camera": camera, "runs": runs, "comparison": compare(runs, modes)}
     manifest["measuredHardware"] = adapter is not None and adapter["vkDeviceType"] in (1, 2)
@@ -241,9 +276,10 @@ def run(args):
     result = out / "report.json"
     result.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(result)
+    return manifest
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Fixed-camera Vulkan visibility comparisons")
     parser.add_argument("--player", type=Path, required=True)
     parser.add_argument("--baseline", type=Path, help="Unmodified pre-S10 Player, run without --visibility")
@@ -257,7 +293,7 @@ def main():
     parser.add_argument("--repeat", type=int)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=900)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.frames is None:
         args.frames = 2 if args.smoke else 120
     if args.warmup is None:
@@ -269,6 +305,11 @@ def main():
         parser.error("Provide at least one mode or a stock baseline")
     if args.modes and args.modes[0] != "reference":
         parser.error("Begin --modes with reference")
+    return args
+
+
+def main():
+    args = parse_args()
     try:
         run(args)
     except (KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:

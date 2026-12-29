@@ -95,7 +95,7 @@ native {
             let step: OsReadStep = os_file_read_at(slice(&file,0,len(&file)),offset+cast<U64>(at),&mut bytes,at,count);
             if step.status != 0 { return OsRead(buffer<U8>(0),step.status); }
             if step.count != count { return OsRead(buffer<U8>(0),-7); }
-            hash = ak_asset_hash(slice(&bytes,at,count),hash);
+            if scene || offset != 0 { hash = ak_asset_hash(slice(&bytes,at,count),hash); }
             at = at+count;
         }
         if offset != 0 && hash != digest { return OsRead(buffer<U8>(0),-9); }

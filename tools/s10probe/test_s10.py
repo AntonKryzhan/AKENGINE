@@ -2,8 +2,10 @@
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 import s10
+import run_s10
 
 
 def fixture():
@@ -71,6 +73,55 @@ class Comparison(unittest.TestCase):
         report = s10.compare(runs * 3, modes)
         self.assertFalse(report["cpu"]["consistentWin"])
         self.assertTrue(report["shared"]["consistentWin"])
+
+    def test_counted_draws_and_upload_telemetry(self):
+        profile = fixture()
+        for r in profile["samples"]:
+            r.update(waveVisibility=1, indirectCalls=1, countedSlots=1, countedCalls=1, packetSavedBytes=100)
+        result = s10.analyze(profile, "subgroup", 1, 2)
+        self.assertEqual(result["fx"]["countedSlots"], 1)
+        self.assertEqual(result["warm"]["packetSavedBytes"]["p95"], 100)
+        for key, value in (("countedSlots", 0), ("countedCalls", 2), ("waveVisibility", 3)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "accounting"):
+                profile["samples"][0][key] = value
+                try:
+                    s10.analyze(profile, "subgroup", 1, 2)
+                finally:
+                    profile["samples"][0][key] = 1
+
+    def test_selected_adapter_and_discrete_gpu_gate(self):
+        adapter = dict(vkDeviceType=2, vkDeviceId=0xABCD, vkVendorId=0x10de)
+        info = run_s10.identify(adapter, "0x111110DE, RTX 3090, 578.0, 24576\n"
+                                        "0xABCD10DE, NVIDIA GeForce RTX 4060, 590.0, 8192\n")
+        self.assertEqual(info["memoryMiB"], "8192")
+        run_s10.validate_device(adapter, info)
+        for device, name in ((2, "RTX 3090"), (4, "RTX 4060")):
+            with self.assertRaises(ValueError):
+                run_s10.validate_device({**adapter, "vkDeviceType": device}, {"name": name})
+
+    def test_diagnostic_archive_is_scoped_and_keeps_mismatching_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "S10"
+            for mode, bmp in (("stock", b"A"), ("cpu", b"A"), ("shared", b"B")):
+                run = folder / "Full" / "Oak" / ("01-" + mode)
+                (run / "user").mkdir(parents=True)
+                (run / "user/save.txt").write_text("Private")
+                (run / "view.bmp").write_bytes(bmp)
+                (run / "log.txt").write_text(mode)
+            with zipfile.ZipFile(run_s10.archive(folder)) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(len(z.namelist()), 5)
+                self.assertEqual({z.read(k) for k in z.namelist() if k.endswith(".bmp")}, {b"A", b"B"})
+                self.assertFalse(any("user" in k for k in z.namelist()))
+
+    def test_missing_player_produces_failure_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "S10"
+            folder.mkdir()
+            self.assertEqual(run_s10.run_pack(root, folder, True, root), 1)
+            with zipfile.ZipFile(root / "S10.zip") as z:
+                self.assertIn("ak_player.exe", z.read("summary.txt").decode())
 
 
 if __name__ == "__main__":

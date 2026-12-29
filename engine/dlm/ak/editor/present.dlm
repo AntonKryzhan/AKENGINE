@@ -89,7 +89,7 @@ native {
         if status.result != 0 { return status; }
         let info: AkVkGraphicsInfo = AkVkGraphicsInfo(size,target.pass_,target.layout,overlay.vertex,overlay.fragment,
             0,1,false,false,true,false);
-        return ak_vk_graphics_pipeline(api,device.logical,info,&mut overlay.pipeline);
+        return ak_vk_graphics_pipeline(api,device.logical,device.cache.handle_,info,&mut overlay.pipeline);
     }
 
     unsafe fn ak_screen_open(host: &AkVkWindow, list: &mut Buffer<AkEditorScreen>, size: VkExtent2D, limit: U32) -> AkVkStatus {
@@ -124,7 +124,7 @@ native {
             slots = 2;
         }
         let mut screen: AkEditorScreen = AkEditorScreen(move chain,move hit,move download,
-            ak_vk_frame_owner(api,device),ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
+            ak_vk_frame_owner(api,device),ak_vk_target_owner(api,device),ak_vk_target_owner(api,device),
             buffer<Resource<AkVkPresentImage,ak_vk_present_image_destroy>>(0),buffer<AkScreenSlot>(0),0,0,size,desc,false,false,0);
         status = ak_screen_pipeline(api,device,&mut screen);
         if status.result != 0 { return status; }
@@ -191,8 +191,17 @@ native {
     fn ak_screen_same(last: &Buffer<U32>, batch: &AkPaintBatch) -> Bool {
         let n: USize = len(&batch.draws);
         if len(last) != n+len(&batch.atlas) { return false; }
-        for i in 0..n { if (*last)[i] != batch.draws[i] { return false; } }
-        for i in 0..len(&batch.atlas) { if (*last)[n+i] != batch.atlas[i] { return false; } }
+        return ak_screen_words_equal(last,0,&batch.draws) && ak_screen_words_equal(last,n,&batch.atlas);
+    }
+
+    fn ak_screen_words_equal(last: &Buffer<U32>, offset: USize, src: &Buffer<U32>) -> Bool {
+        let blocks: USize = len(src)/16;
+        for b in 0..blocks {
+            let a: Simd<U32,16> = simd_load(last,offset+b*16);
+            let v: Simd<U32,16> = simd_load(src,b*16);
+            if mask_any(a != v) { return false; }
+        }
+        for i in (blocks*16)..len(src) { if (*last)[offset+i] != (*src)[i] { return false; } }
         return true;
     }
 
@@ -420,6 +429,9 @@ native {
         }
         if acquired.status.result == -1000001004 { screen.dirty = true; }
         if acquired.status.result != 0 && acquired.status.result != 1000001003 { return acquired.status; }
+        // A successful acquire signals chain.available. Retire the chain on
+        // every early exit until a successful submission consumes the signal.
+        screen.dirty = true;
         let index: USize = cast<USize>(acquired.index);
         if index >= len(&screen.images) { return AkVkStatus(-1007,"Editor swapchain index"); }
         let image: &AkVkPresentImage = resource_get(&screen.images[index]);
@@ -432,8 +444,8 @@ native {
         if canvas.paint.active {
             if ak_screen_same(&slot.retained,&canvas.paint) { copied = 0; }
             else {
-                for i in 0..draws { tail[i] = canvas.paint.draws[i]; }
-                for i in 0..len(&canvas.paint.atlas) { tail[draws+i] = canvas.paint.atlas[i]; }
+                ak_vk_stage_words(&mut tail,0,slice(&canvas.paint.draws,0,draws));
+                ak_vk_stage_words(&mut tail,draws,slice(&canvas.paint.atlas,0,len(&canvas.paint.atlas)));
                 if n <= 65536 {
                     resize(&mut slot.retained,n);
                     for i in 0..draws { slot.retained[i] = canvas.paint.draws[i]; }

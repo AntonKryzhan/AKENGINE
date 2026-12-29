@@ -3,7 +3,7 @@ import ak.vk_pipeline
 
 native {
     record AkVkRenderTarget repr(C) {
-        logical: OpaqueHandle; pass_: OpaqueHandle; framebuffer: OpaqueHandle; pipeline: OpaqueHandle; layout: OpaqueHandle;
+        logical: OpaqueHandle; pipeline_cache: OpaqueHandle; pass_: OpaqueHandle; framebuffer: OpaqueHandle; pipeline: OpaqueHandle; layout: OpaqueHandle;
         vertex: OpaqueHandle; fragment: OpaqueHandle;
         drop_pass: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
         drop_framebuffer: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
@@ -32,9 +32,9 @@ native {
         if target.pass_ != void_ { call_trusted(vkDestroyRenderPass,target.drop_pass,device,target.pass_,null<U8>()); }
     }
 
-    unsafe fn ak_vk_target_owner(api: &AkVkApi, device: OpaqueHandle) -> Resource<AkVkRenderTarget,ak_vk_target_destroy> {
+    unsafe fn ak_vk_target_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkRenderTarget,ak_vk_target_destroy> {
         let void_: OpaqueHandle = ak_vk_null();
-        return resource(AkVkRenderTarget(device,void_,void_,void_,void_,void_,void_,
+        return resource(AkVkRenderTarget(device.logical,device.cache.handle_,void_,void_,void_,void_,void_,void_,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyRenderPass),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyFramebuffer),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyPipeline),
@@ -52,7 +52,7 @@ native {
         if fs.result != 0 { return fs; }
         let info: AkVkGraphicsInfo = AkVkGraphicsInfo(program.size,target.pass_,target.layout,target.vertex,target.fragment,
             program.vertex_mode,program.colors,program.depth_test,program.depth_write,program.blend,program.reversed);
-        return ak_vk_graphics_pipeline(api,target.logical,info,&mut target.pipeline);
+        return ak_vk_graphics_pipeline(api,target.logical,target.pipeline_cache,info,&mut target.pipeline);
     }
 
     unsafe fn ak_vk_light_descriptors_destroy(state: &mut AkVkLightDescriptors) -> Unit guarantees(NoUnwind) {

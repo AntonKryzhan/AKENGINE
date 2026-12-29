@@ -8,6 +8,29 @@ native {
         ak_text_unsigned(&mut line,cast<U64>(v)); push(&mut line,U8(32));
         os_console(slice(&line,0,len(&line)),false);
     }
+    fn sky_meadow_level(mesh: &AkMesh, indices: &Buffer<U32>, level: USize, cursor: &mut USize) -> Bool {
+        let mut next: USize = 0;
+        while *cursor < len(&mesh.canopy.meadow) {
+            let run: AkMeadowCluster = mesh.canopy.meadow[*cursor];
+            if run.level != level { break; }
+            if run.first != next || run.count == 0 || run.count%3 != 0 || next+run.count > len(indices) ||
+                !ak_geo_valid_aabb(run.roots) || !is_finite(run.reach) || run.reach < 0.0 { return false; }
+            for j in next..(next+run.count) {
+                let v: USize = cast<USize>(indices[j]);
+                let p: AkVec3 = mesh.vertices[v].position;
+                let w: U32 = mesh.canopy.wind[v];
+                let x: F32 = (cast<F32>(w & 255)-128.0)*0.007;
+                let z: F32 = (cast<F32>((w >> 8) & 255)-128.0)*0.007;
+                if ak_meadow_kind(w) != run.kind || x*x+z*z > run.reach*run.reach+0.00001 ||
+                    p.x-x < run.roots.minimum.x || p.x-x > run.roots.maximum.x ||
+                    p.z-z < run.roots.minimum.z || p.z-z > run.roots.maximum.z ||
+                    p.y < run.roots.minimum.y || p.y > run.roots.maximum.y { return false; }
+            }
+            next = next+run.count;
+            *cursor = *cursor+1;
+        }
+        return next == len(indices);
+    }
     fn main() -> I32 {
         if os_arg_count() != 1 { return 1; }
         let path: Buffer<U8> = os_arg(0);
@@ -19,6 +42,21 @@ native {
         if n == 0 || len(&tree.mesh.canopy.tint) != n { return 4; }
         if tree.mesh.canopy.ground_cover {
             for j in 0..n { if (tree.mesh.canopy.tint[j] >> 30) != 0 { return 5; } }
+            let count: USize = len(&tree.mesh.canopy.meadow);
+            if count == 0 || count > 128 { return 10; }
+            let mut cursor: USize = 0;
+            if !sky_meadow_level(&tree.mesh,&tree.mesh.indices,0,&mut cursor) { return 11; }
+            for i in 0..len(&tree.mesh.levels) {
+                if !sky_meadow_level(&tree.mesh,&tree.mesh.levels[i].indices,i+1,&mut cursor) { return 12; }
+            }
+            if cursor != count { return 13; }
+            // Mismatched fade classes in a triangle must keep the unsplit path.
+            let v: USize = cast<USize>(tree.mesh.indices[0]);
+            let mut runs: Buffer<AkMeadowCluster> = buffer<AkMeadowCluster>(0);
+            if ak_meadow_kind(tree.mesh.canopy.wind[v]) == 3 { tree.mesh.canopy.wind[v] = U32(0xff000000); }
+            else { tree.mesh.canopy.wind[v] = 0; }
+            if ak_meadow_runs(&tree.mesh,&tree.mesh.indices,0,&mut runs) { return 14; }
+            sky_num(count); os_console(utf8_bytes("meadow clusters, all tiers covered\n"),false);
             return 0;
         }
         let mut original: Buffer<U32> = buffer<U32>(n);

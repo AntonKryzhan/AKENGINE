@@ -44,7 +44,7 @@ native {
         return AkRayFrame(0,buffer<AkRaySection>(0),0,device.rt.enabled,false,buffer<AkRayPool>(0),
             ak_ray_buffer(api,device),ak_ray_buffer(api,device),ak_ray_buffer(api,device),
             buffer<AkRayBuild>(0),0,0,0,0,zero<VkBufferCopy>(),buffer<VkBufferCopy>(0),buffer<AkRayPoseJob>(0),zero<AkPerfRays>(),
-            ak_vk_target_owner(api,device.logical),0,0,0,false,zero<Array<U32,4>>(),false,0,ak_vk_null(),zero<AkRayCommands>());
+            ak_vk_target_owner(api,device),0,0,0,false,zero<Array<U32,4>>(),false,0,ak_vk_null(),zero<AkRayCommands>());
     }
 
     fn ak_ray_align(value: U64, step: U64) -> U64 { return ((value+step-1)/step)*step; }
@@ -184,7 +184,7 @@ native {
         let address_: OpaqueHandle = resource_get(&owner).address_;
         if geometry {
             let mut dst: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),cast<USize>(frame.split/4));
-            for i in 0..len(&packet.words) { dst[i] = packet.words[i]; }
+            ak_vk_stage_words(&mut dst,0,slice(&packet.words,0,len(&packet.words)));
             for i in len(&packet.words)..cast<USize>(frame.split/4) { dst[i] = 0; }
         } else if frame.prefix {
             let mut dst: ForeignBuffer<U32> = foreign(handle_ptr<U32>(address_),4);
@@ -196,7 +196,7 @@ native {
             for j in 0..len(&frame.skin) {
                 let at: USize = cast<USize>(frame.skin[j].srcOffset/4);
                 let n: USize = cast<USize>(frame.skin[j].size/4);
-                for i in 0..n { dst[at+i] = packet.words[start+i]; }
+                ak_vk_stage_words(&mut dst,at,slice(&packet.words,start,n));
                 start = start+n;
             }
         }

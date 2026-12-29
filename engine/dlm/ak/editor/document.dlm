@@ -13,13 +13,15 @@ native {
         assets: U64;
     }
     record AkPackedLevel repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; }
+    record AkShotDelta repr(C) { camera: AkEntityId; value: AkShot; }
     record AkDocument repr(C) {
         copied_generation: U64; copied_slots: Buffer<USize>;
         resident_generation: U64; resident_start: U64; resident_end: U64;
         settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;
-        post_slots: Buffer<U8>;
+        // 0 = whole scene, 1 = post, 2 = weather, 3 = post with LUT, 4 = camera shot.
+        post_slots: Buffer<U8>; shot_slots: Buffer<AkShotDelta>;
         head: USize;
         cursor: USize;
         count: USize;
@@ -247,6 +249,7 @@ native {
     fn ak_edit_dirty(doc: &AkDocument) -> Bool { return doc.live.revision != doc.saved; }
 
     fn ak_edit_history(doc: &mut AkDocument, redo: Bool) -> Bool {
+        if doc.cursor > doc.count || doc.count > len(&doc.history) { return false; }
         let mut index: USize = doc.cursor;
         if redo {
             if index >= doc.count { return false; }
@@ -255,17 +258,36 @@ native {
             index = index-1;
         }
         let slot: USize = (doc.head+index)%len(&doc.history);
-        // Post-only edits share the live hierarchy. The reciprocal delta
-        // stays at this ring position when undo changes into redo.
+        // Reciprocal deltas share the hierarchy. Swap only the fields owned
+        // by the edit, since selection can change between undo and redo.
         if slot < len(&doc.post_slots) && doc.post_slots[slot] != 0 {
             let delta: &mut AkEditState = &mut doc.history[slot];
             let revision: U64 = doc.live.revision;
             let selected: AkEntityId = doc.live.selected;
-            let p: AkPost = doc.live.scene.world.post;
-            doc.live.scene.world.post = delta.scene.world.post;
+            let kind: U8 = doc.post_slots[slot];
+            if kind == 1 || kind == 3 {
+                let p: AkPost = doc.live.scene.world.post;
+                doc.live.scene.world.post = delta.scene.world.post;
+                delta.scene.world.post = p;
+                if kind == 3 {
+                    let lut: AkColorLut = move doc.live.scene.world.lut;
+                    doc.live.scene.world.lut = move delta.scene.world.lut;
+                    delta.scene.world.lut = move lut;
+                }
+            } else if kind == 2 {
+                let w: AkWeather = doc.live.scene.world.weather;
+                doc.live.scene.world.weather = delta.scene.world.weather;
+                delta.scene.world.weather = w;
+            } else if kind == 4 && slot < len(&doc.shot_slots) {
+                let id: AkEntityId = doc.shot_slots[slot].camera;
+                if ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+                let at: USize = cast<USize>(id.index)-1;
+                let shot: AkShot = doc.live.scene.world.entities[at].shot;
+                doc.live.scene.world.entities[at].shot = doc.shot_slots[slot].value;
+                doc.shot_slots[slot].value = shot;
+            } else { return false; }
             doc.live.selected = delta.selected;
             doc.live.revision = delta.revision;
-            delta.scene.world.post = p;
             delta.selected = selected;
             delta.revision = revision;
             doc.cursor = index;
@@ -286,6 +308,7 @@ native {
     }
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
+        if len(&doc.history) == 0 { return ak_edit_fail(doc,"No active scene history",utf8_bytes(""),0); }
         let mut next: AkEditState = move candidate;
         for i in 0..len(&next.scene.world.entities) {
             let item: &mut AkEntity = &mut next.scene.world.entities[i];
@@ -317,7 +340,7 @@ native {
         return true;
     }
 
-    fn ak_edit_reserve_history(doc: &mut AkDocument, post_only: U8) -> USize {
+    fn ak_edit_reserve_history(doc: &mut AkDocument, kind: U8) -> USize {
         let capacity: USize = len(&doc.history);
         if len(&doc.post_slots) != capacity { resize(&mut doc.post_slots,capacity); }
         for i in doc.cursor..doc.count { doc.history[(doc.head+i)%capacity] = zero<AkEditState>(); }
@@ -326,9 +349,21 @@ native {
             doc.cursor = doc.cursor-1;
         }
         let slot: USize = (doc.head+doc.cursor)%capacity;
-        doc.post_slots[slot] = post_only;
+        doc.post_slots[slot] = kind;
         doc.cursor = doc.cursor+1;
         doc.count = doc.cursor;
+        return slot;
+    }
+
+    fn ak_edit_delta(doc: &mut AkDocument, kind: U8) -> USize {
+        let slot: USize = ak_edit_reserve_history(doc,kind);
+        let mut delta: AkEditState = zero<AkEditState>();
+        delta.selected = doc.live.selected;
+        delta.revision = doc.live.revision;
+        delta.assets = doc.live.assets;
+        doc.history[slot] = move delta;
+        doc.next = doc.next+1;
+        doc.live.revision = doc.next;
         return slot;
     }
 
@@ -336,16 +371,43 @@ native {
         if !ak_post_valid(p) || len(&doc.history) == 0 {
             return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0);
         }
-        let slot: USize = ak_edit_reserve_history(doc,1);
-        let mut delta: AkEditState = zero<AkEditState>();
-        delta.scene.world.post = doc.live.scene.world.post;
-        delta.selected = doc.live.selected;
-        delta.revision = doc.live.revision;
-        delta.assets = doc.live.assets;
-        doc.history[slot] = move delta;
+        let slot: USize = ak_edit_delta(doc,1);
+        doc.history[slot].scene.world.post = doc.live.scene.world.post;
         doc.live.scene.world.post = p;
-        doc.next = doc.next+1;
-        doc.live.revision = doc.next;
+        return true;
+    }
+
+    fn ak_edit_weather_commit(doc: &mut AkDocument, w: AkWeather) -> Bool {
+        if !ak_weather_valid(w) || len(&doc.history) == 0 {
+            return ak_edit_fail(doc,"Environment value out of range",utf8_bytes(""),0);
+        }
+        let slot: USize = ak_edit_delta(doc,2);
+        doc.history[slot].scene.world.weather = doc.live.scene.world.weather;
+        doc.live.scene.world.weather = w;
+        return true;
+    }
+
+    fn ak_edit_lut_commit(doc: &mut AkDocument, p: AkPost, lut: AkColorLut) -> Bool {
+        if !ak_post_valid(p) || len(&doc.history) == 0 || (lut.edge != 0 && !ak_lut_valid(&lut)) ||
+            (lut.edge == 0 && len(&lut.colors) != 0) {
+            return ak_edit_fail(doc,"Invalid color correction",utf8_bytes(""),0);
+        }
+        let slot: USize = ak_edit_delta(doc,3);
+        doc.history[slot].scene.world.post = doc.live.scene.world.post;
+        doc.history[slot].scene.world.lut = move doc.live.scene.world.lut;
+        doc.live.scene.world.post = p;
+        doc.live.scene.world.lut = move lut;
+        return true;
+    }
+
+    fn ak_edit_shot_commit(doc: &mut AkDocument, value: AkShot) -> Bool {
+        let id: AkEntityId = doc.live.selected;
+        if len(&doc.history) == 0 || !ak_shot_valid(value) || ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+        let at: USize = cast<USize>(id.index)-1;
+        if len(&doc.shot_slots) != len(&doc.history) { resize(&mut doc.shot_slots,len(&doc.history)); }
+        let slot: USize = ak_edit_delta(doc,4);
+        doc.shot_slots[slot] = AkShotDelta(id,doc.live.scene.world.entities[at].shot);
+        doc.live.scene.world.entities[at].shot = value;
         return true;
     }
 

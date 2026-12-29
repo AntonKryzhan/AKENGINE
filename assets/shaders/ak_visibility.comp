@@ -1,13 +1,15 @@
 #version 450
 #ifdef AK_DLM_BATCH
 #extension GL_GOOGLE_include_directive : require
+#endif
 #ifdef AK_DLM_SUBGROUP
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
-#extension GL_KHR_shader_subgroup_ballot : require
 #define DLM_SUBGROUP
 #endif
+#if defined(AK_VIS_WAVE) || defined(AK_DLM_SUBGROUP)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #endif
 
 layout(local_size_x = 64) in;
@@ -142,6 +144,7 @@ uint classify(uint at, uint meta, vec2 tangent) {
     vec3 scale = abs(vector3(at+8));
     vec3 e = vec3(r);
     if (word(meta+6)==1u) e = worldExtent(vec4(vector3(at),scalar(at+3)),vector3(meta+8)*scale);
+    else if (word(meta+6)==4u) e += vec3(length(scale)*max(.21,scalar(meta+4u)));
     else if (word(meta+6)>=2u) e += vec3(length(scale)*0.21);
     uint rejected = rejectBox(p,e,tangent);
     if (rejected!=0u) return rejected;
@@ -154,6 +157,20 @@ uint classify(uint at, uint meta, vec2 tangent) {
             if(d>233.) return 3u;
             uint level=d<18.5 ? 0u : (d<36. ? 1u : (d<62. ? 2u :
                        (d<106. ? 3u : (d<162. ? 4u : 5u))));
+            // The two near tiers carry actual blades with independent fades.
+            // Test the nested tuft/strip approximations in projected pixels.
+            // Keep their minimum distances even at low internal resolutions.
+            if ((word(at+11u)&2u)!=0u && d>=36. && scalar(3113u)>0.) {
+                float z=max(p.z-4.,scalar(6));
+                float px=.5*float(work.height)*max(1.,scale.y)*length(p)/(tangent.y*z*z);
+                float budget=clamp(scalar(3113u),.75,3.);
+                uint authored=level;
+                level=2u;
+                if (d>=46. && px*.050<=budget) level=3u;
+                if (d>=82. && px*.088<=budget) level=4u;
+                if (d>=134. && px*.140<=budget) level=5u;
+                level=max(authored,level);
+            }
             level=min(level,levels-1u);
             return level>=3u ? level+2u : level;
         }
@@ -170,9 +187,23 @@ uint classify(uint at, uint meta, vec2 tangent) {
         // Stagger the transitions of neighbouring crowns without temporal noise.
         uint hash=(word(at+11u)>>8u)*2654435761u;
         float retain=1.62+.20*float(hash>>24u)/255.;
+        bool adaptive=(word(at+11u)&2u)!=0u;
+        // Keep the authored screen-fraction caps for large projections. A
+        // smaller internal target can cross a tier earlier, within one step.
+        if (adaptive) {
+            float quality=clamp(float(work.height)/(720.*budget),.80,1.);
+            retain*=mix(quality,1.,smoothstep(.18,.36,coverage));
+        }
         for(uint k=1u;k<realLevels;++k) if(coverage*retain<=scalar(tree+16u+k)) chosen=k;
         float cutoff=min(.016,scalar(tree+15u+realLevels)*.35);
-        if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=min(19.,18.*budget) &&
+        // The existing 81-view atlas has 48x48 texels per view. Reserve
+        // a filtering margin and never use it on mirrored or stretched trees.
+        float pixelLimit=min(19.,18.*budget);
+        if (adaptive && scalar(tree+3u)>=3.) {
+            cutoff=min(.042,scalar(tree+15u+realLevels)*.48);
+            pixelLimit=min(31.,20.*budget);
+        }
+        if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=pixelLimit &&
            all(greaterThan(vector3(at+8),vec3(.0001))) &&
            max(abs(scale.x-scale.z),abs(scale.x-scale.y))<.05*scale.x) chosen=realLevels;
         return chosen>=3u ? chosen+2u : chosen;
@@ -191,7 +222,8 @@ uint classify(uint at, uint meta, vec2 tangent) {
 uint liveCluster(uint lane,uint meta,uint n,vec2 tangent) {
     if (lane<n) {
         uint at=word(meta)+lane*16u;
-        float radius=scalar(at+7u)+0.22*length(vector3(at+8u));
+        float pad=word(meta+6u)==4u ? max(.22,scalar(meta+4u)) : .22;
+        float radius=scalar(at+7u)+pad*length(vector3(at+8u));
         plantBounds[lane]=vec4(vector3(at+12u),radius);
     }
     barrier();
@@ -249,11 +281,81 @@ void selectLod(uint lane, uint group, vec2 tangent) {
     if (lane<5u && masks[lane]!=0u) atomicAdd(data[data[1]+24u+lane],masks[lane]);
 }
 
+// Each surviving meadow tile expands into source-ordered runs. Test the
+// roots before spending any vertex work on wind or terrain deformation.
+bool visibleMeadow(uint at,uint job,vec2 tangent) {
+    if (word(6290u)!=2u) return true;
+    uint kind=word(job+10u);
+    vec4 viewRot=vec4(vector3(at),scalar(at+3u));
+    vec4 worldRot=vec4(vector3(6292u),scalar(6295u));
+    vec3 eye=vector3(6296u);
+    vec3 c=vector3(job+12u), e=vector3(job+16u);
+    // meadowTransform rotates unscaled root positions and scales height only.
+    vec2 root=rotate(worldRot,vector3(at+4u)+rotate(viewRot,vec3(c.x,0,c.z))).xz;
+    vec2 rx=rotate(worldRot,rotate(viewRot,vec3(e.x,0,0))).xz;
+    vec2 rz=rotate(worldRot,rotate(viewRot,vec3(0,0,e.z))).xz;
+    vec2 radius=abs(rx)+abs(rz)+.005+.000004*(abs(eye.xz)+abs(root));
+    vec2 nearRoot=max(abs(root)-radius,vec2(0));
+    float fade=kind==3u ? 12.5 : kind==4u ? 29.75 : kind==5u ? 192. : 225.;
+    if (dot(nearRoot,nearRoot)>fade*fade) return false;
+
+    // A wide strip also samples displaced ends. Every interpolated height is
+    // bounded by the extrema of the terrain vertices in this footprint.
+    uint tree=word(at+15u)&0x7fffffffu;
+    uint grid=word(tree+13u);
+    uint cells=word(grid);
+    float lateral=1.151*scalar(job+15u);
+    radius+=lateral;
+    vec2 xz=root+eye.xz-vector3(grid+2u).xz;
+    float inv=scalar(grid+1u);
+    uvec2 a=uvec2(clamp((xz-radius)*inv,vec2(0),vec2(cells-1u)));
+    uvec2 b=uvec2(clamp((xz+radius)*inv,vec2(0),vec2(cells-1u)))+1u;
+    // Avoid unbounded loops on unusually fine user-authored terrain.
+    if (any(greaterThan(b-a,uvec2(14u)))) return true;
+    float lo=scalar(grid+5u+a.y*(cells+1u)+a.x), hi=lo;
+    for (uint y=a.y;y<=b.y;++y) {
+        uint row=grid+5u+y*(cells+1u);
+        for (uint x=a.x;x<=b.x;++x) {
+            float v=scalar(row+x);
+            lo=min(lo,v); hi=max(hi,v);
+        }
+    }
+    lo+=scalar(grid+3u);
+    hi+=scalar(grid+3u);
+    if (kind==5u ? lo>.81 || hi<-.41 : hi<.07) return false;
+
+    // Includes fully folded tips, maximum gust, size and the dropped base.
+    float height=1.31*abs(scalar(at+9u));
+    lo+=min(c.y-e.y,0.)*height-.53;
+    hi+=max(c.y+e.y,0.)*height+.01;
+    radius+=.23;
+    vec4 inverseView=worldRot*vec4(-1,-1,-1,1);
+    vec3 p=rotate(inverseView,vec3(root.x,.5*(hi+lo)-eye.y,root.y));
+    vec3 extent=worldExtent(inverseView,vec3(radius.x,.5*(hi-lo),radius.y));
+    return rejectBox(p,extent,tangent)==0u;
+}
+
 bool visibleCluster(uint at, uint job, vec2 tangent) {
+    uint kind=word(job+10u);
+    if (kind>=3u) return visibleMeadow(at,job,tangent);
     vec4 q = vec4(vector3(at),scalar(at+3));
     vec3 scale = vector3(at+8);
     vec3 p = rotate(q,vector3(job+12)*scale)+vector3(at+4);
     vec3 e = worldExtent(q,vector3(job+16)*scale);
+    if (kind==2u) {
+        float delta=scalar(job+15u);
+        if (delta!=0.) {
+            // The pair shares its bounds and error magnitude. Exactly one
+            // candidate wins, including at equality and at the near plane.
+            float closest=p.z-e.z;
+            vec3 stretch=abs(scale);
+            float pixels=.5*float(work.height)*max(stretch.x,max(stretch.y,stretch.z))/tangent.y;
+            float budget=scalar(3113u);
+            bool coarse=closest>scalar(6u) && budget>0. &&
+                abs(delta)*pixels*length(vec3(abs(p.xy)+e.xy,closest))<=budget*closest*closest;
+            if (coarse!=(delta<0.)) return false;
+        }
+    }
     return rejectBox(p,e,tangent)==0u;
 }
 
@@ -312,6 +414,72 @@ void emitTerrain(uint lane, uint job, vec2 tangent) {
     } else atomicAdd(data[counters+6u],1u);
 }
 
+#ifdef AK_VIS_WAVE
+// A Vulkan subgroup need not be ordered by local invocation index.
+// Number the source items by subgroup and lane, including partial waves.
+uint waveBase(uint population,out uint count) {
+    if (subgroupElect()) prefix[gl_SubgroupID]=population;
+    barrier();
+    uint base=0u;
+    count=0u;
+    for (uint i=0u;i<gl_NumSubgroups;++i) {
+        uint n=prefix[i];
+        if (i<gl_SubgroupID) base+=n;
+        count+=n;
+    }
+    return base;
+}
+
+uint waveLane() {
+    if (gl_NumSubgroups*gl_SubgroupSize==64u)
+        return gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
+    uvec4 live=subgroupBallot(true);
+    uint size;
+    uint lane=waveBase(subgroupBallotBitCount(live),size)+subgroupBallotExclusiveBitCount(live);
+    barrier();
+    return lane;
+}
+
+// Scan one batch per workgroup. Read all five fields before reusing any
+// source slot. Every destination is at or before its source, so later tiles
+// stay intact. Relative ordering and the original firstInstance survive.
+layout(std430, set = 0, binding = 4) coherent buffer Commands { uint draws[]; };
+void compactDraws(uint lane,uint group) {
+    uint job=data[1]+work.height+group*3u;
+    uint first=data[1]+data[job];
+    uint n=data[job+1u];
+    if (n>work.width) return;
+    uint issued=0u;
+    for (uint block=0u;block<n;block+=64u) {
+        uint i=block+lane;
+        uint src=first+i*5u;
+        uvec4 row=uvec4(0);
+        uint instance=0u;
+        if (i<n) {
+            row=uvec4(draws[src],draws[src+1u],draws[src+2u],draws[src+3u]);
+            instance=draws[src+4u];
+        }
+        bool keep=row.x!=0u && row.y!=0u;
+        uvec4 vote=subgroupBallot(keep);
+        uint rank=subgroupBallotExclusiveBitCount(vote);
+        uint count;
+        memoryBarrierBuffer();
+        rank+=waveBase(subgroupBallotBitCount(vote),count);
+        uint dst=first+(issued+rank)*5u;
+        if (keep && src!=dst) {
+            draws[dst]=row.x;
+            draws[dst+1u]=row.y;
+            draws[dst+2u]=row.z;
+            draws[dst+3u]=row.w;
+            draws[dst+4u]=instance;
+        }
+        issued+=count;
+        barrier();
+    }
+    if (lane==0u) data[job+2u]=issued;
+}
+#endif
+
 // One command covers up to 2048 instances. Prefix the lane masks in source
 // order so equal-depth geometry remains deterministic on all subgroup sizes.
 #ifdef AK_DLM_BATCH
@@ -337,7 +505,7 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
     }
     uint blocks = (n+31u)/32u;
     uint bits = 0u;
-    if (planes) {
+    if (planes && !cluster) {
         // No per-instance re-test or repeated atomic gather per material.
         if (lane<blocks) bits=word(choices+lane);
     } else {
@@ -345,19 +513,57 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
         if (lane==0u) tested=0u;
         barrier();
         uint checks = 0u;
+#ifdef AK_VIS_WAVE
+        if (gl_NumSubgroups*gl_SubgroupSize==64u) {
+            for (uint block=0u;block<n;block+=64u) {
+                uint i=block+lane;
+                bool selected=false;
+                if (i<n) {
+                    if (planes) selected=(word(choices+(i>>5u))&(1u<<(i&31u)))!=0u;
+                    else selected=word(choices+i)==lod;
+                }
+                if (selected && cluster) {
+                    ++checks;
+                    selected=visibleCluster(objects+i*16u,job,tangent);
+                }
+                uvec4 vote=subgroupBallot(selected);
+                if (gl_SubgroupInvocationID==0u) {
+                    if (gl_SubgroupSize==64u) {
+                        masks[block>>5u]=vote.x;
+                        masks[(block>>5u)+1u]=vote.y;
+                    } else if (gl_SubgroupSize==32u) masks[i>>5u]=vote.x;
+                    else if (vote.x!=0u) atomicOr(masks[i>>5u],vote.x<<(i&31u));
+                }
+            }
+        } else
+#endif
         for (uint i=lane;i<n;i+=64u) {
-            if (word(choices+i)!=lod) continue;
+            if (planes) {
+                uint setBits=word(choices+(i>>5u));
+                if ((setBits&(1u<<(i&31u)))==0u) continue;
+            } else if (word(choices+i)!=lod) continue;
             if (cluster) {
                 ++checks;
                 if (!visibleCluster(objects+i*16u,job,tangent)) continue;
             }
             atomicOr(masks[i>>5u],1u<<(i&31u));
         }
+#ifdef AK_VIS_WAVE
+        checks=subgroupAdd(checks);
+        if (subgroupElect() && checks!=0u) atomicAdd(tested,checks);
+#else
         if (checks!=0u) atomicAdd(tested,checks);
+#endif
         barrier();
         bits=masks[lane];
     }
     uint total = bitCount(bits);
+#ifdef AK_VIS_WAVE
+    uint count;
+    uint exclusive=subgroupExclusiveAdd(total);
+    exclusive+=waveBase(subgroupAdd(total),count);
+    if (lane==0u) command(job,count,(planes && !cluster) ? 0u : tested);
+#else
     prefix[lane]=total;
     barrier();
     for (uint step=1u;step<blocks;step*=2u) {
@@ -367,9 +573,11 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
         prefix[lane]=total;
         barrier();
     }
-    if (lane==0u) command(job,prefix[blocks-1u],planes ? 0u : tested);
+    if (lane==0u) command(job,prefix[blocks-1u],(planes && !cluster) ? 0u : tested);
+    uint exclusive=total-bitCount(bits);
+#endif
     if (lane<blocks) {
-        uint outAt = list+total-bitCount(bits);
+        uint outAt = list+exclusive;
         while (bits!=0u) {
             uint index = lane*32u+uint(findLSB(bits));
             data[outAt++]=objects+index*16u;
@@ -382,6 +590,13 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
 
 void main() {
     uint lane = gl_LocalInvocationID.x;
+#ifdef AK_VIS_WAVE
+    if (work.phase!=0u) lane=waveLane();
+    if (work.phase==9u) {
+        compactDraws(lane,work.first+gl_WorkGroupID.x);
+        return;
+    }
+#endif
     vec2 tangent = vec2(scalar(4),scalar(5));
 #ifdef AK_DLM_EMIT_ONLY
     emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);

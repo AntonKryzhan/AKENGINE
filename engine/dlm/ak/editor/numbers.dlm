@@ -67,6 +67,8 @@ native {
             return ak_math_clamp(v,-limit,limit);
         } else if k == 61 { return ak_math_clamp(v,-720.0,720.0); }
         else { return floor(ak_math_saturate(v)+0.5); }
+        // Preserve legacy AA weights. Larger entries select discrete FSR modes.
+        if k == 13 && v > 0.97 { return ak_fsr_value(cast<USize>(floor(v+0.5))); }
         if k == 1 || k == 17 || k == 24 || k == 30 || k == 49 || k == 62 { v = floor(v+0.5); }
         return v;
     }

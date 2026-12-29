@@ -9,7 +9,12 @@ native {
 
     fn ak_text_copy(input: Slice<U8>) -> Buffer<U8> {
         let mut copy: Buffer<U8> = buffer<U8>(len(input));
-        for i in 0..len(input) { copy[i] = input[i]; }
+        let blocks: USize = len(input)/64;
+        for b in 0..blocks {
+            let v: Simd<U8,64> = simd_load(&input,b*64);
+            simd_store(&mut copy,b*64,v);
+        }
+        for i in (blocks*64)..len(input) { copy[i] = input[i]; }
         return move copy;
     }
 

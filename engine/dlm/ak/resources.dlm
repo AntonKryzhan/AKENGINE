@@ -6,7 +6,7 @@ native {
     record AkResourceHandle repr(C) { index: U32; generation: U32; }
     record AkResourceDesc repr(C) { kind: U32; guid: AkAssetGuid; name: Buffer<U8>; size: U64; }
     record AkResourceSlot repr(C) {
-        generation: U32; next_free: U32; resident: Bool; pending: Bool;
+        generation: U32; next_free: U32; resident: Bool; pending: Bool; deferred_index: U32;
         desc: AkResourceDesc; allocation: AkAllocation;
         created: U64; requested: U64; release_after: U64;
     }
@@ -102,13 +102,31 @@ native {
         manager.stats.pending = manager.stats.pending+1;
         manager.stats.pending_bytes = manager.stats.pending_bytes+slot.desc.size;
         push(&mut manager.deferred,id);
+        slot.deferred_index = cast<U32>(len(&manager.deferred));
         return true;
+    }
+
+    // A pending generation owns exactly one queue entry. Cancel it in O(1)
+    // even when the same asset repeatedly crosses a streaming boundary.
+    fn ak_resource_unqueue(manager: &mut AkResourceManager, at: USize) -> Unit {
+        let position: U32 = manager.slots[at].deferred_index;
+        if position == 0 { return; }
+        let last: USize = len(&manager.deferred)-1;
+        if cast<USize>(position)-1 != last {
+            let tail: AkResourceHandle = manager.deferred[last];
+            manager.deferred[cast<USize>(position)-1] = tail;
+            manager.slots[cast<USize>(tail.index)-1].deferred_index = position;
+        }
+        resize(&mut manager.deferred,last);
+        manager.slots[at].deferred_index = 0;
     }
 
     fn ak_resource_retain(manager: &mut AkResourceManager, id: AkResourceHandle) -> Bool {
         if !ak_resource_resident(&*manager,id) { return false; }
-        let slot: &mut AkResourceSlot = &mut manager.slots[cast<USize>(id.index)-1];
-        if slot.pending {
+        let at: USize = cast<USize>(id.index)-1;
+        if manager.slots[at].pending {
+            ak_resource_unqueue(manager,at);
+            let slot: &mut AkResourceSlot = &mut manager.slots[at];
             slot.pending = false;
             slot.requested = 0;
             slot.release_after = 0;
@@ -126,6 +144,7 @@ native {
         let allocation: AkAllocation = manager.slots[at].allocation;
         if allocation.index != 0 { ak_memory_free(&mut manager.memory,allocation); }
         if manager.slots[at].pending {
+            ak_resource_unqueue(manager,at);
             manager.stats.pending = manager.stats.pending-1;
             manager.stats.pending_bytes = manager.stats.pending_bytes-size;
         } else { manager.stats.live = manager.stats.live-1; }
@@ -151,10 +170,13 @@ native {
             let at: USize = cast<USize>(id.index)-1;
             if !manager.slots[at].pending { continue; }
             if manager.slots[at].release_after <= frame {
+                // This pass compacts the queue itself.
+                manager.slots[at].deferred_index = 0;
                 if ak_resource_release(manager,id) { released = released+1; }
             } else {
                 manager.deferred[keep] = id;
                 keep = keep+1;
+                manager.slots[at].deferred_index = cast<U32>(keep);
             }
         }
         resize(&mut manager.deferred,keep);

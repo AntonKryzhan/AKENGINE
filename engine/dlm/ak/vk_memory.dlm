@@ -72,7 +72,9 @@ native {
         if address_ { info.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&flags)))); }
         let status: I32 = call_trusted(vkAllocateMemory,api.allocateMemory,device.logical,as_raw(borrowed_ptr(&info)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.memory)));
-        if status != 0 { return AkVkStatus(status,"vkAllocateMemory"); }
+        // A failed Vulkan create/allocate may modify the output handle.
+        // Keep destructors restricted to successfully acquired objects.
+        if status != 0 { resource_.memory = ak_vk_null(); return AkVkStatus(status,"vkAllocateMemory"); }
         resource_.bytes = details.size;
         resource_.flags = device.memory.memoryTypes[cast<USize>(slot)].propertyFlags;
         resource_.coherent = (resource_.flags & 4) != 0;
@@ -92,7 +94,7 @@ native {
         info.usage = usage;
         let result: I32 = call_trusted(vkCreateBuffer,api.createBuffer,device.logical,as_raw(borrowed_ptr(&info)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.buffer_)));
-        if result != 0 { return AkVkStatus(result,"vkCreateBuffer"); }
+        if result != 0 { resource_.buffer_ = ak_vk_null(); return AkVkStatus(result,"vkCreateBuffer"); }
         let mut requirements: VkMemoryRequirements = zero<VkMemoryRequirements>();
         call_trusted(vkGetBufferMemoryRequirements,api.getBufferMemoryRequirements,device.logical,
             resource_.buffer_,as_raw(borrowed_ptr(&mut requirements)));
@@ -118,7 +120,7 @@ native {
         info.usage = usage;
         let result: I32 = call_trusted(vkCreateImage,api.createImage,device.logical,as_raw(borrowed_ptr(&info)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.image)));
-        if result != 0 { return AkVkStatus(result,"vkCreateImage"); }
+        if result != 0 { resource_.image = ak_vk_null(); return AkVkStatus(result,"vkCreateImage"); }
         let mut requirements: VkMemoryRequirements = zero<VkMemoryRequirements>();
         call_trusted(vkGetImageMemoryRequirements,api.getImageMemoryRequirements,device.logical,
             resource_.image,as_raw(borrowed_ptr(&mut requirements)));
@@ -135,7 +137,18 @@ native {
         view.subresourceRange = VkImageSubresourceRange(aspect,0,levels,0,1);
         let created: I32 = call_trusted(vkCreateImageView,api.createImageView,device.logical,as_raw(borrowed_ptr(&view)),
             null<U8>(),as_raw(borrowed_ptr(&mut resource_.view)));
+        if created != 0 { resource_.view = ak_vk_null(); }
         return AkVkStatus(created,"vkCreateImageView");
+    }
+
+    unsafe fn ak_vk_stage_words(dst: &mut ForeignBuffer<U32>, offset: USize, src: Slice<U32>) -> Unit {
+        let mut packet: MutSlice<U32> = mut_slice(dst,offset,len(src));
+        let blocks: USize = len(src)/16;
+        for i in 0..blocks {
+            let v: Simd<U32,16> = simd_load(&src,i*16);
+            simd_store(&mut packet,i*16,v);
+        }
+        for i in (blocks*16)..len(src) { packet[i] = src[i]; }
     }
 
     unsafe fn ak_vk_unmap(mapping: &mut AkVkMapping) -> Unit guarantees(NoUnwind) {

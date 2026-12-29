@@ -1,5 +1,5 @@
-// The acceleration structure and all lighting vectors use camera-relative
-// view coordinates. The instance custom index addresses a 16-byte aligned hit record.
+// Lighting uses view coordinates. The TLAS uses axes of the current world
+// cell. The instance custom index addresses a 16-byte aligned hit record.
 layout(set=AK_LIGHT_SET,binding=8) uniform accelerationStructureEXT akScene;
 layout(std430,set=AK_LIGHT_SET,binding=9) readonly buffer AkRayData { uint rt[]; };
 
@@ -47,6 +47,21 @@ vec3 akBary(vec2 b) { return vec3(1.0-b.x-b.y,b); }
 // evaluated in plant space, keeping the ray parameter in world metres.
 vec3 akForestRotate(vec4 q,vec3 p) {
     return p+2.0*cross(q.xyz,cross(q.xyz,p)+q.w*p);
+}
+// Transform only at the query boundary. The rotation preserves t, so
+// hit positions, shading, ray bias and GI history remain in view space.
+vec4 akRtAxes() {
+    return vec4(akFloat(6292u),akFloat(6293u),akFloat(6294u),akFloat(6295u));
+}
+vec3 akRtDirection(vec3 d) {
+    return akForestRotate(akRtAxes(),d);
+}
+vec3 akRtOrigin(vec3 p) {
+    return akRtDirection(p)+vec3(akFloat(3118u),akFloat(3119u),akFloat(3120u));
+}
+vec3 akRtToView(vec3 n) {
+    vec4 q=akRtAxes();
+    return akForestRotate(vec4(-q.xyz,q.w),n);
 }
 void akForestLobe(vec3 o,vec3 d,vec3 center,vec3 radius,float nearT,inout float best,inout vec3 normal) {
     vec3 p=(o-center)/radius,v=d/radius;
@@ -145,7 +160,7 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
     float visibility=1.;
     rayQueryEXT q;
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsTerminateOnFirstHitEXT,0xff,
-        p+n*bias*(2.0-cosine),bias,d,reach);
+        akRtOrigin(p+n*bias*(2.0-cosine)),bias,akRtDirection(d),reach);
     while (rayQueryProceedEXT(q)) {
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
         if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
@@ -190,7 +205,7 @@ float akSunQuery(vec3 p,vec3 n,vec3 light,float kind) {
     uint mrad=rt[0]>>8u;
     if (mrad==0u) return akRayVisibility(p,n,light,akRayRange());
     if (dot(n,light)<=0.0) return 0.0;
-    vec4 rotation=vec4(akFloat(6292u),akFloat(6293u),akFloat(6294u),akFloat(6295u));
+    vec4 rotation=akRtAxes();
     vec3 up=vec3(0,1,0);
     up+=2.0*cross(-rotation.xyz,cross(-rotation.xyz,up)+rotation.w*up);
     if (abs(dot(light,up))>.99) {
@@ -261,7 +276,7 @@ vec4 akTraceReflection(vec3 p,vec3 n,vec3 d) {
     if (bias>=akRayRange()) return vec4(0);
     vec3 origin=p+n*(bias*2.0);
     rayQueryEXT q;
-    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,origin,bias,d,akRayRange());
+    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,akRtOrigin(origin),bias,akRtDirection(d),akRayRange());
     while (rayQueryProceedEXT(q)) {
         uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
         if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
@@ -294,7 +309,7 @@ vec4 akTraceReflection(vec3 p,vec3 n,vec3 d) {
         local=b.x*akRtVector(tri.x+3u)+b.y*akRtVector(tri.y+3u)+b.z*akRtVector(tri.z+3u);
         hitUV=akRtUV(m,tri,b);
     }
-    vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
+    vec3 hitN=akUnit(akRtToView(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true))),-d);
     if (dot(hitN,d)>0.0) hitN=-hitN;
     return vec4(akRayShade(origin+t*d,hitN,-d,m,hitUV),t);
 }

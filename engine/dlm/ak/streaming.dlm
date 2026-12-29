@@ -344,9 +344,13 @@ native {
             lane = lane-1;
             for i in 0..len(&stream.order) {
                 if stream.stats.in_flight >= budget.loads { return changed; }
-                if lane < 2 && stream.stats.in_flight >= limits.background { return changed; }
                 let job: &mut AkStreamJob = &mut stream.jobs[stream.order[i]];
                 if job.priority != lane || job.status != 0 || job.ready || len(&job.flight) != 0 { continue; }
+                if lane < 2 && stream.stats.in_flight >= limits.background {
+                    // A paused lane can have no running task to wake it on the next frame.
+                    if stream.stats.in_flight == 0 { stream.runnable = true; }
+                    return changed;
+                }
                 if !job.transfer.probe {
                     let size: U64 = job.transfer.size;
                     if size > job.limit {
@@ -370,6 +374,7 @@ native {
                     let left: U64 = saturating_sub(allowed,stream.stats.scheduled);
                     if count > left { count = left; }
                     if count == 0 && cast<U64>(job.transfer.done) != size {
+                        if stream.stats.in_flight == 0 { stream.runnable = true; }
                         stream.stats.blocked = stream.stats.blocked+1;
                         continue;
                     }

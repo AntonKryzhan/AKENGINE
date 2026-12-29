@@ -43,9 +43,7 @@ native {
         else if key == 7 { s.orbit = value; }
         else { return false; }
         if !ak_shot_valid(s) { return ak_edit_fail(doc,"Invalid camera rig value",utf8_bytes(""),0); }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.entities[slot].shot = s;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_shot_commit(doc,s);
     }
 
     fn ak_shot_step(doc: &AkDocument, value: F32, forward: Bool) -> F32 {
@@ -82,9 +80,7 @@ native {
         }
         ak_scene_skip_space(input,&mut cursor);
         if !cursor.valid || cursor.next != len(input) || !ak_shot_valid(s) { return false; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.entities[cast<USize>(id.index)-1].shot = s;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_shot_commit(doc,s);
     }
 
     fn ak_lut_parse(bytes: &Buffer<U8>, lut: &mut AkColorLut) -> Bool {
@@ -134,12 +130,11 @@ native {
                 return ak_edit_fail(doc,"Cannot load 3D .cube LUT",path,file.status);
             }
         }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.lut = move lut;
-        if !ak_post_valid(next.scene.world.post) { next.scene.world.post = ak_post_defaults(); }
-        next.scene.world.post.film[5] = 0.0;
-        if !clear { next.scene.world.post.enabled = true; next.scene.world.post.film[5] = 1.0; }
-        return ak_edit_apply(doc,move next,false,false);
+        let mut p: AkPost = doc.live.scene.world.post;
+        if !ak_post_valid(p) { p = ak_post_defaults(); }
+        p.film[5] = 0.0;
+        if !clear { p.enabled = true; p.film[5] = 1.0; }
+        return ak_edit_lut_commit(doc,p,move lut);
     }
 
     fn ak_post_adjust(original: AkPost, key: USize, value: F32) -> AkPost {
@@ -265,9 +260,7 @@ native {
         if c.active && !w.geo.active { w.cycle = 0.0; }
         w.geo = c; w.enabled = true;
         if c.active { w.hour = c.values[6]+c.values[7]/60.0+c.values[8]/3600.0; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.weather = w;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_weather_commit(doc,w);
     }
 
     fn ak_weather_adjust(original: AkWeather, key: USize, value: F32) -> AkWeather {
@@ -315,18 +308,15 @@ native {
     fn ak_weather_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
         if key > 31 || !is_finite(value) || (key == 27 && value != 0.0 && value != 1.0) { return false; }
         let w: AkWeather = ak_weather_adjust(doc.live.scene.world.weather,key,value);
-        if !ak_weather_valid(w) { return ak_edit_fail(doc,"Environment value out of range",utf8_bytes(""),0); }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.weather = w;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_weather_commit(doc,w);
     }
 
     fn ak_weather_leaf_reset(doc: &mut AkDocument) -> Bool {
         if !ak_leaf_custom(doc.live.scene.world.weather) { return true; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.weather.leaf_custom = false;
-        next.scene.world.weather.leaf = zero<Array<F32,4>>();
-        return ak_edit_apply(doc,move next,false,false);
+        let mut w: AkWeather = doc.live.scene.world.weather;
+        w.leaf_custom = false;
+        w.leaf = zero<Array<F32,4>>();
+        return ak_edit_weather_commit(doc,w);
     }
 
     fn ak_weather_rays(doc: &mut AkDocument, reset: Bool) -> Bool {
@@ -342,9 +332,7 @@ native {
             w.volume.values[7] = 0.94; w.volume.values[8] = 0.81;
             w.volume.values[10] = 240.0; w.volume.values[11] = 3.0; w.volume.values[12] = 0.65;
         }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.weather = w;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_weather_commit(doc,w);
     }
 
     fn ak_weather_sea(doc: &mut AkDocument, preset: USize) -> Bool {
@@ -359,9 +347,7 @@ native {
         } else {
             w.waves = 0.53; w.wind = 12.5; w.clouds = 0.77; w.absorption = 0.61; w.haze = 2.4; w.fog = 0.009;
         }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.weather = w;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_weather_commit(doc,w);
     }
 
     fn ak_weather_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {

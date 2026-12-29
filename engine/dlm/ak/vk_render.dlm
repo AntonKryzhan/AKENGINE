@@ -303,7 +303,9 @@ native {
             let initialized: AkVkStatus = ak_vk_device_open(api,device,size,plan.max_texture,0);
             if initialized.result != 0 { return initialized; }
             ak_prof_draw_end(&mut output.perf,15,create);
-            return ak_vk_render_frame(api,device,output,&scene,&plan,camera,library);
+            let completed: AkVkStatus = ak_vk_render_frame(api,device,output,&scene,&plan,camera,library);
+            if completed.result == 0 { ak_vk_cache_store(api,device.logical,&device.cache); }
+            return completed;
         }
     }
 }

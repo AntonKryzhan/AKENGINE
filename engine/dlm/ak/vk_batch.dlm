@@ -18,7 +18,7 @@ native {
     }
 
     unsafe fn ak_vk_batch_owner(api: &AkVkApi, device: &AkVkDevice) -> AkVkBatch {
-        return AkVkBatch(ak_vk_target_owner(api,device.logical),ak_vk_target_owner(api,device.logical),
+        return AkVkBatch(ak_vk_target_owner(api,device),ak_vk_target_owner(api,device),
             0,0,0,zero<AkVisibilityTrial>());
     }
 

@@ -1372,19 +1372,23 @@ native {
         if !changed && !app.grade.resume && (app.doc.live.scene.world.lut.edge < 2 || app.doc.live.scene.world.post.film[5] == mix) {
             app.grade.open = false; return true;
         }
-        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
+        let mut p: AkPost = app.doc.live.scene.world.post;
+        if !ak_post_valid(p) { p = ak_post_defaults(); }
+        let mut lut: AkColorLut = zero<AkColorLut>();
         if changed {
-            let lut: AkColorLut = ak_cc_cube(&app.grade,&app.grade.base,33);
-            if !ak_lut_valid(&lut) { return ak_edit_fail(&mut app.doc,"Invalid color correction",utf8_bytes(""),0); }
-            next.scene.world.lut = move lut;
-        } else if app.grade.resume { next.scene.world.lut = ak_cc_copy(&app.grade.base); }
-        if !ak_post_valid(next.scene.world.post) { next.scene.world.post = ak_post_defaults(); }
-        next.scene.world.post.film[5] = 0.0;
-        if next.scene.world.lut.edge >= 2 {
-            if mix > 0.0 { next.scene.world.post.enabled = true; }
-            next.scene.world.post.film[5] = mix;
+            lut = ak_cc_cube(&app.grade,&app.grade.base,33);
+            if lut.edge == 0 { return ak_edit_fail(&mut app.doc,"Invalid color correction",utf8_bytes(""),0); }
+        } else if app.grade.resume { lut = ak_cc_copy(&app.grade.base); }
+        let mut edge: USize = app.doc.live.scene.world.lut.edge;
+        if changed || app.grade.resume { edge = lut.edge; }
+        p.film[5] = 0.0;
+        if edge >= 2 {
+            if mix > 0.0 { p.enabled = true; }
+            p.film[5] = mix;
         }
-        if !ak_edit_apply(&mut app.doc,move next,false,false) { return false; }
+        if changed || app.grade.resume {
+            if !ak_edit_lut_commit(&mut app.doc,p,move lut) { return false; }
+        } else if !ak_edit_post_commit(&mut app.doc,p) { return false; }
         if changed {
             app.grade.saved = app.grade.values; app.grade.saved_space = app.grade.space;
             app.grade.baked = ak_cc_copy(&app.doc.live.scene.world.lut);

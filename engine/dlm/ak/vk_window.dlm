@@ -10,7 +10,7 @@ native {
         images: Buffer<Resource<AkVkPresentImage,ak_vk_present_image_destroy>>;
         requested: VkExtent2D;
         dirty: Bool;
-        reload_textures: Bool;
+        reload_textures: Bool; attempted: Bool;
         quality: AkVkQuality; cache: AkVkImageCache;
     }
 
@@ -22,6 +22,11 @@ native {
         query: AkVkSurfaceQuery;
         wsi: AkVkWsiApi;
         budget: AkFilmBudget; last_frame: U64; limit: U32;
+    }
+
+    fn ak_vk_window_store(state: &AkVkWindow) -> Unit {
+        let device: &AkVkDevice = resource_get(&state.device);
+        unsafe { ak_vk_cache_store(&state.loader.api,device.logical,&device.cache); }
     }
 
     unsafe fn ak_vk_window_finish(state: &mut AkVkWindow) -> Unit guarantees(NoUnwind) {
@@ -155,7 +160,7 @@ native {
             if created.result != 0 { return created; }
             push(&mut images,move image);
         }
-        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,quality,move cache));
+        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,false,quality,move cache));
         return ak_vk_ok();
     }
 
@@ -200,8 +205,36 @@ native {
             peer.shadows.bytes = resource_get(&other.images.shadow).bytes;
         }
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frames[slot]);
-        if state.pending { return AkVkStatus(2,"Vulkan frame pending"); }
-        if serial != 0 { state.perf = zero<AkPerfDraw>(); }
+        let mut camera: AkRasterCamera = view;
+        camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
+        let ahead: Bool = state.pending;
+        let mut scene: AkVkScene = zero<AkVkScene>();
+        let mut early: AkPerfDraw = zero<AkPerfDraw>();
+        if ahead {
+            // Temporal passes share a single history. Build only the host
+            // packet while the last submission owns all device allocations.
+            // At most one speculative collection per submission, even on a
+            // slow GPU. Do not advance the film clock until acquisition.
+            if slots != 1 || camera.canvas || swap.attempted || swap.reload_textures || swap.refresh != 0 ||
+                !state.mesh_cache.ready { return AkVkStatus(2,"Vulkan frame pending"); }
+            swap.attempted = true;
+            let collect: U64 = ak_prof_clock(serial);
+            state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
+            scene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
+            if scene.status.result != 0 { return scene.status; }
+            ak_prep_end(&mut early.prep,1,collect);
+            let fence: U64 = ak_prof_draw_end(&mut early,5,collect);
+            let done: AkVkStatus = ak_vk_deferred_wait(api,state,1000000);
+            ak_prof_end(profile,8,fence);
+            if done.result != 0 {
+                if scene.resident_vertices != 0 { state.mesh_cache.ready = true; }
+                return done;
+            }
+            if state.perf.serial != 0 { ak_prof_gpu(profile,&state.perf.gpu); }
+            ak_quality_sample(&mut swap.quality,state.submitted_ns,state.vt.stats.pressure);
+            state.perf.gpu.status = 0;
+        }
+        if serial != 0 { state.perf = early; }
         state.perf.serial = serial;
         state.quality = swap.quality;
         let prep: U64 = ak_prof_clock(serial);
@@ -210,8 +243,14 @@ native {
         let scale: F32 = state.post.settings.film[6];
         state.post.settings = world.post;
         state.post.settings.film[6] = scale;
-        if swap.reload_textures { swap.refresh = slots; swap.reload_textures = false; }
-        if swap.refresh != 0 {
+        // Clear a slot as soon as it is prepared. A zero-timeout acquire
+        // can return NOT_READY repeatedly without advancing the cursor.
+        let bit: U32 = U32(1) << cast<U32>(slot);
+        if swap.reload_textures {
+            swap.refresh = cast<USize>((U32(1) << cast<U32>(slots))-1);
+            swap.reload_textures = false;
+        }
+        if (swap.refresh & cast<USize>(bit)) != 0 {
             for i in 0..len(&state.vt.requests) { state.vt.requests[i] = 0; }
             state.vt.refine = false;
             state.post.focus = 0.0;
@@ -219,27 +258,34 @@ native {
             state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
             state.probes.cache = zero<AkProbeCache>();
-            let refreshed: AkVkStatus = ak_vk_deferred_textures_cached(api,device,state,library,&mut swap.cache,U32(1) << cast<U32>(slot));
+            let refreshed: AkVkStatus = ak_vk_deferred_textures_cached(api,device,state,library,&mut swap.cache,bit);
             if refreshed.result != 0 { return refreshed; }
+            swap.refresh = swap.refresh-cast<USize>(bit);
         }
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut swap.chain);
         let wait: U64 = ak_prof_draw_end(&mut state.perf,4,prep);
         let acquired: AkVkAcquiredImage = ak_vk_acquire(api,wsi,chain);
         if acquired.status.result == -1000001004 { swap.dirty = true; }
-        if acquired.status.result != 0 && acquired.status.result != 1000001003 { return acquired.status; }
+        if acquired.status.result != 0 && acquired.status.result != 1000001003 {
+            if ahead && scene.resident_vertices != 0 { state.mesh_cache.ready = true; }
+            return acquired.status;
+        }
+        // An error before submission leaves the acquire semaphore signaled
+        // and the image outstanding. Retire this chain before another draw.
+        swap.dirty = true;
         let index: USize = cast<USize>(acquired.index);
         if index >= len(&swap.images) { return AkVkStatus(-1007,"Vulkan swapchain image index"); }
         let image: &AkVkPresentImage = resource_get(&swap.images[index]);
 
         let scene_start: U64 = ak_prof_draw_end(&mut state.perf,8,wait);
         let mut queue: AkVolumeQueue = zero<AkVolumeQueue>();
-        let mut camera: AkRasterCamera = view;
-        camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
         camera = ak_film_begin(&mut state.post.clock,world,camera,cast<USize>(state.size.width),cast<USize>(state.size.height),library.canvas_time);
         let mut mark: U64 = ak_prep_end(&mut state.perf.prep,0,scene_start);
-        state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
-        let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
-        mark = ak_prep_end(&mut state.perf.prep,1,mark);
+        if !ahead {
+            state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
+            scene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
+            mark = ak_prep_end(&mut state.perf.prep,1,mark);
+        }
         if scene.status.result != 0 { return scene.status; }
         if !camera.canvas { ak_quality_lod(state.quality,library.policy,&mut scene.gpu); }
         mark = ak_prep_end(&mut state.perf.prep,2,mark);
@@ -276,8 +322,8 @@ native {
         }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
         if sent.result != 0 { return sent; }
+        swap.attempted = false;
         if first { ak_vk_cache_submitted(&mut swap.cache,&state.vt); }
-        if swap.refresh != 0 { swap.refresh = swap.refresh-1; }
         if slots == 2 {
             // Acquire semaphores follow submission fences. Present semaphores follow swapchain images.
             let used: OpaqueHandle = chain.available;
@@ -289,9 +335,7 @@ native {
         ak_prof_draw_end(&mut state.perf,12,present);
         if serial != 0 && (shown.result == 0 || shown.result == 1000001003) { ak_prof_present(profile,os_monotonic_ns()); }
         if serial != 0 { ak_prof_draw(profile,&state.perf); }
-        if shown.result == -1000001004 || shown.result == 1000001003 || acquired.status.result == 1000001003 {
-            swap.dirty = true;
-        }
+        swap.dirty = shown.result != 0 || acquired.status.result == 1000001003;
         return shown;
     }
 
@@ -323,7 +367,12 @@ native {
         let start: U64 = ak_prof_start(&*profile);
         let ready: AkVkStatus = ak_vk_window_poll(state,profile,false);
         ak_prof_end(profile,8,start);
-        if ready.result != 0 { return ready; }
+        if ready.result != 0 {
+            if (ready.result != 1 && ready.result != 2) || len(&state.swap) == 0 || camera.canvas ||
+                state.swap[0].attempted || len(&state.swap[0].frames) != 1 || state.swap[0].dirty ||
+                state.swap[0].reload_textures || state.swap[0].requested.width != size.width ||
+                state.swap[0].requested.height != size.height { return ready; }
+        }
         let setup: U64 = ak_prof_start(&*profile);
         let device: &AkVkDevice = resource_get(&state.device);
         let api: &AkVkApi = &state.loader.api;

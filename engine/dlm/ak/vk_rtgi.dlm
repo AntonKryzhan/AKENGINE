@@ -50,7 +50,7 @@ native {
 
     unsafe fn ak_rtgi_kernel(api: &AkVkApi, device: &AkVkDevice, gi: &mut AkRtGi, layout: OpaqueHandle,
         code: Slice<U32>) -> AkVkStatus {
-        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device.logical);
+        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,device);
         let status: AkVkStatus = ak_vk_compute_program_push(api,resource_get_mut(&mut program),layout,code,cast<U32>(size_of<AkRtGiPush>()));
         if status.result == 0 { push(&mut gi.pipelines,move program); }
         return status;
@@ -62,12 +62,12 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut gi.field),gi.stats.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,18719> = ak_vk_gi_trace_shader();
+            let code: Array<U32,19091> = ak_vk_gi_trace_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,9357> = ak_vk_gi_resample_shader();
+            let code: Array<U32,9598> = ak_vk_gi_resample_shader();
             status = ak_rtgi_kernel(api,device,gi,layout,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
