@@ -68,6 +68,7 @@ def plan(profile, folder, scene, compiler, lib):
             "flow": [*py, TOOLS / "flowprobe/test_flow.py", editor, player, *sdk],
             "ai": [*py, TOOLS / "aiprobe/test_ai.py", editor, player],
             "media": [*py, TOOLS / "mediaprobe/test_media.py", editor, player],
+            "s10": [*py, "-X", "utf8", TOOLS / "s10probe/test_s10.py"],
             "texgen": [*py, TOOLS / "workspaceprobe/test_texgen.py", editor, player, "--import"],
             **renderers,
         })
