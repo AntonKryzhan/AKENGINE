@@ -255,12 +255,20 @@ vec3 akWater(AkAtmosphere f,vec3 ray,vec4 wave,vec3 p,float thickness,vec3 botto
     vec3 bounce=reflect(ray,n);
     vec3 sky=akSky(f,bounce,true);
     sky=mix(sky,vec3(.46,.61,.8)*(.045+f.day),.35*footprint);
-    vec3 reflected=mix(sky,shore.rgb,shore.a);
+    bool lake=akWord(6290u)==2u;
+    float ripples=akNoise(p.xz*vec2(1.6,8.3)+vec2(.22,-.54)*f.seconds,972u);
+    float ripple2=akNoise(p.xz*vec2(.72,3.8)+vec2(-.49,.18)*f.seconds,74u);
+    float breaking=clamp(.19+wave.z*1.6+wave.x*.72+.62*(ripples-.5)+.39*(ripple2-.5),0.,1.);
+    vec3 reflected=mix(vec3(.038,.054,.023),vec3(.21,.24,.14),breaking);
+    reflected=mix(reflected,sky,smoothstep(.052,.37,bounce.y)*.82);
+    reflected=mix(reflected,shore.rgb,shore.a*.86);
+    if(!lake) reflected=mix(sky,shore.rgb,shore.a);
     float fresnel=.0204+.9796*pow(1.0-angle,5.0);
     if (ray.y>0.0 && angle<.661) fresnel=1.0;
     vec3 trans=exp(-vec3(1.65,.53,.27)*thickness*f.absorption);
     float scatter=pow(max(0.0,dot(ray,f.sun)),4.0)*max(0.0,wave.y);
-    vec3 deep=mix(vec3(.006,.085,.133),vec3(.023,.32,.31),clamp(.19+scatter*4.0,0.0,1.0));
+    vec3 deep=mix(vec3(.009,.027,.016),vec3(.047,.075,.037),clamp(.19+scatter*4.0,0.0,1.0));
+    if(!lake) deep=mix(vec3(.006,.085,.133),vec3(.023,.32,.31),clamp(.19+scatter*4.0,0.,1.));
     vec3 refraction=mix(deep*(.045+f.day),bottom,trans);
     vec3 halfway=akUnit(f.sun-ray,n);
     float nh=max(dot(n,halfway),0.0);
@@ -271,11 +279,11 @@ vec3 akWater(AkAtmosphere f,vec3 ray,vec4 wave,vec3 p,float thickness,vec3 botto
     vec3 glint=f.tint*(f.intensity*occ*spec*fresnel*max(0.0,dot(n,f.sun))*.23);
     float edge=1.0-smoothstep(.012,.14+min(f.waves,.45),thickness*max(.35,angle));
     float crest=smoothstep(.23,.71,wave.w)*smoothstep(-.04,.05,wave.y);
-    float foam=max(edge,crest);
+    float foam=(lake ? .08 : 1.)*max(edge,crest);
     if (foam>0.0) {
         vec2 drift=p.xz-f.seconds*f.wind*vec2(.12,.04);
         float bubbles=.62*akNoise(drift*3.1,332u)+.38*akNoise(drift*12.7,105u);
         foam*=smoothstep(.30,.73,bubbles+.22*foam);
     }
-    return mix(mix(refraction,reflected,fresnel)+glint,vec3(.78,.89,.92)*(.035+f.day),foam);
+    return mix(mix(refraction,reflected,fresnel)*(lake ? .79+.33*ripples : 1.)+glint,vec3(.78,.89,.92)*(.035+f.day),foam);
 }

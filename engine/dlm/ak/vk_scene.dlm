@@ -246,7 +246,7 @@ native {
     // packet before filling it so every indirect group keeps its original offsets.
     // Per-frame offsets are relative to the visibility packet. The compressed
     // species table lives across frames and survives changes to the camera.
-    fn ak_vk_plant_packet(words: &mut Buffer<U32>, cache: &mut AkVkMeshCache, mesh: &AkMesh, lib: &AkMeshLibrary, base: I32) -> USize {
+    fn ak_vk_plant_packet(words: &mut Buffer<U32>, cache: &mut AkVkMeshCache, mesh: &AkMesh, lib: &AkMeshLibrary, base: I32, w: AkWeather) -> USize {
         let c: &AkCanopy = &mesh.canopy;
         let mut slot: USize = len(&cache.plants);
         for i in 0..len(&cache.plants) { if cache.plants[i].key == c.key { slot = i; break; } }
@@ -254,7 +254,8 @@ native {
             if slot >= 128 { slot = cast<USize>(c.key%128); }
             else { resize(&mut cache.plants,slot+1); }
             cache.plants[slot].key = c.key;
-            cache.plants[slot].blocks = ak_oct_tree(mesh,lib);
+            if c.ground_cover { resize(&mut cache.plants[slot].blocks,0); }
+            else { cache.plants[slot].blocks = ak_oct_tree(mesh,lib); }
         }
         let blocks: &Buffer<U32> = &cache.plants[slot].blocks;
         let at: USize = len(words);
@@ -270,7 +271,14 @@ native {
         (*words)[at+10] = bits(c.flutter); (*words)[at+11] = bits(c.hz);
         (*words)[at+12] = cast<U32>(1+len(&mesh.levels));
         for j in 0..8 { (*words)[at+16+j] = bits(c.below[j]); }
-        for j in 0..len(&c.tint) { (*words)[at+24+2*j] = c.tint[j]; (*words)[at+25+2*j] = c.wind[j]; }
+        (*words)[at+14] = ak_texture_byte(c.transmission*ak_leaf_light(w,0)*0.25) |
+            (ak_texture_byte(ak_leaf_light(w,1)*0.5) << 8) | (ak_texture_byte(ak_leaf_light(w,2)*0.5) << 16) |
+            (ak_texture_byte(ak_leaf_light(w,3)*0.5) << 24);
+        (*words)[at+15] = c.underside;
+        for j in 0..len(&c.tint) {
+            (*words)[at+24+2*j] = c.tint[j];
+            (*words)[at+25+2*j] = c.wind[j];
+        }
         for j in 0..len(blocks) { (*words)[atlas+j] = blocks[j]; }
         return at;
     }
@@ -509,13 +517,41 @@ native {
         return true;
     }
 
-    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera,
+    // Shared by every patch. The vertex pass interpolates the same two
+    // triangles per cell as character grounding, including the shoreline.
+    fn ak_meadow_grid(world: &AkWorld, words: &mut Buffer<U32>) -> USize {
+        for j in 0..len(&world.entities) {
+            let e: &AkEntity = &world.entities[j];
+            let t: &AkTerrain = &e.terrain;
+            if t.cells == 0 || !ak_terrain_valid(t.cells,t.span) || len(&t.heights) != (t.cells+1)*(t.cells+1) { continue; }
+            let at: USize = len(words);
+            let p: AkVec3 = e.transform.value.position;
+            resize(words,at+5+2*len(&t.heights));
+            (*words)[at] = cast<U32>(t.cells);
+            (*words)[at+1] = bits(cast<F32>(t.cells)/t.span);
+            (*words)[at+2] = bits(p.x-t.span*0.5);
+            (*words)[at+3] = bits(p.y);
+            (*words)[at+4] = bits(p.z-t.span*0.5);
+            let count: USize = len(&t.heights);
+            for k in 0..count { (*words)[at+5+k] = bits(t.heights[k]); }
+            if len(&t.paint) == count {
+                for k in 0..count { (*words)[at+5+count+k] = t.paint[k]; }
+            } else {
+                for k in 0..count { (*words)[at+5+count+k] = 0; }
+            }
+            return at;
+        }
+        return 0;
+    }
+
+    fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, world: &AkWorld,
         library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>, cache: &mut AkVkMeshCache) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
         let words: USize = ak_vk_packet_words(&*collector,library);
         if words == 0 { return AkVkStatus(-1003,"Vulkan packet size"); }
         scene.gpu.words = buffer<U32>(words);
         ak_gpu_begin(&mut scene.gpu,collector.groups,camera);
+        let mut meadow: USize = 0;
         if library.policy.rays != 0 {
             resize(&mut collector.palettes,len(&collector.poses));
             collector.resident = scene.keep_meshes;
@@ -654,8 +690,13 @@ native {
             }
             if mesh.canopy.key != 0 {
                 if geometry.canopy == 0 {
-                    geometry.canopy = ak_vk_plant_packet(&mut scene.gpu.words,cache,mesh,library,geometry.ranges[0].base);
+                    geometry.canopy = ak_vk_plant_packet(&mut scene.gpu.words,cache,mesh,library,geometry.ranges[0].base,world.weather);
                     if geometry.canopy == 0 { return AkVkStatus(-1003,"Vulkan plant descriptor"); }
+                    if mesh.canopy.ground_cover {
+                        if meadow == 0 { meadow = ak_meadow_grid(world,&mut scene.gpu.words); }
+                        if meadow == 0 { return AkVkStatus(-1003,"Meadow needs a terrain"); }
+                        scene.gpu.words[geometry.canopy+13] = cast<U32>(meadow);
+                    } else { scene.gpu.words[geometry.canopy+13] = 0; }
                     collector.geometry[index] = geometry;
                 }
                 mode = 4;
@@ -715,7 +756,7 @@ native {
                         collector.palettes[item.pose-1] = scene.gpu.words[objects+k*16+15];
                     }
                     let local_: Bool = len(&scene.lamps.faces) != 0;
-                    if !cache.ray_shadows && (scene.gpu.shadow != 0 || local_) {
+                    if !mesh.canopy.ground_cover && !cache.ray_shadows && (scene.gpu.shadow != 0 || local_) {
                         ak_vk_sun_object(&mut scene.sun,item,camera,mode,objects+k*16,caster,parts,local_);
                     }
                     if seed {
@@ -750,14 +791,22 @@ native {
                     let split: Bool = mode == 1 && !library.policy.no_clusters;
                     let gpu: AkGpuCall = ak_gpu_emit(&mut scene.gpu,&mut stream,mesh,geometry,section,begin,cursor,split,objects,count,choices,stride);
                     if gpu.command == 0 { return AkVkStatus(-1003,"Vulkan indirect storage"); }
-                    if mode != 0 && geometry.levels > 1 && !library.policy.no_shadows {
+                    if mode != 0 && !mesh.canopy.ground_cover && geometry.levels > 1 && !library.policy.no_shadows {
                         let id: USize = caster+j;
                         if id >= len(&scene.sun.levels) { resize(&mut scene.sun.levels,id+1); }
                         for l in 1..geometry.levels {
                             // Shadow maps never use camera-facing geometry.
-                            if l > 2 || (mode == 4 && l > len(&mesh.levels)) || (l == 2 && mode == 3) { break; }
+                            if mode == 4 {
+                                if l > len(&mesh.levels) || l > 5 { break; }
+                            } else if l > 2 || (l == 2 && mode == 3) { break; }
                             let lod: AkGpuRange = ak_gpu_section(geometry,mesh,section,l);
-                            let err: F32 = ak_gpu_lod_error(mesh,index,l)*largest;
+                            let mut err: F32 = ak_gpu_lod_error(mesh,index,l)*largest;
+                            if mode == 4 && range.count > 18000 {
+                                // Dense leaf layers overlap. Choose the light-space LOD
+                                // per shadow texel, independently of the camera's LOD.
+                                let radii: Array<F32,5> = array<Array<F32,5>>(0.00088,0.0025,0.0065,0.013,0.028);
+                                err = mesh.canopy.height*largest*radii[l-1];
+                            }
                             if lod.count >= range.count || err <= 0.0 { continue; }
                             let old: F32 = scene.sun.levels[id].errors[l-1];
                             scene.sun.levels[id].ranges[l-1] = lod;
@@ -1182,7 +1231,7 @@ native {
             if len(&cache.grass) > len(&collector.buckets) { resize(&mut cache.grass,len(&collector.buckets)); }
             scene.keep_meshes = persistent && (library.generation != 0 || library.geometry_epoch != 0) &&
                 len(&scene.vertices) == 0 && len(&collector.buckets) != 0 && !route.cpu;
-            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,library,&lights,cache);
+            scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,world,library,&lights,cache);
             if scene.status.result != 0 { return move scene; }
             if library.policy.rays != 0 {
                 // Mixed meshes bypass the GPU opaque batches. Collect their
@@ -1222,6 +1271,9 @@ native {
                 let w: AkWeather = world.weather;
                 let sky: AkSkyFrame = ak_sky_frame(w,camera.position,library.canvas_time);
                 scene.gpu.words[6290] = 1;
+                for i in 0..len(&library.meshes) {
+                    if library.meshes[i].canopy.ground_cover { scene.gpu.words[6290] = 2; break; }
+                }
                 if w.water { scene.gpu.words[6291] = 1; }
                 scene.gpu.words[6296] = bits(sky.eye.x);
                 scene.gpu.words[6297] = bits(sky.eye.y);

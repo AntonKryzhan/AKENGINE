@@ -477,6 +477,7 @@ native {
             if ak_text_equal(slice(&args.trace,0,len(&args.trace)),slice(&args.image,0,len(&args.image))) && len(&args.trace) != 0 { return 2; }
             ak_prof_open(&mut app.perf,0); app.perf.visible = args.profiler; app.capture = len(&args.trace) != 0;
         }
+        if !args.headless { ak_editor_event("Editor document load begin",cast<I32>(args.viewport)); }
         let init: U64 = ak_prof_start(&app.perf);
         app.workers = args.workers; app.gpu = args.gpu;
         app.play.scripts = move args.scripts;
@@ -509,6 +510,7 @@ native {
             ak_editor_watch(&mut app,args.interval);
             if !args.headless { ak_editor_layout(&mut app,false); }
         }
+        if !args.headless { ak_editor_event("Editor document loaded",cast<I32>(len(&app.doc.live.scene.world.order))); }
         ak_prof_end(&mut app.perf,0,init); ak_prof_commit(&mut app.perf,3);
         for i in 0..len(&args.edits) {
             let line: Buffer<U8> = os_arg(args.edits[i]);

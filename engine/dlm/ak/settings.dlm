@@ -5,6 +5,7 @@ import ak.clock
 native {
     // Graphics overrides are optional AKSETTINGS 1 fields. The same keys drive the
     // inspector, headless edits and the player. Effects use 0=scene, 1=off, 2=on.
+    // FSR also accepts 3..7 for Native AA through Ultra Performance.
     record AkGraphics repr(C) { configured: Bool; values: Array<U32,53>; }
     record AkGraphicsRange repr(C) { low: U32; high: U32; step: U32; }
 
@@ -22,7 +23,7 @@ native {
             "virtualTextures","vramMB","uploadKB","targetFPS","shadows","shadowPages","pcss","contactShadows",
             "shadowCache","localShadows","localFaces","irradianceProbes","reflectionProbes","probeDenoise","probeSpacing","probeBudget",
             "rtShadows","rtReflections","rtgi","rtDistance","rtgiRays","rtgiHistory","restir","svgf",
-            "atmosphere","clouds","fog","water","hdr","bloom","gtao","indirect","voxelGI","ssr","taa","motionBlur",
+            "atmosphere","clouds","fog","water","hdr","bloom","gtao","indirect","voxelGI","ssr","fsr","motionBlur",
             "depthOfField","sharpen","autoExposure","lut","scalePercent","rtSoftShadows","rtPenumbra","shadowPenumbra","textureBC3");
         return keys[i];
     }
@@ -30,6 +31,7 @@ native {
     fn ak_graphics_range(i: USize) -> AkGraphicsRange {
         if i == 3 { return AkGraphicsRange(16,64,4); }
         if i == 7 { return AkGraphicsRange(0,801,25); }
+        if i == 42 { return AkGraphicsRange(0,7,1); }
         if i == 8 || (i >= 32 && i < 48) { return AkGraphicsRange(0,2,1); }
         if i == 9 { return AkGraphicsRange(0,8192,64); }
         if i == 10 { return AkGraphicsRange(67,65536,256); }
@@ -56,6 +58,7 @@ native {
     }
 
     fn ak_graphics_index(key: Slice<U8>) -> USize {
+        if ak_text_equal(key,utf8_bytes("taa")) { return 42; }
         for i in 0..53 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
         return 53;
     }

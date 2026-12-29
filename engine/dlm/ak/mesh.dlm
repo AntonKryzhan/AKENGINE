@@ -26,7 +26,8 @@ native {
         indices: Buffer<U32>; ranges: Buffer<AkMeshRange>; error: F32;
     }
     record AkCanopy repr(C) {
-        key: U64; height: F32; strength: F32; direction: F32; speed: F32; flutter: F32; hz: F32;
+        key: U64; ground_cover: Bool; height: F32; strength: F32; direction: F32; speed: F32; flutter: F32; hz: F32;
+        transmission: F32; underside: U32;
         below: Array<F32,8>; tint: Buffer<U32>; wind: Buffer<U32>; capsules: Buffer<AkPlantCapsule>;
     }
     record AkTerrainBlock repr(C) { bounds: AkAabb; first: USize; count: USize; }

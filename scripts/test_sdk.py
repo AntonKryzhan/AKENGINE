@@ -169,6 +169,19 @@ class SdkTests(unittest.TestCase):
         self.assertEqual(dump.call_args.args[0], ["objdump", "-p", "ak_player.exe"])
         self.assertEqual(dump.call_args.kwargs["cwd"], folder)
 
+    def test_fidelityfx_stage_and_verify(self):
+        staged = build_win64.fidelityfx_files(self.output, stage=True)
+        self.assertEqual(set(staged), {"amd_fidelityfx_vk.dll", "AMD-FidelityFX-LICENSE.txt"})
+        self.assertEqual(staged, build_win64.fidelityfx_files(self.output))
+        for name in staged:
+            target = self.output / name
+            data = target.read_bytes()
+            target.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            with self.assertRaisesRegex(ValueError, "FidelityFX"):
+                build_win64.fidelityfx_files(self.output)
+            target.write_bytes(data)
+        self.intact()
+
     def test_interrupted_publish(self):
         staging = self.output / "staging"
         staging.mkdir()

@@ -4,6 +4,7 @@
 #include "ak_instance.glsl"
 
 layout(location = 0) in vec3 position;
+layout(location = 3) in vec3 normal;
 layout(location = 2) in vec2 uv;
 layout(location = 0) out vec2 texcoord;
 
@@ -16,7 +17,7 @@ void main() {
     uint list = header + floatBitsToUint(surface.baseColor.w);
     uint at = header + data[list+gl_InstanceIndex];
     vec3 p = position;
-    vec3 n = vec3(0,1,0);
+    vec3 n = normal;
     instanceTransform(at,p,n);
     if (surface.projection.w>0.0) {
         uint face=header+data[header+6337]+(uint(surface.projection.w)-1u)*16u;

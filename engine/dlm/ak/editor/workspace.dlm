@@ -1005,7 +1005,7 @@ native {
             let mut effect: AkPost = post;
             let mut sky: AkWeather = weather;
             let f: USize = app.field_;
-            let preview: Bool = app.number.moved && f == app.number.field_ && ((f >= 157 && f < 222) || (f >= 830 && f < 850) || (f >= 940 && f < 954));
+            let preview: Bool = app.number.moved && f == app.number.field_ && ((f >= 157 && f < 222) || (f >= 830 && f < 850) || ak_sky_number(f));
             if preview {
                 let n: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
                 if f < 168 { sky = ak_weather_adjust(weather,f-157,ak_weather_bound(f-157,n)); }
@@ -1057,15 +1057,21 @@ native {
                 app.land.radius = app.terrain.values[0]; app.land.strength = app.terrain.values[1];
             }
             ak_land_draw(canvas,&*app,vp);
+            let mut fsr: USize = 0;
+            if !target.active { fsr = 1; }
             let mut focus: F32 = target.frame.film.focus;
             if target.active && len(&target.gpu.live) != 0 {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 if len(&session.frames) != 0 {
                     let current: &AkVkDeferredFrame = resource_get(&session.frames[0]);
                     focus = current.post.focus;
+                    if ak_fsr_mode(current.post.settings) != 0 {
+                        if len(&current.post.fsr) == 0 { fsr = 2; }
+                        else if resource_get(&current.post.fsr[0]).started { fsr = 3; }
+                    }
                 }
             } else if target.scaled { focus = target.preview.film.focus; }
-            ak_sky_draw(canvas,&*app,vp,focus);
+            ak_sky_draw_runtime(canvas,&*app,vp,focus,fsr);
             if app.sky_panel && app.sky_volume == 0 && app.field_ >= 157 && app.field_ <= 167 {
                 ak_ui_field(canvas,ak_sky_control(vp,app.field_-157),&*app);
             }

@@ -72,7 +72,7 @@ native {
         let mut p: AkPost = source;
         let v: Array<U32,53> = g.values;
         if v[36] == 1 { p.enabled = false; return p; }
-        let mut enable: Bool = v[48] != 0;
+        let mut enable: Bool = v[48] != 0 || v[42] >= 3;
         for i in 36..48 { if v[i] == 2 { enable = true; } }
         if enable {
             if !ak_post_valid(p) { p = ak_post_defaults(); }
@@ -86,14 +86,15 @@ native {
         if v[40] == 2 && v[39] != 1 && p.values[10] == 0.0 { p.values[10] = 1.0; }
         if v[38] == 1 && v[39] == 1 { p.akari[7] = 0.0; }
         p.values[11] = ak_graphics_effect(v[41],p.values[11],0.65);
-        p.values[13] = ak_graphics_effect(v[42],p.values[13],0.9);
+        if v[42] >= 3 { p.values[13] = ak_fsr_value(cast<USize>(v[42]-2)); }
+        else { p.values[13] = ak_graphics_effect(v[42],p.values[13],ak_fsr_value(1)); }
         p.film[0] = ak_graphics_effect(v[43],p.film[0],0.5);
         if v[44] == 1 { p.autofocus = false; }
         p.values[15] = ak_graphics_effect(v[44],p.values[15],2.8);
         p.film[13] = ak_graphics_effect(v[45],p.film[13],0.2);
         p.film[1] = ak_graphics_effect(v[46],p.film[1],1.0);
         p.film[5] = ak_graphics_effect(v[47],p.film[5],1.0);
-        if v[48] != 0 {
+        if v[48] != 0 && ak_fsr_mode(p) == 0 {
             p.film[6] = cast<F32>(v[48])/100.0;
             if p.film[7] > p.film[6] { p.film[7] = p.film[6]; }
         }

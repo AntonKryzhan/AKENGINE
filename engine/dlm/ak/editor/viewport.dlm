@@ -124,7 +124,7 @@ native {
         // drag can mutate the scene before its revision changes on release.
         let eligible: Bool = mode != 0 && !app.play.active && app.media.panel == 0 && (app.drag.button == 0 || ak_view_navigating(app));
         let mut solo: USize = 0;
-        if app.sky_panel && app.sky_page != 0 { solo = app.fx_solo; }
+        if app.sky_panel && app.sky_page != 0 { solo = app.fx_solo+256; }
         let mut query: U64 = 0;
         if app.play.panel && app.query.open { query = app.query.revision; }
         if app.grade.open { solo = solo+1024; }
@@ -716,7 +716,10 @@ native {
         target.stamp = stamp;
         if !stamp.valid { target.detail_at = 0; }
         if target.passes >= 4 { target.gpu.refine = false; }
-        if game { return true; }
+        // Camera motion can leave valid but poorly converged FSR history.
+        // Bound idle redraws by the view stamp, even after a long session.
+        else if stamp.valid && target.active && ak_view_fsr_settle(&target.gpu) { target.gpu.refine = true; }
+        if game || (app.sky_panel && app.sky_page != 0) { return true; }
         if app.media.panel == 5 && app.fx.tab == 0 { return true; }
         let selected: U32 = app.doc.live.selected.index;
         if !ak_view_direct(&*target) {

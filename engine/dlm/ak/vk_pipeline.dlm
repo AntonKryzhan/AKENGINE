@@ -22,6 +22,7 @@ native {
         pipeline_layout: OpaqueHandle;
         pipeline: OpaqueHandle;
         descriptors: OpaqueHandle;
+        fsr_repeat: OpaqueHandle; fsr_clamp: OpaqueHandle;
         repeat_sampler: OpaqueHandle;
         point_repeat_sampler: OpaqueHandle;
         clamp_sampler: OpaqueHandle;
@@ -47,6 +48,12 @@ native {
         }
         if frame.descriptors != ak_vk_null() {
             call_trusted(vkDestroyDescriptorPool,frame.drop_descriptorPool,frame.logical,frame.descriptors,null<U8>());
+        }
+        if frame.fsr_repeat != ak_vk_null() {
+            call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.fsr_repeat,null<U8>());
+        }
+        if frame.fsr_clamp != ak_vk_null() {
+            call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.fsr_clamp,null<U8>());
         }
         if frame.clamp_sampler != ak_vk_null() {
             call_trusted(vkDestroySampler,frame.drop_sampler,frame.logical,frame.clamp_sampler,null<U8>());
@@ -85,7 +92,7 @@ native {
 
     unsafe fn ak_vk_frame_owner(api: &AkVkApi, device: &AkVkDevice) -> Resource<AkVkFrame,ak_vk_frame_destroy> {
         let void_: OpaqueHandle = ak_vk_null();
-        return resource(AkVkFrame(device.logical,void_,void_,void_,void_,void_,void_,void_,
+        return resource(AkVkFrame(device.logical,void_,void_,void_,void_,void_,void_,void_,void_,void_,
             void_,void_,void_,void_,void_,void_,void_,void_,
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyCommandPool),
             fn_ptr_cast<FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>>(api.destroyFence),
@@ -282,7 +289,12 @@ native {
     }
 
     unsafe fn ak_vk_sampler(api: &AkVkApi, device: OpaqueHandle, clamp_: Bool, filter: U32, sampler: &mut OpaqueHandle) -> I32 {
+        return ak_vk_sampler_lod(api,device,clamp_,filter,0.0,sampler);
+    }
+
+    unsafe fn ak_vk_sampler_lod(api: &AkVkApi, device: OpaqueHandle, clamp_: Bool, filter: U32, bias: F32, sampler: &mut OpaqueHandle) -> I32 {
         let mut info: VkSamplerCreateInfo = zero<VkSamplerCreateInfo>();
+        info.mipLodBias = bias;
         info.sType = 31;
         info.magFilter = filter;
         info.minFilter = filter;

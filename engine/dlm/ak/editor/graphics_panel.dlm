@@ -21,7 +21,7 @@ native {
             "Irradiance (DDGI)","Reflection probes","Probe denoising","Spacing (m)","Updates per frame",
             "RT shadows","RT reflections","Global illumination (RTGI)","Ray distance (m)","Rays per cell","History (frames)","ReSTIR GI","SVGF denoising",
             "Atmosphere","Clouds","Height fog","Water","HDR / post-processing","Bloom","AKARI ambient occlusion","AKARI indirect light",
-            "Voxel GI","Screen reflections","Temporal AA","Motion blur","Depth of field","Sharpen","Auto exposure","Color LUT","Render scale (%)",
+            "Voxel GI","Screen reflections","AMD FSR","Motion blur","Depth of field","Sharpen","Auto exposure","Color LUT","Render scale (%)",
             "RT soft shadows","RT penumbra (mrad)","Penumbra (mrad)","BC3 color textures");
         return names[i];
     }
@@ -29,7 +29,7 @@ native {
     fn ak_gfx_scene_title(i: USize) -> Utf8 {
         let names: Array<Utf8,10> = array<Array<Utf8,10>>("Atmosphere, time, fog and water","Exposure, tone mapping and bloom",
             "AKARI, GTAO and bounce quality","Indirect light and falloff","Voxel GI and sky lighting",
-            "TAA, focus, motion blur and LUT","Auto exposure and resolution","Screen-space reflections",
+            "AMD FSR, focus, motion blur and LUT","Auto exposure and resolution","Screen-space reflections",
             "Camera shots and transitions","Particles, trails and decals");
         return names[i];
     }
@@ -149,6 +149,10 @@ native {
         let saved: &AkGraphics = &panel.stored[panel.scope];
         if v != saved.values[i] { ak_rect(&mut c.frame,AkRect(r.x,r.y+6,2,r.h-12),0xff63b0ff); }
         ak_ui_text(c,AkRect(r.x+7,r.y,first.x-r.x-10,r.h),utf8_bytes(ak_gfx_label(i)),14,0xffdde3ee);
+        if i == 48 && ak_fsr_mode(ak_graphics_post(g,app.doc.live.scene.world.post)) != 0 {
+            ak_ink_center(c,AkRect(first.x,first.y,r.x+r.w-4-first.x,24),utf8_bytes("Set by AMD FSR"),13,0xffa4efda);
+            return;
+        }
         if high == 1 {
             let mut bg: U32 = 0xff404957; let mut thumb: I32 = first.x+4;
             let mut label: Utf8 = "Off"; let mut tx: I32 = first.x+22;
@@ -175,6 +179,13 @@ native {
                 if (i == 9 && v == 0) || (i == 7 && v == 801) { title = ak_text_copy(utf8_bytes("Auto")); }
                 if i == 11 && v == 0 { title = ak_text_copy(utf8_bytes("Off")); }
                 if i == 48 && v == 0 { title = ak_text_copy(utf8_bytes("Scene")); }
+                if i == 42 {
+                    let mut name: Utf8 = "Scene";
+                    if v == 1 { name = "Off"; }
+                    if v == 2 { name = "On"; }
+                    if v >= 3 { name = ak_fsr_name(cast<USize>(v-2)); }
+                    title = ak_text_copy(utf8_bytes(name));
+                }
                 ak_chrome_box(c,field_,0xff161b22);
                 ak_ink_center(c,field_,slice(&title,0,len(&title)),14,0xffd5eaff);
             }
@@ -224,7 +235,10 @@ native {
             return "RTGI uses ReSTIR and SVGF by default. History 1 disables reuse.";
         }
         if p.tab == 7 { return "Open a scene tool to edit authored values. Save the scene to keep them."; }
-        if p.tab == 6 { return "Scene uses authored values. HDR Off disables all post effects."; }
+        if p.tab == 6 {
+            if !target.active { return "AMD FSR needs a Vulkan 3D view. You can still configure the game."; }
+            return "FSR On uses the scene mode or Native AA. A named mode overrides it.";
+        }
         if p.tab == 5 { return "Scene uses authored values. Atmosphere Off also hides water."; }
         if p.tab == 1 { return "Presets replace this profile. Use Revert to undo before saving."; }
         if p.scope == 1 { return "Game preview, Play and exported games. Save before building."; }
@@ -384,11 +398,18 @@ native {
                 }
                 return true;
             }
+            if i == 48 && ak_fsr_mode(ak_graphics_post(&app.graphics.draft[scope],app.doc.live.scene.world.post)) != 0 { return true; }
             let high: U32 = ak_graphics_range(i).high;
             if high == 1 { ak_graphics_change(&mut app.graphics.draft[scope],i,true); return true; }
             for j in 0..3 {
                 if !ak_rect_hit(ak_gfx_value(row,i,j),x,y) { continue; }
-                if high == 2 { ak_graphics_assign(&mut app.graphics.draft[scope],i,cast<U64>(j)); }
+                if i == 42 {
+                    let mut delta: U32 = 1;
+                    if j == 0 { delta = 7; }
+                    let next: U32 = (app.graphics.draft[scope].values[i]+delta)%8;
+                    ak_graphics_assign(&mut app.graphics.draft[scope],i,cast<U64>(next));
+                }
+                else if high == 2 { ak_graphics_assign(&mut app.graphics.draft[scope],i,cast<U64>(j)); }
                 else if j != 1 { ak_graphics_change(&mut app.graphics.draft[scope],i,j == 2); }
                 else {
                     let v: U32 = app.graphics.draft[scope].values[i];

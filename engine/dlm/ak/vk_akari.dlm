@@ -38,10 +38,44 @@ native {
         ak_vk_akari_timed(words,world,camera,lib,size,g,h,&mut q,false,&mut prep,0);
     }
 
+    // 4^3 bricks keep the eight trilinear taps close together. Only the
+    // large grids need the second address lookup. Dense volumes fall back
+    // to the old layout once the directory stops saving space.
+    fn ak_vk_voxel_page(p: AkVec3, dim: USize) -> USize {
+        return cast<USize>(floor(p.x))/4+dim*(cast<USize>(floor(p.y))/4+dim*(cast<USize>(floor(p.z))/4));
+    }
+
+    fn ak_vk_voxel_offset(p: AkVec3) -> USize {
+        return cast<USize>(floor(p.x))%4+4*(cast<USize>(floor(p.y))%4+4*(cast<USize>(floor(p.z))%4));
+    }
+
+    fn ak_vk_voxel_directory(words: &mut Buffer<U32>, start: USize, g: &AkAkariVolume) -> USize {
+        let cells: USize = start+60;
+        let dim: USize = g.size/4;
+        let dense: USize = cells+len(&g.index);
+        if g.size < 96 || g.size%4 != 0 { return dense; }
+        let mut base: USize = cells+dim*dim*dim;
+        resize(words,base);
+        for i in 0..len(&g.voxels) {
+            let page: USize = cells+ak_vk_voxel_page(g.voxels[i].point,dim);
+            if words[page] == 0 {
+                words[page] = cast<U32>(base);
+                base = base+64;
+            }
+        }
+        if base >= dense {
+            for i in cells..cells+dim*dim*dim { words[i] = 0; }
+            return dense;
+        }
+        words[start+43] = cast<U32>(dim);
+        return base;
+    }
+
     fn ak_vk_akari_timed(words: &mut Buffer<U32>, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: VkExtent2D, g: &mut AkAkariVolume, h: &mut AkAkariHistory, q: &mut AkVolumeQueue, interactive: Bool,
         prep: &mut AkPerfPrep, begin: U64) -> U64 {
         if camera.canvas || !ak_akari_enabled(world.post) {
+            if len(&*words) > 6323 { words[6323] = 0; }
             q.obsolete = true; resize(&mut q.ready,0);
             return begin;
         }
@@ -69,8 +103,19 @@ native {
         ak_vk_akari_append(words,ak_geo_rotate(prev,delta),0);
         let smooth: Bool = interactive && h.frame != 0 && h.previous.cut == camera.cut &&
             ak_geo_length_squared(delta) < 64.0 && abs(ak_geo_quat_multiply(h.previous.view,inv).w) >= 0.8660254;
-        let mark: U64 = ak_volume_update(g,world,camera,lib,q,smooth,prep,begin);
-        prep.grid = g.size; prep.voxels = len(&g.voxels);
+        let enabled: Bool = p.akari[3] > 0.0 && (p.values[10] > 0.0 || p.akari[7] > 0.0);
+        let mut mark: U64 = begin;
+        let mut count: USize = 0;
+        if enabled {
+            mark = ak_volume_prepare(g,world,camera,lib,q,smooth,interactive,prep,begin);
+            count = len(&g.voxels);
+            prep.grid = g.size; prep.voxels = count;
+        } else {
+            // Keep one CPU volume warm, but expose no stale references to
+            // shaders. Re-enabling runs the normal geometry + light checks.
+            q.obsolete = true; resize(&mut q.ready,0);
+            prep.grid = 0; prep.voxels = 0;
+        }
         let corner: AkVec3 = ak_geo_add(g.start,ak_world_relative(g.anchor,camera.position,1024.0));
         ak_vk_akari_append(words,corner,0);
         resize(words,start+48);
@@ -80,18 +125,25 @@ native {
         ak_akari_motion(h,world,camera,valid);
         ak_vk_akari_append(words,delta,cast<U32>(len(&h.motion)));
         ak_vk_akari_append(words,shift,0);
-        words[start+44] = cast<U32>(g.size);
+        words[start+44] = 0;
+        if enabled { words[start+44] = cast<U32>(g.size); }
         words[start+45] = cast<U32>(start+60);
         // Voxelization owns exactly one point per occupied cell. Scatter
         // its address while writing the payload, leaving empty cells zero.
-        let base: USize = start+60+len(&g.index);
-        let tables: USize = base+9*len(&g.voxels);
+        let mut base: USize = start+60;
+        if enabled { base = ak_vk_voxel_directory(words,start,&*g); }
+        let dim: USize = cast<USize>(words[start+43]);
+        let tables: USize = base+9*count;
         let motion: USize = tables+1146;
         resize(words,motion+8*len(&h.motion));
-        for i in 0..len(&g.voxels) {
+        for i in 0..count {
             let v: AkAkariVoxel = g.voxels[i];
             let at: USize = base+i*9;
-            words[start+60+ak_akari_index(v.point,g.size)] = cast<U32>(at);
+            if dim == 0 { words[start+60+ak_akari_index(v.point,g.size)] = cast<U32>(at); }
+            else {
+                let page: USize = cast<USize>(words[start+60+ak_vk_voxel_page(v.point,dim)]);
+                words[page+ak_vk_voxel_offset(v.point)] = cast<U32>(at);
+            }
             words[at] = bits(v.point.x); words[at+1] = bits(v.point.y); words[at+2] = bits(v.point.z);
             words[at+3] = ak_vk_akari_oct(v.normal);
             words[at+4] = bits(v.incident.x); words[at+5] = bits(v.incident.y); words[at+6] = bits(v.incident.z);
@@ -147,27 +199,27 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut state.field),state.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,17760> = ak_vk_akari_prepare_shader();
+            let code: Array<U32,19202> = ak_vk_akari_prepare_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,12488> = ak_vk_akari_trace_shader();
+            let code: Array<U32,12774> = ak_vk_akari_trace_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,3974> = ak_vk_akari_denoise_shader();
+            let code: Array<U32,4252> = ak_vk_akari_denoise_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,4812> = ak_vk_akari_atlas_shader();
+            let code: Array<U32,5091> = ak_vk_akari_atlas_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }
         {
-            let code: Array<U32,5363> = ak_vk_akari_temporal_shader();
+            let code: Array<U32,6607> = ak_vk_akari_temporal_shader();
             return ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
         }
     }
@@ -175,7 +227,7 @@ native {
     fn ak_vk_akari_plan(graph: &mut AkVkGraph, state: &AkVkAkari, p: AkPost, base: USize, normal: USize, emission: USize,
         depth: USize, atlas: USize, lights: USize) -> AkVkAkariPlan {
         let mut plan: AkVkAkariPlan = zero<AkVkAkariPlan>();
-        if state.bytes == 0 { return plan; }
+        if state.bytes == 0 || !ak_akari_enabled(p) { return plan; }
         let mut initial: AkVkAccess = zero<AkVkAccess>();
         if state.history.frame != 0 { initial = AkVkAccess(0x880,0x60,0,true,true); }
         plan.buffer_ = ak_vk_graph_buffer(graph,resource_get(&state.field).buffer_,initial);

@@ -88,7 +88,11 @@ native {
         return ak_archive_write(slice(&path,0,len(&path)),&mut a,"AKGAME01",0);
     }
 
+    fn ak_dist_fsr() -> Utf8 { return "amd_fidelityfx_vk.dll"; }
+    fn ak_dist_fsr_license() -> Utf8 { return "AMD-FidelityFX-LICENSE.txt"; }
+
     // Fixed positions bind the executable, package, optional script pair, then private DLLs.
+    // Only the FidelityFX provider can carry its license as an adjacent non-PE file.
     fn ak_dist_read(root: Slice<U8>) -> AkDistribution {
         let mut d: AkDistribution = zero<AkDistribution>();
         let path: Buffer<U8> = ak_asset_join(root,utf8_bytes("game.akgame"));
@@ -118,7 +122,10 @@ native {
             if i == 0 && !ak_text_equal(name,slice(&exe,0,len(&exe))) { return move d; }
             if i == 1 && !ak_text_equal(name,utf8_bytes("game.akpak")) { return move d; }
             if i == 2 && d.scripted && (!ak_text_equal(name,utf8_bytes("game.akpak.akdlm")) || size != 25) { return move d; }
-            if i >= base && !ak_asset_has_extension(name,utf8_bytes(".dll")) { return move d; }
+            if i >= base && !ak_asset_has_extension(name,utf8_bytes(".dll")) {
+                if i == base || !ak_text_equal(name,utf8_bytes(ak_dist_fsr_license())) ||
+                    ak_dist_index(&d,utf8_bytes(ak_dist_fsr())) != i-1 { return move d; }
+            }
             push(&mut d.files,AkInstalledFile(ak_text_copy(name),size,hash));
         }
         d.valid = !a.bad && a.at == len(&a.bytes);

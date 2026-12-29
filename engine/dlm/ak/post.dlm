@@ -53,9 +53,33 @@ native {
         return keys[i];
     }
 
+    // Zero stays disabled. The original history weights in (0, 0.97]
+    // keep their bytes and select native AA. Upscaling uses disjoint integers.
+    fn ak_fsr_value(mode: USize) -> F32 {
+        if mode == 1 { return 0.9; }
+        if mode > 5 { return 0.0; }
+        return cast<F32>(mode);
+    }
+
+    fn ak_fsr_selection(value: F32) -> USize {
+        if value > 0.0 && value <= 0.97 { return 1; }
+        if value >= 2.0 && value <= 5.0 && floor(value) == value { return cast<USize>(value); }
+        return 0;
+    }
+
+    fn ak_fsr_mode(p: AkPost) -> USize {
+        if !p.enabled || p.akari[7] > 1.0 { return 0; }
+        return ak_fsr_selection(p.values[13]);
+    }
+
+    fn ak_fsr_scale(p: AkPost) -> F32 {
+        let ratios: Array<F32,6> = array<Array<F32,6>>(1.0,1.0,1.5,1.7,2.0,3.0);
+        return 1.0/ratios[ak_fsr_mode(p)];
+    }
+
     fn ak_post_limit(i: USize, upper: Bool) -> F32 {
         if upper {
-            let high: Array<F32,16> = array<Array<F32,16>>(12.0,2.0,4.0,128.0,1.0,3.0,3.0,1.0,3.0,50.0,4.0,1.0,512.0,0.97,100000.0,32.0);
+            let high: Array<F32,16> = array<Array<F32,16>>(12.0,2.0,4.0,128.0,1.0,3.0,3.0,1.0,3.0,50.0,4.0,1.0,512.0,5.0,100000.0,32.0);
             return high[i];
         }
         if i == 0 { return -12.0; }
@@ -176,6 +200,7 @@ native {
     }
 
     fn ak_post_valid(p: AkPost) -> Bool {
+        if p.values[13] != 0.0 && ak_fsr_selection(p.values[13]) == 0 { return false; }
         for i in 0..16 {
             if !(p.film[i] >= ak_film_limit(i,false) && p.film[i] <= ak_film_limit(i,true)) { return false; }
             if !(p.values[i] >= ak_post_limit(i,false) && p.values[i] <= ak_post_limit(i,true)) { return false; }

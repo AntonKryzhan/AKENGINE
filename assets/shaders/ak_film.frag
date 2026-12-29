@@ -9,11 +9,26 @@ layout(set=1,binding=0) uniform sampler2D baseMap;
 layout(set=1,binding=1) uniform sampler2D normalMap;
 layout(set=1,binding=2) uniform sampler2D emissiveMap;
 layout(set=1,binding=3) uniform sampler2D depthMap;
+#ifdef AK_FSR
+layout(location=0) out vec2 velocity;
+layout(location=1) out float deviceDepth;
+layout(location=2) out float reactive;
+#else
 layout(location=0) out vec4 result;
+#endif
 
 ivec2 bounded(ivec2 p) { return clamp(p,ivec2(0),textureSize(sourceMap,0)-1); }
 vec3 source(ivec2 p) { return texelFetch(sourceMap,bounded(p),0).rgb; }
+ivec2 gbufferCoord(ivec2 p) {
+    ivec2 dst=textureSize(depthMap,0);
+    return clamp(ivec2((vec2(p)+.5)*vec2(dst)/vec2(textureSize(sourceMap,0))),ivec2(0),dst-1);
+}
+vec2 sampleShift() {
+    uint off=filmWord(23u)+28u;
+    return vec2(setting(off),setting(off+1u));
+}
 float depth(ivec2 p) {
+    p=gbufferCoord(p);
     if(texelFetch(emissiveMap,p,0).a==0.0) return 0.0;
     float d=texelFetch(depthMap,p,0).r-post.projection.z;
     return abs(d)<1e-12 ? post.size.w : clamp(post.projection.w/d,post.offset.x,post.size.w);
@@ -28,9 +43,14 @@ vec2 project(vec3 p) { return p.xy*post.projection.xy*vec2(0.5,-0.5)/p.z+0.5; }
 bool outside(vec2 uv) { return any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1))); }
 vec3 reprojection(ivec2 p,float z) {
     if(z<=0.0 || filmWord(16u)==0u) return vec3(0);
-    float key=texelFetch(emissiveMap,p,0).a;
-    if(key<2.0 || uint(key-2.0)>=filmWord(19u)) return vec3(0);
-    uint at=28u+8u*uint(key-2.0);
+    float key=texelFetch(emissiveMap,gbufferCoord(p),0).a;
+    uint at;
+    if(key<=-2.0) at=filmWord(23u)+20u;
+    else
+    {
+        if(key<2.0 || uint(key-2.0)>=filmWord(19u)) return vec3(0);
+        at=28u+8u*uint(key-2.0);
+    }
     vec4 delta=filmVec(at+4u);
     if(delta.w==0.0) return vec3(0);
     vec4 q=filmVec(at);
@@ -57,20 +77,27 @@ vec3 akUnit(vec3 v,vec3 fallback) { return dot(v,v)>1.e-12 ? normalize(v) : fall
 #include "ak_probes.glsl"
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
-    vec3 base=source(pixel);
+    vec4 hdr=texelFetch(sourceMap,pixel,0);
+    vec3 base=hdr.rgb;
     bool inspect=filmWord(27u)==11u;
+    if(hdr.a>=2.) {
+        // The G-buffer here describes the lake bed. Show the actual
+        // water hit confidence in red, water coverage in blue.
+        result=vec4(inspect ? vec3(hdr.a-2.,0.,.22) : base,hdr.a);
+        return;
+    }
     result=vec4(inspect ? vec3(0) : base,1.0);
 #ifdef AK_RAY_COMPOSITE
     // Opaque confidence is in HDR alpha. Premultiplied transparent layers
     // consume their share of the remaining screen-space contribution.
-    float available=post.offset.y>0.0 ? 1.0-clamp(texelFetch(sourceMap,pixel,0).a,0.0,1.0) : 1.0;
+    float available=post.offset.y>0.0 ? 1.0-clamp(hdr.a,0.0,1.0) : 1.0;
     if (available==0.0) return;
 #endif
     vec3 surface=texelFetch(normalMap,pixel,0).xyz;
     float z=depth(pixel);
     if(z<=0.0 || surface.z>=setting(10u)) return;
     vec3 normal=unpackN(surface.xy);
-    vec3 point=eyeAt(gl_FragCoord.xy*post.size.xy,z);
+    vec3 point=eyeAt(gl_FragCoord.xy*post.size.xy-sampleShift(),z);
     vec3 eye=normalize(point);
     float nv=clamp(-dot(eye,normal),0.0,1.0);
     if(nv<=0.0) return;
@@ -87,7 +114,7 @@ void main() {
         float a=float(k)/float(steps);
         float dist=mix(start,reach,a*a);
         vec3 pt=origin+dir*dist;
-        vec2 uv=project(pt);
+        vec2 uv=project(pt)+sampleShift();
         if(outside(uv)) break;
         ivec2 hit=bounded(ivec2(uv/post.size.xy));
         float d=depth(hit);
@@ -98,7 +125,7 @@ void main() {
         for(int j=0;j<5;++j) {
             float t=(low+high)*0.5;
             vec3 q=origin+dir*t;
-            ivec2 tap=bounded(ivec2(project(q)/post.size.xy));
+            ivec2 tap=bounded(ivec2((project(q)+sampleShift())/post.size.xy));
             float test=depth(tap);
             if(test<=0.0 || q.z<test) low=t;
             else { high=t; hit=tap; }
@@ -138,58 +165,58 @@ void main() {
 }
 #endif
 
-#ifdef AK_TAA
-vec3 ycg(vec3 c) { return vec3((c.r+2.0*c.g+c.b)*0.25,(c.r-c.b)*0.5,(2.0*c.g-c.r-c.b)*0.25); }
+#ifdef AK_FSR
+// Device depth, previous minus current in render pixels, and a separate
+// material mask. No projection jitter is included in the motion vectors.
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
-    vec3 now=source(pixel);
-    vec3 left=source(pixel+ivec2(-1,0)),right=source(pixel+ivec2(1,0));
-    vec3 up=source(pixel+ivec2(0,-1)),down=source(pixel+ivec2(0,1));
-    vec3 center=ycg(now),l=ycg(left),r=ycg(right),u=ycg(up),d=ycg(down);
-    vec3 lo=min(center,min(min(l,r),min(u,d)));
-    vec3 hi=max(center,max(max(l,r),max(u,d)));
-    float span=hi.x-lo.x;
-    if(span>max(0.01,0.07*hi.x)) {
-        // Match ak_film_taa even when history is unavailable.
-        float dx=(l.x+r.x)*0.5-center.x,dy=(u.x+d.x)*0.5-center.x;
-        float axis=clamp(0.5+(abs(dy)-abs(dx))/span,0.0,1.0);
-        vec3 edge=mix(up+down,left+right,axis)*0.5;
-        float blend=0.5*clamp(abs(dx+dy)/span-0.5,0.0,1.0);
-        now=mix(now,edge,blend*(1.0+center.x)/(1.0+max(center.x,ycg(edge).x)));
+    deviceDepth=texelFetch(depthMap,pixel,0).r;
+    float key=texelFetch(emissiveMap,pixel,0).a;
+    vec4 color=texelFetch(sourceMap,pixel,0);
+    bool water=color.a>=2.;
+    bool sky=key==0. && !water;
+    bool foliage=key<=-2. && key> -8.;
+    float y=dot(max(vec3(0),color.rgb),vec3(.2126,.7152,.0722));
+    float contrast=clamp(fwidth(y)/(y+.12),0.,1.);
+    // High contrast alone is not a disocclusion. Retain history for
+    // rigid cutouts, while allowing wind and water to change colour.
+    reactive=foliage ? mix(key==-3. ? .10 : .06,.21,contrast) : 0.;
+    vec2 uv=gl_FragCoord.xy*post.size.xy-sampleShift();
+    float z=sky ? 1. : depth(pixel);
+    if(water) {
+        reactive=.72;
+        // Motion follows the stable water plane rather than the lake bed
+        // or sky. Wave displacement is covered by the reactive mask.
+        uint h=data[1];
+        vec4 world=uintBitsToFloat(uvec4(data[h+6292u],data[h+6293u],data[h+6294u],data[h+6295u]));
+        vec3 dir=eyeAt(uv,1.);
+        float dy=(dir+2.*cross(world.xyz,cross(world.xyz,dir)+world.w*dir)).y;
+        float plane=uintBitsToFloat(data[h+6314u])-uintBitsToFloat(data[h+6297u]);
+        float planeZ=abs(dy)>.00001 ? plane/dy : -1.;
+        if(planeZ>post.offset.x) {
+            z=min(planeZ,z>0. ? z : post.size.w);
+            deviceDepth=clamp(post.projection.z+post.projection.w/z,0.,1.);
+        } else z=max(z,post.offset.x);
     }
-    float z=depth(pixel);
-    result=vec4(now,min(z,65504.0));
-    vec3 prior=reprojection(pixel,z);
-    if(prior.z<=0.0 || prior.z>=65504.0) return;
-    float speed=length(prior.xy-vec2(pixel));
-    vec3 rgb=vec3(0);
-    float weight=0.0;
-    if(speed<0.001) {
-        // A stationary reprojection can land either side of an integer texel.
-        // Do not feed RGBA16F rounding error back into an unchanged pixel.
-        vec4 prev=texelFetch(historyMap,pixel,0);
-        if(prev.a<=0.0 || abs(prior.z-prev.a)>0.01+0.015*prior.z) return;
-        vec3 tolerance=max(abs(now)*(1.0/1024.0),vec3(1.0/16777216.0));
-        if(all(lessThanEqual(abs(prev.rgb-now),tolerance))) return;
-        rgb=prev.rgb;
-        weight=1.0;
-    } else for(int i=0;i<4;++i) {
-        vec2 tap=floor(prior.xy)+vec2(i&1,i>>1);
-        vec4 old=texelFetch(historyMap,bounded(ivec2(tap)),0);
-        if(old.a<=0.0 || abs(prior.z-old.a)>0.01+0.015*prior.z) continue;
-        vec2 w=1.0-abs(tap-prior.xy);
-        rgb+=old.rgb*w.x*w.y;
-        weight+=w.x*w.y;
+    velocity=vec2(0);
+    if(filmWord(16u)==0u) return;
+    uint at=filmWord(23u)+20u;
+    if(!water && key>=2. && key-2.<float(filmWord(19u))) {
+        uint object=28u+8u*uint(key-2.);
+        if(setting(object+7u)>0.) at=object;
+        else reactive=max(reactive,.85);
     }
-    if(weight<0.1) return;
-    for(int y=-1;y<=1;y+=2) for(int x=-1;x<=1;x+=2) {
-        vec3 c=ycg(source(pixel+ivec2(x,y)));
-        lo=min(lo,c); hi=max(hi,c);
+    vec4 q=filmVec(at);
+    vec3 delta=sky ? vec3(0) : filmVec(at+4u).xyz;
+    vec3 cur=eyeAt(uv,z);
+    vec3 old=cur+2.*cross(q.xyz,cross(q.xyz,cur)+q.w*cur)+delta;
+    if(old.z<=.0001 || any(isnan(old)) || any(isinf(old))) {
+        reactive=1.;
+        return;
     }
-    vec3 c=clamp(ycg(rgb/weight),lo,hi);
-    vec3 old=vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);
-    float delta=abs(c.x-ycg(now).x)/(0.1+hi.x);
-    result.rgb=clamp(mix(now,old,post.lens.y*weight/(1.0+0.03*speed+2.0*delta)),0.0,65504.0);
+    vec2 prior=project(old);
+    if(outside(prior)) reactive=1.;
+    velocity=clamp((prior-uv)/post.size.xy,-1./post.size.xy,1./post.size.xy);
 }
 #endif
 
@@ -203,7 +230,7 @@ float focusTarget() {
     for(int i=0;i<25;i++) {
         ivec2 q=ivec2(i%5,i/5)-2;
         vec2 uv=.5+vec2(q)*vec2(.16,.14);
-        float z=depth(ivec2(uv*vec2(textureSize(depthMap,0))));
+        float z=depth(ivec2(uv*vec2(textureSize(sourceMap,0))));
         if(!(z>post.offset.x && z<post.size.w)) continue;
         int w=i==12 ? 4 : (all(lessThanEqual(abs(q),ivec2(1))) ? 2 : 1);
         int j=n;

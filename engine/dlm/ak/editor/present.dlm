@@ -75,7 +75,7 @@ native {
             &mut target.pass_,&mut target.framebuffer);
         if status.result != 0 { return status; }
         let vertex: Array<U32,620> = ak_vk_editor_vertex_shader();
-        let fragment: Array<U32,2831> = ak_vk_editor_present_shader();
+        let fragment: Array<U32,3270> = ak_vk_editor_present_shader();
         status = ak_vk_target_program(api,target,slice(&sets,0,1),slice(&vertex,0,len(&vertex)),slice(&fragment,0,len(&fragment)),
             AkVkProgram(size,1,0,false,false,false,false,17,112));
         if status.result != 0 { return status; }

@@ -105,6 +105,35 @@ native {
         return ak_publish_native(doc,d,queue,root,slice(&leaf,0,len(&leaf)),slice(&binary,0,len(&binary)),true);
     }
 
+    // FidelityFX loads on demand, so it is absent from the player's import table.
+    // Only copy the verified pair next to the selected player template. Older
+    // templates without either file remain publishable.
+    fn ak_publish_fsr(doc: &mut AkDocument, d: &mut AkDistribution, root: Slice<U8>, exe: Slice<U8>) -> Bool {
+        let folder: Slice<U8> = slice(&exe,0,ak_settings_parent(exe));
+        let dll: Slice<U8> = utf8_bytes(ak_dist_fsr());
+        let license: Slice<U8> = utf8_bytes(ak_dist_fsr_license());
+        let binary: Buffer<U8> = ak_asset_join(folder,dll);
+        let notice: Buffer<U8> = ak_asset_join(folder,license);
+        let src: Slice<U8> = slice(&binary,0,len(&binary));
+        let txt: Slice<U8> = slice(&notice,0,len(&notice));
+        let image_size: OsFileSize = os_file_size(src);
+        let text_size: OsFileSize = os_file_size(txt);
+        if image_size.status != 0 && text_size.status != 0 { return true; }
+        let image: OsRead = os_file_read(src,9332432);
+        let text: OsRead = os_file_read(txt,1115);
+        let mut deps: AkPeImports = zero<AkPeImports>();
+        if image.status != 0 || len(&image.bytes) != 9332432 || !ak_pe_scan(&image.bytes,true,false,&mut deps) ||
+            ak_archive_hash(slice(&image.bytes,0,len(&image.bytes))) != U64(12873351699991081857) {
+            return ak_edit_fail(doc,"Missing or changed FidelityFX Vulkan provider",src,0);
+        }
+        if text.status != 0 || len(&text.bytes) != 1115 ||
+            ak_archive_hash(slice(&text.bytes,0,len(&text.bytes))) != U64(18040801263947822558) {
+            return ak_edit_fail(doc,"Missing or changed FidelityFX license",txt,0);
+        }
+        return ak_publish_bytes(doc,d,root,dll,slice(&image.bytes,0,len(&image.bytes))) &&
+            ak_publish_bytes(doc,d,root,license,slice(&text.bytes,0,len(&text.bytes)));
+    }
+
     fn ak_publish_stage(doc: &mut AkDocument, project: &AkProject, options: &AkPublishOptions, scripts: Slice<U8>,
         root: Slice<U8>, d: &mut AkDistribution) -> Bool {
         d.windows = options.windows;
@@ -133,6 +162,7 @@ native {
             }
             if !ak_publish_module(doc,d,&mut queue,root,&file,slice(&module_path,0,len(&module_path))) { return false; }
         }
+        if d.windows && !ak_publish_fsr(doc,d,root,exe) { return false; }
         for k in 0..len(&options.libraries) {
             let item: &Buffer<U8> = &options.libraries[k].path;
             let dependency: Slice<U8> = slice(item,0,len(item));
@@ -171,8 +201,20 @@ native {
         for i in 0..len(&d.files) {
             if i == 1 || (d.scripted && i == 2) { continue; }
             let name: &Buffer<U8> = &d.files[i].name;
+            // The optional AMD provider uses the installed Vulkan loader and
+            // VC++ runtime. Keep ordinary private-DLL import checks unchanged.
+            if d.windows && ak_text_equal(slice(name,0,len(name)),utf8_bytes(ak_dist_fsr_license())) { continue; }
             let file: Buffer<U8> = ak_asset_join(path,slice(name,0,len(name)));
             let image: OsRead = os_file_read(slice(&file,0,len(&file)),268435456);
+            if d.windows && i > 0 && ak_text_equal(slice(name,0,len(name)),utf8_bytes(ak_dist_fsr())) &&
+                ak_dist_index(&d,utf8_bytes(ak_dist_fsr_license())) < len(&d.files) {
+                let mut deps: AkPeImports = zero<AkPeImports>();
+                if image.status != 0 || d.files[i].hash != U64(12873351699991081857) ||
+                    d.files[i+1].hash != U64(18040801263947822558) || !ak_pe_scan(&image.bytes,true,false,&mut deps) {
+                    return ak_dist_bad(slice(name,0,len(name)));
+                }
+                continue;
+            }
             if image.status != 0 || !ak_publish_binary(&image.bytes,d.windows,i != 0,d.scripted && i == 3,&mut queue) {
                 return ak_dist_bad(slice(name,0,len(name)));
             }

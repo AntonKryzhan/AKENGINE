@@ -44,6 +44,7 @@ float akTileFilter(uint slot, vec2 local, float z, vec2 slope, float pitch, bool
 }
 
 #ifdef AK_CONTACT
+vec2 akSampleShift();
 float akContact(vec3 p, vec3 n, vec3 direction, int steps) {
     vec2 invTan = vec2(.5,-.5)/vec2(akFloat(4u),akFloat(5u));
     vec2 size = vec2(textureSize(depthMap,0));
@@ -52,33 +53,42 @@ float akContact(vec3 p, vec3 n, vec3 direction, int steps) {
     if (p.z <= nearZ || pixel >= .08) return 1.0;
     float range = min(.45,max(.1,p.z*.035));
     vec3 origin = p+n*max(.0015,pixel*.85);
-    vec2 start = p.xy*invTan/p.z+.5;
+    vec2 centerUV = vec2(.5)+akSampleShift();
+    vec2 start = p.xy*invTan/p.z+centerUV;
     float bias = max(.001,pixel*.4);
     float thickness = clamp(2.5*pixel+.013,.014,.09);
     float hit = 0.0;
-    for (int i=1;i<=steps;i++) {
+    ivec2 last=ivec2(-1);
+    float sceneZ=0.;
+    // The last sample has identically zero range weight. Repeated texel
+    // hits reuse linear depth, but test the full ray position each time.
+    for (int i=1;i<steps;i++) {
         float t = float(i)/float(steps);
         vec3 q = origin+direction*(range*t*(.4+.6*t));
         if (q.z <= nearZ) break;
-        vec2 uv = q.xy*invTan/q.z+.5;
+        vec2 uv = q.xy*invTan/q.z+centerUV;
         vec2 border = min(uv,1.0-uv);
         if (min(border.x,border.y) <= 0.0) break;
         vec2 distancePx = (uv-start)*size;
         if (dot(distancePx,distancePx)<1.5) continue;
         ivec2 tap = ivec2(uv*size);
-        float sampled = texelFetch(depthMap,tap,0).r;
-        float den = sampled-akFloat(3116u);
-        if (abs(den)<1.e-10) continue;
-        float sceneZ = akFloat(3117u)/den;
+        float envelope=1.-smoothstep(.55,1.,t);
+        if(hit>=envelope) break;
+        if(any(notEqual(tap,last))) {
+            float den=texelFetch(depthMap,tap,0).r-akFloat(3116u);
+            if(abs(den)<1.e-10) continue;
+            last=tap;
+            sceneZ=akFloat(3117u)/den;
+        }
         float dz = q.z-sceneZ;
         if (dz<=bias || dz>=thickness || sceneZ>=akFloat(7u)*.99999) continue;
         // Reject points on the receiver plane even on steep slopes.
         vec2 center = (vec2(tap)+.5)/size;
-        vec3 pos = vec3((center-.5)/invTan,1.0)*sceneZ;
+        vec3 pos = vec3((center-centerUV)/invTan,1.0)*sceneZ;
         float separation = dot(pos-p,n);
         float edge = smoothstep(.0,.035,min(border.x,border.y));
         hit = max(hit,edge*smoothstep(bias,3.0*bias,separation)*
-            (1.0-smoothstep(.55,1.0,t))*(1.0-smoothstep(.55*thickness,thickness,dz)));
+            envelope*(1.0-smoothstep(.55*thickness,thickness,dz)));
     }
     return 1.0-.82*hit*(1.0-smoothstep(.04,.08,pixel));
 }

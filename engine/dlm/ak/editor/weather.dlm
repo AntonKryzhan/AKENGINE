@@ -150,7 +150,11 @@ native {
             if value != 0.0 { p.enabled = true; p.values[8] = 1.0; p.values[10] = 1.0; }
             else { p.values[8] = 0.0; p.values[10] = 0.0; p.akari[7] = 0.0; }
         }
-        else if key >= 17 && key < 37 { p.enabled = true; p.akari[key-17] = value; }
+        else if key >= 17 && key < 37 {
+            p.enabled = true;
+            if key == 20 && value > 0.0 && p.values[10] == 0.0 { p.values[10] = 1.0; }
+            p.akari[key-17] = value;
+        }
         else if key >= 38 && key < 54 { p.enabled = true; p.film[key-38] = value; }
         else if key == 62 {
             p.enabled = true;
@@ -196,10 +200,7 @@ native {
         if !is_finite(value) || key > 84 || (key == 84 && value != 0.0 && value != 1.0) { return false; }
         if key >= 54 && key < 62 { return ak_shot_edit(doc,key-54,value); }
         let p: AkPost = ak_post_adjust(doc.live.scene.world.post,key,value);
-        if !ak_post_valid(p) { return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0); }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        next.scene.world.post = p;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_post_commit(doc,p);
     }
 
     fn ak_post_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
@@ -211,6 +212,11 @@ native {
         if ak_scene_equals(input,cmd,utf8_bytes("enabled")) { return ak_post_edit(doc,16,value); }
         if ak_scene_equals(input,cmd,utf8_bytes("autofocus")) { return ak_post_edit(doc,84,value); }
         if ak_scene_equals(input,cmd,utf8_bytes("akari")) { return ak_post_edit(doc,37,value); }
+        if ak_scene_equals(input,cmd,utf8_bytes("fsr")) {
+            if value < 0.0 || value > 5.0 || floor(value) != value { return false; }
+            return ak_post_edit(doc,13,ak_fsr_value(cast<USize>(value)));
+        }
+        if ak_scene_equals(input,cmd,utf8_bytes("taa")) && (value < 0.0 || value > 0.97) { return false; }
         for i in 0..20 {
             if ak_scene_equals(input,cmd,utf8_bytes(ak_optic_key(i))) { return ak_post_edit(doc,62+i,value); }
             if ak_scene_equals(input,cmd,utf8_bytes(ak_akari_key(i))) { return ak_post_edit(doc,17+i,value); }
@@ -223,6 +229,7 @@ native {
     }
 
     fn ak_weather_value(w: AkWeather, i: USize) -> F32 {
+        if i >= 28 && i < 32 { return ak_leaf_light(w,i-28); }
         if i >= 13 && i < 27 { return w.volume.values[i-13]; }
         if i >= 11 { return 0.0; }
         let v: Array<F32,11> = array<Array<F32,11>>(w.hour,w.cycle,w.haze,w.clouds,w.wind,w.fog,w.falloff,w.floor_,w.level,w.waves,w.absorption);
@@ -290,6 +297,12 @@ native {
             else if key == 9 { w.waves = value; }
             else if key == 10 { w.absorption = value; }
             else if key >= 13 && key < 27 { w.volume.values[key-13] = value; }
+            else if key >= 28 && key < 32 {
+                if !w.leaf_custom { w.leaf = array<Array<F32,4>>(1.0,1.0,1.0,1.0); }
+                w.leaf_custom = true;
+                w.leaf[key-28] = value;
+                w.leaf_custom = ak_leaf_custom(w);
+            }
             else if key == 27 {
                 w.volume.enabled = value != 0.0;
                 if w.volume.enabled && w.fog == 0.0 { w.fog = 0.007; }
@@ -300,11 +313,19 @@ native {
     }
 
     fn ak_weather_edit(doc: &mut AkDocument, key: USize, value: F32) -> Bool {
-        if key > 27 || !is_finite(value) || (key == 27 && value != 0.0 && value != 1.0) { return false; }
+        if key > 31 || !is_finite(value) || (key == 27 && value != 0.0 && value != 1.0) { return false; }
         let w: AkWeather = ak_weather_adjust(doc.live.scene.world.weather,key,value);
         if !ak_weather_valid(w) { return ak_edit_fail(doc,"Environment value out of range",utf8_bytes(""),0); }
         let mut next: AkEditState = ak_edit_branch(&doc.live);
         next.scene.world.weather = w;
+        return ak_edit_apply(doc,move next,false,false);
+    }
+
+    fn ak_weather_leaf_reset(doc: &mut AkDocument) -> Bool {
+        if !ak_leaf_custom(doc.live.scene.world.weather) { return true; }
+        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        next.scene.world.weather.leaf_custom = false;
+        next.scene.world.weather.leaf = zero<Array<F32,4>>();
         return ak_edit_apply(doc,move next,false,false);
     }
 
@@ -351,13 +372,15 @@ native {
         if ak_text_equal(input,utf8_bytes("sea gale")) { return ak_weather_sea(doc,2); }
         if ak_text_equal(input,utf8_bytes("rays god")) { return ak_weather_rays(doc,false); }
         if ak_text_equal(input,utf8_bytes("rays reset")) { return ak_weather_rays(doc,true); }
-        let names: Array<Utf8,28> = array<Array<Utf8,28>>("hour","cycle","haze","clouds","wind","fog","falloff","floor",
+        if ak_text_equal(input,utf8_bytes("treegen reset")) { return ak_weather_leaf_reset(doc); }
+        let names: Array<Utf8,32> = array<Array<Utf8,32>>("hour","cycle","haze","clouds","wind","fog","falloff","floor",
             "level","waves","absorption","sky","water","scattering","sun_gain","local_gain","sun_g","local_g","shadow_weight",
-            "ray_red","ray_green","ray_blue","ray_start","ray_end","ray_fade","cloud_shadow","volume_slices","volumetric");
+            "ray_red","ray_green","ray_blue","ray_start","ray_end","ray_fade","cloud_shadow","volume_slices","volumetric",
+            "transmission","canopy_ao","bounce","bark_lift");
         let value: F32 = ak_scene_f32(input,&mut cursor);
         ak_scene_skip_space(input,&mut cursor);
         if !cursor.valid || cursor.next != len(input) { return false; }
-        for i in 0..28 {
+        for i in 0..32 {
             if ak_scene_equals(input,cmd,utf8_bytes(names[i])) { return ak_weather_edit(doc,i,value); }
         }
         return false;

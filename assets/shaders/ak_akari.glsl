@@ -58,16 +58,33 @@ float planeWeight(vec3 p,vec3 n,vec4 guide,ivec2 q,float stride) {
     return distance<5.0?exp(-distance)*normal12(cosine):0.0;
 }
 
+// Leaf orientation changes more rapidly than diffuse irradiance. Use a
+// finite depth slab only inside the same family of cutouts. A coplanar
+// background or a distant trunk is not another sample of the crown.
+bool akThin(float k) { return k<=-2.0 && k> -8.0; }
+bool akSamePlant(float a,float b) {
+    return a==b || (a<=-4.0 && a> -8.0 && b<=-4.0 && b> -8.0);
+}
+float akPlantWeight(vec3 p,vec3 n,float kind,vec4 g) {
+    if(g.z<=0. || !akSamePlant(kind,g.w)) return 0.;
+    float footprint=p.z/(float(grid().y)*camera.projection.y);
+    float range=kind==-3. ? clamp(.055+1.9*footprint,.07,.52) : clamp(.09+2.4*footprint,.12,.92);
+    float support=1.-smoothstep(.18,1.,abs(g.z-p.z)/range);
+    float cosine=abs(dot(n,decodeNormal(g.xy)));
+    return support*mix(.22,1.,cosine*cosine);
+}
+
 vec3 akariAmbient() {
     return akWord(6290u)==0u?vec3(0.16):vec3(akFloat(6317u),akFloat(6318u),akFloat(6319u));
 }
 
 #ifndef AKARI_COMPUTE
-vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 source,out vec4 screenGI) {
+vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,float kind,vec3 source,out vec4 screenGI) {
     screenGI=vec4(0);
     int mode=int(option(7));
     if(mode==1) return source;
     if(dot(n,p)>0.0) n=-n;
+    bool plant=akThin(kind);
     vec3 worldN=toWorld(n);
     vec3 rho=base.rgb*(1.0-base.a);
     if(mode==13) return worldN*0.5+0.5;
@@ -84,7 +101,9 @@ vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 sour
         if(!inside(q,grid())) continue;
         int j=indexOf(q);
         vec2 weights=mix(1.0-f,f,vec2(o));
-        float w=weights.x*weights.y*planeWeight(p,n,field[j].guide[side],q,1.0);
+        vec4 guide=field[j].guide[side];
+        float support=plant ? akPlantWeight(p,n,kind,guide) : planeWeight(p,n,guide,q,1.0);
+        float w=weights.x*weights.y*support;
         if(w<=1e-6) continue;
         total+=w*field[j].history[side];
         vis+=w*field[j].visibility;
@@ -96,9 +115,13 @@ vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 sour
         if(mode==16) debugLight+=w*field[j].donor.rgb;
         sum+=w;
     }
-    if(sum<=1e-5) return mode==0?source:vec3(float(mode>=2 && mode<=4));
+    if(sum<=1e-5) {
+        if(mode==0) return source;
+        if(mode==4) return vec3(clamp(.5+.5*worldN.y,0.,1.));
+        return vec3(float(mode==2 || mode==3));
+    }
     total/=sum; vis/=sum; cached/=sum; coverage/=sum;
-    float edge=smoothstep(0.001,0.1,sum);
+    float edge=plant ? smoothstep(.006,.32,sum) : smoothstep(.001,.1,sum);
     float contact=mix(1.0,clamp(total.a,0.0,1.0),edge);
     float occlusion=1.0-contact;
     vec3 ambient=akariAmbient()*materialAO*rho*(1.0-mix(vec3(0.04),base.rgb,base.a));
@@ -110,6 +133,13 @@ vec3 akariResolve(ivec2 pixel,vec3 p,vec3 n,vec4 base,float materialAO,vec3 sour
     vec3 incoming=max(vec3(0),total.rgb+fallback);
     vec3 sky=akariAmbient()*option(4)*aperture*max(0.0,1.0-dot(source,Y))*vis.w;
     incoming+=sky*(1.0-0.57*clamp(dot(incoming,Y),0.0,1.0));
+    if(plant) {
+        // Local irradiance is measured before haze. Bound sky and bright
+        // donors by ambient energy, retaining hue even on pale seed heads.
+        float distant=kind==-3. ? smoothstep(18.,106.,p.z) : 0.;
+        float limit=max(.12,dot(akariAmbient(),Y))*mix(3.8,1.65,distant);
+        incoming/=1.+dot(Y,incoming)/limit;
+    }
     vec3 indirect=incoming*(param(6)*gate*edge)*rho*materialAO;
     indirect/=1.0+dot(indirect,Y)/option(5);
     // Keep the screen solution where its donor coverage is reliable.

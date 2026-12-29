@@ -1945,7 +1945,7 @@ native {
                 return ak_edit_fail(&mut app.doc,"Value outside the supported range",utf8_bytes(ak_graphics_key(i)),0);
             }
         }
-        else if app.field_ >= 940 && app.field_ < 954 {
+        else if ak_sky_number(app.field_) {
             let number: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
             if !ak_weather_edit(&mut app.doc,13+(app.field_-940),number) { return false; }
         }
@@ -2059,6 +2059,29 @@ native {
             app.view.focus = camera.position;
             app.view.distance = camera.tangent_y/0.466307658;
         } else if !ak_view_open_shot(&mut app.view,&app.doc.live.scene.world) {
+            // A tiled meadow can span the entire horizon. Open at the
+            // authored perspective camera, without changing its transform.
+            let mut field: Bool = false;
+            for i in 0..len(&app.doc.library.meshes) {
+                if app.doc.library.meshes[i].canopy.ground_cover { field = true; break; }
+            }
+            if field && app.view.aspect > 0.0 {
+                let world: &AkWorld = &app.doc.live.scene.world;
+                let mut ground: AkEntityId = zero<AkEntityId>();
+                let mut primary: Bool = false;
+                for row in 0..len(&world.order) {
+                    let e: &AkEntity = &world.entities[cast<USize>(world.order[row])-1];
+                    if (e.components & 5) == 5 && e.camera.primary { primary = true; }
+                    if ground.index == 0 && e.terrain.cells != 0 { ground = ak_ecs_id_at(world,row); }
+                }
+                if ground.index != 0 { app.doc.live.selected = ground; }
+                if primary {
+                    let mut shot: AkRasterCamera = camera;
+                    shot.tangent_x = shot.tangent_y*app.view.aspect;
+                    let aspect: F32 = app.view.aspect;
+                    if ak_view_match(&mut app.view,shot,24.0,aspect) { return; }
+                }
+            }
             ak_view_frame(&mut app.view,&app.doc,false);
         }
     }
@@ -3070,13 +3093,16 @@ native {
         if ak_scene_equals(input,command,utf8_bytes("lut.load")) { return ak_lut_edit(&mut app.doc,arg,false); }
         if ak_scene_equals(input,command,utf8_bytes("lut.clear")) { return len(arg) == 0 && ak_lut_edit(&mut app.doc,arg,true); }
         if ak_scene_equals(input,command,utf8_bytes("post")) { return ak_post_line(&mut app.doc,arg); }
-        if ak_scene_equals(input,command,utf8_bytes("view.volumetric")) {
-            app.sky_panel = !app.sky_panel || app.sky_page != 0 || app.sky_volume == 0;
-            app.sky_page = 0; app.sky_geo = false; app.sky_volume = 1; app.play.panel = false;
+        if ak_scene_equals(input,command,utf8_bytes("view.volumetric")) || ak_scene_equals(input,command,utf8_bytes("view.foliage")) {
+            let mut section: USize = 1;
+            if ak_scene_equals(input,command,utf8_bytes("view.foliage")) { section = 3; }
+            app.sky_panel = !app.sky_panel || app.sky_page != 0 || app.sky_volume == 0 || (app.sky_volume == 3) != (section == 3);
+            app.sky_page = 0; app.sky_geo = false; app.sky_volume = section; app.play.panel = false;
             app.material_panel = false; app.graph.open = false; app.land.open = false;
             return true;
         }
-        if ak_scene_equals(input,command,utf8_bytes("view.lens")) || ak_scene_equals(input,command,utf8_bytes("view.shot")) ||
+        if ak_scene_equals(input,command,utf8_bytes("view.fsr")) ||
+            ak_scene_equals(input,command,utf8_bytes("view.lens")) || ak_scene_equals(input,command,utf8_bytes("view.shot")) ||
             ak_scene_equals(input,command,utf8_bytes("view.optics")) || ak_scene_equals(input,command,utf8_bytes("view.flare")) ||
             ak_scene_equals(input,command,utf8_bytes("view.halation")) || ak_scene_equals(input,command,utf8_bytes("view.akari")) || ak_scene_equals(input,command,utf8_bytes("view.post")) ||
             ak_scene_equals(input,command,utf8_bytes("view.sky")) {
@@ -3088,6 +3114,7 @@ native {
             if ak_scene_equals(input,command,utf8_bytes("view.optics")) { page = 9; }
             if ak_scene_equals(input,command,utf8_bytes("view.flare")) { page = 10; }
             if ak_scene_equals(input,command,utf8_bytes("view.halation")) { page = 11; }
+            if ak_scene_equals(input,command,utf8_bytes("view.fsr")) { page = 12; }
             app.sky_panel = !app.sky_panel || app.sky_page != page || (page == 0 && app.sky_volume != 0);
             if page == 0 { app.sky_volume = 0; app.play.panel = false; }
             app.sky_page = page;

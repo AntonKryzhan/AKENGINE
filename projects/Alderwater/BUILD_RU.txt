@@ -1,0 +1,57 @@
+﻿Alderwater   /   отдельная сборка AK Engine SIM3
+База AntonKryzhan/AKENGINE, 6efda1cbc54217e2a3e754c7e731b2bb4425fd3f
+DLM 0.152.1, MinGW-w64 UCRT x64, Vulkan Deferred.
+
+Для игры используйте Alderwater_Win64.zip с обновлениями Detail, Editor и VEG8 в таком порядке. Исходники и компилятор для запуска не нужны.
+
+Сборка
+
+1. Для движка наложите AKENGINE_SIM3_VEG8_source.zip на чистую ревизию SIM3 выше или на рабочую копию исходников демо с Detail и Editor. Используйте отдельную копию. Изменённые модули движка включают поддержку --walk и редактора луга. Если нужны генераторы демо с нуля, сначала наложите на SIM3 архивы Alderwater_SIM3_source.zip, Alderwater_Detail_SIM3_source_patch.zip и Alderwater_Editor_SIM3_source_patch.zip, затем этот патч. Из установленной игры скопируйте Assets, Scenes, project.aksettings и project.akproject в projects/Alderwater.
+2. SPIR-V уже встроен в DLM. После правок затронутых шейдеров запустите python scripts/compile_veg8.py из корня с glslangValidator и spirv-val в PATH.
+3. Соберите штатным способом из корня, следуя README движка. Например, в PowerShell с dlm и GCC UCRT в PATH выполните
+   python scripts/build_win64.py --lib "$env:DLM_HOME\lib"
+   Скопируйте собранный ak_player.exe в Runtime рядом с лаунчером. Его исходники и build.sh для Bash находятся в projects/Alderwater/launch. При необходимости укажите CC и WINDRES. Для показа используйте запуск из игровой папки с параметрами
+   Runtime\ak_player.exe Scenes\Alderwater.akscene --assets Assets --settings project.aksettings --user-dir User --walk --renderer vulkan-deferred --workers 4 --no-vt
+
+Воспроизведение карты
+
+Рабочий каталог projects/Alderwater. Нужны Python 3.11+, NumPy, SciPy и Pillow. Команда python level.py перезаписывает три сцены. Положение травы считывается с первой карты высот Grassland. Десять файлов деревьев и кустов хранятся в игровом архиве и содержат встроенные проекты Studio. Отдельные настройки лежат в trees/recipes. При повторном экспорте полного HillOak в trees/hero/HillOak.treegen команда python grove.py сохраняет для рощи три младших LOD.
+
+Повторная генерация деревьев в TreeGen Studio 2.28.0 требует Playwright и Chromium. Используйте пустой рабочий каталог для нового экспорта. Запустите из projects/Alderwater
+   python trees/GenerateOaks.py Vegetation/TreeGen.html --output trees/hero
+   python trees/GenerateGrove.py Vegetation/TreeGen.html --output trees/grove
+В обеих командах укажите путь к Vegetation/TreeGen.html из установленного редактора SIM3. Скопируйте WaterOak.treegen и FieldOak.treegen из trees/hero и пять файлов .treegen из trees/grove в Assets. Выполните python grove.py и затем python level.py для перестройки рельефа и капсул. Генератор рощи воспроизводит порядок работы Studio. Его настройки для пяти пород хранятся в GenerateGrove.py. JSON в trees/recipes подходят для открытия отдельных растений.
+
+В grass/plants лежат десять исходных растений TreeGen Studio и параметры генерации. В grass/turf находится исходный GLB Grass Generator. Для пересборки тайла выполните из projects/Alderwater
+   python grass/turf/decode.py
+   python turf.py
+Получится Assets/Meadow.treegen. Файл со специальным маркером akMeadow содержит объединённую партию покрова, он не является одиночным растением для редактирования в TreeGen. Источник травы Meadow в grass/plants — отдельная модель. Не копируйте её на место готового тайла.
+
+Повторный экспорт исходных растений возможен через grass/GenerateGrass.py с локальным TreeGen.html той же версии и Playwright. Проекции для дальних LOD приложены. Если потребуется заново запечь их, в папке grass соберите g++ -O3 -march=native -fPIC -shared project.cpp -o project.so и выполните python cards.py. Затем в grass/stalks выполните тамошнюю сборку project.cpp с теми же флагами и python project.py.
+
+В комплекте шесть уровней травы на участках 8 × 8 м. Часть объёмных стеблей плавно исчезает между 17 и 29,75 м. Дальше работают групповые проекции травы с затуханием до 225 м в пределах засеянной области. При изменении рельефа проверьте запас высоты terrainMargin в turf.py и level.py. Согласуйте изменение размеров атласа с шейдером ak_gbuffer.frag.
+
+Дополнительная сцена
+
+В пустой рабочей копии скопируйте сгенерированные файлы FieldOak.treegen и WaterOak.treegen в Assets. Оставьте полный HillOak в trees/hero для повторной сборки через python grove.py. Команда python field.py пересоздаёт только Scenes/Field.akscene. Сохраните собственные правки карты перед запуском генератора. Для луга нужен имеющийся Meadow.treegen. Нестандартные параметры Sky → TreeGen записываются как leaflight в AKSCENE 43. Старые сцены не требуется пересохранять.
+
+Проверки
+
+Проверить VEG8 можно командой python check_veg8.py ПУТЬ_К_ИГРЕ ПУТЬ_К_РЕДАКТОРУ ПУТЬ_К_ПЛЕЕРУ. Скрипт ожидает исходную сцену Field. В tools/veg8probe/dlm находятся тесты альфа-покрытия, панели и полей освещения. Для skyprobe укажите файл TreeGen, для остальных тестов аргументы не нужны.
+
+В каталоге проекта с обновлёнными ресурсами запустите python check_foliage.py для проверки каждого уровня растительности, диапазонов индексов, дальних пучков, рецептов, участков луга и коллайдеров.
+
+Из каталога готовой игры запустите python check_demo.py с абсолютным путём к плееру, указав абсолютный путь и к самому скрипту из projects/Alderwater. Тест проверит ходьбу, приседание, контакт с дубом, мелководье, загрузку ресурсов и звук. Дополнительные проверки работают из папки walk с переменной AK_PLAYER, содержащей абсолютный путь к плееру. Выполните python test_walk.py в рабочей копии, скрипт создаёт временные сцены и сохранения.
+
+Проверены сохранение и чтение сцены редактором SIM3, воспроизведение контроллера и визуализация в редакторе и плеере через Vulkan в Linux. PE-файлы проверены на формат Win64 UCRT и зависимости. Windows и физическая видеокарта не использовались для исполнения.
+
+Редактор Alderwater Detail
+
+После исходников Detail наложите Alderwater_Editor_SIM3_source_patch.zip на ту же копию SIM3.
+При изменении шейдеров после compile_alderwater.py запустите python scripts/compile_editor.py.
+Соберите ak_editor.exe способом из п. 3. Для установки скопируйте ak_editor.exe, TexGen.aktlib
+и папку Vegetation из комплекта редактора в Alderwater/Runtime. Положите Edit*.cmd и EDIT_RU.txt
+из projects/Alderwater рядом с Alderwater.exe. Плеер и игровые данные заменять не нужно.
+Из корня исходников выполните python projects/Alderwater/check_editor.py ПУТЬ_К_РЕДАКТОРУ ПАПКА_ИГРЫ
+на исходной версии Detail. Скрипт копирует проект во временный каталог. Ключ --vulkan включает
+дополнительную отрисовку с выделенным WaterOak.

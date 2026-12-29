@@ -175,6 +175,7 @@ native {
         if version >= 23 && ak_scene_equals(input,command,utf8_bytes("widget")) { return 34; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("rotor")) { return 53; }
         if version >= 35 && ak_scene_equals(input,command,utf8_bytes("fracture")) { return 54; }
+        if version >= 43 && ak_scene_equals(input,command,utf8_bytes("leaflight")) { return 63; }
         if version >= 42 && ak_scene_equals(input,command,utf8_bytes("simlod")) { return 62; }
         if version >= 41 && ak_scene_equals(input,command,utf8_bytes("navrouting")) { return 61; }
         if version >= 40 && ak_scene_equals(input,command,utf8_bytes("navtiles")) { return 60; }
@@ -250,7 +251,7 @@ native {
         let magic: AkSceneSpan = ak_scene_word(input, &mut cursor);
         if !ak_scene_equals(input, magic, utf8_bytes("AKSCENE")) { return zero<AkSceneHeader>(); }
         let version: I64 = ak_scene_i64(input, &mut cursor);
-        if !cursor.valid || version < 1 || version > 42 { return zero<AkSceneHeader>(); }
+        if !cursor.valid || version < 1 || version > 43 { return zero<AkSceneHeader>(); }
         return AkSceneHeader(cast<U32>(version), cursor.next);
     }
 
@@ -261,7 +262,7 @@ native {
     fn ak_scene_read_record(input: Slice<U8>, start: USize, version: U32, strict: Bool) -> AkSceneRead {
         let mut result: AkSceneRead = zero<AkSceneRead>();
         let count: USize = len(input);
-        if start > count || version < 1 || version > 42 { return result; }
+        if start > count || version < 1 || version > 43 { return result; }
         let mut cursor: AkSceneCursor = AkSceneCursor(start, true);
 
         ak_scene_skip_space(input, &mut cursor);
@@ -1030,7 +1031,14 @@ native {
             }
             if kind >= 8 {
                 let mut cursor: AkSceneCursor = AkSceneCursor(record_.next,true);
-                if kind == 62 {
+                if kind == 63 {
+                    let mut w: AkWeather = scene.world.weather;
+                    if !w.enabled || w.leaf_custom { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    w.leaf_custom = true;
+                    for k in 0..4 { w.leaf[k] = ak_scene_f32(input,&mut cursor); }
+                    if !cursor.valid || !ak_weather_valid(w) { return AkSceneLoad(zero<AkScene>(),-14,record_.next); }
+                    scene.world.weather = w;
+                } else if kind == 62 {
                     let mut t: AkSimPolicy = zero<AkSimPolicy>();
                     t.mode = ak_region_number(input,&mut cursor);
                     t.near_ = ak_scene_f32(input,&mut cursor);
@@ -2067,6 +2075,7 @@ native {
             if !ak_sim_policy_valid(policy) { return -5; }
             version = 42;
         }
+        if scene.world.weather.enabled && ak_leaf_custom(scene.world.weather) { version = 43; }
         if version >= 32 && !ak_pool_validate(scene) { return -5; }
         if version >= 35 && !ak_break_validate(scene) { return -5; }
         *output = ak_text_copy(utf8_bytes("AKSCENE "));
@@ -2076,7 +2085,7 @@ native {
         fields.kind = 1;
         if !ak_scene_emit_record(output, fields, slice(&scene.name, 0, len(&scene.name)), utf8_bytes("")) { return -5; }
         let world: &AkWorld = &scene.world;
-        if version == 42 {
+        if ak_sim_policy_custom(policy) {
             ak_text_append(output,utf8_bytes("simlod"));
             ak_scene_emit_signed(output,cast<I64>(policy.mode));
             if !ak_scene_emit_real(output,cast<F64>(policy.near_)) || !ak_scene_emit_real(output,cast<F64>(policy.mid)) ||
@@ -2172,6 +2181,10 @@ native {
             if !ak_scene_emit_real(output,cast<F64>(w.level)) { return -5; }
             if !ak_scene_emit_real(output,cast<F64>(w.waves)) { return -5; }
             if !ak_scene_emit_real(output,cast<F64>(w.absorption)) { return -5; }
+            if ak_leaf_custom(w) {
+                push(output,U8(10)); ak_text_append(output,utf8_bytes("leaflight"));
+                for k in 0..4 { if !ak_scene_emit_real(output,cast<F64>(w.leaf[k])) { return -5; } }
+            }
             if ak_volume_custom(w) {
                 push(output,U8(10)); ak_text_append(output,utf8_bytes("volumetric"));
                 if w.volume.enabled { ak_scene_emit_signed(output,1); } else { ak_scene_emit_signed(output,0); }

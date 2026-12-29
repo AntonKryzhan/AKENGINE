@@ -10,7 +10,7 @@ native {
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
         instance: OpaqueHandle; logical: OpaqueHandle; queue: OpaqueHandle; present: OpaqueHandle; adapter: AkVkAdapter;
-        rt: AkRayApi; memory: VkPhysicalDeviceMemoryProperties;
+        rt: AkRayApi; memory: VkPhysicalDeviceMemoryProperties; fsr: Bool;
         wait_idle: FnPtr<OpaqueHandle,I32>;
         destroy_device: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
         destroy_instance: FnPtr<OpaqueHandle,Ptr<U8>,Unit>;
@@ -31,7 +31,7 @@ native {
 
     unsafe fn ak_vk_device_owner(api: &AkVkApi) -> Resource<AkVkDevice,ak_vk_device_destroy> {
         return resource(AkVkDevice(ak_vk_null(),ak_vk_null(),ak_vk_null(),ak_vk_null(),zero<AkVkAdapter>(),zero<AkRayApi>(),
-            zero<VkPhysicalDeviceMemoryProperties>(),fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(api.deviceWaitIdle),
+            zero<VkPhysicalDeviceMemoryProperties>(),false,fn_ptr_cast<FnPtr<OpaqueHandle,I32>>(api.deviceWaitIdle),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyDevice),
             fn_ptr_cast<FnPtr<OpaqueHandle,Ptr<U8>,Unit>>(api.destroyInstance)));
     }
@@ -176,6 +176,19 @@ native {
         return ak_vk_ok();
     }
 
+    // The FFX backend emits debug labels when the loader exposes their addresses (including via validation layers).
+    unsafe fn ak_vk_debug_utils(proc_: RawFnPtr) -> Bool {
+        if proc_ == zero<RawFnPtr>() { return false; }
+        let mut count: U32 = 0;
+        if call_trusted(vkEnumerateInstanceExtensionProperties,proc_,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>()) != 0 || count == 0 || count > 4096 { return false; }
+        let mut items: Buffer<VkExtensionProperties> = buffer<VkExtensionProperties>(cast<USize>(count));
+        if call_trusted(vkEnumerateInstanceExtensionProperties,proc_,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),data(&mut items)) != 0 { return false; }
+        for i in 0..cast<USize>(count) { if ak_ray_extension(&items[i],"VK_EXT_debug_utils") { return true; } }
+        return false;
+    }
+
     unsafe fn ak_vk_instance_open(api: &AkVkApi, device: &mut AkVkDevice, extensions: Slice<Ptr<U8>>) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("AKENGINE\0");
         let mut app: VkApplicationInfo = zero<VkApplicationInfo>();
@@ -189,10 +202,60 @@ native {
         instance.sType = 1;
         instance.pApplicationInfo = as_raw(borrowed_ptr(&app));
         instance.enabledExtensionCount = cast<U32>(len(extensions));
-        if len(extensions) != 0 { instance.ppEnabledExtensionNames = data(extensions); }
+        let mut names: Buffer<Ptr<U8>> = buffer<Ptr<U8>>(0);
+        if device.rt.capable && ak_vk_debug_utils(device.rt.instance_extensions) {
+            for i in 0..len(extensions) { push(&mut names,extensions[i]); }
+            push(&mut names,data(utf8_bytes("VK_EXT_debug_utils\0")));
+            instance.enabledExtensionCount = cast<U32>(len(&names));
+            instance.ppEnabledExtensionNames = data(&mut names);
+        } else if len(extensions) != 0 { instance.ppEnabledExtensionNames = data(extensions); }
         let result: I32 = call_trusted(vkCreateInstance,api.createInstance,as_raw(borrowed_ptr(&instance)),
             null<U8>(),as_raw(borrowed_ptr(&mut device.instance)));
         return AkVkStatus(result,"vkCreateInstance");
+    }
+
+    // FSR 3.1 uses 256-thread SPD groups, subgroup quads, extended UAV formats and untyped writes.
+    // AMD's Vulkan backend picks its shader permutations from the physical device's advertised features.
+    unsafe fn ak_vk_fsr_features(api: &AkVkApi, rt: &AkRayApi, physical: OpaqueHandle,
+        storage: &mut VkStorage16Features, half_: &mut VkFloat16Features, wave: &mut VkSubgroupControlFeatures, dedicated: &mut Bool) -> Bool {
+        if !rt.capable { return false; }
+        let mut base: VkPhysicalDeviceProperties = zero<VkPhysicalDeviceProperties>();
+        call_trusted(vkGetPhysicalDeviceProperties,api.getPhysicalDeviceProperties,physical,as_raw(borrowed_ptr(&mut base)));
+        if base.apiVersion < 0x402000 || base.limits.maxComputeWorkGroupInvocations < 256 ||
+            base.limits.maxComputeWorkGroupSize[0] < 256 || base.limits.maxPerStageDescriptorStorageImages < 8 { return false; }
+        let mut subgroup: VkSubgroupProperties = VkSubgroupProperties(1000094000,null<U8>(),0,0,0,0);
+        let mut properties: VkProperties2 = VkProperties2(1000059001,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut subgroup)))),base);
+        call_trusted(vkGetPhysicalDeviceProperties2,rt.properties,physical,as_raw(borrowed_ptr(&mut properties)));
+        if (subgroup.stages & 32) == 0 || (subgroup.operations & 128) == 0 { return false; }
+        let formats: Array<U32,8> = array<Array<U32,8>>(9,37,76,83,97,98,100,109);
+        for i in 0..8 {
+            let mut required: U32 = 3;
+            if formats[i] == 98 { required = 7; }
+            if (ak_vk_format_features(api,physical,formats[i]) & required) != required { return false; }
+        }
+        let mut count: U32 = 0;
+        if call_trusted(vkEnumerateDeviceExtensionProperties,rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>()) != 0 || count == 0 || count > 4096 { return false; }
+        let mut items: Buffer<VkExtensionProperties> = buffer<VkExtensionProperties>(cast<USize>(count));
+        if call_trusted(vkEnumerateDeviceExtensionProperties,rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),data(&mut items)) != 0 { return false; }
+        let mut half_path: Bool = false;
+        let mut requirements: Bool = false;
+        for i in 0..cast<USize>(count) {
+            if ak_ray_extension(&items[i],"VK_KHR_get_memory_requirements2") { requirements = true; }
+            if ak_ray_extension(&items[i],"VK_KHR_dedicated_allocation") { *dedicated = true; }
+            if ak_ray_extension(&items[i],"VK_EXT_subgroup_size_control") { half_.next = handle_ptr<U8>(handle(as_raw(borrowed_ptr(wave)))); }
+            if ak_ray_extension(&items[i],"VK_KHR_shader_float16_int8") { half_path = true; }
+        }
+        // SDK 1.1.4 calls vkGetBufferMemoryRequirements2KHR by name, even with Vulkan 1.2.
+        if *dedicated && !requirements { return false; }
+        storage.next = handle_ptr<U8>(handle(as_raw(borrowed_ptr(half_))));
+        let mut features: VkFeatures2 = VkFeatures2(1000059000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(storage)))),zero<Array<U32,55>>());
+        call_trusted(vkGetPhysicalDeviceFeatures2,rt.features,physical,as_raw(borrowed_ptr(&mut features)));
+        if half_path && half_.float16 != 0 && (storage.buffer16 == 0 || features.features[41] == 0) { return false; }
+        storage.uniform16 = 0; storage.push16 = 0; storage.io16 = 0; half_.int8 = 0; wave.full = 0;
+        if wave.control == 0 { half_.next = null<U8>(); }
+        return true;
     }
 
     unsafe fn ak_vk_logical_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
@@ -203,12 +266,12 @@ native {
         let queues: Array<VkDeviceQueueCreateInfo,2> = array<Array<VkDeviceQueueCreateInfo,2>>(
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.queue_family,1,as_raw(borrowed_ptr(&priority))),
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
-        let mut names: Array<Ptr<U8>,4> = zero<Array<Ptr<U8>,4>>();
+        let mut names: Array<Ptr<U8>,7> = zero<Array<Ptr<U8>,7>>();
         let query_: VkRayQueryFeatures = VkRayQueryFeatures(1000348013,null<U8>(),1);
         let accel: VkAccelerationFeatures = VkAccelerationFeatures(1000150013,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&query_)))),1,0,0,0,0);
         let addr: VkAddressFeatures = VkAddressFeatures(1000257000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&accel)))),1,0,0);
         let mut logical: VkDeviceCreateInfo = zero<VkDeviceCreateInfo>();
-        // VkPhysicalDeviceFeatures has 55 VkBool32 members. Only request
+        // VkPhysicalDeviceFeatures has 55 VkBool32 members. Request
         // multiDrawIndirect (9) and drawIndirectFirstInstance (10) as a pair.
         let mut supported: Array<U32,55> = zero<Array<U32,55>>();
         let mut enabled: Array<U32,55> = zero<Array<U32,55>>();
@@ -247,9 +310,46 @@ native {
             names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_KHR_swapchain\0"));
             logical.enabledExtensionCount = logical.enabledExtensionCount+1;
         }
+        // Chain optional FSR features ahead of the existing ray-query chain, preserving a clean fallback.
+        let original: VkDeviceCreateInfo = logical;
+        let mut storage: VkStorage16Features = VkStorage16Features(1000083000,null<U8>(),0,0,0,0);
+        let mut half_: VkFloat16Features = VkFloat16Features(1000082000,null<U8>(),0,0);
+        let mut wave: VkSubgroupControlFeatures = VkSubgroupControlFeatures(1000225002,null<U8>(),0,0);
+        let mut dedicated: Bool = false;
+        device.fsr = lights_size != 0 && supported[29] != 0 && supported[32] != 0 &&
+            ak_vk_fsr_features(api,&device.rt,device.adapter.physical,&mut storage,&mut half_,&mut wave,&mut dedicated);
+        if device.fsr && os_path_separator(U8(92)) {
+            // The signed 1.1.4 DLL rejects host-visible heaps for device-local image allocations.
+            device.fsr = false;
+            for i in 0..cast<USize>(device.memory.memoryTypeCount) {
+                if (device.memory.memoryTypes[i].propertyFlags & 3) == 1 { device.fsr = true; break; }
+            }
+        }
+        if device.fsr {
+            enabled[29] = 1; enabled[32] = 1; enabled[41] = supported[41];
+            logical.pEnabledFeatures = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&enabled[0]))));
+            if dedicated {
+                names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_KHR_get_memory_requirements2\0"));
+                names[cast<USize>(logical.enabledExtensionCount)+1] = data(utf8_bytes("VK_KHR_dedicated_allocation\0"));
+                logical.enabledExtensionCount = logical.enabledExtensionCount+2;
+            }
+            if wave.control != 0 {
+                names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_EXT_subgroup_size_control\0"));
+                logical.enabledExtensionCount = logical.enabledExtensionCount+1;
+                wave.next = original.pNext;
+            } else { half_.next = original.pNext; }
+            logical.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&storage))));
+        }
         if logical.enabledExtensionCount != 0 { logical.ppEnabledExtensionNames = data(&names); }
-        let created: I32 = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
+        let mut created: I32 = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
             as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
+        if created != 0 && device.fsr {
+            device.fsr = false; enabled[29] = 0; enabled[32] = 0; enabled[41] = 0;
+            logical = original;
+            if logical.enabledExtensionCount != 0 { logical.ppEnabledExtensionNames = data(&names); }
+            created = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
+                as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
+        }
         if created != 0 { return AkVkStatus(created,"vkCreateDevice"); }
         if device.rt.enabled && !ak_ray_load(&mut device.rt,device.logical) { return AkVkStatus(-1004,"Vulkan ray query entry points"); }
         call_trusted(vkGetDeviceQueue,api.getDeviceQueue,device.logical,device.adapter.queue_family,0,

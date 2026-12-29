@@ -35,7 +35,7 @@ native {
             VkDescriptorSetLayoutBinding(0,7,1,32,null<OpaqueHandle>()));
         status = ak_vk_set_layout(api,dev.logical,slice(&map,0,1),&mut f.set_layout);
         if status.result != 0 { return status; }
-        let code: Array<U32,6817> = ak_vk_oct_shader();
+        let code: Array<U32,7206> = ak_vk_oct_shader();
         status = ak_vk_compute_program(api,resource_get_mut(&mut program),f.set_layout,slice(&code,0,len(&code)));
         if status.result != 0 { return status; }
         let target: &AkVkRenderTarget = resource_get(&program);

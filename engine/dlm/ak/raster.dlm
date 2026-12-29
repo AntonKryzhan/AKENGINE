@@ -1284,7 +1284,12 @@ native {
                 else { *lighting = wrapping_mul(*lighting ^ item,U64(1099511628211)); }
             }
         }
-        stamp = ak_voxel_materials(library,stamp);
+        return ak_voxel_materials(library,stamp);
+    }
+
+    // Transport settings never change the occupied surfaces.
+    fn ak_volume_transport(world: &AkWorld) -> U64 {
+        let mut stamp: U64 = 1;
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[0])),U64(1099511628211));
         stamp = wrapping_mul(stamp ^ cast<U64>(bits(world.post.akari[2])),U64(1099511628211));
         return stamp ^ cast<U64>(bits(world.post.values[12]));
@@ -1317,11 +1322,42 @@ native {
         let span: F32 = cast<F32>(g.size)*cell;
         ak_akari_direct(g,&data_.lights,cell,span);
         timing.direct = os_monotonic_ns();
+        g.link_limit = data_.post.values[12];
         ak_akari_link_jobs(g,data_.post,&lib.workers);
         timing.links = os_monotonic_ns();
         let net: AkAkariNet = ak_akari_world_net();
         ak_akari_bounces(g,data_.post,&net,&lib.workers,false);
         timing.finish = os_monotonic_ns();
+    }
+
+    // TGE1 stores each authored level in a separate contiguous vertex span.
+    // Use its actual triangles, UVs and material ranges, never the billboard.
+    fn ak_voxel_plant(mesh: &AkMesh) -> Bool {
+        return mesh.canopy.key != 0 && len(&mesh.rig.weights) == 0 && len(&mesh.levels) != 0 &&
+            len(&mesh.levels[len(&mesh.levels)-1].indices) != 0;
+    }
+
+    fn ak_voxel_span(lod: &AkMeshLod, count: USize) -> AkVoxelRange {
+        let mut first: USize = count;
+        let mut end: USize = 0;
+        for i in 0..len(&lod.indices) {
+            let vertex: USize = cast<USize>(lod.indices[i]);
+            if vertex < first { first = vertex; }
+            if vertex >= end { end = vertex+1; }
+        }
+        return AkVoxelRange(first,end);
+    }
+
+    fn ak_voxel_compact(dst: &mut AkMesh, mesh: &AkMesh, span: AkVoxelRange) -> Unit {
+        let lod: &AkMeshLod = &mesh.levels[len(&mesh.levels)-1];
+        dst.bounds = mesh.bounds;
+        resize(&mut dst.vertices,span.end-span.first);
+        for k in span.first..span.end { dst.vertices[k-span.first] = mesh.vertices[k]; }
+        resize(&mut dst.indices,len(&lod.indices));
+        for k in 0..len(&lod.indices) { dst.indices[k] = lod.indices[k]-cast<U32>(span.first); }
+        for k in 0..len(&lod.ranges) {
+            if lod.ranges[k].count != 0 { push(&mut dst.ranges,lod.ranges[k]); }
+        }
     }
 
     fn ak_volume_copy(input: &mut AkVolumeInput, lib: &AkMeshLibrary) -> Bool {
@@ -1349,16 +1385,29 @@ native {
             let id: USize = lib.materials[i].texture.index;
             if id != 0 { images[id] = 1; }
         }
+        let mut spans: Buffer<AkVoxelRange> = buffer<AkVoxelRange>(len(&used));
         for i in 0..len(&used) {
             if used[i] == 0 { continue; }
             let m: &AkMesh = &lib.meshes[i];
+            if ak_voxel_plant(m) {
+                let lod: &AkMeshLod = &m.levels[len(&m.levels)-1];
+                let span: AkVoxelRange = ak_voxel_span(lod,len(&m.vertices));
+                spans[i] = span;
+                cost = cost+(span.end-span.first)*size_of<AkMeshVertex>()+len(&lod.indices)*4+
+                    len(&lod.ranges)*size_of<AkMeshRange>();
+                if cost > limit { return false; }
+                continue;
+            }
             cost = cost+len(&m.vertices)*size_of<AkMeshVertex>()+len(&m.indices)*4+
                 len(&m.meshlets)*size_of<AkMeshlet>()+len(&m.ranges)*size_of<AkMeshRange>();
             if cost > limit { return false; }
         }
         for i in 0..len(&images) {
             if images[i] == 0 { continue; }
-            cost = cost+len(&lib.textures[i].pixels)*4+len(&lib.textures[i].levels)*size_of<AkTextureLevel>();
+            // The software voxelizer always samples footprint 1, i.e. level 0.
+            if len(&lib.textures[i].levels) == 0 { return false; }
+            let top: AkTextureLevel = lib.textures[i].levels[0];
+            cost = cost+top.width*top.height*4+size_of<AkTextureLevel>();
             if cost > limit { return false; }
         }
         input.linear = lib.linear;
@@ -1369,6 +1418,7 @@ native {
             if used[i] == 0 { continue; }
             let m: &AkMesh = &lib.meshes[i];
             let dst: &mut AkMesh = &mut input.meshes[i];
+            if spans[i].end != 0 { ak_voxel_compact(dst,m,spans[i]); continue; }
             dst.bounds = m.bounds;
             resize(&mut dst.vertices,len(&m.vertices));
             for k in 0..len(&m.vertices) { dst.vertices[k] = m.vertices[k]; }
@@ -1384,11 +1434,11 @@ native {
             if images[i] == 0 { continue; }
             let t: &AkTexture = &lib.textures[i];
             let dst: &mut AkTexture = &mut input.textures[i];
-            dst.raw = t.raw;
-            resize(&mut dst.levels,len(&t.levels));
-            for k in 0..len(&t.levels) { dst.levels[k] = t.levels[k]; }
-            resize(&mut dst.pixels,len(&t.pixels));
-            for k in 0..len(&t.pixels) { dst.pixels[k] = t.pixels[k]; }
+            dst.raw = t.raw; dst.options = t.options;
+            let top: AkTextureLevel = t.levels[0];
+            push(&mut dst.levels,AkTextureLevel(0,top.width,top.height));
+            resize(&mut dst.pixels,top.width*top.height);
+            for k in 0..len(&dst.pixels) { dst.pixels[k] = t.pixels[top.offset+k]; }
         }
         return true;
     }
@@ -1401,6 +1451,22 @@ native {
 
     fn ak_volume_update(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         q: &mut AkVolumeQueue, smooth: Bool, prep: &mut AkPerfPrep, begin: U64) -> U64 {
+        return ak_volume_prepare(g,world,camera,lib,q,smooth,false,prep,begin);
+    }
+
+    // Move the snapped grid towards the view so a larger part of the
+    // allocated resolution is useful. A 28% margin remains behind the eye.
+    fn ak_volume_look(camera: AkRasterCamera, span: F32) -> AkVec3 {
+        return ak_geo_rotate(ak_akari_inverse(camera.view),AkVec3(0.0,0.0,span*0.22));
+    }
+
+    fn ak_volume_drift(g: &AkAkariVolume, camera: AkRasterCamera, span: F32) -> F32 {
+        let delta: AkVec3 = ak_world_relative(camera.position,g.anchor,1024.0);
+        return ak_geo_length_squared(ak_geo_add(delta,ak_geo_subtract(ak_volume_look(camera,span),g.look)));
+    }
+
+    fn ak_volume_prepare(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
+        q: &mut AkVolumeQueue, smooth: Bool, background: Bool, prep: &mut AkPerfPrep, begin: U64) -> U64 {
         let post: AkPost = world.post;
         if !ak_akari_enabled(post) || post.akari[3] <= 0.0 || (post.values[10] == 0.0 && post.akari[7] == 0.0) {
             if g.size != 0 { *g = zero<AkAkariVolume>(); }
@@ -1411,7 +1477,8 @@ native {
         let size: USize = 64+32*cast<USize>(post.akari[13]);
         let cell: F32 = post.akari[14];
         let span: F32 = cast<F32>(size)*cell;
-        let distance: F32 = ak_geo_length_squared(ak_world_relative(camera.position,g.anchor,1024.0));
+        let distance: F32 = ak_volume_drift(&*g,camera,span);
+        let transport: U64 = ak_volume_transport(world);
         let mut lighting: U64 = 1;
         let mut motion: U64 = 1;
         let mut light_motion: U64 = 1;
@@ -1432,22 +1499,25 @@ native {
         g.seen = lib.canvas_time;
         let pose: Bool = (motion != g.motion || (g.animated && age != 0.0)) && (paused || age >= 0.1);
         let relight: Bool = light_motion != g.light_motion && (paused || lib.canvas_time-g.seconds >= 0.1);
-        let fresh: Bool = !relight && g.sky_key == sky && g.lighting == lighting && lib.canvas_time >= g.seconds &&
+        let fresh: Bool = !relight && transport == g.transport && g.sky_key == sky && g.lighting == lighting && lib.canvas_time >= g.seconds &&
             (!w.enabled || w.cycle <= 0.0 || lib.canvas_time-g.seconds < 0.75);
         // Only camera motion may reuse the previous field. On a cut, edit or
         // loss of coverage, refresh immediately and discard the outdated task.
         let movable: Bool = smooth && !q.disabled && compatible && fresh && !g.animated && !pose && !lib.workers.serial;
-        let mut can_scroll: Bool = movable && distance < span*span*0.0625;
-        if !movable || same { q.obsolete = true; }
+        // A cold interactive viewport has no old field to expose. It can
+        // render the regular screen solution until the owned snapshot arrives.
+        let cold: Bool = background && g.size == 0 && !q.disabled && !lib.workers.serial;
+        let mut can_scroll: Bool = cold || (movable && distance < span*span*0.0625);
+        if !cold && (!movable || same) { q.obsolete = true; }
         if len(&q.ready) != 0 {
             let done: Buffer<AkAkariVolume> = move q.ready;
             q.ready = buffer<AkAkariVolume>(0);
             let next: AkAkariVolume = move done[0];
             prep.worker = q.timing;
-            let remaining: F32 = ak_geo_length_squared(ak_world_relative(camera.position,next.anchor,1024.0));
-            if !q.obsolete && next.stamp == stamp && next.lighting == lighting && next.motion == motion && next.light_motion == light_motion && next.sky_key == sky && next.size == size && next.cell == cell &&
-                lib.canvas_time >= next.seconds && lib.canvas_time-next.seconds < 0.75 &&
-                remaining < distance && remaining < span*span*0.0625 {
+            let remaining: F32 = ak_volume_drift(&next,camera,span);
+            if !q.obsolete && next.transport == transport && next.stamp == stamp && next.lighting == lighting && next.motion == motion && next.light_motion == light_motion && next.sky_key == sky && next.size == size && next.cell == cell &&
+                lib.canvas_time >= next.seconds && (!w.enabled || w.cycle <= 0.0 || lib.canvas_time-next.seconds < 0.75) &&
+                (cold || remaining < distance) && remaining < span*span*0.0625 {
                 *g = move next;
                 g.seen = lib.canvas_time;
                 if remaining < span*span*0.015625 {
@@ -1464,7 +1534,7 @@ native {
             if q.pending { prep.action = 6; return mark; }
             let mut input: AkVolumeInput = zero<AkVolumeInput>();
             input.box_ = ak_akari_grid(&mut input.g,camera,size,cell,span);
-            input.g.light_motion = light_motion; input.g.seen = lib.canvas_time;
+            input.g.light_motion = light_motion; input.g.seen = lib.canvas_time; input.g.transport = transport;
             input.g.lighting = lighting; input.g.motion = motion; input.g.pose_time = lib.canvas_time;
             input.g.stamp = stamp; input.g.sky_key = sky; input.g.seconds = lib.canvas_time;
             input.items = ak_voxel_items(world,camera,lib,input.box_);
@@ -1487,6 +1557,8 @@ native {
             ak_akari_geometry(g,world,camera,lib,size,cell,span);
             mark = ak_prep_end(prep,7,mark);
         }
+        if g.link_limit != post.values[12] { g.links = buffer<U32>(0); g.link_limit = post.values[12]; }
+        g.transport = transport;
         g.stamp = stamp; g.sky_key = sky; g.seconds = lib.canvas_time; g.lighting = lighting; g.light_motion = light_motion;
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,g.anchor,lib);
         ak_akari_direct(g,&lights,cell,span);
@@ -1517,7 +1589,12 @@ native {
             let mut item: AkRasterInstance = zero<AkRasterInstance>();
             if len(&batch) != 0 { item = batch[row]; }
             else { item = ak_raster_instance(&world.entities[slot],slot,camera,lib,box_,view); }
-            if item.visible { push(&mut items,AkVoxelItem(slot,item,world.entities[slot].playback)); }
+            // The sward mesh lives on y=0 until the vertex stage. Its actual
+            // support is already present as terrain. Never build a phantom
+            // occluder across the entire meadow, including below the lake.
+            if item.visible && !lib.meshes[item.binding.mesh].canopy.ground_cover {
+                push(&mut items,AkVoxelItem(slot,item,world.entities[slot].playback));
+            }
         }
         if lib.ground.active {
             for i in 0..len(&lib.ground.tiles) {
@@ -1533,10 +1610,21 @@ native {
         meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>, textures: &Buffer<AkTexture>, linear: &Array<F32,256>) -> Unit {
         let view: AkMat4 = ak_geo_mat_from_quat(ak_geo_quat_identity());
         let mut points: Buffer<AkVec3> = buffer<AkVec3>(0);
+        let mut reduced: Buffer<AkMesh> = buffer<AkMesh>(0);
         for row in span.first..span.end {
             let item: AkRasterInstance = items[row].instance;
             let mesh: &AkMesh = &meshes[item.binding.mesh];
             let m: AkMat4 = ak_transform_trs(item.object.translation,item.object.rotation,item.object.scale);
+            if ak_voxel_plant(mesh) {
+                if len(&reduced) == 0 { resize(&mut reduced,len(meshes)); }
+                let id: USize = item.binding.mesh;
+                if len(&reduced[id].indices) == 0 {
+                    let level: AkVoxelRange = ak_voxel_span(&mesh.levels[len(&mesh.levels)-1],len(&mesh.vertices));
+                    ak_voxel_compact(&mut reduced[id],mesh,level);
+                }
+                ak_akari_voxel_batch(g,&reduced[id],m,item.binding.material,materials,textures,linear,&mut points);
+                continue;
+            }
             let pose: AkMeshSubset = ak_raster_pose(mesh,item.object,grid.box_,view,items[row].playback,grid.seconds);
             if pose.filtered { ak_akari_voxel_batch(g,&pose.data_,m,item.binding.material,materials,textures,linear,&mut points); }
             else { ak_akari_voxel_batch(g,mesh,m,item.binding.material,materials,textures,linear,&mut points); }
@@ -1722,15 +1810,20 @@ native {
     fn ak_akari_geometry(g: &mut AkAkariVolume, world: &AkWorld, camera: AkRasterCamera, lib: &AkMeshLibrary,
         size: USize, cell: F32, span: F32) -> Unit {
         let mut view: AkRasterCamera = camera;
-        let same: Bool = g.size == size && g.cell == cell &&
-            ak_geo_length_squared(ak_world_relative(camera.position,g.anchor,1024.0)) < span*span*0.015625;
+        let same: Bool = g.size == size && g.cell == cell && ak_volume_drift(&*g,camera,span) < span*span*0.015625;
+        let previous_start: AkVec3 = g.start;
+        let previous_look: AkVec3 = g.look;
         if same { view.position = g.anchor; }
         else { g.geometry = zero<AkVoxelCache>(); }
         let previous: Buffer<AkAkariVoxel> = move g.voxels;
         let links: Buffer<U32> = move g.links;
         g.links = buffer<U32>(0);
         g.voxels = buffer<AkAkariVoxel>(0);
-        let frustum: AkFrustum = ak_akari_grid(g,view,size,cell,span);
+        let mut frustum: AkFrustum = ak_akari_grid(g,view,size,cell,span);
+        if same {
+            g.start = previous_start; g.look = previous_look;
+            frustum = ak_vis_orthographic(g.start,ak_geo_add(g.start,ak_akari_grey(span)));
+        }
         g.index = buffer<U32>(size*size*size);
         let items: Buffer<AkVoxelItem> = ak_voxel_items(world,view,lib,frustum);
         ak_voxel_incremental(g,&items,lib,frustum,world);
@@ -1762,7 +1855,9 @@ native {
         g.anchor = camera.position;
         g.size = size; g.cell = cell;
         let eye: AkVec3 = ak_world_local_float(camera.position);
-        g.start = ak_geo_subtract(ak_geo_scale(AkVec3(floor(eye.x/cell),floor(eye.y/cell),floor(eye.z/cell)),cell),
+        g.look = ak_volume_look(camera,span);
+        let aim: AkVec3 = ak_geo_add(eye,g.look);
+        g.start = ak_geo_subtract(ak_geo_scale(AkVec3(floor(aim.x/cell),floor(aim.y/cell),floor(aim.z/cell)),cell),
             ak_geo_add(eye,ak_akari_grey(span*0.5)));
         return ak_vis_orthographic(g.start,ak_geo_add(g.start,ak_akari_grey(span)));
     }
@@ -2147,12 +2242,60 @@ native {
     }
 
 
+    // Compact the referenced TGE1 level once per species per software pass.
+    // The folded leaf and bark sections have distinct material bindings.
+    fn ak_raster_plant_lod(work: &mut AkRasterTerrain, dst: &mut AkMesh, src: &AkMesh) -> Unit {
+        let lod: &AkMeshLod = &src.levels[len(&src.levels)-1];
+        if len(&work.lookup) < len(&src.vertices) { resize(&mut work.lookup,len(&src.vertices)); }
+        work.epoch = work.epoch+U64(4294967296);
+        resize(&mut dst.vertices,0);
+        resize(&mut dst.indices,len(&lod.indices));
+        resize(&mut dst.ranges,0);
+        for i in 0..len(&lod.ranges) {
+            if lod.ranges[i].count != 0 { push(&mut dst.ranges,lod.ranges[i]); }
+        }
+        dst.bounds = src.bounds;
+        ak_raster_terrain_indices(work,dst,src,&lod.indices,0,len(&lod.indices),0);
+    }
+
+    // CPU preview has no vertex shader. Place the individual corners on the
+    // same heightfield as the GPU, without writing back into the asset.
+    fn ak_raster_meadow_tile(dst: &mut AkMesh, tile: &AkEntity, floor_: &AkEntity) -> Unit {
+        let t: AkEulerTransform = tile.transform.value;
+        if abs(t.scale.y) < 0.00001 { return; }
+        let relative: AkVec3 = ak_world_relative(ak_ecs_position(tile),ak_ecs_position(floor_),1024.0);
+        let spin: AkQuat = ak_transform_quat_from_euler(t.rotation);
+        for i in 0..len(&dst.vertices) {
+            let p: AkVec3 = dst.vertices[i].position;
+            let xz: AkVec3 = ak_geo_add(relative,ak_geo_rotate(spin,AkVec3(p.x*t.scale.x,0.0,p.z*t.scale.z)));
+            let sample_: AkTerrainPoint = ak_terrain_sample(&floor_.terrain,xz.x,xz.z);
+            if sample_.hit {
+                dst.vertices[i].position.y = p.y+(sample_.p.y-relative.y-0.021)/t.scale.y;
+            }
+        }
+    }
+
     fn ak_raster_geometry(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
         let mut terrain: AkRasterTerrain = zero<AkRasterTerrain>();
         let mut compact: AkMesh = zero<AkMesh>();
+        let mut plants: Buffer<AkMesh> = buffer<AkMesh>(0);
+        let mut owner: USize = len(&world.entities);
+        // Only tagged meadow projects need this fallback. Covers the first
+        // frame, Vulkan warmup, CPU viewport, camera and asset thumbnails.
+        for k in 0..len(&library.meshes) {
+            if library.meshes[k].canopy.ground_cover {
+                resize(&mut plants,len(&library.meshes));
+                for i in 0..len(&world.entities) {
+                    let grid: &AkTerrain = &world.entities[i].terrain;
+                    if grid.cells != 0 && ak_terrain_valid(grid.cells,grid.span) &&
+                        len(&grid.heights) == (grid.cells+1)*(grid.cells+1) { owner = i; break; }
+                }
+                break;
+            }
+        }
         let mut frustum: AkFrustum = ak_raster_frustum(camera);
         if pass_.orthographic {
             frustum = ak_vis_orthographic(AkVec3(-camera.tangent_x,-camera.tangent_y,camera.near),
@@ -2184,6 +2327,23 @@ native {
                 if len(&compact.indices) != 0 {
                     ak_raster_mesh_pass(frame,camera,&compact,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
                 }
+                continue;
+            }
+            if len(&plants) != 0 && mesh.canopy.key != 0 && len(&mesh.levels) != 0 && !pass_.deforming {
+                let eye: F32 = ak_geo_length(instance.object.translation);
+                let scale: F32 = ak_geo_max_scalar(abs(instance.object.scale.x),
+                    ak_geo_max_scalar(abs(instance.object.scale.y),abs(instance.object.scale.z)));
+                let mut depth: F32 = 1.0;
+                if !pass_.orthographic { depth = ak_geo_max_scalar(camera.near,eye); }
+                let pixels: F32 = mesh.canopy.height*scale*cast<F32>(frame.height)/(2.0*camera.tangent_y*depth);
+                if pixels < 0.75 { continue; }
+                let item: &mut AkMesh = &mut plants[instance.binding.mesh];
+                if mesh.canopy.ground_cover {
+                    if owner == len(&world.entities) || (!pass_.orthographic && eye > 52.0) { continue; }
+                    ak_raster_plant_lod(&mut terrain,item,mesh);
+                    ak_raster_meadow_tile(item,&world.entities[slot],&world.entities[owner]);
+                } else if len(&item.indices) == 0 { ak_raster_plant_lod(&mut terrain,item,mesh); }
+                ak_raster_mesh_pass(frame,camera,&*item,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
                 continue;
             }
             let subset: AkMeshSubset = ak_raster_pose(mesh,instance.object,frustum,view,world.entities[slot].playback,library.canvas_time);

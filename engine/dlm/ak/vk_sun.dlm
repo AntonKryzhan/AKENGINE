@@ -174,9 +174,8 @@ native {
             stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
             if j >= 2147483648 || j < len(&scene.sun.levels) {
                 let lod: AkShadowLods = ak_shadow_levels(&scene.sun,j);
-                let mut levels: USize = 2;
-                if j >= 2147483648 { levels = 5; }
-                for l in 0..levels {
+                // Every range consulted by ak_shadow_lod contributes to the key.
+                for l in 0..5 {
                     stamp.key = ak_sun_mix(stamp.key,cast<U64>(lod.ranges[l].count));
                     stamp.key = ak_sun_mix(stamp.key,cast<U64>(bits(lod.errors[l])));
                 }

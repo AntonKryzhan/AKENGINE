@@ -51,6 +51,19 @@ vec3 akLightBRDF(vec3 n, vec3 v, vec3 l, vec3 base, vec3 f0, float metallic, flo
 #include "ak_ray.glsl"
 #endif
 
+#ifdef AK_FOLIAGE
+float akLeafTransmission=0.;
+float akReceiverKind=0.;
+vec3 akLeafScatter(vec3 n,vec3 v,vec3 l,vec3 albedo,float ao) {
+    float back=clamp(-dot(n,l),0.,1.);
+    float forward=pow(max(dot(l,-v),0.),5.);
+    // The key visibility is applied by the caller for both light paths.
+    float wrap=clamp(.23-.24*dot(n,l),0.,.46);
+    float lobe=.17*wrap+back*(.18+.14*forward);
+    return albedo*vec3(1.03,1.,.78)*(lobe*akLeafTransmission*mix(.46,1.,ao));
+}
+#endif
+
 vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float metallic, float ao, vec3 emission) {
     vec3 v = akUnit(-position, vec3(0.0, 0.0, -1.0));
     vec3 n = akUnit(normal, v);
@@ -64,11 +77,19 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
 #ifndef AK_OPAQUE_GEOMETRY
     if (lightHeader.w!=0u) {
         uint at = (lightHeader.w-1u)*16u;
+        vec3 receiver=n;
+#ifdef AK_FOLIAGE
+        if(akLeafTransmission>0. && dot(n,akRead4(at+4u).xyz)>0.) receiver=-n;
+#endif
 #ifdef AK_RAY
-        if (akRayShadows()) sun=akSunQuery(position,n,-akRead4(at+4u).xyz);
+        float kind=0.;
+#ifdef AK_FOLIAGE
+        kind=akReceiverKind;
+#endif
+        if (akRayShadows()) sun=akSunQuery(position,receiver,-akRead4(at+4u).xyz,kind);
         else
 #endif
-        sun = akSunVisibility(position,n,-akRead4(at+4u).xyz);
+        sun = akSunVisibility(position,receiver,-akRead4(at+4u).xyz);
     }
 #endif
 #ifdef AK_CONTACT
@@ -78,7 +99,11 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
         if (lightHeader.w==0u) return emission;
         AkLight key=akGetLight(lightHeader.w-1u);
         vec3 received=key.colorStrength.rgb*(key.colorStrength.w*sun);
-        return clamp(emission+received*akLightBRDF(n,v,-key.directionKind.xyz,albedo,f0,metallic,alpha*alpha),0.0,65504.0);
+        vec3 direct=akLightBRDF(n,v,-key.directionKind.xyz,albedo,f0,metallic,alpha*alpha);
+#ifdef AK_FOLIAGE
+        if(akLeafTransmission>0.) direct+=akLeafScatter(n,v,-key.directionKind.xyz,albedo,ao);
+#endif
+        return clamp(emission+received*direct,0.0,65504.0);
     }
 #endif
     AkLightCursor cursor = akLightCursor(position);
@@ -90,7 +115,12 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
         AkLight light=akGetLight(i);
         vec3 direction;
         float attenuation=akIncident(light,position,direction);
-        if (attenuation<=0.0 || dot(n,direction)<=0.0) continue;
+        if (attenuation<=0.0) continue;
+#ifdef AK_FOLIAGE
+        if(akLeafTransmission>0. && lightHeader.w==i+1u)
+            result+=light.colorStrength.rgb*(light.colorStrength.w*attenuation*sun)*akLeafScatter(n,v,direction,albedo,ao);
+#endif
+        if (dot(n,direction)<=0.0) continue;
 #ifdef AK_RAY
         if (akRayShadows()) {
             if (light.directionKind.w!=0.0 && rt[3]==0u && light.cones.z>0.0 &&

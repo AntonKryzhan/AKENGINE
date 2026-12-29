@@ -8,6 +8,11 @@ native {
         limit: U32; stored: Array<AkGraphics,2>; draft: Array<AkGraphics,2>;
     }
 
+    fn ak_fsr_name(mode: USize) -> Utf8 {
+        let names: Array<Utf8,6> = array<Array<Utf8,6>>("Off","Native AA","Quality","Balanced","Performance","Ultra Perf.");
+        return names[mode];
+    }
+
     fn ak_graphics_path(doc: &AkDocument, scope: USize) -> Buffer<U8> {
         let path: Buffer<U8> = ak_edit_settings(doc);
         if scope == 1 { return move path; }

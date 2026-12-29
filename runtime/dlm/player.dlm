@@ -23,6 +23,7 @@ import ak.vk_render
 import ak.vk_graphics
 import ak.vk_window
 import std.native_os
+import std.native_library
 
 native {
     record AkFlowOrder repr(C) { tick: USize; index: USize; }
@@ -46,12 +47,179 @@ native {
         ticks: USize;
         has_ticks: Bool; replay: AkReplay; resume: Bool;
         renderer: U8;
-        headless: Bool;
+        headless: Bool; walk: Bool;
         stream_stats: Bool;
         help: Bool;
         valid: Bool;
     }
     record AkPlayerMotion repr(C) { x: F32; y: F32; z: F32; yaw: F32; pitch: F32; }
+
+    trust "ak.walk";
+    extern "C" fn GetForegroundWindow() -> USize from "ak.walk" guarantees(NoUnwind);
+    extern "C" fn ClientToScreen(hwnd: USize, point: Ptr<AkWalkPoint>) -> I32 from "ak.walk" guarantees(NoUnwind);
+    extern "C" fn GetCursorPos(point: Ptr<AkWalkPoint>) -> I32 from "ak.walk" guarantees(NoUnwind);
+    extern "C" fn SetCursorPos(x: I32, y: I32) -> I32 from "ak.walk" guarantees(NoUnwind);
+    extern "C" fn ShowCursor(show: I32) -> I32 from "ak.walk" guarantees(NoUnwind);
+    extern "C" fn ClipCursor(box_: Ptr<AkWalkRect>) -> I32 from "ak.walk" guarantees(NoUnwind);
+
+    record AkWalkPoint repr(C) { x: I32; y: I32; }
+    record AkWalkRect repr(C) { left: I32; top: I32; right: I32; bottom: I32; }
+    record AkWalkCursor repr(C) {
+        gui: OsLibrary; hwnd: USize; foreground: RawFnPtr; convert: RawFnPtr; sample: RawFnPtr; warp: RawFnPtr;
+        show: FnPtr<I32,I32>; clip: FnPtr<Ptr<AkWalkRect>,I32>;
+        captured: Bool; x: I32; y: I32; width: I32; height: I32;
+    }
+
+    unsafe fn ak_walk_release(p: &mut AkWalkCursor) -> Unit guarantees(NoUnwind) {
+        if p.captured {
+            call_trusted(ClipCursor,p.clip,null<AkWalkRect>());
+            call_trusted(ShowCursor,p.show,1);
+            p.captured = false;
+        }
+    }
+
+    record AkWalkPointer repr(C) { owners: Buffer<Resource<AkWalkCursor,ak_walk_release>>; }
+
+    fn ak_walk_pointer(window: &Window, enabled: Bool) -> AkWalkPointer {
+        let mut out: AkWalkPointer = zero<AkWalkPointer>();
+        if !enabled || !os_path_separator(U8(92)) { return move out; }
+        let gui: OsLibrary = os_open_system_library(utf8_bytes("user32.dll"));
+        if !os_library_is_open(&gui) { return move out; }
+        unsafe {
+            let info: Array<USize,5> = window_surface(window);
+            let fg: RawFnPtr = os_library_procedure(&gui,utf8_bytes("GetForegroundWindow"));
+            let screen: RawFnPtr = os_library_procedure(&gui,utf8_bytes("ClientToScreen"));
+            let read: RawFnPtr = os_library_procedure(&gui,utf8_bytes("GetCursorPos"));
+            let set: RawFnPtr = os_library_procedure(&gui,utf8_bytes("SetCursorPos"));
+            let show: RawFnPtr = os_library_procedure(&gui,utf8_bytes("ShowCursor"));
+            let clip: RawFnPtr = os_library_procedure(&gui,utf8_bytes("ClipCursor"));
+            if info[2] == 0 || fg == zero<RawFnPtr>() || screen == zero<RawFnPtr>() || read == zero<RawFnPtr>() ||
+                set == zero<RawFnPtr>() || show == zero<RawFnPtr>() || clip == zero<RawFnPtr>() { return move out; }
+            let p: AkWalkCursor = AkWalkCursor(move gui,info[2],fg,screen,read,set,
+                fn_ptr_cast<FnPtr<I32,I32>>(show),fn_ptr_cast<FnPtr<Ptr<AkWalkRect>,I32>>(clip),false,0,0,0,0);
+            let owner: Resource<AkWalkCursor,ak_walk_release> = resource(move p);
+            push(&mut out.owners,move owner);
+        }
+        return move out;
+    }
+
+    // Sample once per poll cycle. Synthetic move events from recentering are
+    // not input; the regular button and wheel bindings are still available.
+    fn ak_walk_pointer_tick(pointer: &mut AkWalkPointer, controls: &mut AkControlState, size: VkExtent2D, active: Bool) -> Unit {
+        if len(&pointer.owners) == 0 { return; }
+        unsafe {
+            let p: &mut AkWalkCursor = resource_get_mut(&mut pointer.owners[0]);
+            if !active || size.width < 2 || size.height < 2 || call_trusted(GetForegroundWindow,p.foreground) != p.hwnd {
+                ak_walk_release(p); controls.dx = 0.0; controls.dy = 0.0; return;
+            }
+            let mut start: AkWalkPoint = zero<AkWalkPoint>();
+            let mut pos: AkWalkPoint = zero<AkWalkPoint>();
+            if call_trusted(ClientToScreen,p.convert,p.hwnd,as_raw(borrowed_ptr(&mut start))) == 0 ||
+                call_trusted(GetCursorPos,p.sample,as_raw(borrowed_ptr(&mut pos))) == 0 { ak_walk_release(p); return; }
+            let width: I32 = cast<I32>(size.width); let height: I32 = cast<I32>(size.height);
+            let x: I32 = start.x+width/2; let y: I32 = start.y+height/2;
+            if !p.captured || p.x != x || p.y != y || p.width != width || p.height != height {
+                let box_: AkWalkRect = AkWalkRect(start.x,start.y,start.x+width,start.y+height);
+                if call_trusted(ClipCursor,p.clip,as_raw(borrowed_ptr(&box_))) == 0 { ak_walk_release(p); return; }
+                if !p.captured { call_trusted(ShowCursor,p.show,0); }
+                p.captured = true; p.x = x; p.y = y; p.width = width; p.height = height;
+                controls.dx = 0.0; controls.dy = 0.0;
+            } else {
+                if pos.x == x && pos.y == y { return; }
+                controls.dx = controls.dx+cast<F32>(pos.x-x); controls.dy = controls.dy+cast<F32>(pos.y-y);
+            }
+            if call_trusted(SetCursorPos,p.warp,x,y) == 0 { ak_walk_release(p); }
+        }
+    }
+
+    record AkWalkState repr(C) {
+        enabled: Bool; controller: USize; body: USize; hull: USize;
+        speed: F32; center: F32; half: F32; standing: F32; range_: F32; drop: F32;
+    }
+
+    fn ak_walk_bind(enabled: Bool, scene: &AkScene, view: AkSaveView) -> AkWalkState {
+        let mut a: AkWalkState = zero<AkWalkState>();
+        if !enabled { return a; }
+        let body: USize = ak_character_controlled(&scene.characters,&scene.physics);
+        if body == len(&scene.physics.bodies) { return a; }
+        for i in 0..len(&scene.characters.controllers) {
+            let c: AkCharacterController = scene.characters.controllers[i];
+            if c.body != body { continue; }
+            let hull: AkPhysicsCollider = scene.physics.colliders[c.collider];
+            let ctx: AkCharacterContext = ak_character_context(&scene.physics,c);
+            if ctx.up.y < 0.99999 { return a; }
+            a.enabled = true; a.controller = i; a.body = body; a.hull = c.collider; a.speed = c.config.speed;
+            a.center = hull.center.y; a.half = hull.half_height;
+            a.standing = a.center+a.half+hull.radius-0.16;
+            a.range_ = ak_math_clamp((a.half-0.04)*2.0,0.0,0.64);
+            if view.free {
+                let relative: AkVec3 = ak_world_relative(view.position,scene.physics.bodies[body].position,1024.0);
+                a.drop = ak_math_clamp(a.standing-relative.y,0.0,a.range_);
+            }
+            break;
+        }
+        return a;
+    }
+
+    // Lower both the capsule midpoint and its half-axis. The bottom cap
+    // stays fixed, so the terrain solver and the eye share one foot point.
+    fn ak_walk_shape(scene: &mut AkScene, a: AkWalkState) -> Unit {
+        let shape: &mut AkPhysicsCollider = &mut scene.physics.colliders[a.hull];
+        shape.center.y = a.center-a.drop*0.5;
+        shape.half_height = a.half-a.drop*0.5;
+    }
+
+    fn ak_walk_command(scene: &mut AkScene, a: &mut AkWalkState, eye: &mut AkRasterCamera, c: AkControls, dt: F64) -> AkCharacterInput {
+        let low: Bool = c.buttons.ctrl || ak_input_triggered(c.buttons.active,33);
+        let fast: Bool = c.buttons.shift || ak_input_triggered(c.buttons.active,32);
+        let step: F32 = cast<F32>(dt)*3.2;
+        if low {
+            a.drop = ak_pc_min(a.range_,a.drop+step);
+        } else if a.drop > 0.0 {
+            // Moving the current capsule straight up tests the volume swept
+            // by the top hemisphere. Only downward-facing contacts obstruct it.
+            ak_walk_shape(scene,*a);
+            let rise: F32 = ak_pc_min(a.drop,step);
+            let config: AkCharacterConfig = scene.characters.controllers[a.controller].config;
+            let cast_: AkPhysicsCapsuleSweep = ak_physics_sweep_capsule(&scene.physics,scene.physics.colliders[a.hull],
+                scene.physics.bodies[a.body].position,AkVec3(0.0,rise+config.skin,0.0),config.query_flags,AkVec3(0.0,-1.0,0.0),0.0001);
+            let mut amount: F32 = rise;
+            if cast_.value.hit { amount = ak_math_clamp(cast_.value.time*(rise+config.skin)-config.skin,0.0,rise); }
+            a.drop = a.drop-amount;
+        }
+        ak_walk_shape(scene,*a);
+        let mut factor: F32 = 1.0;
+        if fast { factor = 1.88; }
+        if low || a.drop > 0.0001 { factor = 0.47; }
+        scene.characters.controllers[a.controller].config.speed = a.speed*factor;
+        let mut motion: AkPlayerMotion = ak_player_motion(c,dt);
+        if motion.yaw != 0.0 || motion.pitch != 0.0 {
+            let v: AkQuat = eye.view;
+            let dir: AkVec3 = ak_geo_rotate(AkQuat(-v.x,-v.y,-v.z,v.w),AkVec3(0.0,0.0,1.0));
+            let pitch: F32 = atan2(-dir.y,sqrt(dir.x*dir.x+dir.z*dir.z))*57.29577951308232;
+            motion.pitch = ak_math_clamp(motion.pitch,-86.0-pitch,86.0-pitch);
+            motion.x = 0.0; motion.y = 0.0; motion.z = 0.0;
+            ak_player_move(eye,motion);
+        }
+        let q: AkQuat = eye.view;
+        let axis: AkVec3 = ak_geo_rotate(AkQuat(-q.x,-q.y,-q.z,q.w),AkVec3(0.0,0.0,1.0));
+        let f: AkVec3 = ak_geo_normalize(AkVec3(axis.x,0.0,axis.z),AkVec3(0.0,0.0,1.0));
+        let direction: AkVec3 = ak_character_limit(AkVec3(f.x*c.z+f.z*c.x,0.0,f.z*c.z-f.x*c.x),1.0);
+        return AkCharacterInput(direction,!low && a.drop <= 0.0001 && ak_input_triggered(c.buttons.pressed,30),true);
+    }
+
+    fn ak_walk_eye(scene: &AkScene, a: AkWalkState, eye: &mut AkRasterCamera) -> Unit {
+        eye.position = ak_world_add_offset(scene.physics.bodies[a.body].position,AkVec3(0.0,a.standing-a.drop,0.0),1024.0);
+    }
+
+    fn ak_walk_report(a: AkWalkState, eye: AkRasterCamera) -> Unit {
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Walk dropMm="));
+        ak_text_unsigned(&mut line,cast<U64>(floor(cast<F64>(a.drop)*1000.0+0.5)));
+        ak_player_metric(&mut line,utf8_bytes(" capsuleMm="),cast<U64>(floor(cast<F64>(a.standing-a.center+0.16)*2000.0-cast<F64>(a.drop)*1000.0+0.5)));
+        ak_text_append(&mut line,utf8_bytes(" eyeYmm=")); ak_text_signed(&mut line,cast<I64>(floor(eye.position.y*1000.0+0.5)));
+        ak_text_append(&mut line,utf8_bytes(" eyeZmm=")); ak_text_signed(&mut line,cast<I64>(floor(eye.position.z*1000.0+0.5)));
+        push(&mut line,10); os_console(slice(&line,0,len(&line)),false);
+    }
 
     fn ak_player_boot(args: &mut AkPlayerArgs, flow: &mut AkFlow) -> Bool {
         let required: Bool = args.verify || args.list_levels || args.portable || len(&args.level) != 0;
@@ -136,6 +304,8 @@ native {
                 if i == count || len(&args.level) != 0 { return move args; }
                 args.level = os_arg(i); i = i+1;
                 if len(&args.level) == 0 { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--walk")) {
+                args.walk = true;
             } else if ak_text_equal(text,utf8_bytes("--stream-stats")) {
                 args.stream_stats = true;
             } else if ak_text_equal(text,utf8_bytes("--user-dir")) {
@@ -808,7 +978,9 @@ native {
         if len(&scene.world.widgets) != 0 { images = ak_render_ui(&scene.world,source); }
         if images.issue.status != 0 { ak_player_error(utf8_bytes("UI image"),slice(&images.issue.path,0,len(&images.issue.path)),images.issue.status,0); return 1; }
         let width: USize = ak_user_width(&u.preferences); let height: USize = width*9/16;
-        let window: Window = window_open("AK Engine",width,height);
+        let mut caption: Utf8 = "AK Engine";
+        if args.walk { caption = "Alderwater  |  AK Engine"; }
+        let window: Window = window_open(caption,width,height);
         if len(&args.title) != 0 && os_path_separator(U8(92)) {
             unsafe {
                 let info: Array<USize,5> = window_surface(&window);
@@ -816,6 +988,8 @@ native {
             }
         }
         window_key_events(&window);
+        let mut pointer: AkWalkPointer = ak_walk_pointer(&window,args.walk);
+        let mut walker: AkWalkState = ak_walk_bind(args.walk,&*scene,u.view);
         let mut gpu: Bool = renderer >= 3;
         let mut swap: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
         let mut size: VkExtent2D = VkExtent2D(cast<U32>(width),cast<U32>(height));
@@ -876,6 +1050,7 @@ native {
                 if !ak_level_commit(flow,stage,scene,game,media,state,&mut images,u,clock.fixed_delta) { ak_player_script_error(&*game); return 1; }
                 controlled = ak_character_controlled(&scene.characters,&scene.physics);
                 following = controlled < len(&scene.physics.bodies);
+                walker = ak_walk_bind(args.walk,&*scene,u.view);
                 players = ak_simulation_players(&scene.world);
                 sequence = false;
                 for i in 0..len(&scene.world.order) {
@@ -1037,7 +1212,9 @@ native {
                     ak_pause_open(u,0); redraw = true; break;
                 }
                 ak_input_event(&mut input,&event);
-                if event[0] != 3 { ak_control_pointer(&mut controls,&mut input,&event); }
+                if event[0] != 3 && (event[0] != 4 || !walker.enabled || len(&pointer.owners) == 0) {
+                    ak_control_pointer(&mut controls,&mut input,&event);
+                }
                 if event[0] == 6 {
                     visible = event[1] > 0 && event[2] > 0;
                     size = VkExtent2D(cast<U32>(event[1]),cast<U32>(event[2]));
@@ -1053,6 +1230,8 @@ native {
             }
             if flow.mode == 6 { continue; }
             let now: U64 = os_monotonic_ns();
+            ak_walk_pointer_tick(&mut pointer,&mut controls,size,
+                walker.enabled && !modal && !u.menu.open && visible && !input.unfocused && flow.mode == 0);
             let sample: AkPadSample = ak_pad_poll(&mut pad_device,u.preferences.value[17],now);
             ak_control_pad(&mut controls,sample,u.preferences.value[13],visible && !input.unfocused);
             if modal {
@@ -1096,6 +1275,11 @@ native {
                     initial_tick = floor(u.view.time/clock.fixed_delta+0.5); state.library.canvas_time = u.view.time; timing = ak_clock_reset(clock);
                     camera = ak_shot_camera(&scene.world,cast<USize>(size.width),cast<USize>(size.height),settings.reversed_z,u.view.time);
                     ak_player_camera(&mut camera,u.view);
+                    if walker.enabled {
+                        let rel: AkVec3 = ak_world_relative(camera.position,scene.physics.bodies[walker.body].position,1024.0);
+                        walker.drop = ak_math_clamp(walker.standing-rel.y,0.0,walker.range_);
+                        ak_walk_shape(scene,walker);
+                    }
                     for i in 0..len(&scene.world.order) { ak_partition_track(&mut state.grid,&scene.world,ak_ecs_id_at(&scene.world,i)); }
                     hud.invalid = true; hud.capture = 0; hud.hover = 0; hud.held = 0; hud.focus = 0;
                     ak_control_reset(&mut controls,&mut input);
@@ -1142,7 +1326,12 @@ native {
                     let mut command: AkCharacterInput = zero<AkCharacterInput>();
                     if following { before = scene.physics.bodies[controlled].position; }
                     if following || game.controlled || len(&game.host.instances) != 0 {
-                        command = ak_simulation_controls(camera,c);
+                        if walker.enabled {
+                            let old: F32 = walker.drop;
+                            command = ak_walk_command(scene,&mut walker,&mut camera,c,clock.fixed_delta);
+                            if old != walker.drop || motion.yaw != 0.0 || motion.pitch != 0.0 { redraw = true; }
+                            motion = zero<AkPlayerMotion>();
+                        } else { command = ak_simulation_controls(camera,c); }
                         motion.x = 0.0;
                         motion.y = 0.0;
                         motion.z = 0.0;
@@ -1161,6 +1350,9 @@ native {
                         camera.position = eye.position;
                         camera.view = eye.view;
                         motion = zero<AkPlayerMotion>();
+                    } else if walker.enabled {
+                        ak_walk_eye(&*scene,walker,&mut camera);
+                        scene.characters.controllers[walker.controller].config.speed = walker.speed;
                     } else if following {
                         let offset: AkVec3 = ak_world_relative(scene.physics.bodies[controlled].position,before,1024.0);
                         camera.position = ak_world_add_offset(camera.position,offset,1024.0);
@@ -1200,8 +1392,9 @@ native {
                     hud.invalid = true; hud.dirty = true; redraw = true; next_draw = 0; break;
                 }
                 if u.menu.request != 0 { break; }
-                if state.library.animated || (ak_film_active(scene.world.post) &&
-                    (scene.world.post.values[13] > 0.0 || scene.world.post.film[1] > 0.0 || scene.world.post.film[8] > 0.0)) { redraw = true; }
+                let active_post: AkPost = ak_user_post(&u.preferences,ak_graphics_post(&settings.graphics,scene.world.post));
+                if state.library.animated || (ak_film_active(active_post) &&
+                    (active_post.values[13] > 0.0 || active_post.film[1] > 0.0 || active_post.film[8] > 0.0)) { redraw = true; }
             }
         }
     }
@@ -1317,7 +1510,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let mut args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--walk] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1451,6 +1644,12 @@ native {
         let mut replay_at: AkReplayCursor = zero<AkReplayCursor>();
         let mut living: Bool = ak_player_regional_stream(&scene.world);
         let mut bind_ground: Bool = living;
+        let mut walk: AkWalkState = ak_walk_bind(args.walk,&scene,user.view);
+        let mut pov: AkRasterCamera = zero<AkRasterCamera>();
+        if walk.enabled {
+            pov = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
+            ak_player_camera(&mut pov,user.view);
+        }
         if living && !args.stream_stats && !profile.active { state = ak_residency_create(&scene.world,&config.value); }
         if (boot && args.headless) || ((args.ticks != 0 || len(&args.orders) != 0) && (profile.active || len(&args.orders) != 0 ||
             living || len(&scene.world.regions) != 0 || scene.world.sim_policy.mode != 0 || args.replay.ticks != 0 || len(&args.held) != 0 ||
@@ -1485,6 +1684,8 @@ native {
                         }
                         living = ak_player_regional_stream(&scene.world); bind_ground = living;
                         start_tick = tick; base_tick = 0.0;
+                        walk = ak_walk_bind(args.walk,&scene,user.view);
+                        if walk.enabled { pov = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time); }
                         players = ak_simulation_players(&scene.world);
                         controls = zero<AkControlState>();
                     }
@@ -1515,18 +1716,20 @@ native {
                 let sim_start: U64 = ak_prof_start(&*profile);
                 user.view.time = (base_tick+cast<F64>(tick+1-start_tick))*dt;
                 let mut command: AkCharacterInput = zero<AkCharacterInput>();
-                if len(&args.held) != 0 || args.replay.ticks != 0 {
+                if walk.enabled || len(&args.held) != 0 || args.replay.ticks != 0 {
                     let mut c: AkControls = zero<AkControls>();
                     if args.replay.ticks != 0 { c = ak_replay_controls(&args.replay,&mut replay_at,tick); }
                     else { c = ak_control_evaluate(&controls,&input,&user.preferences); }
                     let camera: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time-dt);
                     if camera.canvas { ak_simulation_sprite_axes(&mut scene,&players,c.x,c.z,dt); }
                     game.host.pressed = c.buttons.pressed; game.host.held = c.buttons.active;
-                    command = ak_simulation_controls(camera,c);
+                    if walk.enabled { command = ak_walk_command(&mut scene,&mut walk,&mut pov,c,dt); }
+                    else { command = ak_simulation_controls(camera,c); }
                     ak_control_finish(&mut controls,&mut input,c.buttons.active);
                 }
                 if living {
-                    let eye: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time-dt);
+                    let mut eye: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time-dt);
+                    if walk.enabled { eye = pov; }
                     if bind_ground {
                         ak_residency_drain(&mut state,&source,&scene.world,eye.position); bind_ground = false;
                         if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
@@ -1537,6 +1740,11 @@ native {
                 }
                 ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
                 if !ak_player_physics_step(&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
+                if walk.enabled {
+                    ak_walk_eye(&scene,walk,&mut pov);
+                    user.view = AkSaveView(user.view.time,true,pov.position,pov.view,pov.tangent_y);
+                    scene.characters.controllers[walk.controller].config.speed = walk.speed;
+                }
                 ak_prof_end(profile,2,sim_start);
                 let media_start: U64 = ak_prof_start(&*profile);
                 if media.running || media.mixer.record_ || len(&media.mixer.emitters) != 0 || len(&scene.world.requests) != 0 {
@@ -1565,7 +1773,8 @@ native {
                         ak_player_track_game(&mut state,&scene,&game);
                         ak_player_stream_bodies(&mut state,&scene);
                     }
-                    let view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
+                    let mut view: AkRasterCamera = ak_shot_camera(&scene.world,1280,720,config.value.reversed_z,user.view.time);
+                    if walk.enabled { view = pov; }
                     ak_prof_ecs(profile,game.jobs);
                     ak_residency_update(&mut state,&source,&scene.world,view.position,false);
                     ak_prof_end(profile,1,stream_start);
@@ -1573,6 +1782,11 @@ native {
                     ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,0);
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
+            }
+            if walk.enabled {
+                if args.stream_stats { ak_walk_report(walk,pov); }
+                walk.drop = 0.0;
+                ak_walk_shape(&mut scene,walk);
             }
             ak_physics_write_transforms(&scene.physics,&mut scene.world);
         } else {

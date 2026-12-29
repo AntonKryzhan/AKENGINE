@@ -2,11 +2,15 @@ module ak.editor.numbers
 import ak.editor.weather
 
 native {
-    record AkNumberDrag repr(C) { field_: USize; x: I32; start: F64; moved: Bool; }
+    record AkNumberDrag repr(C) { field_: USize; x: I32; start: F64; moved: Bool; track: I32; }
+
+    fn ak_sky_number(f: USize) -> Bool {
+        return (f >= 940 && f < 954) || (f >= 955 && f < 959);
+    }
 
     fn ak_number_field(f: USize) -> Bool {
         if f >= 821 && f <= 826 { return true; }
-        return (f >= 940 && f < 954) || f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
+        return ak_sky_number(f) || f == 930 || (f >= 920 && f <= 929) || (f >= 2 && f <= 16) || (f >= 19 && f <= 25) || (f >= 28 && f <= 33) ||
             (f >= 39 && f <= 46) || (f >= 50 && f <= 61) || f == 65 || f == 66 ||
             (f >= 70 && f <= 76) || (f >= 78 && f <= 80) || (f >= 82 && f <= 101) ||
             (f >= 103 && f <= 111) || (f >= 114 && f <= 131) || (f >= 133 && f <= 148) ||
@@ -89,6 +93,7 @@ native {
         if f == 512 { return 1.0; }
         if f == 511 || f == 513 || f == 514 { return 0.125; }
         if f >= 821 && f <= 823 { return 0.125; }
+        if f >= 955 && f < 959 { return 0.01; }
         if f >= 824 && f <= 826 { return 1.0; }
         if f >= 940 && f < 954 {
             let step: Array<F64,14> = array<Array<F64,14>>(0.005,0.01,0.01,0.002,0.002,0.005,0.005,0.005,0.005,0.1,1.0,0.1,0.005,0.25);
@@ -138,6 +143,7 @@ native {
             if f == 822 { return ak_math_clamp(n,cast<F32>(r.active),cast<F32>(r.retain)); }
             return ak_math_clamp(n,cast<F32>(r.preload),16.0);
         }
+        if f >= 955 && f < 959 { return ak_math_clamp(n,0.0,2.0); }
         if f >= 940 && f < 954 {
             let i: USize = f-940;
             let mut v: F32 = ak_math_clamp(n,ak_volume_limit(i,false),ak_volume_limit(i,true));

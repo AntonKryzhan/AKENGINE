@@ -252,6 +252,28 @@ def compare(reference, data):
     print("Reproduced inputs, toolchain, ABI, PE dependencies and artifact hashes", flush=True)
 
 
+def fidelityfx_files(folder, stage=False):
+    # Preserve the signed provider byte-for-byte. Its optional Vulkan loader and
+    # VC++ prerequisites are installed by the host, never copied from System32.
+    files = (("amd_fidelityfx_vk.dll", "amd_fidelityfx_vk.dll",
+              "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"),
+             ("LICENSE.txt", "AMD-FidelityFX-LICENSE.txt",
+              "82cf74fc23885107c7f69249ac3f1dac55898ff68320eb2c753984cae6b2d78a"))
+    artifacts = {}
+    for source, name, digest in files:
+        path = folder / name
+        if stage:
+            original = ROOT / "third_party/ffx" / source
+            if source == "LICENSE.txt":
+                path.write_bytes(original.read_bytes().replace(b"\r\n", b"\n"))
+            else:
+                shutil.copyfile(original, path)
+        if not path.is_file() or ak_sdk.file_hash(path) != digest:
+            raise ValueError(f"Missing or modified AMD FidelityFX file: {name}")
+        artifacts[name] = {"sha256": digest, "bytes": path.stat().st_size}
+    return artifacts
+
+
 def vegetation_files(folder):
     root = folder / "Vegetation"
     for name in ("TreeGen.html", "TreeStudio.dll", "WebView2Loader.dll", "LICENSE",
@@ -278,6 +300,7 @@ def pipeline(args):
         args.objdump = ak_sdk.executable(args.objdump)
         for name in PROGRAMS:
             artifacts[name + ".exe"] = verify(args.output / (name + ".exe"), args.objdump)
+        artifacts.update(fidelityfx_files(args.output))
         if args.vegetation:
             for path in vegetation_files(args.output):
                 artifacts[path.relative_to(args.output).as_posix()] = {
@@ -299,6 +322,7 @@ def pipeline(args):
                                      env={**os.environ, "LC_ALL": "C"}, encoding="utf-8", errors="replace")
         if "file format pe-x86-64" not in co:
             raise ValueError(f"windres and objdump must support x86-64 COFF: {co[:300]}")
+        artifacts.update(fidelityfx_files(folder, stage=True))
         if args.check_only:
             return
         if adapter:

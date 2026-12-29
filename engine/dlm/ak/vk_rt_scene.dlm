@@ -4,7 +4,7 @@ import ak.vk_scene
 native {
     record AkRayShape repr(C) {
         vertex: USize; index: USize; vertices: USize; primitives: USize;
-        topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool;
+        topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool; thin: Bool;
         source: USize; revision: U64;
     }
     // VkAccelerationStructureInstanceKHR, row-major object-to-view transform.
@@ -68,7 +68,12 @@ native {
             let k: AkMeshBinding = group.binding;
             let mesh: &AkMesh = &lib.meshes[k.mesh];
             key = ak_sun_mix(ak_sun_mix(key,cast<U64>(k.mesh)),cast<U64>(k.material));
-            if mesh.canopy.key != 0 { key = ak_sun_mix(key,mesh.canopy.key); }
+            // A section stores the bucket index, so retain even the skipped
+            // slots in the layout key. Meadow placement does not dirty the TLAS.
+            if mesh.canopy.ground_cover { key = ak_sun_mix(key,U64(0x4D445739)); continue; }
+            if mesh.canopy.key != 0 {
+                key = ak_sun_mix(ak_sun_mix(key,mesh.canopy.key),cast<U64>(bits(mesh.canopy.transmission)));
+            }
             let mut count: USize = 1;
             if k.material == 0 && len(&mesh.ranges) != 0 { count = len(&mesh.ranges); }
             key = ak_sun_mix(key,cast<U64>(count));
@@ -199,6 +204,7 @@ native {
         packet.words[at+14] = bits(map.offset_u); packet.words[at+15] = bits(map.offset_v);
         if map.clamp_ { packet.words[at+16] = 1; }
         packet.words[at+17] = m.maps.clamp_mask;
+        packet.words[at+18] = 0;
         packet.words[at+19] = 0;
         return at;
     }
@@ -238,7 +244,7 @@ native {
             packet.words[index+j] = k;
             topology = ak_sun_mix(topology,cast<U64>(k));
         }
-        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false,0,0));
+        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false,false,0,0));
         return len(&packet.shapes)-1;
     }
 
@@ -411,7 +417,7 @@ native {
         let mut points: U64 = 1;
         if !ak_ray_boxes(packet,group,order,first,n,start,material.effect,&mut points) { return false; }
         let revision: U64 = ak_ray_revision(group,order,first,n);
-        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true,first,revision);
+        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true,false,first,revision);
         let id: USize = len(&packet.shapes);
         push(&mut packet.shapes,shape);
         let desc: USize = ak_ray_material(packet,shape,lib,material);
@@ -515,6 +521,17 @@ native {
         return n;
     }
 
+    // +18 carries 1/2 for procedural stands. Tagged TreeGen leaf
+    // sections store a separate flag and their authored optical gain.
+    fn ak_ray_leaf(packet: &mut AkRayPacket, mesh: &AkMesh, shape: USize, first: USize, material: USize) -> Bool {
+        if mesh.canopy.key == 0 || mesh.canopy.transmission <= 0.0 { return false; }
+        let vertex: USize = cast<USize>(mesh.indices[first]);
+        if vertex >= len(&mesh.canopy.tint) || (mesh.canopy.tint[vertex] >> 30) != 1 { return false; }
+        packet.words[material+18] = U32(0x80000000) | bits(mesh.canopy.transmission);
+        packet.shapes[shape].thin = true;
+        return true;
+    }
+
     fn ak_ray_tree(packet: &mut AkRayPacket, group: &AkGpuBucket, b: USize, mesh: &AkMesh,
         lib: &AkMeshLibrary, n: USize, limit: U64) -> Bool {
         let count: USize = len(&mesh.indices);
@@ -533,6 +550,7 @@ native {
             if material/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit { return false; }
             if descriptor == 0 { descriptor = material; }
             if packet.words[material+2] != 0 { opaque = false; }
+            if ak_ray_leaf(packet,mesh,shape,r.first,material) { opaque = false; }
             let at: USize = table+r.first/3;
             for k in 0..(r.count/3) { packet.words[at+k] = cast<U32>(material); }
             packet.tree_sections = packet.tree_sections+1;
@@ -587,6 +605,10 @@ native {
             let bucket: &AkGpuBucket = &batch.buckets[b];
             let key: AkMeshBinding = bucket.binding;
             let mesh: &AkMesh = &lib.meshes[key.mesh];
+            // As in the raster shadow pass, akMeadow is a receiver only.
+            // Its camera-facing, terrain-displaced vertices do not represent
+            // world-space geometry before meadowTransform runs on the GPU.
+            if mesh.canopy.ground_cover { continue; }
             let sections: Bool = key.material == 0 && len(&mesh.ranges) != 0;
             let mut parts: USize = 1;
             if sections { parts = len(&mesh.ranges); }
@@ -697,7 +719,8 @@ native {
                         if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit {
                             return AkVkStatus(-1003,"Vulkan ray hit buffer range");
                         }
-                        push(&mut packet.sections,AkRaySection(b,shape,desc,packet.words[desc+2] == 0,i,0,m.effect,rest));
+                        let leaf: Bool = sections && ak_ray_leaf(packet,mesh,shape,range.first,desc);
+                        push(&mut packet.sections,AkRaySection(b,shape,desc,!leaf && packet.words[desc+2] == 0,i,0,m.effect,rest));
                     }
                     if wind || len(&batch.poses) != 0 {
                         let at: USize = len(&packet.sections)-1;

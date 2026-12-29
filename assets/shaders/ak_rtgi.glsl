@@ -21,6 +21,14 @@ readonly
 #endif
 buffer GiStorage { uvec4 giHeader; GiCell giData[]; };
 
+// Keep rigid IDs intact. A leaf's low bits carry thickness, not identity.
+// Distinguish canopy, bark, meadow and impostors without another attachment.
+uint giKey(float key) {
+    return floatBitsToUint(key<=-4. && key> -8. ? -4. : key);
+}
+bool giPlant(uint key) { return (key & 0x80000000u)!=0u; }
+bool giCompatible(uint a,uint b) { return !giPlant(a|b) || a==b; }
+
 vec3 giNormal(uint packedNormal) { return decodeNormal(unpackSnorm2x16(packedNormal)); }
 float giLuma(vec3 x) { return dot(x,vec3(.2126,.7152,.0722)); }
 bool giInside(ivec2 p,ivec2 extent) {
@@ -37,7 +45,8 @@ float giSurfaceWeight(vec3 p,vec3 n,vec3 q,vec3 m,float footprint) {
 }
 
 #ifndef AK_GI_COMPUTE
-vec4 giUpsample(ivec2 pixel,vec3 p,vec3 n) {
+vec4 giUpsample(ivec2 pixel,vec3 p,vec3 n,float kind) {
+    uint key=giKey(kind);
     ivec2 extent=ivec2(giHeader.xy);
     vec2 g=(vec2(pixel)+.5)*camera.dimensions.xy*vec2(extent)-.5;
     vec2 f=fract(g);
@@ -50,11 +59,15 @@ vec4 giUpsample(ivec2 pixel,vec3 p,vec3 n) {
         if (!giInside(q,extent)) continue;
         int j=giIndex(q,extent);
         vec3 a=giData[j].current.p;
-        if (a.z<=0.0) continue;
+        if (a.z<=0.0 || !giCompatible(key,giData[j].current.meta.x)) continue;
         vec2 delta=mix(1.0-f,f,vec2(o));
         float w=delta.x*delta.y*giSurfaceWeight(p,n,a,giNormal(giData[j].current.n),width);
         sum+=w*vec4(giData[j].ping.rgb,1.0);
     }
-    return vec4(sum.rgb/max(sum.w,1.e-6),smoothstep(.015,.42,sum.w));
+    // Partial replacement on changing cutouts. Preserve the fine baked
+    // sky/cavity term when only a fraction of the footprint matches.
+    float confidence=smoothstep(.015,.42,sum.w);
+    if (giPlant(key)) confidence*=kind==-3. ? .64 : .72;
+    return vec4(sum.rgb/max(sum.w,1.e-6),confidence);
 }
 #endif

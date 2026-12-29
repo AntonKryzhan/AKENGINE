@@ -68,7 +68,7 @@ native {
         if pass_.result != 0 { return pass_; }
         let sets: Array<OpaqueHandle,2> = array<Array<OpaqueHandle,2>>(resource_get(&state.commands).set_layout,resource_get(&state.descriptors).layout);
         let program: AkVkProgram = AkVkProgram(size,1,2,true,true,false,state.reversed,17,cast<U32>(size_of<AkVkSurfacePush>()));
-        let vs: Array<U32,5150> = ak_vk_pick_vertex_shader();
+        let vs: Array<U32,8842> = ak_vk_pick_vertex_shader();
         if state.vt.active {
             let fs: Array<U32,5992> = ak_vk_pick_virtual_shader();
             return ak_vk_target_program(api,target,slice(&sets,0,2),slice(&vs,0,len(&vs)),slice(&fs,0,len(&fs)),program);
@@ -109,10 +109,20 @@ native {
     }
 
     fn ak_view_compatible(frame: &AkVkDeferredFrame, size: VkExtent2D, post: AkPost, reversed: Bool) -> Bool {
-        let previous: AkPost = frame.post.settings;
-        return frame.post.output.width == size.width && frame.post.output.height == size.height && frame.reversed == reversed &&
-            ak_film_active(post) == ak_film_active(previous) && (!ak_film_active(post) || post.film[6] == previous.film[6]) &&
-            ak_akari_enabled(post) == ak_akari_enabled(previous);
+        let mut internal: VkExtent2D = size;
+        if ak_film_active(post) { internal = ak_vk_film_extent(size,ak_vk_render_scale(post)); }
+        if ak_fsr_mode(post) != 0 && len(&frame.post.fsr) == 0 { internal = size; }
+        return ak_fsr_mode(frame.post.settings) == ak_fsr_mode(post) && frame.post.output.width == size.width && frame.post.output.height == size.height && frame.reversed == reversed &&
+            frame.size.width == internal.width && frame.size.height == internal.height &&
+            (!ak_akari_enabled(post) || frame.akari.bytes != 0);
+    }
+
+    fn ak_view_fsr_settle(gpu: &AkViewGpu) -> Bool {
+        if gpu.native_[0] == 0 || len(&gpu.live) == 0 { return false; }
+        let session: &AkViewSession = resource_get(&gpu.live[0]);
+        if len(&session.frames) == 0 { return false; }
+        let state: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+        return state.pick.preview && len(&state.post.fsr) != 0 && ak_fsr_mode(state.post.settings) != 0;
     }
 
     unsafe fn ak_view_gpu_render(gpu: &mut AkViewGpu, output: &mut AkFrameBuffer, ids: &mut Buffer<U32>, world: &AkWorld,
@@ -185,7 +195,15 @@ native {
             &mut output.perf.prep,mark);
         mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
             q,pick && state.pick.preview,&mut output.perf.prep,mark);
-        ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
+        if ak_film_active(world.post) {
+            ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
+            ak_vk_fsr_pack(&mut scene.gpu.words,&state.post);
+        } else {
+            // The persistent editor tone shader reads sharpen and LUT fields
+            // even when every film pass is off. Supply a neutral header.
+            scene.gpu.words[6324] = cast<U32>(len(&scene.gpu.words));
+            for i in 0..24 { push(&mut scene.gpu.words,U32(0)); }
+        }
         mark = ak_prep_end(&mut output.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
         if ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
@@ -201,8 +219,6 @@ native {
             if result.result != 0 { return result; }
         }
         gpu.refine = state.sun.refine || (state.vt.active && state.vt.refine);
-        // Let an idle RTGI preview settle after a history reset. The viewport
-        // caps refinement at four extra frames and sleeps once it converges.
         let gi: AkPerfRtGi = state.indirect.stats;
         if gi.bytes != 0 && gi.history < 4 && gi.history+1 < gi.limit { gpu.refine = true; }
         if state.pick.preview {

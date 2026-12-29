@@ -471,13 +471,25 @@ native {
     record AkWeather repr(C) {
         enabled: Bool; hour: F32; cycle: F32; haze: F32; clouds: F32; wind: F32;
         fog: F32; falloff: F32; floor_: F32; water: Bool; level: F32; waves: F32; absorption: F32; geo: AkGeoClock; volume: AkVolumeLighting;
+        leaf_custom: Bool; leaf: Array<F32,4>;
     }
     record AkSkyFrame repr(C) {
         settings: AkWeather; eye: AkVec3; sun: AkVec3; tint: AkVec3; day: F32; seconds: F32; strength: F32; moon: AkVec3; phase: F32;
     }
 
     fn ak_weather_default() -> AkWeather {
-        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36,zero<AkGeoClock>(),ak_volume_defaults());
+        return AkWeather(true,15.0,720.0,1.3,0.42,1.6,0.007,0.095,0.0,false,-0.65,0.12,0.36,zero<AkGeoClock>(),ak_volume_defaults(),false,zero<Array<F32,4>>());
+    }
+
+    // Zero-initialized skies and every legacy scene use neutral multipliers.
+    fn ak_leaf_light(w: AkWeather, index: USize) -> F32 {
+        if !w.leaf_custom || index >= 4 { return 1.0; }
+        return w.leaf[index];
+    }
+
+    fn ak_leaf_custom(w: AkWeather) -> Bool {
+        for i in 0..4 { if ak_leaf_light(w,i) != 1.0 { return true; } }
+        return false;
     }
 
     fn ak_volume_custom(w: AkWeather) -> Bool {
@@ -490,6 +502,10 @@ native {
 
     fn ak_weather_valid(w: AkWeather) -> Bool {
         if !ak_volume_valid(w.volume) { return false; }
+        for i in 0..4 {
+            let value: F32 = ak_leaf_light(w,i);
+            if !(value >= 0.0 && value <= 2.0) { return false; }
+        }
         if (w.geo.active || w.geo.values[3] != 0.0) && !ak_geo_clock_valid(w.geo) { return false; }
         return w.hour >= 0.0 && w.hour <= 24.0 && w.cycle >= 0.0 && w.cycle <= 864000.0 &&
             w.haze >= 0.0 && w.haze <= 10.0 && w.clouds >= 0.0 && w.clouds <= 1.0 && abs(w.wind) <= 100.0 &&

@@ -108,7 +108,7 @@ def exercise(editor, player, tmp, vulkan):
         (scene, "vulkan-deferred", {"Upload", "Shadow", "GBuffer", "Lighting", "Tone + UI", "Readback"}),
         # ak_vk_profile_pass attributes the film stages to individual queries.
         # The aggregate Film slot is reserved for unclassified post passes.
-        (effect, "vulkan-hybrid", {"AKARI", "Bloom", "Reflections", "TAA", "Exposure",
+        (effect, "vulkan-hybrid", {"AKARI", "Bloom", "Reflections", "AMD FSR", "Exposure",
                                     "Lens", "DOF", "Lighting", "Tone + UI"}),
         (canvas, "vulkan-deferred", {"Upload", "Sprites + UI", "Readback"}),
     ):

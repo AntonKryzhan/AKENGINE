@@ -136,6 +136,18 @@ uint classify(uint at, uint meta, vec2 tangent) {
     uint rejected = rejectBox(p,e,tangent);
     if (rejected!=0u) return rejected;
     uint levels = word(meta+2);
+    if (word(meta+6)==4u) {
+        uint tree=word(at+15u)&0x7fffffffu;
+        if(word(tree+13u)!=0u) {
+            float d=length(p);
+            // Include the furthest root of each 8 m patch during the final fade.
+            if(d>233.) return 3u;
+            uint level=d<18.5 ? 0u : (d<36. ? 1u : (d<62. ? 2u :
+                       (d<106. ? 3u : (d<162. ? 4u : 5u))));
+            level=min(level,levels-1u);
+            return level>=3u ? level+2u : level;
+        }
+    }
     if (levels<2u || (word(at+11u)&1u)!=0u || p.z-r<=scalar(6) || scalar(3113)==0.0) return 0u;
     float offAxis = (length(p.xy)+r)/(p.z-r);
     float px = 0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(scale.x,max(scale.y,scale.z))/(tangent.y*(p.z-r));
@@ -145,9 +157,12 @@ uint classify(uint at, uint meta, vec2 tangent) {
         uint realLevels=word(tree+12u);
         float coverage=scalar(tree+3u)*px/float(work.height);
         uint chosen=0u;
-        for(uint k=1u;k<realLevels;++k) if(coverage<=scalar(tree+16u+k)) chosen=k;
-        float cutoff=min(.055,scalar(tree+15u+realLevels)*.65);
-        if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=48.*budget &&
+        // Stagger the transitions of neighbouring crowns without temporal noise.
+        uint hash=(word(at+11u)>>8u)*2654435761u;
+        float retain=1.62+.20*float(hash>>24u)/255.;
+        for(uint k=1u;k<realLevels;++k) if(coverage*retain<=scalar(tree+16u+k)) chosen=k;
+        float cutoff=min(.016,scalar(tree+15u+realLevels)*.35);
+        if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=min(19.,18.*budget) &&
            all(greaterThan(vector3(at+8),vec3(.0001))) &&
            max(abs(scale.x-scale.z),abs(scale.x-scale.y))<.05*scale.x) chosen=realLevels;
         return chosen>=3u ? chosen+2u : chosen;

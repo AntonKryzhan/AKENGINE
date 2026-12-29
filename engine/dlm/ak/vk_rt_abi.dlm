@@ -8,6 +8,10 @@ native {
         sType: U32; next: Ptr<U8>; acceleration: U32; replay: U32; indirect: U32; host: U32; update_: U32;
     }
     record VkAddressFeatures repr(C) { sType: U32; next: Ptr<U8>; address_: U32; replay: U32; multi: U32; }
+    record VkStorage16Features repr(C) { sType: U32; next: Ptr<U8>; buffer16: U32; uniform16: U32; push16: U32; io16: U32; }
+    record VkFloat16Features repr(C) { sType: U32; next: Ptr<U8>; float16: U32; int8: U32; }
+    record VkSubgroupControlFeatures repr(C) { sType: U32; next: Ptr<U8>; control: U32; full: U32; }
+    record VkSubgroupProperties repr(C) { sType: U32; next: Ptr<U8>; size: U32; stages: U32; operations: U32; all: U32; }
     record VkFeatures2 repr(C) { sType: U32; next: Ptr<U8>; features: Array<U32,55>; }
     record VkProperties2 repr(C) { sType: U32; next: Ptr<U8>; properties: VkPhysicalDeviceProperties; }
     record VkAccelerationLimits repr(C) {
@@ -37,6 +41,7 @@ native {
     record VkRtBarrier repr(C) { sType: U32; next: Ptr<U8>; source: U32; target: U32; }
 
     extern "C" fn vkEnumerateInstanceVersion(version: Ptr<U32>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkEnumerateInstanceExtensionProperties(layer: Ptr<U8>, count: Ptr<U32>, props: Ptr<VkExtensionProperties>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetPhysicalDeviceFeatures2(physical: OpaqueHandle, features: Ptr<VkFeatures2>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetPhysicalDeviceProperties2(physical: OpaqueHandle, properties: Ptr<VkProperties2>) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetBufferDeviceAddress(device: OpaqueHandle, info: Ptr<VkRtAddressInfo>) -> U64 from "vulkan" guarantees(NoUnwind);
@@ -50,16 +55,17 @@ native {
 
     record AkRayApi repr(C) {
         requested: U32; capable: Bool; enabled: Bool; limits: VkAccelerationLimits;
-        extensions: RawFnPtr; features: RawFnPtr; properties: RawFnPtr; get: RawFnPtr;
+        instance_extensions: RawFnPtr; extensions: RawFnPtr; features: RawFnPtr; properties: RawFnPtr; get: RawFnPtr;
         address_: RawFnPtr; reference: RawFnPtr; create: RawFnPtr; destroy: RawFnPtr; sizes: RawFnPtr; build: RawFnPtr;
     }
 
     unsafe fn ak_ray_request(rt: &mut AkRayApi, loader: &OsLibrary, mode: U32) -> Unit {
-        if mode == 0 { return; }
+        // The deferred renderer also needs Vulkan 1.2 feature queries for FidelityFX without ray tracing.
         rt.requested = mode;
         let version: RawFnPtr = os_library_procedure(loader,utf8_bytes("vkEnumerateInstanceVersion"));
         let mut v: U32 = 0;
         if version == zero<RawFnPtr>() || call_trusted(vkEnumerateInstanceVersion,version,as_raw(borrowed_ptr(&mut v))) != 0 || v < 0x402000 { return; }
+        rt.instance_extensions = os_library_procedure(loader,utf8_bytes("vkEnumerateInstanceExtensionProperties"));
         rt.extensions = os_library_procedure(loader,utf8_bytes("vkEnumerateDeviceExtensionProperties"));
         rt.features = os_library_procedure(loader,utf8_bytes("vkGetPhysicalDeviceFeatures2"));
         rt.properties = os_library_procedure(loader,utf8_bytes("vkGetPhysicalDeviceProperties2"));

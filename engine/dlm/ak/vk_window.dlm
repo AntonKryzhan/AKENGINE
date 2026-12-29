@@ -49,7 +49,7 @@ native {
         if get_instance == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetInstanceProcAddr"); }
         if get_device == zero<RawFnPtr>() { return AkVkStatus(-1004,"vkGetDeviceProcAddr"); }
         let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(&api);
-        if library.policy.rays != 0 || inspect {
+        {
             let pending: &mut AkVkDevice = resource_get_mut(&mut owner);
             ak_ray_request(&mut pending.rt,&loader.library,3);
             pending.rt.requested = library.policy.rays;
@@ -239,7 +239,7 @@ native {
             &mut state.perf.prep,mark);
         mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
             &mut queue,false,&mut state.perf.prep,mark);
-        if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); }
+        if !camera.canvas { ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock); ak_vk_fsr_pack(&mut scene.gpu.words,&state.post); }
         mark = ak_prep_end(&mut state.perf.prep,12,mark);
         let mut order: AkVkDrawOrder = ak_vk_draw_order(&scene,hybrid || state.akari.bytes != 0);
         if !camera.canvas && ak_akari_enabled(world.post) && world.post.akari[7] > 1.0 { resize(&mut order.transparent,0); }
@@ -321,9 +321,10 @@ native {
         let api: &AkVkApi = &state.loader.api;
         let mut post: AkPost = world.post;
         if !camera.canvas {
-            post.film[6] = ak_film_scale(&mut state.budget,post);
+            if ak_fsr_mode(post) != 0 { post.film[6] = ak_fsr_scale(post); }
+            else { post.film[6] = ak_film_scale(&mut state.budget,post); }
             // Preserve a scene's own Film controller and its authored floor.
-            if ak_film_active(world.post) && post.film[8] <= 0.0 && len(&state.swap) != 0 {
+            if ak_fsr_mode(post) == 0 && ak_film_active(world.post) && post.film[8] <= 0.0 && len(&state.swap) != 0 {
                 let step: USize = state.swap[0].quality.level;
                 if step >= 2 {
                     let scaled: F32 = post.film[6]-0.0625*cast<F32>(step-1);

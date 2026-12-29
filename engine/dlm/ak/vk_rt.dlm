@@ -78,6 +78,9 @@ native {
             g.payload.sType = 1000150004;
             g.payload.vertices = base+split;
         } else {
+            // Count each transmissive triangle once when ray queries continue
+            // through foliage (VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR).
+            if shape.thin { g.flags = 2; }
             g.payload.sType = 1000150005;
             g.payload.format = 106;
             g.payload.vertices = base+cast<U64>(shape.vertex)*4;
@@ -301,7 +304,7 @@ native {
             if !shape.procedural { stats.triangles = stats.triangles+shape.primitives; }
             if reset { continue; }
             let old: AkRayShape = frame.builds[i].shape;
-            if old.vertices != shape.vertices || old.primitives != shape.primitives || old.dynamic_ != shape.dynamic_ || old.procedural != shape.procedural { reset = true; }
+            if old.vertices != shape.vertices || old.primitives != shape.primitives || old.dynamic_ != shape.dynamic_ || old.procedural != shape.procedural || old.thin != shape.thin { reset = true; }
         }
         let time: U32 = bits(cast<F32>(lib.canvas_time-floor(lib.canvas_time/65536.0)*65536.0));
         frame.bend = frame.groups != 0 && (reset || (!cached && frame.content == 0) || packet.content != frame.content || time != frame.time || split != frame.split);

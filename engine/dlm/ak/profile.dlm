@@ -153,7 +153,7 @@ native {
             if id >= 32 { return "Other"; }
             let names: Array<Utf8,32> = array<Array<Utf8,32>>("Upload","Coverage","Cull + VFX","Shadow","GBuffer","Lighting","Transparency",
                 "AKARI","Bloom","Film","Tone + UI","Sprites + UI","Readback","Barrier","Forward","Post",
-                "RT build","RTGI","Probes","Weather","Reflections","TAA","Exposure","Lens","DOF","Glare",
+                "RT build","RTGI","Probes","Weather","Reflections","AMD FSR","Exposure","Lens","DOF","Glare",
                 "AKARI prepare","AKARI filter","AKARI temporal","AKARI atlas","Light grid","Caustics");
             return names[id];
         }

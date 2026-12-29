@@ -68,7 +68,7 @@ native {
                 let session: &AkViewSession = resource_get(&target.gpu.live[0]);
                 if len(&session.frames) == 0 { return AkVkStatus(3,"CPU canvas"); }
             }
-            let scene: Bool = target.region.w > 0 && !target.stamp.game &&
+            let scene: Bool = target.region.w > 0 && !target.stamp.game && !(app.sky_panel && app.sky_page != 0) &&
                 (app.media.panel != 5 || app.fx.tab != 0);
             let mut selected: U32 = 0;
             if scene { selected = target.stamp.selected.index; }
@@ -163,7 +163,7 @@ native {
                 (app.health.open && app.play.panel && app.field_ >= 282 && app.field_ <= 295) ||
                 (app.pools.open && app.play.panel && app.field_ >= 266 && app.field_ <= 268) ||
                 (app.query.open && app.play.panel && (app.field_ == 264 || app.field_ == 265)) ||
-                (app.sky_panel && ((app.field_ >= 940 && app.field_ < 954) || (app.field_ >= 920 && app.field_ < 930) || (app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
+                (app.sky_panel && (ak_sky_number(app.field_) || (app.field_ >= 920 && app.field_ < 930) || (app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
                 (app.land.open && app.field_ >= 800 && app.field_ <= 816);
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) {
@@ -248,17 +248,30 @@ native {
     }
 
     fn ak_number_begin(app: &mut AkEditor, x: I32) -> Unit {
-        if !ak_number_field(app.field_) || app.drag.button != 0 { return; }
+        if !ak_number_field(app.field_) || app.drag.button != 0 || app.number.track != 0 { return; }
         let mut start: F64 = 0.0;
         if !ak_number_parse(&mut app.text,&mut start) {
             if app.field_ != 717 { return; }
             start = 8.0;
         }
-        app.number = AkNumberDrag(app.field_,x,start,false);
+        app.number = AkNumberDrag(app.field_,x,start,false,0);
     }
 
     fn ak_number_slide(app: &mut AkEditor, x: I32, finish: Bool) -> Unit {
         let f: USize = app.number.field_;
+        if app.number.track != 0 {
+            if f == app.field_ {
+                if f >= 168 && f < 222 { ak_fx_track_update(app,x); }
+                else { ak_leaf_track(app,x); }
+                if finish {
+                    let n: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+                    if n == cast<F32>(app.number.start) { app.field_ = 0; }
+                    else { ak_editor_commit_text(app); }
+                }
+            }
+            if finish { app.number = zero<AkNumberDrag>(); }
+            return;
+        }
         let dx: F64 = cast<F64>(x)-cast<F64>(app.number.x);
         if f == app.field_ && (abs(dx) >= 3.0 || app.number.moved) {
             let mods: U32 = ak_input_modifiers(&app.input);

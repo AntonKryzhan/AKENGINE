@@ -97,7 +97,7 @@ uint giReproject(vec3 p,vec3 n,uint key) {
     if ((camera.params.w&4u)==0u) return 0u;
     vec3 old=giTurn(camera.turn,p)+camera.translation;
     if (old.z<=camera.dimensions.w || old.z>=camera.dimensions.z) return 0u;
-    vec2 uv=.5+.5*old.xy*vec2(camera.previousScale.x,-camera.previousScale.y)/old.z;
+    vec2 uv=.5+.5*old.xy*vec2(camera.previousScale.x,-camera.previousScale.y)/old.z+akViewShift(2u);
     if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return 0u;
     vec3 m=giTurn(camera.turn,n);
     float width=2.0*old.z/(camera.previousScale.y*float(extent().y));
@@ -176,22 +176,30 @@ void giGenerate(ivec2 cell,int index) {
     ivec2 pixel=ivec2((vec2(cell)+.5)*vec2(textureSize(depthMap,0))/vec2(extent()));
     float key=texelFetch(emissiveMap,pixel,0).a;
     GiPath r=GiPath(vec3(0),0u,vec4(0),vec3(0),0u,uvec4(0));
-    if (key<=0.0 || texelFetch(baseMetalMap,pixel,0).a>=.999) {
+    if ((key<=0.0 && key> -2.) || texelFetch(baseMetalMap,pixel,0).a>=.999) {
         giData[index].current=r;
         return;
     }
     r.p=akViewDir(vec2(pixel)+.5)*akViewZ(pixel);
     vec3 n=decodeNormal(texelFetch(normalMap,pixel,0).xy);
-    if (dot(n,r.p)>0.0) n=-n;
+    if (key==-3.) {
+        vec3 v=normalize(-r.p);
+        n=normalize(n+v*max(0.,.105-dot(n,v)));
+    } else if (dot(n,r.p)>0.0) n=-n;
     r.n=giPack(n);
-    r.meta.x=floatBitsToUint(key);
+    r.meta.x=giKey(key);
     r.meta.w=giReproject(r.p,n,r.meta.x);
     uint seed=giHash(uint(index)+1u);
     float x=giRandom(seed),y=giRandom(seed);
     seed^=giHash(camera.frame+104729u);
     float sum=0.0;
     vec3 integral=vec3(0);
-    for (uint k=0u;k<camera.params.z;k++) {
+    // One fresh path on distant vegetation with valid history. Use the
+    // requested sample count after cuts, disocclusions or with no denoiser.
+    uint count=camera.params.z;
+    if (giPlant(r.meta.x) && r.meta.w!=0u && filtering() && giFootprint(r.p.z)>.035)
+        count=max(1u,count/2u);
+    for (uint k=0u;k<count;k++) {
         float sequence=float((camera.frame%65536u)*camera.params.z+k);
         vec2 u=fract(vec2(x,y)+sequence*vec2(.754877666,.569840296));
         GiPath s=r;
@@ -208,10 +216,10 @@ void giGenerate(ivec2 cell,int index) {
                 prev.hit.xyz=giTurn(inv,prev.hit.xyz-camera.translation);
                 prev.normal=giPack(giTurn(inv,giNormal(prev.normal)));
             } else prev.hit.xyz=giTurn(inv,prev.hit.xyz);
-            giReconnect(r,sum,seed,prev,n,min(24u,camera.params.z*((camera.params.w>>8)-1u)));
+            giReconnect(r,sum,seed,prev,n,min(giPlant(r.meta.x) ? 6u : 24u,count*((camera.params.w>>8)-1u)));
         }
         giFinish(r,n,sum);
-    } else r.radiance=integral/float(camera.params.z);
+    } else r.radiance=integral/float(count);
     giData[index].current=r;
 }
 #endif
@@ -227,12 +235,13 @@ void giSpatial(ivec2 cell,int index) {
         uint seed=giHash(uint(index)^giHash(camera.frame+1u));
         float angle=6.28318530718*giRandom(seed);
         vec2 axis=vec2(cos(angle),sin(angle));
-        for (int k=0;k<3;k++) {
+        int candidates=giPlant(r.meta.x) ? 1 : 3;
+        for (int k=0;k<candidates;k++) {
             ivec2 q=cell+ivec2(round(axis*(1.0+4.0*giRandom(seed))));
             axis=mat2(-.5,.8660254,-.8660254,-.5)*axis;
             if (!giInside(q,extent())) continue;
             GiPath s=giData[giIndex(q,extent())].current;
-            if (s.p.z<=0.0 || dot(giNormal(s.n),n)<.92 ||
+            if (s.p.z<=0.0 || !giCompatible(r.meta.x,s.meta.x) || dot(giNormal(s.n),n)<.92 ||
                 abs(dot(s.p-r.p,n))>giFootprint(r.p.z)*.65) continue;
             giReconnect(r,sum,seed,s,n,camera.params.z*3u);
         }
@@ -264,7 +273,7 @@ void giTemporal(ivec2 cell,int index) {
         if ((x==0 && y==0) || !giInside(q,extent())) continue;
         int j=giIndex(q,extent());
         vec3 a=giData[j].current.p;
-        if (a.z<=0.0) continue;
+        if (a.z<=0.0 || !giCompatible(r.meta.x,giData[j].current.meta.x)) continue;
         float w=giSurfaceWeight(r.p,n,a,giNormal(giData[j].current.n),width);
         float v=giLuma(giData[j].ping.rgb);
         local+=w*vec2(v,v*v);
@@ -279,6 +288,7 @@ void giTemporal(ivec2 cell,int index) {
         vec4 old=giData[j].moments;
         vec3 history=giData[j].history.rgb;
         count=min(old.z+1.0,float(camera.params.w>>8));
+        if (giPlant(r.meta.x)) count=min(count,6.);
         float v=max(0.0,old.y-old.x*old.x);
         float sigma=sqrt(max(v,localVar)+.0001);
         float oldL=giLuma(history);
@@ -315,12 +325,15 @@ void giWavelet(ivec2 cell,int index) {
         float mass=1.0;
         vec3 sum=center.rgb;
         const float h[3]=float[3](1.0,2.0/3.0,1.0/6.0);
-        for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++) {
+        uint key=giData[index].current.meta.x;
+        // Thin foliage rarely has valid taps beyond the inner ring.
+        int radius=giPlant(key) && stepWidth>1 ? 1 : 2;
+        for (int y=-radius;y<=radius;y++) for (int x=-radius;x<=radius;x++) {
             ivec2 q=cell+stepWidth*ivec2(x,y);
             if ((x==0 && y==0) || !giInside(q,extent())) continue;
             int j=giIndex(q,extent());
             vec3 a=giData[j].current.p;
-            if (a.z<=0.0) continue;
+            if (a.z<=0.0 || !giCompatible(key,giData[j].current.meta.x)) continue;
             float w=h[abs(x)]*h[abs(y)]*giSurfaceWeight(p,n,a,giNormal(giData[j].current.n),width*sqrt(float(stepWidth)));
             if (w<.0001) continue;
             vec4 value=giRead(j,stepWidth);

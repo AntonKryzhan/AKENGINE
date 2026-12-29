@@ -19,6 +19,7 @@ native {
         settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;
+        post_slots: Buffer<U8>;
         head: USize;
         cursor: USize;
         count: USize;
@@ -254,6 +255,23 @@ native {
             index = index-1;
         }
         let slot: USize = (doc.head+index)%len(&doc.history);
+        // Post-only edits share the live hierarchy. The reciprocal delta
+        // stays at this ring position when undo changes into redo.
+        if slot < len(&doc.post_slots) && doc.post_slots[slot] != 0 {
+            let delta: &mut AkEditState = &mut doc.history[slot];
+            let revision: U64 = doc.live.revision;
+            let selected: AkEntityId = doc.live.selected;
+            let p: AkPost = doc.live.scene.world.post;
+            doc.live.scene.world.post = delta.scene.world.post;
+            doc.live.selected = delta.selected;
+            doc.live.revision = delta.revision;
+            delta.scene.world.post = p;
+            delta.selected = selected;
+            delta.revision = revision;
+            doc.cursor = index;
+            if redo { doc.cursor = index+1; }
+            return true;
+        }
         // Paste only appends bindings. The same resident table covers the entire undo interval.
         let prior: U64 = doc.history[slot].assets;
         let reuse: Bool = doc.resident_generation != 0 && doc.library.generation == doc.resident_generation &&
@@ -293,17 +311,41 @@ native {
         doc.next = doc.next + 1;
         next.revision = doc.next;
         if rebind { next.assets = doc.next; }
+        let slot: USize = ak_edit_reserve_history(doc,0);
+        doc.history[slot] = move doc.live;
+        doc.live = move next;
+        return true;
+    }
+
+    fn ak_edit_reserve_history(doc: &mut AkDocument, post_only: U8) -> USize {
         let capacity: USize = len(&doc.history);
+        if len(&doc.post_slots) != capacity { resize(&mut doc.post_slots,capacity); }
         for i in doc.cursor..doc.count { doc.history[(doc.head+i)%capacity] = zero<AkEditState>(); }
         if doc.cursor == capacity {
             doc.head = (doc.head+1)%capacity;
             doc.cursor = doc.cursor-1;
         }
         let slot: USize = (doc.head+doc.cursor)%capacity;
-        doc.history[slot] = move doc.live;
-        doc.live = move next;
+        doc.post_slots[slot] = post_only;
         doc.cursor = doc.cursor+1;
         doc.count = doc.cursor;
+        return slot;
+    }
+
+    fn ak_edit_post_commit(doc: &mut AkDocument, p: AkPost) -> Bool {
+        if !ak_post_valid(p) || len(&doc.history) == 0 {
+            return ak_edit_fail(doc,"Invalid post-processing value",utf8_bytes(""),0);
+        }
+        let slot: USize = ak_edit_reserve_history(doc,1);
+        let mut delta: AkEditState = zero<AkEditState>();
+        delta.scene.world.post = doc.live.scene.world.post;
+        delta.selected = doc.live.selected;
+        delta.revision = doc.live.revision;
+        delta.assets = doc.live.assets;
+        doc.history[slot] = move delta;
+        doc.live.scene.world.post = p;
+        doc.next = doc.next+1;
+        doc.live.revision = doc.next;
         return true;
     }
 

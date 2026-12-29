@@ -249,6 +249,84 @@ native {
         return move texture;
     }
 
+    // Match leaf area at a 0.5 cutout on every independent box-filtered level.
+    // RGB is straight here. Both Vulkan upload paths premultiply after this step.
+    fn ak_texture_leaf_coverage(texture: &mut AkTexture) -> Unit {
+        if texture.raw || len(&texture.levels) < 2 { return; }
+        let base: AkTextureLevel = texture.levels[0];
+        let size: USize = len(&texture.pixels);
+        if base.offset != 0 || base.width == 0 || base.height == 0 || base.height > size/base.width { return; }
+        let total: USize = base.width*base.height;
+        let mut covered: USize = 0;
+        for i in 0..total {
+            if texture.pixels[i] >> 24 >= 128 { covered = covered+1; }
+        }
+        if covered == 0 || covered == total { return; }
+        let mut changed: Bool = false;
+        let mut end_: USize = total;
+        for l in 1..len(&texture.levels) {
+            let m: AkTextureLevel = texture.levels[l];
+            if m.offset < end_ || m.offset >= size || m.width == 0 || m.height == 0 || m.height > (size-m.offset)/m.width { break; }
+            let count: USize = m.width*m.height;
+            end_ = m.offset+count;
+            // A single texel cannot represent a fractional silhouette. Keep its mean.
+            if count == 1 { break; }
+            let goal: USize = cast<USize>(floor(cast<F64>(count)*cast<F64>(covered)/cast<F64>(total)+0.5));
+            let mut bins: Array<USize,256> = zero<Array<USize,256>>();
+            let mut visible: USize = 0;
+            for i in m.offset..end_ {
+                let a: USize = cast<USize>(texture.pixels[i] >> 24);
+                bins[a] = bins[a]+1;
+                if a >= 128 { visible = visible+1; }
+            }
+            if visible == goal { continue; }
+            // Clamp gain for very faint borders. Never grow a fully transparent
+            // texel or erase an opaque one, even on a sparse or tiny atlas.
+            let mut pivot: USize = 223;
+            let mut above: USize = 0;
+            for j in 224..256 { above = above+bins[j]; }
+            while pivot > 32 && above+bins[pivot] < goal {
+                above = above+bins[pivot];
+                pivot = pivot-1;
+            }
+            let mut take: USize = 0;
+            if goal > above { take = goal-above; }
+            if take > bins[pivot] { take = bins[pivot]; }
+            if above+take == visible { continue; }
+            let mut remap: Array<U32,256> = zero<Array<U32,256>>();
+            let low: USize = pivot-31;
+            let high: USize = 224-pivot;
+            for j in 0..32 { remap[j] = cast<U32>(j); }
+            for j in 32..pivot { remap[j] = cast<U32>(31+((j-31)*92+low/2)/low); }
+            for j in pivot+1..224 { remap[j] = cast<U32>(132+((j-pivot)*92+high/2)/high); }
+            for j in 224..256 { remap[j] = cast<U32>(j); }
+            // Resolve identical alpha quantiles deterministically in serpentine
+            // order. Splitting the tie avoids a whole cluster popping together.
+            let mut carry: USize = bins[pivot]/2;
+            for y in 0..m.height {
+                let start: USize = m.offset+y*m.width;
+                for x in 0..m.width {
+                    let mut i: USize = start+x;
+                    if y%2 == 1 { i = start+m.width-1-x; }
+                    let rgba: U32 = texture.pixels[i];
+                    let a: USize = cast<USize>(rgba >> 24);
+                    let mut alpha: U32 = remap[a];
+                    if a == pivot {
+                        carry = carry+take;
+                        alpha = 123;
+                        if carry >= bins[pivot] { carry = carry-bins[pivot]; alpha = 132; }
+                    }
+                    texture.pixels[i] = (rgba & U32(0x00ffffff)) | (alpha << 24);
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            texture.stamp = zero<AkTexStamp>();
+            texture.stamp = ak_texture_stamp(&*texture);
+        }
+    }
+
     // BC3 color endpoints are RGB565. Pick the diagonal with the largest
     // weighted range and fit the indices against the quantized palette.
     fn ak_bc_color(p: U32) -> U32 {

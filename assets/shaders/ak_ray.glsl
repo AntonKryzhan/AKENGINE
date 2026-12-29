@@ -97,10 +97,36 @@ uint akRtMaterial(uint m,uint tri) {
     return rt[table+tri];
 }
 
-bool akCandidate(uint m,uint tri,vec2 xy) {
-    m=akRtMaterial(m,tri);
+// Shadow and candidate tests need coverage only. Bilinear alpha has the
+// same UV convention as the colour path, without sRGB decoding four texels.
+bool akRtCovered(uint m,uint tri,vec2 xy) {
+    uint start=rt[m+2];
+    if (start==0u) return true;
     vec2 uv=akRtUV(m,akRtTriangle(m,tri),akBary(xy));
-    return akRtSample(rt[m+2],uv,rt[m+16]!=0u).a>=.5;
+    bool edge=rt[m+16]!=0u;
+    ivec2 size=ivec2(rt[start],rt[start+1]);
+    vec2 p=(edge ? clamp(uv,vec2(0),vec2(1)) : fract(uv))*vec2(size)-.5;
+    ivec2 a=ivec2(floor(p)),b=a+1;
+    if (edge) {
+        a=max(a,ivec2(0)); b=min(b,size-1);
+    } else {
+        a+=max(-sign(a),ivec2(0))*size;
+        b-=max(sign(b-size+1),ivec2(0))*size;
+    }
+    uvec2 row=uvec2(start+2u)+uvec2(a.y,b.y)*uint(size.x);
+    vec4 alpha=vec4(uvec4(rt[row.x+uint(a.x)],rt[row.x+uint(b.x)],
+                          rt[row.y+uint(a.x)],rt[row.y+uint(b.x)])>>24u);
+    vec2 f=fract(p);
+    return mix(mix(alpha.x,alpha.y,f.x),mix(alpha.z,alpha.w,f.x),f.y)>=127.5;
+}
+
+bool akCandidate(uint m,uint tri,vec2 xy) {
+    return akRtCovered(akRtMaterial(m,tri),tri,xy);
+}
+
+float akRtLeaf(uint m) {
+    uint code=rt[m+18u];
+    return (code & 0x80000000u)!=0u ? uintBitsToFloat(code & 0x7fffffffu) : 0.;
 }
 
 float akRayBias(vec3 p) {
@@ -108,11 +134,15 @@ float akRayBias(vec3 p) {
 }
 
 float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
+#if !defined(AK_GI_TRACE) && !defined(AK_GI_RESAMPLE)
+    if (gl_HelperInvocation) return 1.;
+#endif
     float cosine=dot(n,d);
     if (cosine<=0.0) return 0.0;
     float bias=akRayBias(p);
     float reach=min(distanceToLight,akRayRange())-2.0*bias;
     if (reach<=bias) return 1.0;
+    float visibility=1.;
     rayQueryEXT q;
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsTerminateOnFirstHitEXT,0xff,
         p+n*bias*(2.0-cosine),bias,d,reach);
@@ -129,10 +159,20 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
             if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
             continue;
         }
-        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
-                           rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
+        uint tri=rayQueryGetIntersectionPrimitiveIndexEXT(q,false);
+        m=akRtMaterial(m,tri);
+        if (!akRtCovered(m,tri,rayQueryGetIntersectionBarycentricsEXT(q,false))) continue;
+#ifndef AK_GI_RESAMPLE
+        // Multiplication is independent of candidate order. A trunk behind
+        // a thin leaf must still block the light. ReSTIR reconnections use
+        // binary geometric visibility, not this direct-light attenuation.
+        float transmission=min(.31,.18*akRtLeaf(m));
+        visibility*=transmission;
+        if (visibility>.035) continue;
+#endif
+        rayQueryConfirmIntersectionEXT(q);
     }
-    return rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+    return rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT ? visibility : 0.0;
 }
 
 #ifndef AK_OPAQUE_GEOMETRY
@@ -140,7 +180,13 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
 // local illumination at the actual surface and keep the key sun shadowed.
 // Angular disk sampling gives a widening penumbra with receiver distance.
 // Fixed world-space basis avoids a rotating sample pattern when orbiting.
-float akSunQuery(vec3 p,vec3 n,vec3 light) {
+float akSunQuery(vec3 p,vec3 n,vec3 light,float kind) {
+#ifdef AK_FOLIAGE
+    // Offset only the tagged cutouts. The animated leaves in the raster
+    // pass move slightly around the static ray geometry.
+    bool leaf=kind<=-4. && kind> -8.;
+    if (leaf) p+=light*.012;
+#endif
     uint mrad=rt[0]>>8u;
     if (mrad==0u) return akRayVisibility(p,n,light,akRayRange());
     if (dot(n,light)<=0.0) return 0.0;
@@ -156,6 +202,15 @@ float akSunQuery(vec3 p,vec3 n,vec3 light) {
     float vis=0.0;
     // Keep full angular coverage when the automatic frame budget is exceeded.
     int samples=lightHeader.z>=4u ? 4 : (lightHeader.z>=2u ? 8 : 12);
+#ifdef AK_FOLIAGE
+    if (kind<=-2. && kind> -8.) {
+        // Project the penumbra of an occluder 2 m from this receiver.
+        // Keep the disk radius at long range, reduce only the sample count.
+        float radius=.001*float(mrad)*float(textureSize(depthMap,0).y)/max(.001,p.z*akFloat(5u));
+        int budget=(radius<.28 ? 2 : (radius<.9 ? 4 : 8));
+        samples=min(samples,budget);
+    }
+#endif
     for (int i=0;i<samples;i++) {
         float r=.001*float(mrad)*sqrt((float(i)+.5)/float(samples));
         vis+=akRayVisibility(p,n,normalize(light+r*(dir.x*u+dir.y*v)),akRayRange());
@@ -197,15 +252,13 @@ vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
 }
 
 #if !defined(AK_GI_TRACE) && !defined(AK_GI_RESAMPLE)
-vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao) {
-    // Helper lanes supply derivatives at primitive edges. Their colour is
-    // discarded, and they must not walk the reflection acceleration structure.
-    if (gl_HelperInvocation || (rt[0]&2u)==0u || rough>=.68 || ao<=0.0) return vec4(0);
-    vec3 view=akUnit(-p,vec3(0,0,-1));
-    vec3 n=akUnit(normal,view);
-    if (dot(n,view)<0.0) n=-n;
-    vec3 d=reflect(-view,n);
+bool akRayReflections() { return (rt[0]&2u)!=0u; }
+
+// Both mesh receivers and the analytic ocean trace in camera-relative
+// coordinates. Return incident radiance and distance, without Fresnel.
+vec4 akTraceReflection(vec3 p,vec3 n,vec3 d) {
     float bias=akRayBias(p);
+    if (bias>=akRayRange()) return vec4(0);
     vec3 origin=p+n*(bias*2.0);
     rayQueryEXT q;
     rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,origin,bias,d,akRayRange());
@@ -243,11 +296,27 @@ vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao
     }
     vec3 hitN=akUnit(local*mat3(rayQueryGetIntersectionWorldToObjectEXT(q,true)),-d);
     if (dot(hitN,d)>0.0) hitN=-hitN;
-    vec3 incident=akRayShade(origin+t*d,hitN,-d,m,hitUV);
+    return vec4(akRayShade(origin+t*d,hitN,-d,m,hitUV),t);
+}
+
+float akReflectionWeight(float t) {
+    return 1.0-smoothstep(.87,1.0,t/akRayRange());
+}
+
+vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao) {
+    // Helper lanes supply derivatives at primitive edges. Their colour is
+    // discarded, and they must not walk the reflection acceleration structure.
+    if (gl_HelperInvocation || !akRayReflections() || rough>=.68 || ao<=0.0) return vec4(0);
+    vec3 view=akUnit(-p,vec3(0,0,-1));
+    vec3 n=akUnit(normal,view);
+    if (dot(n,view)<0.0) n=-n;
+    vec3 d=reflect(-view,n);
+    vec4 hit=akTraceReflection(p,n,d);
+    if (hit.a<=0.) return vec4(0);
     vec3 f0=mix(vec3(.04),base,metal);
     vec3 f=mix(f0,max(f0,vec3(1.0-rough)),pow(1.0-clamp(dot(n,view),0.0,1.0),5.0));
-    float weight=(1.0-smoothstep(.15,.68,rough))*(1.0-smoothstep(.87,1.0,t/akRayRange()));
-    return vec4(incident*f*ao*(1.0-.45*rough),weight);
+    float weight=(1.0-smoothstep(.15,.68,rough))*akReflectionWeight(hit.a);
+    return vec4(hit.rgb*f*ao*(1.0-.45*rough),weight);
 }
 #endif
 #endif

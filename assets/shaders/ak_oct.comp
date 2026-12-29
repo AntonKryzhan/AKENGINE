@@ -16,7 +16,16 @@ mat3 octView(uint face) {
     return m;
 }
 vec2 tex(uint v) { return uintBitsToFloat(uvec2(d[v+6u],d[v+7u])); }
-vec3 tintAt(uint v) { return vec3((uvec3(d[v+8u])>>uvec3(0,10,20))&1023u)/255.75; }
+vec3 tintAt(uint v) {
+    uint t=d[v+8u];
+    if((t>>30u)==0u) return vec3((uvec3(t)>>uvec3(0,10,20))&1023u)/255.75;
+    float sky=float((t>>24u)&63u)/63.;
+    vec3 c=unpackUnorm4x8(t).rgb*4.;
+    // Impostors use sqrt(tint). Preserve the open / sheltered colour
+    // of each section even after the live canopy has left the draw list.
+    if((t>>30u)==1u) c*=c*mix(.65,1.12,sky);
+    return c;
+}
 vec4 sampleTree(uint tri,uvec3 v,vec3 w) {
     uint m=d[tri+3u];
     vec2 uv=tex(v.x)*w.x+tex(v.y)*w.y+tex(v.z)*w.z;

@@ -1,5 +1,37 @@
 # AK Engine State
 
+## FX11 · Vegetation stability and ray reflections
+
+The Vulkan path filters meadow coverage at the raster footprint, damps undersampled ground and leaf detail, and preserves ambient and local lighting on Forward+ grass. Film tonemapping limits high-contrast vegetation spikes before sharpening. Contact shadows, AKARI, RTGI and reflections use consistent sample offsets with FSR. Water uses its own surface depth for temporal reconstruction. The direct editor view softens sparse selection edges and allows up to four refinement frames at rest.
+
+Graphics → Ray Tracing → RT reflections now traces from the displaced normal of the analytic water interface even with SSR off. Screen-space results fill missing ray coverage. Solid and blended receivers share the reflection query and use angle-dependent Fresnel. Rough receivers at or above 0.68 skip mirror rays. The RT scene still omits camera-facing meadow cards, particles and BLEND geometry as hit targets.
+
+Run python tools/reflectionprobe/check.py path/to/ak_player.exe on a Vulkan ray-query device. It checks offscreen and visible hits, range, masked cutouts, material response and SSR composition. Regenerate the embedded shaders with scripts/compile_editor.py, scripts/compile_film.py and scripts/compile_fx9.py in that order. Keep the FX10 AMD runtime. Scene, project and public API formats are unchanged.
+
+## FX10 · AMD FSR on FX9
+
+Post FX → AMD FSR (view.fsr) selects Off, Native AA, Quality, Balanced, Performance or Ultra Performance. Use post fsr 0 through 5 and post sharpen 0.2 for RCAS. The Editor and Game graphics profiles can override scene settings. graphics.fsr accepts 0 for inherit, 1 for off, 2 for the legacy enable override and 3 through 7 for explicit modes. graphics.taa remains a read alias. Old scenes keep post slot 13, where 0 is off and weights in (0, 0.97] select Native AA. Save a copy before using new scaling modes with an older executable.
+
+The Vulkan HDR 3D path runs FidelityFX Super Resolution 3.1.4 between scene-space lighting/reflections and display-space lens effects. Inputs include linear HDR, depth, camera and rigid motion in render pixels, subpixel jitter and a reactive mask for vegetation and water. Wind deformation uses the mask. CPU preview cannot run this GPU pass. A missing runtime or unsupported device uses native resolution without projection jitter. Frame generation is outside this integration.
+
+Win64 builds use the unmodified AMD Vulkan runtime and headers from https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4 (c6efa6bf7f2027b3ec94f28578bb5965eabb9e55). Keep amd_fidelityfx_vk.dll and AMD-FidelityFX-LICENSE.txt next to each executable. Install the x64 Visual C++ runtime. Run python scripts/compile_film.py then python scripts/compile_fx9.py to rebuild the embedded passes. tools/fsrprobe/dlm checks the panel and compatibility. tools/akariprobe/dlm exercises five modes, history reset and depth conventions. Validation of a Linux build of the AMD sources reports a storage format warning for rw_luma_history. The signed Windows runtime has not been modified to suppress it.
+
+## FX9 · Post FX and vegetation lighting on VEG8
+
+Post FX labels open the matching controls. On/Off still toggles the effect. Drag the track below a parameter name to preview, then release to commit one undo step. Indirect uses AKARI and Light, Voxel GI uses World, TAA uses Lens. Enabling Voxel GI raises a zero Indirect gain to one. Water now follows SSR intensity, distance and quality. A zero SSR gain also removes the old independent screen-space lake reflection. Sky and waves remain. No changes to the scene or TreeGen formats.
+
+The editor reuses post descriptors and prewarms eligible targets. Interactive voxel updates can run on a worker using a bounded snapshot. The volume biases its coverage forward and uses sparse index tiles for large grids. Vegetation filters use the VEG8 surface classes. Terrain-displaced Meadow cards receive shadows but their flat source meshes are excluded from ray and voxel occluders. RT leaf geometry does not follow every wind deformation.
+
+Run python scripts/compile_fx9.py to update the 28 affected SPIR-V variants together. Focused native programs in tools/fx9probe/dlm cover the editor panel, mixed history and Vulkan switching (postswitch with an argument), CPU edit timing (switchbench with a scene path) and ray geometry (rayprobe with Meadow and oak TreeGen paths). The AKARI, film, RT and RTGI probes and the Alderwater scene edit/reopen checks ran with software Vulkan on Linux. The cross-built Win64 editor and player passed PE validation. Native Windows GPU timings remain unmeasured.
+
+## VEG8 · SIM3 and Alderwater
+
+TreeGen TGE1 import recognizes leaf, leaves, needle, grass, bark and wood material sections. Data from akProject.transmission and the optional underside tint feed Vulkan Deferred. A 32³ transient leaf-area grid and five directional sweeps over the finest mesh produce a shared six-bit sky term for all authored LODs. Tagged vertices use RGB8 plus six exposure bits and two section bits, keeping the same two-word tint/wind payload. Unrecognized sections and ground-cover tiles retain RGB10. Rebuild the matching impostor, object ID, shadow, G-buffer, resolve and TAA modules together with python scripts/compile_veg8.py. The tag in the floating-point coverage channel identifies thin surfaces, bark and impostors for temporal filtering. The thickness term is a roughness and cavity estimate. There is no measured thickness map.
+
+Sky → TreeGen and the four environment commands transmission, canopy_ao, bounce and bark_lift set scene multipliers in [0, 2]. The view command is view.foliage. Non-default settings add the optional leaflight record after environment and select AKSCENE 43. The command environment treegen reset restores the neutral values and lets the writer select the earliest compatible version. The binary TGE1 format is unchanged. Interactive checks live in tools/veg8probe/dlm.
+
+Alderwater's original three scenes remain at version 36. The optional Field scene opens directly with explicit assets so installation need not replace the project manifest. The --walk player keeps the existing crouch and character controller. Only the special akMeadow patches use the demo grass path and the first Grassland height grid. Sand weights above the old dry tint range change patch colour and suppress wildflowers. Ground-cover Y scale controls height. CPU preview is intended for placement. Use Vulkan Deferred with --no-vt for the demo. The editor and Field checks run on disposable copies via projects/Alderwater/check_editor.py and check_veg8.py.
+
 ## SIM3 · Spatial queries and visibility
 
 Play and Player share a stackless BVH for rays, sweeps, overlaps, character probes and CCD. The owner checks poses and shapes at query phase boundaries and refits changed leaves, including in-phase movement and fracture geometry. Candidates retain collider order for ties and overlap cursors. Small sets, dense overlap iteration and unscoped calls keep the linear path. ABI v2 scripts request indexing through a read hint. Workers never mutate the tree.

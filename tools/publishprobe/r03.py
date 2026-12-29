@@ -136,7 +136,14 @@ def verify(args, work, report):
     if not WIN:
         game.chmod(0o755)
     check(inventory(moved) == report["files"], "Changed files on extraction")
-    check(len(report["files"]) == 5 and not list(moved.glob("*.dlm")), "Unexpected release dependencies")
+    expected = 5
+    fsr = ("amd_fidelityfx_vk.dll", "AMD-FidelityFX-LICENSE.txt")
+    if WIN and any((exe / name).is_file() for name in fsr):
+        for name in fsr:
+            check((exe / name).is_file() and report["files"].get(name) == digest(exe / name),
+                  f"Missing or changed FidelityFX dependency: {name}")
+        expected += len(fsr)
+    check(len(report["files"]) == expected and not list(moved.glob("*.dlm")), "Unexpected release dependencies")
     report["zip"] = digest(archive)
     profile = work / "Clean user"
 

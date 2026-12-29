@@ -195,6 +195,7 @@ jobs:
           path: |
             build/cmake/Win64/*.exe
             build/cmake/Win64/*.dll
+            build/cmake/Win64/AMD-FidelityFX-LICENSE.txt
             build/cmake/Win64/*.akdlm
             build/cmake/Win64/*.cmd
             build/cmake/Win64/*.akscene

@@ -115,6 +115,16 @@ def verify(args, work):
         pe = win / (name + ".exe")
         require(pe.read_bytes() == runtime.read_bytes() and pe.read_bytes()[:2] == b"MZ", "Wrong PE player")
         require(len(list(win.glob("*.akdlm.*.dll"))) == 1 and not list(win.glob("*.so")), "Wrong script target")
+        if (runtime.parent / "amd_fidelityfx_vk.dll").is_file():
+            with zipfile.ZipFile(work / "Windows.zip") as z:
+                for item in ("amd_fidelityfx_vk.dll", "AMD-FidelityFX-LICENSE.txt"):
+                    original = (runtime.parent / item).read_bytes()
+                    require(z.read(item) == original == (win / item).read_bytes(), f"Changed {item}")
+            notice = win / "AMD-FidelityFX-LICENSE.txt"
+            data = notice.read_bytes()
+            notice.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            run(editor, "--verify-build", win, reject=notice.name)
+            notice.write_bytes(data)
         run(*cross, "--include-dll", "AbsentDependency.dll", reject="AbsentDependency.dll")
         run(*cross, "--include-dll", "../foreign.dll", reject="private DLL")
         run(editor, "--verify-build", win)

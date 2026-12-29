@@ -1,0 +1,17 @@
+{
+  "preset": "meadow",
+  "soil": "loam",
+  "quality": "high",
+  "seed": 420,
+  "size": 2,
+  "density": 290,
+  "height": 0.39,
+  "width": 0.008,
+  "bend": 0.38,
+  "patchiness": 0.32,
+  "dryness": 0.22,
+  "variation": 0.5,
+  "wind": 0.37,
+  "green": "#546633",
+  "tips": "#a5ac61"
+}

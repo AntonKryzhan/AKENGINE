@@ -49,7 +49,11 @@ vec2 horizon(ivec2 pixel,vec3 p,vec3 n,vec3 v,float radius,float base) {
 }
 vec3 gtao(ivec2 q,ivec2 pixel,vec3 p,vec3 n) {
     vec3 v=normalize(-p),up=toView(vec3(0,1,0));
+    // Keep the first horizon tap inside the clump even with a large
+    // world-space AO radius intended for architecture.
+    float kind=texelFetch(emissiveMap,pixel,0).a;
     float radius=param(5);
+    if(akThin(kind)) radius=min(radius,(kind==-3. ? .48 : 1.55)+p.z*.026);
     int slices=option(0)==0.0?1:2;
     int steps=option(0)<2.0 || textureSize(depthMap,0).y>=2160?3:4;
     float jitter=fract(float(q.x&3)*0.25+float(q.y&3)*0.0625+phase()*0.61803399);
@@ -83,11 +87,17 @@ vec3 gtao(ivec2 q,ivec2 pixel,vec3 p,vec3 n) {
     float aperture=clamp(0.5+0.5*dot(n,up),0.0,1.0)*(skyFull>1e-5?clamp(sky/skyFull,0.0,1.0):1.0);
     return vec3(1.0-clamp(blocked.x*param(4),0.0,1.0),1.0-blocked.y,aperture);
 }
-vec4 readCache(vec3 p,vec3 n,inout vec3 vis,out float open) {
+vec4 readCache(vec3 p,vec3 n,float surface,inout vec3 vis,out float open) {
     open=1.0;
     int size=int(meta(44));
     if(size==0) return vec4(0);
+    int dim=int(meta(43));
+    bool sward=surface==-3.0;
+    bool plant=sward || surface==-2.0 || (surface<=-4.0 && surface>-8.0);
+    // Ground-cover roots are displaced on the terrain. Sample slightly
+    // below the visible blade and soften the normal test on thin surfaces.
     vec3 gridP=(toWorld(p)-row(40).xyz)/option(14);
+    if(sward) gridP.y-=min(0.45,0.18/option(14));
     if(any(lessThan(gridP,vec3(-1))) || any(greaterThan(gridP,vec3(size+1)))) return vec4(0);
     ivec3 base=ivec3(floor(gridP-0.5));
     vec3 normal=toWorld(n),incident=vec3(0);
@@ -97,15 +107,31 @@ vec4 readCache(vec3 p,vec3 n,inout vec3 vis,out float open) {
     for(int k=0;k<8;k++) {
         ivec3 c=base+ivec3(k&1,(k>>1)&1,k>>2);
         if(any(lessThan(c,ivec3(0))) || any(greaterThanEqual(c,ivec3(size)))) continue;
-        uint at=akWord(meta(45)+uint(c.x+size*(c.y+size*c.z)));
+        uint at;
+        if(dim==0) at=akWord(meta(45)+uint(c.x+size*(c.y+size*c.z)));
+        else {
+            ivec3 brick=c/4,local=c&ivec3(3);
+            uint page=akWord(meta(45)+uint(brick.x+dim*(brick.y+dim*brick.z)));
+            if(page==0u) continue;
+            at=akWord(page+uint(local.x+4*(local.y+4*local.z)));
+        }
         if(at==0u) continue;
         vec4 geo=akRead4(lightHeader.y-4u+at);
         vec3 dp=gridP-geo.xyz;
         float plane=abs(dot(dp,normal));
         float cosine=dot(normal,decodeNormal(unpackSnorm2x16(floatBitsToUint(geo.w))));
-        if(plane>=0.4 || cosine<0.6) continue;
+        float support=0.0;
+        if(plant) {
+            float facing=sward ? max(cosine,0.0) : abs(cosine);
+            float distanceToLayer=sward ? abs(dp.y) : plane;
+            support=(0.23+0.77*facing)*(1.0-smoothstep(0.18,0.86,distanceToLayer));
+            if(support<=0.0) continue;
+        } else {
+            if(plane>=0.4 || cosine<0.6) continue;
+            support=(1.0-plane*2.5)*cosine*cosine;
+        }
         vec3 kernel=max(vec3(0),1.0-abs(gridP-(vec3(c)+0.5)));
-        float w=(1.0-plane*2.5)*cosine*cosine*kernel.x*kernel.y*kernel.z;
+        float w=support*kernel.x*kernel.y*kernel.z;
         vec4 light=akRead4(lightHeader.y+at);
         incident+=w*light.rgb;
         vec2 visibility=unpackUnorm2x16(floatBitsToUint(light.w));
@@ -114,7 +140,9 @@ vec4 readCache(vec3 p,vec3 n,inout vec3 vis,out float open) {
         sum+=w;
     }
     if(sum<=1e-5) return vec4(0);
-    float weight=clamp(sum*2.0,0.0,1.0);
+    vec3 margin=min(gridP,vec3(size)-gridP);
+    float fade=smoothstep(0.0,3.0,min(margin.x,min(margin.y,margin.z)));
+    float weight=clamp(sum*2.0,0.0,1.0)*fade*(plant ? 0.8 : 1.0);
     open=clamp(1.0-option(15)*(1.0-ambient/sum)*weight,0.0,1.0);
     vis.z=mix(vis.z,min(vis.z,sky/sum),weight);
     vis.y=min(vis.y,open);
@@ -135,11 +163,14 @@ void main() {
     if(p.z>400.0) return;
     vec4 m=texelFetch(normalMap,pixel,0);
     vec3 n=decodeNormal(m.xy);
-    if(dot(p,n)>0.0) n=-n;
+    if(glow.a==-3.) {
+        vec3 v=normalize(-p);
+        n=normalize(n+v*max(0.,.105-dot(n,v)));
+    } else if(dot(p,n)>0.0) n=-n;
     field[i].guide[bank()]=vec4(encode(n),p.z,glow.a);
     vec3 vis=gtao(q,pixel,p,n);
     float open;
-    vec4 cached=readCache(p,n,vis,open);
+    vec4 cached=readCache(p,n,glow.a,vis,open);
     field[i].cache=cached;
     field[i].visibility=vec4(vis,open);
     if(param(6)>0.0 || option(7)>4.0) {
@@ -180,7 +211,7 @@ void main() {
             vec3 offset=k==0?vec3(0):vec3((k-1)&1,((k-1)>>1)&1,(k-1)>>2)*1.24-0.62;
             vec3 target=eye+toView(offset);
             if(target.z<=camera.dimensions.w) continue;
-            vec2 uv=project(target);
+            vec2 uv=project(target)+akSampleShift();
             if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) continue;
             ivec2 q=ivec2(uv*vec2(grid()));
             int j=indexOf(q);
@@ -296,6 +327,7 @@ bool traceSurface(vec3 p,vec3 n,vec3 dir,float radius,out int donor,out float di
     if(reach<=bias || origin.z<=camera.dimensions.w) return false;
     vec3 end=origin+dir*reach;
     vec2 a=project(origin),delta=project(end)-a;
+    a+=akSampleShift();
     if(any(lessThanEqual(a,vec2(0))) || any(greaterThanEqual(a,vec2(1)))) return false;
     vec2 inv=1.0/max(abs(delta),vec2(1e-7));
     vec2 margin=mix(a,1.0-a,greaterThan(delta,vec2(0)))-camera.dimensions.xy*0.5;
@@ -489,7 +521,8 @@ vec4 temporal(ivec2 q,int i) {
     vec4 current=field[i].filtered;
     int side=bank();
     vec4 g=field[i].guide[side];
-    if(meta(3)==0u || g.z<=0.0 || g.w<0.0 || option(1)==0.0) return current;
+    if(meta(3)==0u || g.z<=0.0 || (g.w<0.0 && g.w> -2.) || option(1)==0.0) return current;
+    bool plant=akThin(g.w);
     ivec2 pixel=anchor(q);
     vec3 p=positionAt(pixel,g.z),n=decodeNormal(g.xy);
     vec3 previous=turn(row(32),toWorld(p))+row(36).xyz;
@@ -503,7 +536,7 @@ vec4 temporal(ivec2 q,int i) {
         previousNormal=turn(rotation,n);
     }
     if(previous.z<=camera.dimensions.w || previous.z>=camera.dimensions.z) return current;
-    vec2 shift=project(previous)-uvOf(pixel);
+    vec2 shift=project(previous)+akViewShift(2u)-uvOf(pixel);
     vec2 cell=vec2(q)+shift*vec2(grid());
     vec2 f=fract(cell);
     vec4 history=vec4(0);
@@ -514,9 +547,11 @@ vec4 temporal(ivec2 q,int i) {
         if(!inside(tap,grid())) continue;
         int j=indexOf(tap);
         vec4 old=field[j].guide[1-side];
-        if(old.z<=0.0 || old.w!=g.w) continue;
+        if(old.z<=0.0 || !akSamePlant(old.w,g.w)) continue;
         float error=abs(old.z-previous.z)/max(previous.z,1e-4);
-        float normal=normal12(dot(previousNormal,decodeNormal(old.xy)));
+        float nd=dot(previousNormal,decodeNormal(old.xy));
+        float normal=plant ? smoothstep(.28,.91,abs(nd)) : normal12(nd);
+        if(plant) error*=max(3.,.04*previous.z/.39);
         vec2 kernel=mix(1.0-f,f,vec2(o));
         float w=(1.0-smoothstep(0.02,0.04,error))*normal*normal*kernel.x*kernel.y;
         history+=w*field[j].history[1-side];
@@ -529,7 +564,8 @@ vec4 temporal(ivec2 q,int i) {
         ivec2 s=q+ivec2(x,y);
         if(!inside(s,grid())) continue;
         int j=indexOf(s);
-        if(planeWeight(p,n,field[j].guide[side],s,1.0)<=0.1) continue;
+        vec4 guide=field[j].guide[side];
+        if((plant ? akPlantWeight(p,n,g.w,guide) : planeWeight(p,n,guide,s,1.0))<=.1) continue;
         lo=min(lo,field[j].filtered);
         hi=max(hi,field[j].filtered);
     }
@@ -542,6 +578,7 @@ vec4 temporal(ivec2 q,int i) {
     float reactive=max(smoothstep(0.15,0.65,delta),smoothstep(0.05,0.35,abs(current.a-history.a)));
     float movement=clamp(length(shift*vec2(grid()))/3.0,0.0,1.0);
     float trust=min(option(1),1.0-max(0.04+0.11*movement,0.35*reactive));
+    if(plant) trust=min(trust,mix(.82,.18,reactive));
     return mix(current,history,trust*clamp(weight,0.0,1.0));
 }
 void main() {

@@ -23,10 +23,18 @@ uint objectAt(ivec2 p) {
     ivec2 size = textureSize(objects,0);
     return texelFetch(objects,((2*p+1)*size)/(2*pc.viewport.zw),0).r;
 }
-bool border(ivec2 p,uint id) {
-    if (p.x==0 || p.y==0 || p.x+1==pc.viewport.z || p.y+1==pc.viewport.w) return true;
-    return objectAt(p+ivec2(1,0))!=id || objectAt(p-ivec2(1,0))!=id ||
-           objectAt(p+ivec2(0,1))!=id || objectAt(p-ivec2(0,1))!=id;
+float border(ivec2 p,uint id) {
+    if (p.x==0 || p.y==0 || p.x+1==pc.viewport.z || p.y+1==pc.viewport.w) return 1.0;
+    float e=float(objectAt(p+ivec2(1,0))==id), w=float(objectAt(p-ivec2(1,0))==id);
+    float s=float(objectAt(p+ivec2(0,1))==id), n=float(objectAt(p-ivec2(0,1))==id);
+    if (e+w+s+n==4.0) return 0.0;
+    // The ID overlay bypasses FSR. Reject isolated dots and tiny holes,
+    // keeping a one-pixel contour on coherent edges and narrow strokes.
+    float ne=float(objectAt(p+ivec2(1,-1))==id), nw=float(objectAt(p+ivec2(-1,-1))==id);
+    float se=float(objectAt(p+ivec2(1,1))==id), sw=float(objectAt(p+ivec2(-1,1))==id);
+    vec2 gradient=2.0*vec2(e-w,s-n)+vec2(ne+se-nw-sw,sw+se-nw-ne);
+    float stroke=(e+w+n+s+ne+nw+se+sw==2.0) ? max(max(e*w,n*s),max(ne*sw,nw*se)) : 0.0;
+    return max(0.65*stroke,smoothstep(2.5,4.0,length(gradient)));
 }
 vec2 edge(vec2 p,float stepSize) {
     return abs(p-floor(p/stepSize+0.5)*stepSize);
@@ -69,7 +77,7 @@ void main() {
         if (pc.canvas.z!=0u || pc.origin.w!=0.0) {
             uint id = objectAt(p);
             if (id==0u && pc.origin.w>0.0) base=grid(p,base);
-            else if (id!=0u && id==pc.canvas.z && border(p,id)) base=vec3(102,246,210)/255.0;
+            else if (id!=0u && id==pc.canvas.z) base=mix(base,vec3(102,246,210)/255.0,border(p,id));
         }
         rgb = mix(base,ui.rgb,ui.a);
     }

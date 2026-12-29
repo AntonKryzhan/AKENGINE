@@ -216,6 +216,7 @@ native {
     fn ak_post_button(vp: AkRect) -> AkRect { return AkRect(vp.x+193,vp.y+7,85,26); }
 
     fn ak_post_control_key(page: USize, i: USize) -> USize {
+        if page == 12 && i == 6 { return 51; }
         if page < 1 || page > 11 || i >= 8 { return 0; }
         let order: Array<USize,88> = array<Array<USize,88>>(0,1,2,3,4,5,6,7,8,9,10,12,17,18,19,24,
             25,26,27,28,33,34,35,29,20,30,31,32,21,22,23,36,
@@ -248,10 +249,15 @@ native {
         let d: AkPost = ak_post_defaults();
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = d; }
-        let mut next: AkEditState = ak_edit_branch(&app.doc.live);
         if page == 8 {
             if !ak_shot_available(&app.doc) { return false; }
+            let mut next: AkEditState = ak_edit_branch(&app.doc.live);
             next.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].shot = zero<AkShot>();
+            app.fx_solo = 0;
+            return ak_edit_apply(&mut app.doc,move next,false,false);
+        } else if page == 12 {
+            p.values[13] = d.values[13]; p.film[13] = d.film[13];
+            app.fx_saved[13] = 0.0; app.fx_saved[51] = 0.0;
         } else if page == 0 {
             p.enabled = d.enabled; p.values[0] = d.values[0]; p.values[1] = d.values[1];
         } else {
@@ -270,8 +276,7 @@ native {
             if page == 7 { p.values[11] = d.values[11]; p.values[12] = d.values[12]; }
         }
         app.fx_solo = 0;
-        next.scene.world.post = p;
-        return ak_post_valid(p) && ak_edit_apply(&mut app.doc,move next,false,false);
+        return ak_edit_post_commit(&mut app.doc,p);
     }
 
     fn ak_fx_isolate(p: AkPost, key: USize) -> AkPost {
@@ -280,7 +285,7 @@ native {
         t.akari[7] = 0.0;
         for i in 0..17 {
             let k: USize = ak_fx_key(i);
-            if k == key || (key == 20 && k == 10) { continue; }
+            if k == key || (key == 20 && k == 10) || (key == 13 && k == 51) { continue; }
             t = ak_post_adjust(t,k,0.0);
         }
         if key == 2 || key == 69 || key == 73 || key == 77 || key == 11 || key == 15 { t.inspect = cast<U32>(key); }
@@ -291,10 +296,39 @@ native {
         return AkRect(v.x+283+cast<I32>(i/9)*166,v.y+79+cast<I32>(i%9)*29,160,26);
     }
 
+    fn ak_fx_page(i: USize) -> USize {
+        let pages: Array<USize,18> = array<Array<USize,18>>(1,1,2,2,4,7,12,5,5,6,5,5,9,10,10,11,6,8);
+        return pages[i];
+    }
+
+    fn ak_fx_slider(k: USize) -> Bool {
+        return (k >= 8 && k <= 12) || k == 51 || (k >= 18 && k <= 23) || (k >= 25 && k <= 36 && k != 30) ||
+            k == 47 || k == 48 || k == 53;
+    }
+
+    fn ak_fx_track(vp: AkRect, row: USize) -> AkRect {
+        return AkRect(vp.x+18,ak_sky_control(vp,row).y+17,102,8);
+    }
+
+    fn ak_fx_drag_value(doc: &AkDocument, k: USize, u: F32) -> F32 {
+        let lo: F32 = ak_post_bound(doc,k,-1000.0);
+        let hi: F32 = ak_post_bound(doc,k,1000.0);
+        let mut t: F32 = ak_math_saturate(u);
+        if k == 9 || k == 12 || k == 27 || k == 28 { t = t*t; }
+        return ak_post_bound(doc,k,floor((lo+(hi-lo)*t)*1000.0+0.5)*0.001);
+    }
+
+    fn ak_fx_track_update(app: &mut AkEditor, x: I32) -> Unit {
+        let u: F32 = cast<F32>(x-app.number.x)/cast<F32>(app.number.track);
+        let n: F32 = ak_fx_drag_value(&app.doc,app.number.field_-168,u);
+        app.text = ak_property_decimal(cast<F64>(n),true);
+        app.caret = AkCaret(len(&app.text),0);
+    }
+
     fn ak_fx_switches(c: &mut AkCanvas, app: &AkEditor, vp: AkRect, p: AkPost) -> Unit {
         let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
         let actual: AkPost = ak_graphics_post(&g,p);
-        let names: Array<Utf8,18> = array<Array<Utf8,18>>("Bloom","Vignette","GTAO","Indirect","Voxel GI","SSR","TAA","DOF","Motion",
+        let names: Array<Utf8,18> = array<Array<Utf8,18>>("Bloom","Vignette","GTAO","Indirect","Voxel GI","SSR","AMD FSR","DOF","Motion",
             "Auto EV","Color LUT","Sharpen","Barrel","Eye glare","Streak","Halation","Adaptive","Shot");
         ak_rect(&mut c.frame,AkRect(vp.x+277,vp.y+39,338,312),0xff101b26);
         ak_ui_button(c,AkRect(vp.x+283,vp.y+45,102,28),"Reset tab",false,true);
@@ -306,6 +340,8 @@ native {
             let saved: Bool = ak_post_control_value(&app.doc,p,k)>0.0;
             let mut on: Bool = actual.enabled && ak_post_control_value(&app.doc,actual,k)>0.0;
             if k == 54 { on = saved; }
+            if k == 13 { on = ak_fsr_mode(actual) != 0; }
+            if k == 46 && ak_fsr_mode(actual) != 0 { on = false; }
             if k == 20 && actual.values[10] == 0.0 { on = false; }
             if k == 43 && app.doc.live.scene.world.lut.edge < 2 { on = false; }
             if k == 65 && !app.desk.game { on = false; }
@@ -314,7 +350,7 @@ native {
             if saved && !on { title = "Held"; }
             if !saved && on { title = "Force"; }
             if k == 43 { title = "Edit"; }
-            ak_ui_text(c,AkRect(r.x,r.y,74,26),utf8_bytes(names[i]),14,0xffd0e4f6);
+            ak_ui_button(c,AkRect(r.x,r.y,73,26),names[i],app.sky_page == ak_fx_page(i),true);
             ak_ui_button(c,AkRect(r.x+75,r.y,46,26),title,on,true);
             if i < 17 {
                 let mut view: Utf8 = "Solo";
@@ -336,10 +372,19 @@ native {
             if !ak_rect_hit(r,x,y) { continue; }
             let k: USize = ak_fx_key(i);
             let value: F32 = ak_post_control_value(&app.doc,p,k);
+            if x < r.x+75 {
+                app.field_ = 0;
+                app.sky_page = ak_fx_page(i);
+                return true;
+            }
             if x >= r.x+123 && i < 17 {
                 if app.fx_solo == k { app.fx_solo = 0; }
                 else if value > 0.0 && p.enabled { app.fx_solo = k; }
                 return true;
+            }
+            if k == 46 {
+                let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+                if ak_fsr_mode(ak_graphics_post(&g,p)) != 0 { app.sky_page = 12; return true; }
             }
             if k == 54 && !ak_shot_available(&app.doc) { ak_edit_fail(&mut app.doc,"Select a perspective camera",utf8_bytes(""),0); return true; }
             if k == 43 { ak_cc_open(app); return true; }
@@ -349,17 +394,51 @@ native {
             if value > 0.0 && (p.enabled || k == 54) { app.fx_saved[k] = value; n = 0.0; }
             else if value > 0.0 { n = value; }
             if k == 20 && n > 0.0 && p.values[10] <= 0.0 {
-                let mut next: AkEditState = ak_edit_branch(&app.doc.live);
-                next.scene.world.post = ak_post_adjust(ak_post_adjust(p,10,1.0),20,n);
-                ak_edit_apply(&mut app.doc,move next,false,false);
+                ak_edit_post_commit(&mut app.doc,ak_post_adjust(ak_post_adjust(p,10,1.0),20,n));
             } else { ak_post_edit(&mut app.doc,k,n); }
             return true;
         }
         return true;
     }
 
+    fn ak_fsr_row(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+14,ak_sky_control(vp,i).y,256,25);
+    }
+
+    fn ak_fsr_panel(canvas: &mut AkCanvas, vp: AkRect, p: AkPost, actual: AkPost, runtime: USize) -> Unit {
+        let x: I32 = vp.x+14;
+        let y: I32 = vp.y+45;
+        ak_ui_button(canvas,AkRect(x+56,y,115,28),"AMD FSR",true,true);
+        ak_ui_button(canvas,AkRect(x+174,y,82,28),"< Lens",false,true);
+        let scale: Array<Utf8,6> = array<Array<Utf8,6>>("","100%","66.7%","58.8%","50%","33.3%");
+        let selected: USize = ak_fsr_selection(p.values[13]);
+        for i in 0..6 {
+            let r: AkRect = ak_fsr_row(vp,i);
+            let mut name: Utf8 = ak_fsr_name(i);
+            if i == 5 { name = "Ultra Performance"; }
+            ak_ui_button(canvas,AkRect(r.x,r.y,176,r.h),name,i == selected,true);
+            ak_ink_center(canvas,AkRect(r.x+180,r.y,76,r.h),utf8_bytes(scale[i]),14,0xffa4efda);
+        }
+        let info: AkRect = ak_fsr_row(vp,7);
+        let mut hint: Utf8 = "Vulkan   /   fixed render scale";
+        if selected != ak_fsr_mode(actual) { hint = "Check HDR, Debug pass or Graphics"; }
+        if p.film[13] != actual.film[13] { hint = "Graphics overrides sharpening"; }
+        let mut ink: U32 = 0xffb3c2d5;
+        if selected != 0 && selected == ak_fsr_mode(actual) {
+            if runtime == 1 { hint = "CPU preview  /  FSR inactive"; ink = 0xffffc476; }
+            if runtime == 2 { hint = "FSR unavailable  /  native output"; ink = 0xffffc476; }
+            if runtime == 3 && p.film[13] == actual.film[13] { hint = "AMD FSR 3.1   /   Vulkan active"; ink = 0xff78e3be; }
+        }
+        ak_ink_center(canvas,info,utf8_bytes(hint),13,ink);
+        ak_ui_button(canvas,AkRect(x,vp.y+313,256,28),"<  Color / AKARI",false,true);
+    }
+
     fn ak_post_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32) -> Unit {
-        if app.sky_page == 0 || app.sky_page > 11 { return; }
+        ak_post_panel_runtime(canvas,app,vp,focus,0);
+    }
+
+    fn ak_post_panel_runtime(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32, runtime: USize) -> Unit {
+        if app.sky_page == 0 || app.sky_page > 12 { return; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
         let x: I32 = vp.x+8;
@@ -367,14 +446,18 @@ native {
         ak_rect(&mut canvas.frame,AkRect(x,y,269,312),0xff101b26);
         ak_fx_switches(canvas,app,vp,p);
         ak_ui_button(canvas,AkRect(x+6,y+6,53,28),"HDR",p.enabled,true);
+        let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+        let actual: AkPost = ak_graphics_post(&g,p);
         let tabs: Array<Utf8,12> = array<Array<Utf8,12>>("Color","AKARI","Light","World","Lens","Auto","SSR","Shot","Optics","Eye","Halo","< FX");
         let mut first: USize = 0;
         if app.sky_page >= 5 { first = 4; }
         if app.sky_page >= 9 { first = 8; }
         for t in 0..4 {
+            if app.sky_page == 12 { break; }
             ak_ui_button(canvas,AkRect(x+62+cast<I32>(t)*51,y+6,49,28),tabs[first+t],app.sky_page==first+t+1,true);
         }
-        if app.sky_page < 5 {
+        if app.sky_page == 12 { ak_fsr_panel(canvas,vp,p,actual,runtime); }
+        else if app.sky_page < 5 {
             ak_ui_button(canvas,AkRect(x+6,y+274,74,28),"AKARI",ak_akari_enabled(p),true);
             ak_ui_button(canvas,AkRect(x+84,y+274,83,28),"Lens / FX",false,true);
             ak_ui_button(canvas,AkRect(x+171,y+274,91,28),"Optics  >",false,true);
@@ -407,25 +490,48 @@ native {
             "Contrast","Vignette","GTAO","AO radius","Indirect","Trace (m)","Quality","History","Bounces","Debug pass",
             "AO bias","Softness","Near (m)","Wide (m)","Near gain","Wide gain","Directional","Chroma",
             "Voxel GI","Grid","Cell (m)","Shadow","Sky fill","HDR limit","Thickness","Debug EV",
-            "TAA history","Reflections","Focus (m)","Aperture","Motion","Blur cap","Sharpen","LUT mix",
+            "AMD FSR","Reflections","Focus (m)","Aperture","Motion","Blur cap","Sharpen","LUT mix",
             "Auto EV","Min EV","Max EV","Adapt rate","Middle grey","Scale","Min scale","Target ms",
-            "Thickness","Rough limit","Quality","Edge fade","Trace (m)","Intensity","TAA history","Sharpen",
+            "Thickness","Rough limit","Quality","Edge fade","Trace (m)","Intensity","AMD FSR","Sharpen",
             "Enabled","Start (s)","Blend (s)","Target ID","Offset X","Offset Y","Offset Z","Orbit deg/s",
             "Profile","Focus (m)","Aperture","Oval ratio","Barrel (Game)","Swirl","Cat eye","Bokeh rim",
             "Eye glare","Threshold","Range (px)","Eyelashes","Streak","Angle (deg)","Falloff","Dust",
             "Halation","Radius (px)","Threshold","Dispersion","Warmth","Bloom","Bloom cutoff","Bloom knee");
         for i in 0..8 {
+            if app.sky_page == 12 && i != 6 { continue; }
             let mut idx: USize = ak_post_control_key(app.sky_page,i);
             if app.sky_page == 9 && i == 2 && p.optics[0] == 2.0 { idx = 63; }
             let r: AkRect = ak_sky_control(vp,i);
             let value: F32 = ak_post_control_value(&app.doc,p,idx);
             let text: Buffer<U8> = ak_property_decimal(cast<F64>(value),true);
-            let mut label: Utf8 = labels[(app.sky_page-1)*8+i];
+            let mut label: Utf8 = "Sharpness";
+            if app.sky_page != 12 { label = labels[(app.sky_page-1)*8+i]; }
+            if idx == 51 && ak_fsr_mode(actual) != 0 { label = "RCAS sharpness"; }
+            if idx >= 44 && idx <= 46 && ak_fsr_mode(actual) != 0 {
+                ak_ui_text(canvas,AkRect(x+10,r.y,110,r.h),utf8_bytes(label),14,0xffb3c2d5);
+                ak_ink_center(canvas,AkRect(r.x-30,r.y,143,r.h),utf8_bytes("Set by AMD FSR"),13,0xffa4efda);
+                continue;
+            }
             if idx == 63 { label = "85 mm   f /"; }
             if idx == 14 {
                 let mut title: Utf8 = "AF Off   Focus";
                 if p.autofocus { title = "AF On   Focus"; }
                 ak_ui_button(canvas,AkRect(x+6,r.y,111,r.h),title,p.autofocus,true);
+            } else if ak_fx_slider(idx) {
+                let track: AkRect = ak_fx_track(vp,i);
+                let lo: F32 = ak_post_bound(&app.doc,idx,-1000.0);
+                let hi: F32 = ak_post_bound(&app.doc,idx,1000.0);
+                let mut n: F32 = value;
+                if app.number.moved && app.field_ == 168+idx {
+                    n = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+                }
+                let mut t: F32 = ak_math_saturate((n-lo)/(hi-lo));
+                if idx == 9 || idx == 12 || idx == 27 || idx == 28 { t = sqrt(t); }
+                let fill: I32 = cast<I32>(floor(t*cast<F32>(track.w-1)+0.5));
+                ak_ui_text(canvas,AkRect(track.x,r.y,108,16),utf8_bytes(label),13,0xffd0e4f6);
+                ak_rect(&mut canvas.frame,AkRect(track.x,track.y+2,track.w,4),0xff344759);
+                ak_rect(&mut canvas.frame,AkRect(track.x,track.y+2,fill,4),0xff3992c6);
+                ak_rect(&mut canvas.frame,AkRect(track.x+fill-2,track.y,5,8),0xffa4efda);
             } else { ak_ui_text(canvas,AkRect(x+10,r.y,112,r.h),utf8_bytes(label),15,0xffd0e4f6); }
             if p.autofocus && (idx == 14 || idx == 15 || idx == 63) {
                 if ak_film_focus_valid(focus) && ak_film_active(p) {
@@ -448,7 +554,9 @@ native {
             ak_ui_button(canvas,AkRect(r.x-30,r.y,26,25),"-",false,true);
             ak_ui_button(canvas,AkRect(r.x+85,r.y,28,25),"+",false,true);
             ak_rect(&mut canvas.frame,r,0xff213346);
-            if idx == 62 {
+            if idx == 13 {
+                ak_ink_center(canvas,r,utf8_bytes(ak_fsr_name(ak_fsr_selection(value))),12,0xffa4efda);
+            } else if idx == 62 {
                 let profiles: Array<Utf8,3> = array<Array<Utf8,3>>("Classic","Anamorphic","Helios 40-2");
                 ak_ui_text(canvas,AkRect(r.x+3,r.y,78,25),utf8_bytes(profiles[cast<USize>(value)]),13,0xffa4efda);
             } else if idx == 1 || idx == 17 || idx == 30 || idx == 24 {
@@ -467,7 +575,7 @@ native {
     }
 
     fn ak_post_click(app: &mut AkEditor, vp: AkRect, x: I32, y: I32) -> Bool {
-        if app.sky_page == 0 || app.sky_page > 11 { return false; }
+        if app.sky_page == 0 || app.sky_page > 12 { return false; }
         if !ak_rect_hit(AkRect(vp.x+8,vp.y+39,607,312),x,y) { return false; }
         let mut p: AkPost = app.doc.live.scene.world.post;
         if !ak_post_valid(p) { p = ak_post_defaults(); p.enabled = false; }
@@ -477,6 +585,8 @@ native {
                 let mut value: F32 = 1.0;
                 if p.enabled { value = 0.0; }
                 ak_post_edit(&mut app.doc,16,value);
+            } else if app.sky_page == 12 {
+                if x >= vp.x+188 && x < vp.x+270 { app.sky_page = 5; }
             } else if x < vp.x+274 {
                 let t: USize = cast<USize>(x-vp.x-70)/51;
                 if app.sky_page < 5 { app.sky_page = t+1; }
@@ -486,7 +596,19 @@ native {
             }
             return true;
         }
+        if app.sky_page == 12 {
+            for i in 0..6 {
+                if !ak_rect_hit(ak_fsr_row(vp,i),x,y) { continue; }
+                app.field_ = 0; app.fx_solo = 0;
+                if i != ak_fsr_selection(p.values[13]) || (i != 0 && !p.enabled) {
+                    if i == 0 { app.fx_saved[13] = p.values[13]; }
+                    ak_post_edit(&mut app.doc,13,ak_fsr_value(i));
+                }
+                return true;
+            }
+        }
         if ak_rect_hit(AkRect(vp.x+14,vp.y+313,256,28),x,y) {
+            if app.sky_page == 12 { app.sky_page = 1; return true; }
             if app.sky_page == 9 {
                 let mut preset: F32 = 0.0;
                 if x >= vp.x+76 { preset = 1.0; }
@@ -523,10 +645,24 @@ native {
             1.0,0.25,0.1,1.0,0.25,0.25,0.25,5.0,
             1.0,0.5,0.1,0.05,0.01,0.05,0.05,0.05,0.05,0.1,4.0,0.05,0.05,5.0,0.02,0.05,0.05,1.0,0.1,0.05,0.05,0.05,0.1,0.1);
         for i in 0..8 {
+            if app.sky_page == 12 && i != 6 { continue; }
             let mut idx: USize = ak_post_control_key(app.sky_page,i);
             if app.sky_page == 9 && i == 2 && p.optics[0] == 2.0 { idx = 63; }
             let r: AkRect = ak_sky_control(vp,i);
             if y < r.y || y >= r.y+r.h { continue; }
+            if idx >= 44 && idx <= 46 {
+                let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
+                if ak_fsr_mode(ak_graphics_post(&g,p)) != 0 { return true; }
+            }
+            if idx == 13 {
+                if x < r.x-30 || ak_rect_hit(r,x,y) { app.sky_page = 12; return true; }
+                let mut delta: USize = 1;
+                if x < r.x { delta = 5; }
+                let next: USize = (ak_fsr_selection(p.values[13])+delta)%6;
+                app.fx_solo = 0;
+                ak_post_edit(&mut app.doc,13,ak_fsr_value(next));
+                return true;
+            }
             if idx == 14 && x >= vp.x+14 && x < vp.x+125 {
                 app.field_ = 0;
                 let mut on: F32 = 1.0;
@@ -536,13 +672,21 @@ native {
             }
             if p.autofocus && (idx == 14 || idx == 15 || idx == 63) { return true; }
             let mut value: F32 = ak_post_control_value(&app.doc,p,idx);
+            let track: AkRect = ak_fx_track(vp,i);
+            if ak_fx_slider(idx) && ak_rect_hit(track,x,y) {
+                app.field_ = 168+idx;
+                app.number = AkNumberDrag(app.field_,track.x,cast<F64>(value),true,track.w-1);
+                ak_fx_track_update(app,x);
+                return true;
+            }
             if ak_rect_hit(r,x,y) {
                 app.text = ak_property_decimal(cast<F64>(value),true);
                 app.field_ = 168+idx;
                 if idx >= 62 { app.field_ = 768+idx; }
                 app.caret = AkCaret(len(&app.text),0);
             } else if x >= r.x-30 {
-                let delta: F32 = step[(app.sky_page-1)*8+i];
+                let mut delta: F32 = 0.05;
+                if app.sky_page != 12 { delta = step[(app.sky_page-1)*8+i]; }
                 if x < r.x { value = value-delta; } else { value = value+delta; }
                 if idx == 57 { value = ak_shot_step(&app.doc,ak_shot_value(&app.doc,3),x >= r.x); }
                 else { value = ak_post_bound(&app.doc,idx,value); }
@@ -666,13 +810,75 @@ native {
         }
     }
 
+    fn ak_leaf_control(vp: AkRect, i: USize) -> AkRect {
+        return AkRect(vp.x+22,vp.y+145+cast<I32>(i)*56,244,24);
+    }
+
+    fn ak_leaf_track(app: &mut AkEditor, x: I32) -> Unit {
+        let gain: F32 = ak_math_clamp(2.0*cast<F32>(x-app.number.x)/cast<F32>(app.number.track),0.0,2.0);
+        app.text = ak_property_decimal(cast<F64>(floor(gain*100.0+0.5)/100.0),true);
+        app.caret = AkCaret(len(&app.text),0);
+    }
+
+    fn ak_leaf_panel(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, w: AkWeather) -> Unit {
+        ak_ui_text(canvas,AkRect(vp.x+20,vp.y+84,264,26),utf8_bytes("TreeGen   /   Foliage lighting"),16,0xffa4efda);
+        ak_ui_button(canvas,ak_volume_action(vp,4),"Reset",false,ak_leaf_custom(w));
+        let labels: Array<Utf8,4> = array<Array<Utf8,4>>("Transmission","Canopy AO","Bounce","Bark lift");
+        for i in 0..4 {
+            let r: AkRect = ak_leaf_control(vp,i);
+            let box: AkRect = AkRect(r.x+r.w+14,r.y,79,r.h);
+            let mut v: F32 = ak_leaf_light(w,i);
+            if app.field_ == 955+i && app.number.moved {
+                v = ak_math_clamp(parse_decimal_f32(slice(&app.text,0,len(&app.text))),0.0,2.0);
+            }
+            let fill: I32 = cast<I32>(floor(v*0.5*cast<F32>(r.w-1)+0.5));
+            ak_ui_text(canvas,AkRect(r.x,r.y-24,r.w,22),utf8_bytes(labels[i]),15,0xffd0e4f6);
+            ak_rect(&mut canvas.frame,AkRect(r.x,r.y+10,r.w,4),0xff334659);
+            if fill > 0 { ak_rect(&mut canvas.frame,AkRect(r.x,r.y+10,fill,4),0xff50b3a0); }
+            ak_rect(&mut canvas.frame,AkRect(r.x+r.w/2,r.y+6,1,12),0xff8096aa);
+            ak_rect(&mut canvas.frame,AkRect(r.x+fill-3,r.y+4,7,16),0xffa4efda);
+            if app.field_ == 955+i { ak_ui_field(canvas,box,app); }
+            else {
+                let text: Buffer<U8> = ak_property_decimal(cast<F64>(v),true);
+                ak_rect(&mut canvas.frame,box,0xff213346);
+                ak_ui_text(canvas,AkRect(box.x+6,box.y,box.w-10,box.h),slice(&text,0,len(&text)),15,0xffa4efda);
+            }
+        }
+        ak_ui_text(canvas,AkRect(vp.x+20,vp.y+355,345,22),utf8_bytes("All TreeGen materials in this scene"),14,0xffd0e4f6);
+        ak_ui_text(canvas,AkRect(vp.x+20,vp.y+377,345,22),utf8_bytes("Vulkan    /    0 to 2    /    1 = asset value"),14,0xff9edcca);
+    }
+
+    fn ak_leaf_click(app: &mut AkEditor, vp: AkRect, w: AkWeather, x: I32, y: I32) -> Unit {
+        if ak_rect_hit(ak_volume_action(vp,4),x,y) { ak_weather_leaf_reset(&mut app.doc); return; }
+        for i in 0..4 {
+            let r: AkRect = ak_leaf_control(vp,i);
+            let v: F64 = cast<F64>(ak_leaf_light(w,i));
+            if ak_rect_hit(r,x,y) {
+                app.field_ = 955+i;
+                app.number = AkNumberDrag(app.field_,r.x,v,true,r.w-1);
+                ak_leaf_track(app,x);
+                return;
+            }
+            if ak_rect_hit(AkRect(r.x+r.w+14,r.y,79,r.h),x,y) {
+                app.field_ = 955+i;
+                app.text = ak_property_decimal(v,true);
+                app.caret = AkCaret(len(&app.text),0);
+                return;
+            }
+        }
+    }
+
     fn ak_sky_draw(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32) -> Unit {
+        ak_sky_draw_runtime(canvas,app,vp,focus,0);
+    }
+
+    fn ak_sky_draw_runtime(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect, focus: F32, runtime: USize) -> Unit {
         if app.play.active || vp.w < 395 || vp.h < 418 { return; }
         ak_ui_button(canvas,ak_sky_button(vp),"Sky",app.sky_panel && app.sky_page == 0,true);
         ak_ui_button(canvas,ak_post_button(vp),"Post FX",app.sky_panel && app.sky_page != 0,true);
         if !app.play.panel && vp.w >= 630 { ak_ui_button(canvas,AkRect(vp.x+348,vp.y+7,74,26),"Grade",app.grade.open,true); }
         if !app.sky_panel { return; }
-        if app.sky_page != 0 { ak_post_panel(canvas,app,vp,focus); return; }
+        if app.sky_page != 0 { ak_post_panel_runtime(canvas,app,vp,focus,runtime); return; }
         let mut w: AkWeather = app.doc.live.scene.world.weather;
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }
         let x: I32 = vp.x+8;
@@ -684,7 +890,9 @@ native {
         ak_ui_button(canvas,AkRect(x+6,y+6,42,28),"Air",w.enabled,true);
         ak_ui_button(canvas,AkRect(x+52,y+6,56,28),"Water",w.enabled && w.water,true);
         ak_ui_button(canvas,AkRect(x+112,y+6,86,28),"Geo / time",app.sky_geo,true);
-        ak_ui_button(canvas,AkRect(x+202,y+6,160,28),"Volumetric Lighting",app.sky_volume != 0,true);
+        ak_ui_button(canvas,AkRect(x+202,y+6,91,28),"Volumetric",app.sky_volume == 1 || app.sky_volume == 2,true);
+        ak_ui_button(canvas,AkRect(x+297,y+6,65,28),"TreeGen",app.sky_volume == 3,true);
+        if app.sky_volume == 3 { ak_leaf_panel(canvas,app,vp,w); return; }
         if app.sky_volume != 0 { ak_volume_panel(canvas,app,vp,w); return; }
         if app.sky_geo {
             let c: AkGeoClock = ak_weather_clock(w);
@@ -752,9 +960,12 @@ native {
         if !w.enabled && !ak_weather_valid(w) { w = ak_weather_default(); w.enabled = false; }
         if y < vp.y+77 {
             let mut toggle: F32 = 1.0;
-            if ak_rect_hit(AkRect(vp.x+210,vp.y+45,160,28),x,y) {
+            if ak_rect_hit(AkRect(vp.x+305,vp.y+45,65,28),x,y) {
                 app.sky_geo = false;
-                if app.sky_volume == 0 { app.sky_volume = 1; } else { app.sky_volume = 0; }
+                if app.sky_volume == 3 { app.sky_volume = 0; } else { app.sky_volume = 3; }
+            } else if ak_rect_hit(AkRect(vp.x+210,vp.y+45,91,28),x,y) {
+                app.sky_geo = false;
+                if app.sky_volume == 0 || app.sky_volume == 3 { app.sky_volume = 1; } else { app.sky_volume = 0; }
             } else if ak_rect_hit(AkRect(vp.x+120,vp.y+45,86,28),x,y) {
                 app.sky_volume = 0; app.sky_geo = !app.sky_geo;
             } else if ak_rect_hit(AkRect(vp.x+14,vp.y+45,42,28),x,y) {
@@ -766,6 +977,7 @@ native {
             }
             return true;
         }
+        if app.sky_volume == 3 { ak_leaf_click(app,vp,w,x,y); return true; }
         if app.sky_volume != 0 { ak_volume_click(app,vp,w,x,y); return true; }
         if app.sky_geo {
             if y >= vp.y+371 && y < vp.y+399 { ak_weather_geo(&mut app.doc,10,0.0); }
