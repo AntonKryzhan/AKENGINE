@@ -2,6 +2,14 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)  /  [План разработки · Roadmap](ENGINE_ROADMAP.md)
 
+**Windows x64 · 2027-01-01 · FX29**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Editor_Win64_2027-01-01.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Player_Win64_2027-01-01.zip)  ·  [SHA-256](downloads/AKENGINE_Win64_2027-01-01.sha256)
+
+Распакуйте редактор и плеер в корень AKENGINE с сохранением пути `build/Win64`. Для ZIP редактора используйте 7-Zip (LZMA). Проекты и дополнительные библиотеки устанавливаются отдельно.
+
+Extract both archives to the AKENGINE root, keeping the `build/Win64` paths. Use 7-Zip for the LZMA-compressed editor ZIP. Projects and optional libraries are separate.
+
+**Утилиты / Optional tools**  [Play, Script, World](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Tests_Win64_2027-01-01.zip)  ·  [Workspace](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Workspace_Win64_2027-01-01.zip)  ·  [Workflows](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Workflows_Win64_2027-01-01.zip)
+
 **Windows x64 · GAME5 + GAME6 · EDITOR 1–8**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Editor_Win64.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_GAME6_Player_Win64.zip)
 
 [![ASTER — The Last Light. Lighthouse, harbour and forest rendered by AK Engine](docs/media/ASTER.webp)](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/docs/media/ASTER.mp4)

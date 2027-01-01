@@ -1,5 +1,11 @@
 # AK Engine State
 
+## Windows x64 binaries · 2027-01-01
+
+The [download list](README.md) includes the FX29 Pristan Vulkan editor and player plus five optional tools. The date identifies the upload. These are prebuilt executables supplied separately from the source tree. This publication changes no engine APIs or scene formats. Extract the selected ZIPs at the repository root. The editor ZIP uses LZMA and can be opened with 7-Zip.
+
+All seven executables passed the Win64 PE and UCRT checks in `scripts/build_win64.py`. The archives were checked against the supplied binaries. [SHA-256 checksums](downloads/AKENGINE_Win64_2027-01-01.sha256) cover the ZIPs and their extracted files. The binaries were not run on Windows during packaging on Linux.
+
 ## DLM S08.3-S10 - Vulkan visibility and frame uploads
 
 Player keeps `--visibility reference` by default. `cpu` packs instance data with SIMD and the worker pool. `shared` and `subgroup` compact draw lists in the existing Vulkan graph. `auto` samples GPU timings per frame slot. Regenerate the two modules with `scripts/compile_visibility.py` and the pinned SDK. Run `tools/s10probe/s10.py` with the previous and current Player for fixed-camera comparisons. Software Vulkan parity does not establish hardware performance.
