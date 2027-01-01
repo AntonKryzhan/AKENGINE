@@ -16,7 +16,7 @@ native {
         measured: Bool; counts: Array<U32,16>;
         path: U32; readback_bytes: U64;
         device_type: U32; vendor_id: U32; device_id: U32; driver_version: U32;
-        wave: USize; counted_calls: USize; counted_slots: USize; packet_saved: U64;
+        wave: USize; counted_calls: USize; counted_slots: USize; mesh_runs: USize; emit_jobs: USize; emit_groups: USize; pack_lanes: USize; packet_saved: U64; host_reused: U64; instance_saved: U64; descriptor_saved: U64;
     }
     record AkPerfTextures repr(C) {
         heap: U64; limit: U64; bytes: U64; source: U64; uploaded: U64; table: U64;
@@ -37,6 +37,7 @@ native {
         gi: AkPerfRtGi;
         requested: U32; mode: U32; blas: USize; instances: USize; triangles: USize;
         builds: USize; refits: USize; tlas: U32; bytes: U64; upload: U64;
+        measured_blas: USize; compact_blas: USize; saved_blas: U64; retiring: U64;
     }
     record AkPerfLighting repr(C) {
         rays: AkPerfRays;
@@ -102,6 +103,9 @@ native {
         starts: Array<U64,16>; ns: Array<U64,16>; worker: AkPrepWorker;
         grid: USize; voxels: USize; action: USize; probe_build: Bool; scroll: Bool;
         view: U32; selection: U32; play: Bool;
+        vk_frame_ns: U64; vk_post_ns: U64; vk_material_ns: U64;
+        vk_built: Bool; vk_generation: Bool; vk_sets: Bool;
+        terrain_epoch: U64; land_draws: USize;
     }
     fn ak_prep_name(i: USize) -> Utf8 {
         let names: Array<Utf8,16> = array<Array<Utf8,16>>("Camera","Scene collection","LOD","DDGI inputs",

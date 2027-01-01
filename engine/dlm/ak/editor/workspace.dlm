@@ -818,6 +818,13 @@ native {
         else if ak_number_field(app.field_) { ak_label(canvas,status,"Drag left/right     Shift  Fine     Ctrl  Fast     Enter  Apply     Esc  Cancel",0xff83e7cd); }
         else if app.field_ != 0 { ak_label(canvas,status,"Enter   Apply      Esc   Cancel      Ctrl+A   Select all",0xff83e7cd); }
         else if app.desk.game { ak_label(canvas,status,"Game camera preview     Ctrl+P   Play     Ctrl+1   Scene",0xffaebed0); }
+        else if app.drag.button == 3 && app.drag.id.index == 0 && !app.view.ortho && app.media.panel == 0 && !app.ui.open && !app.tex.open {
+            let fast: Bool = (ak_input_modifiers(&app.input)&2) != 0;
+            let speed: F32 = ak_view_flight_speed(app.view.distance,app.flight_step,fast);
+            let mut rate: Buffer<U8> = ak_property_decimal(floor(cast<F64>(speed)*100.0+0.5)/100.0,true);
+            ak_text_append(&mut rate,utf8_bytes(" m/s    Wheel   Flight speed    WASD   Fly    Q/E   Down/Up    Shift   Fast"));
+            ak_ui_text(canvas,status,slice(&rate,0,len(&rate)),16,0xff83e7cd);
+        }
         else if app.files { ak_label(canvas,status,"PNG / BMP / TGA    sprite      OBJ / glTF / GLB    mesh      MTL    material",0xffaebed0); }
         else if app.media.panel == 3 && app.ai.simulation {
             ak_label(canvas,status,"Inspector   Set distances, tick intervals and budgets     /     Play   Monitor simulation",0xffaebed0);
@@ -834,8 +841,8 @@ native {
         }
         else if app.media.panel == 5 { ak_label(canvas,status,"Drag to orbit   /   Wheel to zoom   /   F5 Play   /   F7 Stop",0xffaebed0); }
         else if app.media.panel == 4 { ak_label(canvas,status,"Choose a type, then + Child     /     Up and Down change execution order",0xffaebed0); }
-        else if app.view.ortho { ak_label(canvas,status,"Drag sprite   Move      MMB   Pan      Wheel   Zoom      G   Snap      F5   Play",0xffaebed0); }
-        else { ak_label(canvas,status,"RMB   Orbit      MMB   Pan      Wheel   Zoom      F   Focus      G   Snap",0xffaebed0); }
+        else if app.view.ortho { ak_label(canvas,status,"WASD / MMB   Pan    Shift   Fast    Wheel   Zoom    Drag sprite   Move    G   Snap    F5   Play",0xffaebed0); }
+        else { ak_label(canvas,status,"WASD   Fly   Q/E  Down/Up   RMB+Wheel  Speed   Shift  Fast   RMB  Orbit   MMB  Pan   Wheel  Zoom   F  Focus   G  Snap",0xffaebed0); }
     }
 
     fn ak_workspace_preview(canvas: &mut AkCanvas, app: &AkEditor, vp: AkRect) -> Unit {
@@ -967,7 +974,11 @@ native {
         let vp: AkRect = layout.viewport;
         let batch: Bool = target.gpu.native_[0] != 0 && vp.h >= 125 && vp.w >= 150 && app.media.panel == 0 &&
             (!app.ui.open || app.play.active) && (!app.tex.open || app.play.active) && !app.material_panel &&
-            !app.graph.open && !app.land.open && app.desk.split == 0 && target.resize_at == 0;
+            // Keep direct overlays through camera motion in Landscape. The large
+            // graph previews and dense sculpt wireframes still use the pixel path.
+            !app.graph.open && (!app.land.open || app.terrain.page == 2 || app.terrain.page == 3 ||
+                app.terrain.page == 6 || (app.terrain.page < 2 && (app.terrain.drag != 1 || app.land.brush == 11))) &&
+            app.desk.split == 0 && target.resize_at == 0;
         if !batch { ak_rect(&mut canvas.frame,AkRect(0,0,layout.width,layout.height),0xff242830); }
         if vp.h < 125 || vp.w < 150 {
             ak_label(canvas,AkRect(12,6,layout.width-16,30),"Enlarge the editor window",0xffd6e5f5);

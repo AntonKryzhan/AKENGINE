@@ -19,8 +19,8 @@ def cutout():
             chunk(b"IDAT", zlib.compress(row * 32)) + chunk(b"IEND", b""))
 
 
-def scene(ssr):
-    entities = ['AKSCENE 36', 'name "Reflections"', 'environment 1 14.3 0 0.52 0.01 0 0.00022 0.0012 0 0 0 2.4',
+def scene(ssr, dry=False):
+    entities = ['AKSCENE 36', 'name "Reflections"', f'environment {int(not dry)} 14.3 0 0.52 0.01 0 0.00022 0.0012 0 0 0 2.4',
                 f'post -0.41 1 0 1.1 0.35 1 1 0 0 1.2 0 {int(ssr)} 32 0 8 0',
                 'entity 1 1 "View" 0 4 -10 25 0 0 1 1 1']
     components = ['camera 1 1 64 0.045 250 1']
@@ -39,6 +39,13 @@ def scene(ssr):
     cube(12, 'Green', '-7 1.6 15 0 0 0 4 2 0.2', '0.05 0.5 0.05 0.8 0 0 6 0 1')
     cube(13, 'Cutout', '-11.25 5 3.5 0 0 0 3 3 0.01', '0.02 0.02 0.02 0.9 0 0 0 0 1')
     components.append('maps 13 1 1 1 "mask.png" "" "" "" ""')
+    if dry:
+        # Place a mirror on the former water plane at the green reflection.
+        # With no lake, SSR settings must leave the weather water bit clear.
+        cube(14, 'DryMirror', '-5 -0.05 7.86 0 0 0 5 0.1 4', '0.72 0.72 0.72 0.08 1 0 0 0 1')
+        # A thin foreground panel must win over the bright green plane
+        # even when an SSR step skips across its projected footprint.
+        cube(15, 'NearBlue', '-6.75 0.53 10.5 0 0 0 0.56 0.48 0.01', '0.02 0.02 0.35 0.8 0 0 0 6 1')
     return '\n'.join(entities + components) + '\n'
 
 
@@ -61,16 +68,19 @@ def sample(image):
     result = dict(zip(('mask', 'slot', 'water', 'metal', 'plastic', 'chalk', 'translucent'),
                       (mean(x, 446) for x in (200, 238, 396, 558, 720, 882, 1043))))
     result['green'] = mean(474, 231, 1)
+    if image.stem.startswith('dry_'):
+        result['blocker'] = mean(450, 231, 0)
+        result['behind'] = mean(450, 231, 1)
     return result
 
 
 def run(player, folder):
     (folder / 'mask.png').write_bytes(cutout())
     frames = {}
-    for name in ('off', 'rt', 'ssr', 'both', 'short'):
-        rt = name in ('rt', 'both', 'short')
+    for name in ('off', 'rt', 'ssr', 'both', 'short', 'dry_rt', 'dry_both'):
+        rt = name in ('rt', 'both', 'short', 'dry_rt', 'dry_both')
         path = folder / f'{name}.akscene'
-        path.write_text(scene(name in ('ssr', 'both')), encoding='ascii')
+        path.write_text(scene(name in ('ssr', 'both', 'dry_both'), name.startswith('dry_')), encoding='ascii')
         output = path.with_suffix('.bmp')
         cmd = [player, path.name, '--headless', '--assets', folder, '--user-dir', 'user',
                '--renderer', 'vulkan-deferred', '--render', output.name, '--stream-stats',
@@ -100,6 +110,12 @@ def run(player, folder):
         require(abs(frames['both'][key] - frames['rt'][key]) < 6, f'SSR and RT overlap on {key}')
     for name in ('rt', 'ssr', 'both'):
         require(frames[name]['green'] > base['green'] + 20, f'{name}: visible water reflection missing')
+    for name in ('dry_rt', 'dry_both'):
+        require(frames[name]['green'] > base['green'] + 20, f'{name}: missing glossy reflection')
+        require(frames[name]['blocker'] > frames[name]['behind'] + 50, f'{name}: foreground occluder missed')
+    for key in ('water', 'green', 'metal', 'blocker', 'behind'):
+        require(abs(frames['dry_both'][key] - frames['dry_rt'][key]) < 6,
+                f'SSR changed the dry RT result on {key}')
     require(abs(frames['ssr']['water'] - base['water']) < 6, 'SSR unexpectedly found offscreen source')
     for key in base:
         require(abs(frames['short'][key] - base[key]) < 6, f'Exceeded 2 m reflection range on {key}')

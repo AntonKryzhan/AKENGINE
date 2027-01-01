@@ -17,16 +17,21 @@ native {
 
     unsafe fn ak_oct_dispatch(input: &Buffer<U32>, out: &mut Buffer<U32>, faces: USize, mode: USize) -> AkVkStatus {
         if faces == 0 || faces > 4194304 || len(input) > 32768000 { return AkVkStatus(-1,"Atlas limits"); }
-        let first: USize = len(input);
-        let count: USize = first+186624+93312;
         let loader: AkVkLoader = ak_vk_loader();
         if loader.status.result != 0 { return loader.status; }
         let api: &AkVkApi = &loader.api;
         let mut device: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
         let mut status: AkVkStatus = ak_vk_device_open(api,resource_get_mut(&mut device),VkExtent2D(128,128),1,16);
         if status.result != 0 { return status; }
-        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,resource_get(&device));
-        let dev: &AkVkDevice = resource_get(&device);
+        return ak_oct_on_device(api,resource_get(&device),input,out,faces,mode);
+    }
+
+    unsafe fn ak_oct_on_device(api: &AkVkApi, dev: &AkVkDevice, input: &Buffer<U32>, out: &mut Buffer<U32>, faces: USize, mode: USize) -> AkVkStatus {
+        if faces == 0 || faces > 4194304 || len(input) > 32768000 { return AkVkStatus(-1,"Atlas limits"); }
+        let first: USize = len(input);
+        let count: USize = first+186624+93312;
+        let mut status: AkVkStatus = ak_vk_ok();
+        let mut program: Resource<AkVkRenderTarget,ak_vk_target_destroy> = ak_vk_target_owner(api,dev);
         let mut owner: Resource<AkVkFrame,ak_vk_frame_destroy> = ak_vk_frame_owner(api,dev);
         let f: &mut AkVkFrame = resource_get_mut(&mut owner);
         status = ak_vk_create_commands(api,dev,f);
@@ -148,6 +153,10 @@ native {
     // Vertex references are shared across triangles. A 256px mip already
     // oversamples each 48px view, bounding the size of the temporary SSBO.
     fn ak_oct_tree_input(mesh: &AkMesh, lib: &AkMeshLibrary) -> Buffer<U32> {
+        return ak_oct_mesh_input(mesh,lib,false);
+    }
+
+    fn ak_oct_mesh_input(mesh: &AkMesh, lib: &AkMeshLibrary, rigid: Bool) -> Buffer<U32> {
         let start: USize = len(&mesh.indices)/3*4;
         let mut words: Buffer<U32> = buffer<U32>(0);
         if start+len(&mesh.vertices)*9 > 31457280 { return move words; }
@@ -160,20 +169,38 @@ native {
             let p: AkVec3 = ak_geo_scale(ak_geo_subtract(v.position,center),scale);
             words[at] = bits(p.x); words[at+1] = bits(p.y+2.44); words[at+2] = bits(p.z);
             words[at+3] = bits(v.normal.x); words[at+4] = bits(v.normal.y); words[at+5] = bits(v.normal.z);
-            words[at+6] = bits(v.u); words[at+7] = bits(F32(1.0)-v.v); words[at+8] = mesh.canopy.tint[i];
+            words[at+6] = bits(v.u); words[at+7] = bits(F32(1.0)-v.v); if rigid { words[at+8] = U32(0x10040100); }
+            else { words[at+8] = mesh.canopy.tint[i]; }
         }
         for j in 0..len(&mesh.ranges) {
             let r: AkMeshRange = mesh.ranges[j];
             let mat: AkMeshMaterial = lib.materials[r.material];
             let texture: &AkTexture = &lib.textures[mat.texture.index];
-            if len(&texture.levels) == 0 { return buffer<U32>(0); }
+            let solid: Bool = rigid && mat.texture.index == 0;
+            if !solid && len(&texture.levels) == 0 { return buffer<U32>(0); }
             let mut mip: USize = 0;
             while mip+1 < len(&texture.levels) && (texture.levels[mip].width > 256 || texture.levels[mip].height > 256) { mip = mip+1; }
-            let dim: AkTextureLevel = texture.levels[mip];
+            let mut dim: AkTextureLevel = AkTextureLevel(0,1,1);
+            if !solid { dim = texture.levels[mip]; }
+            if dim.width == 0 || dim.height == 0 || dim.width > 4096 || dim.height > 4096 ||
+                (!solid && dim.offset+dim.width*dim.height > len(&texture.pixels)) || len(&words)+3+dim.width*dim.height > 32768000 { return buffer<U32>(0); }
             let table: USize = len(&words);
             resize(&mut words,table+3+dim.width*dim.height);
             words[table] = cast<U32>(dim.width); words[table+1] = cast<U32>(dim.height); words[table+2] = bits(mat.surface.opacity);
-            for k in 0..dim.width*dim.height { words[table+3+k] = texture.pixels[dim.offset+k]; }
+            if rigid {
+                let r_: F32 = sqrt(ak_math_saturate(mat.diffuse.x))/255.0;
+                let g_: F32 = sqrt(ak_math_saturate(mat.diffuse.y))/255.0;
+                let b_: F32 = sqrt(ak_math_saturate(mat.diffuse.z))/255.0;
+                for k in 0..dim.width*dim.height {
+                    let mut p: U32 = 0xffffffff;
+                    if !solid { p = texture.pixels[dim.offset+k]; }
+                    words[table+3+k] = (p & U32(0xff000000)) | ak_texture_byte(cast<F32>(p & U32(255))*r_) |
+                        (ak_texture_byte(cast<F32>((p >> 8) & U32(255))*g_) << 8) |
+                        (ak_texture_byte(cast<F32>((p >> 16) & U32(255))*b_) << 16);
+                }
+            } else {
+                for k in 0..dim.width*dim.height { words[table+3+k] = texture.pixels[dim.offset+k]; }
+            }
             for k in 0..r.count/3 {
                 let t: USize = r.first/3+k;
                 for u in 0..3 { words[4*t+u] = cast<U32>(start)+mesh.indices[t*3+u]*9; }
@@ -184,8 +211,16 @@ native {
     }
 
     fn ak_oct_tree(mesh: &AkMesh, lib: &AkMeshLibrary) -> Buffer<U32> {
-        let key: U64 = mesh.canopy.key;
+        let loader: AkVkLoader = ak_vk_loader();
+        let mut devices: Buffer<Resource<AkVkDevice,ak_vk_device_destroy>> = buffer<Resource<AkVkDevice,ak_vk_device_destroy>>(0);
+        return ak_oct_cached(mesh,lib,mesh.canopy.key,buffer<U32>(0),&loader,&mut devices);
+    }
+
+    // One lazy bake device per cold scene packet. Disk hits need no GPU context.
+    fn ak_oct_cached(mesh: &AkMesh, lib: &AkMeshLibrary, key: U64, prepared: Buffer<U32>,
+        loader: &AkVkLoader, devices: &mut Buffer<Resource<AkVkDevice,ak_vk_device_destroy>>) -> Buffer<U32> {
         let mut path: Buffer<U8> = ak_text_copy(utf8_bytes(".akcache/oct/tge1-"));
+        if len(&prepared) != 0 { path = ak_text_copy(utf8_bytes(".akcache/oct/rigid1-")); }
         ak_text_unsigned(&mut path,key);
         ak_text_append(&mut path,utf8_bytes(".akbc"));
         let file: OsRead = os_file_read(slice(&path,0,len(&path)),373264);
@@ -193,11 +228,20 @@ native {
             let saved: Buffer<U32> = ak_oct_decode(&file.bytes,key);
             if len(&saved) != 0 { return move saved; }
         }
-        let input: Buffer<U32> = ak_oct_tree_input(mesh,lib);
+        let mut input: Buffer<U32> = move prepared;
+        if len(&input) == 0 { input = ak_oct_tree_input(mesh,lib); }
         let mut out: Buffer<U32> = buffer<U32>(0);
         if len(&input) == 0 { return move out; }
         unsafe {
-            let status: AkVkStatus = ak_oct_dispatch(&input,&mut out,len(&mesh.indices)/3,2);
+            if loader.status.result != 0 { return move out; }
+            if len(devices) == 0 {
+                push(devices,ak_vk_device_owner(&loader.api));
+                let opened: AkVkStatus = ak_vk_device_open(&loader.api,resource_get_mut(&mut (*devices)[0]),VkExtent2D(128,128),1,16);
+                if opened.result != 0 { return move out; }
+            }
+            let dev: &AkVkDevice = resource_get(&(*devices)[0]);
+            if dev.logical == ak_vk_null() { return move out; }
+            let status: AkVkStatus = ak_oct_on_device(&loader.api,dev,&input,&mut out,len(&mesh.indices)/3,2);
             if status.result != 0 { return buffer<U32>(0); }
         }
         if os_make_directories(utf8_bytes(".akcache/oct")) == 0 {

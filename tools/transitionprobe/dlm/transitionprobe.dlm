@@ -173,13 +173,29 @@ native {
         a.land.open = true;
         ak_land_preset(&a.doc,&mut a.terrain);
         a.terrain.page = 1;
-        let cell: AkRect = ak_layer_rect(vp,0);
+        let cell: AkRect = ak_paint_header(vp,2);
         let old: U64 = a.doc.live.revision;
-        if !ak_soil_press(&mut a,vp,cell.x+9,cell.y+9) || a.doc.live.revision != old || a.terrain.layer != 4 { return 41; }
-        let plus: AkRect = ak_layer_rect(vp,9);
-        if !ak_soil_press(&mut a,vp,plus.x+4,plus.y+4) || len(&a.doc.live.scene.world.entities[root].terrain.layers) == 0 ||
+        for i in 1..5 {
+            if !ak_paint_press(&mut a,vp,cell.x+9,cell.y+9) || a.doc.live.revision != old || a.terrain.layer != i ||
+                a.terrain.paint_tab != 1 || (a.terrain.paint_pending&(USize(1)<<i)) == 0 ||
+                len(&a.doc.live.scene.world.entities[root].terrain.layers) != 0 { return 41; }
+        }
+        let inspector: AkRect = ak_paint_box(ak_paint_panel(&a.terrain,vp),6,1,3);
+        if !ak_paint_press(&mut a,vp,inspector.x+4,inspector.y+4) || a.doc.live.revision == old ||
+            (a.terrain.paint_pending&16) != 0 || len(&a.doc.live.scene.world.entities[root].terrain.layers) != 1 { return 42; }
+        {
+            let layer: &AkLandLayer = &a.doc.live.scene.world.entities[root].terrain.layers[0];
+            if layer.channel != 4 || layer.repeats != 4 || len(&layer.pixels) != 16384 || len(&layer.pbr) != 49152 { return 42; }
+        }
+        let material_revision: U64 = a.doc.live.revision;
+        let plus: AkRect = ak_paint_box(ak_paint_panel(&a.terrain,vp),5,2,3);
+        if !ak_paint_press(&mut a,vp,plus.x+4,plus.y+4) || a.doc.live.revision == material_revision ||
             a.doc.live.scene.world.entities[root].terrain.layers[0].repeats != 5 { return 42; }
-        if !ak_edit_history(&mut a.doc,false) || a.doc.live.revision != old { return 43; }
+        if !ak_edit_history(&mut a.doc,false) || a.doc.live.revision != material_revision ||
+            len(&a.doc.live.scene.world.entities[root].terrain.layers) != 1 ||
+            a.doc.live.scene.world.entities[root].terrain.layers[0].repeats != 4 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.revision != old ||
+            len(&a.doc.live.scene.world.entities[root].terrain.layers) != 0 { return 43; }
         if !ak_land_scatter_asset(&mut a.doc,utf8_bytes("house.obj")) { return 44; }
         let house: U32 = a.doc.live.scene.world.entities[root].terrain.scatter;
         if house == 0 || !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.entities[root].terrain.scatter != 0 ||

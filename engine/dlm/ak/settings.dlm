@@ -6,31 +6,34 @@ native {
     // Graphics overrides are optional AKSETTINGS 1 fields. The same keys drive the
     // inspector, headless edits and the player. Effects use 0=scene, 1=off, 2=on.
     // FSR also accepts 3..7 for Native AA through Ultra Performance.
-    record AkGraphics repr(C) { configured: Bool; values: Array<U32,53>; }
+    record AkGraphics repr(C) { configured: Bool; values: Array<U32,56>; }
     record AkGraphicsRange repr(C) { low: U32; high: U32; step: U32; }
 
     fn ak_graphics_defaults() -> AkGraphics {
-        return AkGraphics(false,array<Array<U32,53>>(
+        return AkGraphics(false,array<Array<U32,56>>(
             0,1,1,48,1,1,1,801,0,0,4096,0,
             1,256,1,1,1,1,32,0,0,1,2,64,
             0,0,0,128,2,24,1,1,
-            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,9,0));
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,9,0,50,801,0));
     }
 
     fn ak_graphics_key(i: USize) -> Utf8 {
-        let keys: Array<Utf8,53> = array<Array<Utf8,53>>(
+        let keys: Array<Utf8,56> = array<Array<Utf8,56>>(
             "forwardPlus","clustered","volumetrics","volumeSlices","hiZ","meshlets","multiDraw","lodCentiPx",
             "virtualTextures","vramMB","uploadKB","targetFPS","shadows","shadowPages","pcss","contactShadows",
             "shadowCache","localShadows","localFaces","irradianceProbes","reflectionProbes","probeDenoise","probeSpacing","probeBudget",
             "rtShadows","rtReflections","rtgi","rtDistance","rtgiRays","rtgiHistory","restir","svgf",
             "atmosphere","clouds","fog","water","hdr","bloom","gtao","indirect","voxelGI","ssr","fsr","motionBlur",
-            "depthOfField","sharpen","autoExposure","lut","scalePercent","rtSoftShadows","rtPenumbra","shadowPenumbra","textureBC3");
+            "depthOfField","sharpen","autoExposure","lut","scalePercent","rtSoftShadows","rtPenumbra","shadowPenumbra","textureBC3",
+            "terrainDetailM","terrainLodCentiPx","shadowDistanceM");
         return keys[i];
     }
 
     fn ak_graphics_range(i: USize) -> AkGraphicsRange {
         if i == 3 { return AkGraphicsRange(16,64,4); }
-        if i == 7 { return AkGraphicsRange(0,801,25); }
+        if i == 7 || i == 54 { return AkGraphicsRange(0,801,25); }
+        if i == 53 { return AkGraphicsRange(0,8000000,4); }
+        if i == 55 { return AkGraphicsRange(0,32768,16); }
         if i == 42 { return AkGraphicsRange(0,7,1); }
         if i == 8 || (i >= 32 && i < 48) { return AkGraphicsRange(0,2,1); }
         if i == 9 { return AkGraphicsRange(0,8192,64); }
@@ -48,24 +51,25 @@ native {
     }
 
     fn ak_graphics_valid(i: USize, n: U64) -> Bool {
-        if i >= 53 { return false; }
+        if i >= 56 { return false; }
         let r: AkGraphicsRange = ak_graphics_range(i);
         if n < cast<U64>(r.low) || n > cast<U64>(r.high) { return false; }
         if i == 22 { return (n & (n-1)) == 0; }
         if i == 11 { return n == 0 || n >= 15; }
         if i == 48 { return n == 0 || n >= 25; }
+        if i == 55 { return n == 0 || n >= 16; }
         return true;
     }
 
     fn ak_graphics_index(key: Slice<U8>) -> USize {
         if ak_text_equal(key,utf8_bytes("taa")) { return 42; }
-        for i in 0..53 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
-        return 53;
+        for i in 0..56 { if ak_text_equal(key,utf8_bytes(ak_graphics_key(i))) { return i; } }
+        return 56;
     }
 
     fn ak_graphics_same(a: &AkGraphics, b: &AkGraphics) -> Bool {
         if a.configured != b.configured { return false; }
-        if a.configured { for i in 0..53 { if a.values[i] != b.values[i] { return false; } } }
+        if a.configured { for i in 0..56 { if a.values[i] != b.values[i] { return false; } } }
         return true;
     }
 
@@ -105,7 +109,7 @@ native {
         if !is_finite(settings.clock.max_frame_delta) || settings.clock.max_frame_delta <= 0.0 { result.errors = result.errors | 64; }
         if settings.clock.max_steps == 0 { result.errors = result.errors | 128; }
         if settings.graphics.configured {
-            for i in 0..53 {
+            for i in 0..56 {
                 if !ak_graphics_valid(i,cast<U64>(settings.graphics.values[i])) { result.errors = result.errors | 256; }
             }
         }
@@ -222,7 +226,7 @@ native {
         let mut result: AkSettingsLoad = AkSettingsLoad(ak_settings_default(),0,0,zero<AkSettingsReport>());
         let mut pos: USize = 0;
         let mut header: Bool = false;
-        let mut seen: Array<Bool,53> = zero<Array<Bool,53>>();
+        let mut seen: Array<Bool,56> = zero<Array<Bool,56>>();
         while pos < len(text) {
             let from: USize = pos;
             while pos < len(text) && text[pos] != 10 { pos = pos + 1; }
@@ -246,7 +250,7 @@ native {
             let key: AkSettingsRange = ak_settings_trim(text,line.at,eq);
             if key.count >= 9 && ak_text_equal(slice(&text,key.at,9),utf8_bytes("graphics.")) {
                 let i: USize = ak_graphics_index(slice(&text,key.at+9,key.count-9));
-                if i == 53 { continue; }
+                if i == 56 { continue; }
                 let part: AkSettingsRange = ak_settings_trim(text,eq+1,end);
                 let n: AkTextNumber = ak_text_number(slice(&text,part.at,part.count),10);
                 if seen[i] || !n.valid || !ak_graphics_valid(i,n.value) { result.status = -13; return move result; }
@@ -302,7 +306,7 @@ native {
 
     fn ak_graphics_write(output: &mut Buffer<U8>, g: &AkGraphics) -> Unit {
         if !g.configured { return; }
-        for i in 0..53 {
+        for i in 0..56 {
             ak_text_append(output,utf8_bytes("graphics."));
             ak_text_append(output,utf8_bytes(ak_graphics_key(i)));
             ak_settings_write_uint(output,utf8_bytes("="),cast<U64>(g.values[i]));
@@ -338,6 +342,28 @@ native {
         for i in 0..len(path) { if os_path_separator(path[i]) { parent = i + 1; } }
         if parent == 0 && len(path) >= 2 && os_path_separator(U8(92)) && path[1] == 58 { return 2; }
         return parent;
+    }
+
+    // Loose levels in a distributed game can be absent from its project manifest.
+    // Only share the existing game profile for sibling Scenes and Assets folders.
+    fn ak_settings_scene_path(scene: Slice<U8>, assets: Slice<U8>) -> Buffer<U8> {
+        let folder: Slice<U8> = slice(&scene,0,ak_settings_parent(scene));
+        let clean: Buffer<U8> = ak_asset_root(folder);
+        let dir: Slice<U8> = slice(&clean,0,len(&clean));
+        let at: USize = ak_settings_parent(dir);
+        if ak_settings_folded(slice(&dir,at,len(dir)-at),utf8_bytes("scenes")) {
+            let root: Slice<U8> = slice(&dir,0,at);
+            let normalized: Buffer<U8> = ak_asset_root(assets);
+            let base: Slice<U8> = slice(&normalized,0,len(&normalized));
+            if ak_settings_parent(base) == at && ak_text_equal(root,slice(&base,0,at)) &&
+                ak_settings_folded(slice(&base,at,len(base)-at),utf8_bytes("assets")) {
+                let game: Buffer<U8> = ak_asset_join(root,utf8_bytes("project.aksettings"));
+                if os_file_size(slice(&game,0,len(&game))).status == 0 { return move game; }
+            }
+        }
+        let mut path: Buffer<U8> = ak_text_copy(folder);
+        ak_text_append(&mut path,utf8_bytes("project.aksettings"));
+        return move path;
     }
 
     fn ak_settings_save(settings: &AkProjectSettings, path: Slice<U8>) -> I32 {

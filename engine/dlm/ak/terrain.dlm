@@ -17,6 +17,106 @@ native {
         mask: Buffer<U8>; pbr: Buffer<U32>;
     }
 
+    // Keep the first 128² RGB words for thumbnails, CPU rendering and old scenes.
+    // A nonempty extension stores four log2 sides in nibbles, then RGB planes.
+    fn ak_land_hd_code(l: &AkLandLayer) -> U32 {
+        if len(&l.pixels) <= 16384 { return 0; }
+        return l.pixels[16384];
+    }
+
+    fn ak_land_hd_side(code: U32, plane: USize) -> USize {
+        let power: U32 = (code >> cast<U32>(plane*4))&15;
+        if power < 8 || power > 12 { return 0; }
+        return cast<USize>(U32(1) << power);
+    }
+
+    fn ak_land_hd_count(code: U32, count: USize) -> USize {
+        let mut n: USize = 0;
+        for j in 0..count {
+            let side: USize = ak_land_hd_side(code,j);
+            n = n+side*side;
+        }
+        return n;
+    }
+
+    fn ak_land_hd_valid(code: U32, pbr: Bool) -> Bool {
+        if code > 65535 || (!pbr && code > 15) { return false; }
+        for j in 0..4 {
+            if ((code >> cast<U32>(j*4))&15) != 0 && ak_land_hd_side(code,j) == 0 { return false; }
+        }
+        return true;
+    }
+
+    fn ak_land_pixels_valid(l: &AkLandLayer) -> Bool {
+        let code: U32 = ak_land_hd_code(l);
+        if code == 0 { return len(&l.pixels) == 16384; }
+        return ak_land_hd_valid(code,len(&l.pbr) == 49152) && len(&l.pixels) == 16385+ak_land_hd_count(code,4);
+    }
+
+    record AkLandSheet repr(C) {
+        pitch: USize; height: USize; valid: Bool; hd: Bool;
+        side: Array<USize,48>; origin: Array<USize,48>;
+    }
+
+    // Largest-first shelves. A row contains the wrapped top mip and a vertical
+    // stack of smaller mips. Refuse oversized edits before replacing a material.
+    fn ak_land_sheet(t: &AkTerrain, source: &AkTerrain) -> AkLandSheet {
+        let mut plan: AkLandSheet = zero<AkLandSheet>();
+        let mut grid: USize = t.cells+1;
+        let mut big: USize = 0;
+        let mut area: USize = 0;
+        let mut groups: USize = 1;
+        for i in 0..len(&t.layers) {
+            let ch: USize = t.layers[i].channel;
+            if ch >= 12 { return plan; }
+            if ch/4+1 > groups { groups = ch/4+1; }
+            let mut code: U32 = ak_land_hd_code(&t.layers[i]);
+            let mut pbr: Bool = len(&t.layers[i].pbr) != 0;
+            for j in 0..len(&source.layers) {
+                if source.layers[j].channel == ch {
+                    code = ak_land_hd_code(&source.layers[j]);
+                    pbr = len(&source.layers[j].pbr) != 0;
+                    break;
+                }
+            }
+            if code != 0 { plan.hd = true; }
+            for j in 0..4 {
+                if j > 0 && !pbr { break; }
+                let mut size: USize = ak_land_hd_side(code,j);
+                if size == 0 { size = 128; }
+                plan.side[ch*4+j] = size;
+                if big < size { big = size; }
+                area = area+size*size;
+            }
+        }
+        if plan.hd {
+            if area > 68157440 { return plan; }
+            let mut width: USize = grid*groups;
+            if width < big+big/2+4 { width = big+big/2+4; }
+            if area > big*big*2 && width < 3*big+8 { width = 3*big+8; }
+            while width*(16384-grid-1) < area*2 && width < 8192 { width = width*2; }
+            let mut row: USize = grid+1;
+            let mut x: USize = 0;
+            let mut high: USize = 0;
+            let mut size: USize = big;
+            while size >= 128 {
+                for j in 0..48 {
+                    if plan.side[j] != size { continue; }
+                    let w: USize = size+size/2+4;
+                    if x+w > width { x = 0; row = row+high; high = 0; }
+                    if high == 0 { high = size+24; }
+                    plan.origin[j] = row*width+x;
+                    x = x+w;
+                }
+                size = size/2;
+            }
+            plan.pitch = width; plan.height = row+high;
+            if plan.height > 16384 || width > 16384 { return plan; }
+        }
+        plan.valid = true;
+        return plan;
+    }
+
     fn ak_forest_dynamics(nodes: &Buffer<AkLandNode>) -> AkForestDynamics {
         let mut r: AkForestDynamics = zero<AkForestDynamics>();
         for i in 0..len(nodes) {
@@ -93,11 +193,36 @@ native {
         cells: USize; span: F32; seed: U32; heights: Buffer<F32>;
         paint: Buffer<U32>; nodes: Buffer<AkLandNode>; layers: Buffer<AkLandLayer>;
         streaming: Bool; scatter: U32; scatter_generation: U32; palette: Buffer<AkPlantSlot>;
+        // Per paint channel. Low byte = distant repeats (0 disables), next two = fade start in metres.
+        distant: Array<U32,12>;
+        // Per channel. Multiplier, full-detail radius and blend width in metres (8/12/12 bits).
+        close_tiling: Array<U32,12>;
     }
     record AkTerrainPoint repr(C) { p: AkVec3; n: AkVec3; hit: Bool; }
 
+    fn ak_land_distant_valid(d: U32) -> Bool {
+        return d == 0 || ((d&255) <= 64 && (d>>8) > 0 && (d>>8) <= 65535);
+    }
+
+    fn ak_land_close_valid(d: U32) -> Bool {
+        let start: U32 = (d>>8)&4095;
+        return d == 0 || ((d&255) >= 1 && (d&255) <= 64 && start >= 50 && start <= 300 &&
+            (d>>20) >= 1 && (d>>20) <= 300);
+    }
+
+    fn ak_land_close_pack(multiplier: USize, start: USize, width: USize) -> U32 {
+        if multiplier == 1 && start == 100 && width == 50 { return 0; }
+        if multiplier < 1 || multiplier > 64 || start < 50 || start > 300 || width < 1 || width > 300 { return 0; }
+        return cast<U32>(multiplier+start*256+width*1048576);
+    }
+
+    fn ak_land_close_values(d: U32) -> Array<USize,3> {
+        if d == 0 { return array<Array<USize,3>>(1,100,50); }
+        return array<Array<USize,3>>(cast<USize>(d&255),cast<USize>((d>>8)&4095),cast<USize>(d>>20));
+    }
+
     fn ak_terrain_valid(cells: USize, span: F32) -> Bool {
-        return cells >= 4 && cells <= 256 && span >= 1.0 && span <= 16384.0;
+        return cells >= 4 && cells <= 4095 && span >= 1.0 && span <= 16384.0;
     }
 
     fn ak_terrain_generate(cells: USize, span: F32, gain: F32, seed: U32) -> AkTerrain {
@@ -114,7 +239,7 @@ native {
                 h[z*side+x] = gain*((base-0.5)*1.5+0.38*(ridge*ridge-0.5));
             }
         }
-        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0),false,0,0,buffer<AkPlantSlot>(0));
+        return AkTerrain(cells,span,seed,move h,buffer<U32>(0),buffer<AkLandNode>(0),buffer<AkLandLayer>(0),false,0,0,buffer<AkPlantSlot>(0),zero<Array<U32,12>>(),zero<Array<U32,12>>());
     }
 
     fn ak_terrain_copy(t: &AkTerrain) -> AkTerrain {
@@ -132,7 +257,7 @@ native {
         for i in 0..len(&t.layers) {
             push(&mut layers,ak_land_layer_copy(&t.layers[i]));
         }
-        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers,t.streaming,t.scatter,t.scatter_generation,ak_palette_copy(t));
+        return AkTerrain(t.cells,t.span,t.seed,move h,move paint,move nodes,move layers,t.streaming,t.scatter,t.scatter_generation,ak_palette_copy(t),t.distant,t.close_tiling);
     }
 
     fn ak_terrain_at(t: &AkTerrain, x: USize, z: USize) -> AkVec3 {
@@ -478,6 +603,76 @@ native {
         return result;
     }
 
+    record AkPaintFilter repr(C) { enabled: Bool; low: F32; high: F32; min_y: F32; max_y: F32; }
+
+    fn ak_terrain_accept_paint(t: &AkTerrain, i: USize, filter: AkPaintFilter) -> Bool {
+        if !filter.enabled { return true; }
+        if !(t.heights[i] >= filter.low && t.heights[i] <= filter.high) { return false; }
+        if filter.min_y <= 0.0 && filter.max_y >= 1.0 { return true; }
+        let side: USize = t.cells+1;
+        let mut l: USize = i; let mut r: USize = i;
+        let mut a: USize = i; let mut b: USize = i;
+        if i%side != 0 { l = i-1; }
+        if i%side < t.cells { r = i+1; }
+        if i >= side { a = i-side; }
+        if i+side < len(&t.heights) { b = i+side; }
+        let scale: F32 = cast<F32>(t.cells)/t.span;
+        let dx: F32 = (t.heights[r]-t.heights[l])*scale/cast<F32>(r-l);
+        let dz: F32 = (t.heights[b]-t.heights[a])*scale/cast<F32>((b-a)/side);
+        let y: F32 = 1.0/sqrt(1.0+dx*dx+dz*dz);
+        return y >= filter.min_y && y <= filter.max_y;
+    }
+
+    // Channels 1..3 are packed relative to the area left by channels 4..11.
+    // Channel zero fills their remainder. Shift removes just the selected mask.
+    fn ak_terrain_paint_sample(t: &mut AkTerrain, i: USize, layer: USize, w: F32, erase: Bool) -> Bool {
+        if !(w > 0.0 && w <= 1.0) || layer >= 12 || i >= len(&t.heights) ||
+            (len(&t.paint) != 0 && len(&t.paint) != len(&t.heights)) { return false; }
+        if layer >= 4 {
+            let mut found: Bool = false;
+            for j in 0..len(&t.layers) {
+                if t.layers[j].channel == layer && len(&t.layers[j].mask) == len(&t.heights) { found = true; break; }
+            }
+            if !found { return false; }
+        }
+        if erase && layer < 4 {
+            if layer == 0 || i >= len(&t.paint) { return false; }
+            let shift: U32 = cast<U32>((layer-1)*8);
+            let old: U32 = (t.paint[i] >> shift) & 255;
+            let next: U32 = cast<U32>(floor(cast<F32>(old)*(1.0-w)+0.5));
+            if old == next { return false; }
+            t.paint[i] = (t.paint[i] & ~(U32(255) << shift)) | (next << shift);
+            return true;
+        }
+        let mut changed: Bool = false;
+        let mut covered: U32 = 0;
+        let mut total: F32 = 0.0;
+        let mut written: U32 = 0;
+        for j in 0..len(&t.layers) {
+            let l: &mut AkLandLayer = &mut t.layers[j];
+            if l.channel < 4 || i >= len(&l.mask) || (erase && l.channel != layer) { continue; }
+            let old: U32 = cast<U32>(l.mask[i]);
+            covered = covered+old;
+            // Round the cumulative weight to keep all the mask bytes within 255.
+            total = total+cast<F32>(old)*(1.0-w);
+            if !erase && l.channel == layer { total = total+w*255.0; }
+            let mut bytes: U32 = cast<U32>(floor(total+0.5));
+            if bytes > 255 { bytes = 255; }
+            let next: U32 = bytes-written;
+            written = bytes;
+            if old != next { l.mask[i] = cast<U8>(next); changed = true; }
+        }
+        if layer >= 4 || written == 255 { return changed; }
+        let mut old: U32 = 0;
+        if i < len(&t.paint) { old = t.paint[i]; }
+        let under: F32 = ak_math_saturate(1.0-cast<F32>(covered)/255.0);
+        let color: U32 = ak_terrain_tint(old,layer,w/(w+under*(1.0-w)));
+        if color == old { return changed; }
+        if len(&t.paint) == 0 { resize(&mut t.paint,len(&t.heights)); }
+        t.paint[i] = color;
+        return true;
+    }
+
     fn ak_terrain_brush(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32) -> Bool {
         if kind < 1 || kind > 3 || radius > t.span*2.0 { return false; }
         return ak_terrain_stamp(t,kind,x,z,radius,value,0.0,1.0,0,false);
@@ -485,23 +680,37 @@ native {
 
     fn ak_terrain_stamp(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32,
         hardness: F32, opacity: F32, layer: USize, square: Bool) -> Bool {
+        return ak_terrain_stamp_mode(t,kind,x,z,radius,value,hardness,opacity,layer,square,false,zero<AkPaintFilter>());
+    }
+
+    fn ak_terrain_stamp_mode(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32,
+        hardness: F32, opacity: F32, layer: USize, square: Bool, erase: Bool, filter: AkPaintFilter) -> Bool {
+        let seed: U32 = t.seed;
+        let prior: Buffer<F32> = buffer<F32>(0);
+        return ak_terrain_stamp_grid(t,kind,x,z,radius,value,hardness,opacity,layer,square,erase,filter,&prior,zero<AkVec3>(),seed);
+    }
+
+    fn ak_terrain_stamp_grid(t: &mut AkTerrain, kind: U32, x: F32, z: F32, radius: F32, value: F32,
+        hardness: F32, opacity: F32, layer: USize, square: Bool, erase: Bool, filter: AkPaintFilter,
+        prior: &Buffer<F32>, domain: AkVec3, seed: U32) -> Bool {
         if !ak_terrain_valid(t.cells,t.span) || kind < 1 || kind > 5 || !(radius > 0.0 && radius <= 32768.0) ||
             !is_finite(value) || !(hardness >= 0.0 && hardness <= 1.0) || !(opacity > 0.0 && opacity <= 1.0) ||
             !(abs(x) <= t.span*0.5+radius && abs(z) <= t.span*0.5+radius) || layer >= 12 { return false; }
         let side: USize = t.cells+1;
         if len(&t.heights) != side*side || (len(&t.paint) != 0 && len(&t.paint) != side*side) { return false; }
-        if kind == 4 && layer >= 4 {
-            let mut found: Bool = false;
-            for j in 0..len(&t.layers) {
-                if t.layers[j].channel == layer && len(&t.layers[j].mask) == side*side { found = true; }
-            }
-            if !found { return false; }
-        }
         let scale: F32 = cast<F32>(t.cells)/t.span;
         let u: F32 = (x+t.span*0.5)*scale;
         let v: F32 = (z+t.span*0.5)*scale;
         let reach: F32 = radius*scale;
         if !(reach > 0.0) { return false; }
+        // Noise shares one continuous field across the stroke's tiles. Even the
+        // finer octave spans at least two cells, so samples never become white noise.
+        let mut frequency: F32 = 0.0;
+        if kind == 5 {
+            if len(prior) != 0 && len(prior) != len(&t.heights) { return false; }
+            if !(abs(domain.x) <= 4097.0 && abs(domain.z) <= 4097.0) { return false; }
+            frequency = 1.0/ak_geo_max_scalar(4.0,reach*0.75);
+        }
         let l: USize = cast<USize>(ak_math_clamp(floor(u-reach),0.0,cast<F32>(t.cells)));
         let r: USize = cast<USize>(ak_math_clamp(ceil(u+reach),0.0,cast<F32>(t.cells)))+1;
         let a: USize = cast<USize>(ak_math_clamp(floor(v-reach),0.0,cast<F32>(t.cells)));
@@ -534,26 +743,25 @@ native {
                 let fall: F32 = ak_math_saturate((1.0-d)/ak_geo_max_scalar(0.00001,1.0-hardness*hardness));
                 let w: F32 = fall*fall*opacity;
                 if kind == 4 {
-                    if layer < 4 {
-                        if len(&t.paint) == 0 { resize(&mut t.paint,side*side); }
-                        let color: U32 = ak_terrain_tint(t.paint[i],layer,w);
-                        if color != t.paint[i] { changed = true; t.paint[i] = color; }
-                    }
-                    for layer_index in 0..len(&t.layers) {
-                        if len(&t.layers[layer_index].mask) != side*side { continue; }
-                        let prior: U8 = t.layers[layer_index].mask[i];
-                        let mut target: F32 = 0.0;
-                        if layer == t.layers[layer_index].channel { target = 255.0; }
-                        let new_weight: U8 = cast<U8>(floor(cast<F32>(prior)*(F32(1.0)-w)+target*w+0.5));
-                        if new_weight != prior { t.layers[layer_index].mask[i] = new_weight; changed = true; }
-                    }
+                    if ak_terrain_accept_paint(&*t,i,filter) && ak_terrain_paint_sample(t,i,layer,w,erase) { changed = true; }
                 } else {
                     let y: F32 = t.heights[i];
                     let mut delta: F32 = value;
                     if kind == 2 { delta = value-y; }
                     if kind == 3 { delta = (filtered[(j-a)*(r-l)+k-l]-y)*ak_math_saturate(value); }
-                    if kind == 5 { delta = value*(ak_shader_hash(cast<I32>(k),cast<I32>(j),t.seed)*2.0-1.0); }
-                    let h: F32 = ak_math_clamp(y+delta*w,-32768.0,32768.0);
+                    let mut base: F32 = y;
+                    if kind == 5 {
+                        let px: F32 = (domain.x*cast<F32>(t.cells)+cast<F32>(k))*frequency;
+                        let pz: F32 = (domain.z*cast<F32>(t.cells)+cast<F32>(j))*frequency;
+                        delta = value*(ak_shader_fbm(px,pz,seed,2)*2.0-1.0);
+                        // Overlapping dabs keep the strongest coverage relative to
+                        // the surface at mouse-down. A new stroke can add more relief.
+                        if len(prior) != 0 {
+                            base = (*prior)[i];
+                            if abs(delta*w) <= abs(y-base) { continue; }
+                        }
+                    }
+                    let h: F32 = ak_math_clamp(base+delta*w,-32768.0,32768.0);
                     if h != y { t.heights[i] = h; changed = true; }
                 }
             }

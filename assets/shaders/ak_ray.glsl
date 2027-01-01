@@ -106,6 +106,13 @@ float akForestHit(uint m,uint id,vec3 origin,vec3 direction,float nearT,float fa
 
 // A multi-material TreeGen BLAS shares vertices and indices. The optional
 // primitive table selects the exact same material for alpha tests and shading.
+// Geometry 1 follows a prefix in the same index buffer. The primitive
+// number returned by ray query starts at zero in each geometry.
+uint akRtPrimitive(uint m,uint geometry,uint tri) {
+    if (geometry!=0u) tri+=rt[m+17u]>>4u;
+    return tri;
+}
+
 uint akRtMaterial(uint m,uint tri) {
     uint table=rt[m+19u];
     if (table==0u) return m;
@@ -117,8 +124,24 @@ uint akRtMaterial(uint m,uint tri) {
 bool akRtCovered(uint m,uint tri,vec2 xy) {
     uint start=rt[m+2];
     if (start==0u) return true;
+    // Per-image classification, or 16 two-bit microtriangles per primitive.
+    // Only uniform footprints can bypass the exact bilinear test below.
+    uint map=rt[m+16]>>1u;
+    if (map==1u) return true;
+    if (map==2u) return false;
+    if (map>=4u && all(greaterThanEqual(xy,vec2(0))) && xy.x+xy.y<=1.) {
+        vec2 grid=xy*4.;
+        uvec2 cell=uvec2(grid);
+        if (cell.x+cell.y<4u) {
+            vec2 f=fract(grid);
+            uint bit=cell.y*(8u-cell.y)+2u*cell.x+uint(f.x+f.y>1. && cell.x+cell.y<3u);
+            uint state=(rt[map+tri]>>(2u*bit))&3u;
+            if (state==1u) return true;
+            if (state==2u) return false;
+        }
+    }
     vec2 uv=akRtUV(m,akRtTriangle(m,tri),akBary(xy));
-    bool edge=rt[m+16]!=0u;
+    bool edge=(rt[m+16]&1u)!=0u;
     ivec2 size=ivec2(rt[start],rt[start+1]);
     vec2 p=(edge ? clamp(uv,vec2(0),vec2(1)) : fract(uv))*vec2(size)-.5;
     ivec2 a=ivec2(floor(p)),b=a+1;
@@ -148,7 +171,31 @@ float akRayBias(vec3 p) {
     return max(.00035,1.2e-6*max(abs(p.x),max(abs(p.y),abs(p.z))));
 }
 
-float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
+#ifdef AK_FOLIAGE
+// A triangle can retire the entire disk only if every direction reaches
+// its front or back face strictly inside all three edges and the t range.
+// For an edge a,b the signed half-space is dot(cross(a,b),sun). Moving
+// the origin by pad changes the cross product by at most pad*|b-a|.
+bool akInsideSunEdge(vec3 a,vec3 b,vec3 sun,float slope,float pad) {
+    vec3 edge=cross(a,b);
+    return dot(edge,sun)>slope*length(edge)+pad*(1.+slope)*length(b-a);
+}
+
+bool akSunUmbra(vec3 a,vec3 b,vec3 c,vec3 sun,float slope,float pad,float bias,float reach) {
+    vec3 plane=cross(b-a,c-a);
+    float h=dot(a,plane);
+    sun*=sign(h);
+    float scale=length(plane);
+    return abs(h)>(bias+pad)*scale &&
+           (abs(h)+pad*scale)*(1.+slope)<reach*(dot(plane,sun)-slope*scale) &&
+           akInsideSunEdge(a,b,sun,slope,pad) &&
+           akInsideSunEdge(b,c,sun,slope,pad) &&
+           akInsideSunEdge(c,a,sun,slope,pad);
+}
+#endif
+
+float akShadowRay(vec3 p,vec3 n,vec3 d,float distanceToLight,vec3 centre,float cone,out bool umbra) {
+    umbra=false;
 #if !defined(AK_GI_TRACE) && !defined(AK_GI_RESAMPLE)
     if (gl_HelperInvocation) return 1.;
 #endif
@@ -174,7 +221,8 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
             if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
             continue;
         }
-        uint tri=rayQueryGetIntersectionPrimitiveIndexEXT(q,false);
+        uint tri=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,false),
+                               rayQueryGetIntersectionPrimitiveIndexEXT(q,false));
         m=akRtMaterial(m,tri);
         if (!akRtCovered(m,tri,rayQueryGetIntersectionBarycentricsEXT(q,false))) continue;
 #ifndef AK_GI_RESAMPLE
@@ -187,7 +235,38 @@ float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
 #endif
         rayQueryConfirmIntersectionEXT(q);
     }
-    return rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT ? visibility : 0.0;
+    uint hitType=rayQueryGetIntersectionTypeEXT(q,true);
+#ifdef AK_FOLIAGE
+    if (cone>0. && hitType==gl_RayQueryCommittedIntersectionTriangleEXT) {
+        uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
+        uint tri=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,true),
+                               rayQueryGetIntersectionPrimitiveIndexEXT(q,true));
+        m=akRtMaterial(m,tri);
+        // Only fully opaque materials certify a whole primitive. Cutouts,
+        // translucent leaves and procedural hits retain every disk sample.
+        if ((rt[m+2u]==0u || (rt[m+16u]>>1u)==1u) && akRtLeaf(m)==0.) {
+            uvec3 abc=akRtTriangle(m,tri);
+            mat4x3 model=rayQueryGetIntersectionObjectToWorldEXT(q,true);
+            vec3 a=model*vec4(akRtVector(abc.x),1.);
+            vec3 b=model*vec4(akRtVector(abc.y),1.);
+            vec3 c=model*vec4(akRtVector(abc.z),1.);
+            vec3 origin=akRtOrigin(p+n*(1.5*bias));
+            vec3 sun=akRtDirection(centre);
+            // The cosine term moves each ray origin by <= half a bias.
+            // Reserve an additional margin for cell and instance transforms.
+            float pad=.51*bias+4.e-6*(1.+length(p)+length(origin)+length(model[3])+
+                                    max(length(a),max(length(b),length(c))));
+            if (abs(dot(sun,sun)-1.)<.0001)
+                umbra=akSunUmbra(a-origin,b-origin,c-origin,sun,cone*1.001+.00002,pad,bias,reach);
+        }
+    }
+#endif
+    return hitType==gl_RayQueryCommittedIntersectionNoneEXT ? visibility : 0.0;
+}
+
+float akRayVisibility(vec3 p,vec3 n,vec3 d,float distanceToLight) {
+    bool ignored;
+    return akShadowRay(p,n,d,distanceToLight,vec3(0),0.,ignored);
 }
 
 #ifndef AK_OPAQUE_GEOMETRY
@@ -228,14 +307,28 @@ float akSunQuery(vec3 p,vec3 n,vec3 light,float kind) {
 #endif
     for (int i=0;i<samples;i++) {
         float r=.001*float(mrad)*sqrt((float(i)+.5)/float(samples));
-        vis+=akRayVisibility(p,n,normalize(light+r*(dir.x*u+dir.y*v)),akRayRange());
+        bool umbra;
+        vis+=akShadowRay(p,n,normalize(light+r*(dir.x*u+dir.y*v)),akRayRange(),
+                         light,i==0 ? .001*float(mrad) : 0.,umbra);
+        if (umbra) return 0.;
         dir=mat2(-.7373689,.6754903,-.6754903,-.7373689)*dir;
     }
     return vis/float(samples);
 }
 
+// Only the hit record and UVs affect this part of secondary shading.
+// Separate it from all position-, normal-, and view-dependent terms.
+#ifdef AK_GI_TRACE
+struct AkRayMaterial {
+    vec3 base; float metal;
+    vec3 f0; float a;
+    vec3 light;
+};
+AkRayMaterial akRayEvaluate(uint m,vec2 uv) {
+#else
 vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
-    vec3 base=akRtVector(m+4u)*akRtSample(rt[m+2],uv,rt[m+16]!=0u).rgb;
+#endif
+    vec3 base=akRtVector(m+4u)*akRtSample(rt[m+2],uv,(rt[m+16]&1u)!=0u).rgb;
     float metal=uintBitsToFloat(rt[m+7]);
     float rough=clamp(uintBitsToFloat(rt[m+11]),.045,1.0);
     vec3 f0=mix(vec3(.04),base,metal);
@@ -243,6 +336,14 @@ vec3 akRayShade(vec3 p,vec3 n,vec3 view,uint m,vec2 uv) {
     vec3 c=akRtVector(m+8u)*akRtSample(rt[m+3],uv,(rt[m+17]&8u)!=0u).rgb;
     c+=ambient*(1.0-f0)*(1.0-metal)*base;
     float a=rough*rough;
+#ifdef AK_GI_TRACE
+    return AkRayMaterial(base,metal,f0,a,c);
+}
+
+vec3 akRayIlluminate(vec3 p,vec3 n,vec3 view,AkRayMaterial material) {
+    vec3 base=material.base,f0=material.f0,c=material.light;
+    float metal=material.metal,a=material.a;
+#endif
     bool visible=p.z>=akFloat(6u) && p.z<akFloat(7u) &&
         all(lessThan(abs(p.xy),p.z*vec2(akFloat(4u),akFloat(5u))));
     AkLightCursor cur=akLightCursor(p);
@@ -271,29 +372,41 @@ bool akRayReflections() { return (rt[0]&2u)!=0u; }
 
 // Both mesh receivers and the analytic ocean trace in camera-relative
 // coordinates. Return incident radiance and distance, without Fresnel.
-vec4 akTraceReflection(vec3 p,vec3 n,vec3 d) {
+vec4 akTraceReflection(vec3 p,vec3 n,vec3 d,float limit) {
     float bias=akRayBias(p);
-    if (bias>=akRayRange()) return vec4(0);
+    float range=akRayRange();
+    if (!(range>bias)) return vec4(0);
     vec3 origin=p+n*(bias*2.0);
     rayQueryEXT q;
-    rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,akRtOrigin(origin),bias,akRtDirection(d),akRayRange());
-    while (rayQueryProceedEXT(q)) {
-        uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
-        if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
-            vec3 ignored;
-            float endT=akRayRange();
-            if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT)
-                endT=min(endT,rayQueryGetIntersectionTEXT(q,true));
-            float hit=akForestHit(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
-                rayQueryGetIntersectionObjectRayOriginEXT(q,false),rayQueryGetIntersectionObjectRayDirectionEXT(q,false),
-                bias,endT,ignored);
-            if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
-            continue;
+    vec3 worldOrigin=akRtOrigin(origin),worldDirection=akRtDirection(d);
+    // The screen supplies only a tentative upper bound. A nearer hidden
+    // occluder always wins. A hole, culled LOD or failed alpha test can
+    // invalidate the bound, so retry once at the original full range.
+    float reach=limit>bias && limit<range ? limit : range;
+    for (int attempt=0;attempt<2;attempt++) {
+        rayQueryInitializeEXT(q,akScene,gl_RayFlagsNoneEXT,0xff,worldOrigin,bias,worldDirection,reach);
+        while (rayQueryProceedEXT(q)) {
+            uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,false);
+            if (rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionAABBEXT) {
+                vec3 ignored;
+                float endT=reach;
+                if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT)
+                    endT=min(endT,rayQueryGetIntersectionTEXT(q,true));
+                float hit=akForestHit(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+                    rayQueryGetIntersectionObjectRayOriginEXT(q,false),rayQueryGetIntersectionObjectRayDirectionEXT(q,false),
+                    bias,endT,ignored);
+                if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
+                continue;
+            }
+            uint tri=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,false),
+                                   rayQueryGetIntersectionPrimitiveIndexEXT(q,false));
+            if (akCandidate(m,tri,
+                               rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
         }
-        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
-                           rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
+        if (rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT) break;
+        if (reach>=range) return vec4(0);
+        reach=range;
     }
-    if (rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return vec4(0);
     float t=rayQueryGetIntersectionTEXT(q,true);
     uint m=4u*rayQueryGetIntersectionInstanceCustomIndexEXT(q,true);
     vec3 local;
@@ -303,6 +416,7 @@ vec4 akTraceReflection(vec3 p,vec3 n,vec3 d) {
         akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
             rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
     } else {
+        primitive=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,true),primitive);
         m=akRtMaterial(m,primitive);
         uvec3 tri=akRtTriangle(m,primitive);
         vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
@@ -318,6 +432,10 @@ float akReflectionWeight(float t) {
     return 1.0-smoothstep(.87,1.0,t/akRayRange());
 }
 
+#ifdef AK_REFLECTION_SCREEN
+float akGlossyLimit(vec3 p,vec3 n,vec3 d,float rough,float metal);
+#endif
+
 vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao) {
     // Helper lanes supply derivatives at primitive edges. Their colour is
     // discarded, and they must not walk the reflection acceleration structure.
@@ -326,7 +444,11 @@ vec4 akRaySpecular(vec3 p,vec3 normal,vec3 base,float rough,float metal,float ao
     vec3 n=akUnit(normal,view);
     if (dot(n,view)<0.0) n=-n;
     vec3 d=reflect(-view,n);
-    vec4 hit=akTraceReflection(p,n,d);
+    float limit=0.;
+#ifdef AK_REFLECTION_SCREEN
+    limit=akGlossyLimit(p,n,d,rough,metal);
+#endif
+    vec4 hit=akTraceReflection(p,n,d,limit);
     if (hit.a<=0.) return vec4(0);
     vec3 f0=mix(vec3(.04),base,metal);
     vec3 f=mix(f0,max(f0,vec3(1.0-rough)),pow(1.0-clamp(dot(n,view),0.0,1.0),5.0));

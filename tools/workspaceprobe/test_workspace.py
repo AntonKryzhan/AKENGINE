@@ -412,6 +412,36 @@ def landscape(work):
     assert painted != (work / "plain-land.bmp").read_bytes()
 
 
+def loose_graphics(work):
+    root = work / "Loose game"
+    (root / "Scenes").mkdir(parents=True)
+    (root / "Assets").mkdir()
+    level = Path("Scenes/Field.akscene")
+    (root / level).write_text(SCENE, encoding="utf-8")
+    game = root / "project.aksettings"
+    legacy = root / "Scenes/project.aksettings"
+    old = b"AKSETTINGS 1\ngraphics.irradianceProbes=0\n"
+    legacy.write_bytes(old)
+    game.write_bytes(old + b"# game profile\ngraphics.probeBudget=8\n")
+    run(EDITOR, level, "--assets", "./Assets/", "--edit", "graphics.game irradianceProbes 1",
+        "--edit", "graphics.save", cwd=root)
+    assert legacy.read_bytes() == old and b"# game profile\n" in game.read_bytes()
+    assert b"graphics.irradianceProbes=1\n" in game.read_bytes() and b"graphics.probeBudget=8\n" in game.read_bytes()
+
+    def check(assets, enabled, *opts):
+        out = work / "loose.aksettings"
+        out.unlink(missing_ok=True)
+        run(PLAYER, root / level, "--assets", assets, "--renderer", "software", *opts, "--save-settings", out)
+        assert f"graphics.irradianceProbes={enabled}\n".encode() in out.read_bytes()
+
+    check(root / "Assets", 1)
+    check(root / "Assets", 0, "--settings", legacy)
+    (work / "Other/Assets").mkdir(parents=True)
+    check(work / "Other/Assets", 0)
+    game.unlink()
+    check(root / "Assets", 0)
+
+
 def graphics(work):
     root = work / "Graphics"
     project = ["--project", root]
@@ -471,5 +501,6 @@ with tempfile.TemporaryDirectory(prefix="ak-workspace-") as directory:
     landscape(Path(directory))
     texture_import(Path(directory))
     terrain_import(Path(directory))
+    loose_graphics(Path(directory))
     graphics(Path(directory))
 print("Hierarchy, prefabs, rollback, import, streamed textures, graphics profiles, painted terrain, AKPROJECT and multi-scene package passed")

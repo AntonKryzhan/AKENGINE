@@ -520,6 +520,16 @@ native {
         return ak_raster_pbr_sample(lights,p,normal,base,m,basis,lib,gradient,u,v,inv_q,ortho,alpha,&mut guide,&empty,0);
     }
 
+    // Match the G-buffer horizon correction after normal mapping. Ordinary
+    // two-sided meshes still flip their normals for back-side lighting.
+    fn ak_raster_facing(n: AkVec3, view: AkVec3, terrain: Bool) -> AkVec3 {
+        let nv: F32 = ak_geo_dot(n,view);
+        if terrain {
+            if nv < 0.04 { return ak_geo_normalize(ak_geo_add(n,ak_geo_scale(view,0.04-nv)),view); }
+        } else if nv < 0.0 { return ak_geo_scale(n,-1.0); }
+        return n;
+    }
+
     fn ak_raster_pbr_sample(lights: &Buffer<AkRasterLight>, p: AkVec3, normal: AkVec3, base: AkVec3,
         m: AkMeshMaterial, basis: AkRasterBasis, lib: &AkMeshLibrary, gradient: AkRasterGradient,
         u: F64, v: F64, inv_q: F64, ortho: Bool, alpha: &mut F32, guide: &mut AkAkariPixel, decals: &AkDecalSet, tile: USize) -> AkVec3 {
@@ -537,7 +547,7 @@ native {
                 n = ak_geo_normalize(ak_geo_add(ak_geo_scale(xy,m.maps.normal_scale),ak_geo_scale(n,sample.z*2.0-1.0)),n);
             }
         }
-        if ak_geo_dot(n,view) < 0.0 { n = ak_geo_scale(n,-1.0); }
+        n = ak_raster_facing(n,view,m.terrain);
         let rm: AkVec3 = ak_raster_map(lib,m,1,gradient,u,v,inv_q);
         let ao: F32 = 1.0-m.maps.occlusion*(1.0-ak_raster_map(lib,m,2,gradient,u,v,inv_q).x);
         let emission: AkVec3 = ak_raster_product(m.surface.emission,ak_raster_map(lib,m,3,gradient,u,v,inv_q));
@@ -550,7 +560,7 @@ native {
             AkSurfaceSample(tint,emission,m.surface.roughness*rm.y,m.surface.metallic*rm.z,ao,*alpha,zero<AkVec3>()));
         if ak_geo_length_squared(s.tangent) > 0.000000000001 {
             n = ak_shader_normal(ak_geo_normalize(normal,view),basis.tangent,basis.bitangent,s.tangent);
-            if ak_geo_dot(n,view) < 0.0 { n = ak_geo_scale(n,-1.0); }
+            n = ak_raster_facing(n,view,m.terrain);
         }
         if len(&decals.items) != 0 && !ak_material_blends(m.surface) { ak_raster_paint(decals,tile,p,n,lib,&mut s); }
         *alpha = s.opacity;
@@ -799,6 +809,13 @@ native {
     fn ak_raster_mesh_pass(frame: &mut AkFrameBuffer, camera: AkRasterCamera, mesh: &AkMesh,
         object: AkRasterObject, library: &AkMeshLibrary, material: USize,
         lights: &Buffer<AkRasterLight>, vertices: &mut Buffer<AkRasterVertex>, pass_: &mut AkRasterPass) -> Unit {
+        ak_raster_mesh_surface(frame,camera,mesh,object,library,material,lights,vertices,pass_,len(&mesh.patches) != 0);
+    }
+
+    // A compacted terrain subset no longer carries the source patch table.
+    fn ak_raster_mesh_surface(frame: &mut AkFrameBuffer, camera: AkRasterCamera, mesh: &AkMesh,
+        object: AkRasterObject, library: &AkMeshLibrary, material: USize,
+        lights: &Buffer<AkRasterLight>, vertices: &mut Buffer<AkRasterVertex>, pass_: &mut AkRasterPass, terrain: Bool) -> Unit {
         let count: USize = len(&mesh.vertices);
         let use_ranges: Bool = material == 0 && len(&mesh.ranges) != 0;
         let pbr: Bool = use_ranges || material != 0;
@@ -821,6 +838,7 @@ native {
             let b: USize = cast<USize>(mesh.indices[at+1]);
             let c: USize = cast<USize>(mesh.indices[at+2]);
             let mut surface: AkMeshMaterial = library.materials[material];
+            if terrain { surface.terrain = true; }
             if !pbr { surface.diffuse = AkVec3(1.0,1.0,1.0); }
             if use_ranges {
                 if range + 1 < len(&mesh.ranges) && at >= mesh.ranges[range + 1].first { range = range + 1; }
@@ -917,6 +935,28 @@ native {
         return 0;
     }
 
+    // Work in the unrotated, scaled axes of the tile. Rotating the view in
+    // place must not change the refinement radius or include distant hills.
+    fn ak_relief_eye(position: AkVec3, rotation: AkQuat) -> AkVec3 {
+        let inv: AkQuat = AkQuat(-rotation.x,-rotation.y,-rotation.z,rotation.w);
+        return ak_geo_rotate(inv,ak_geo_scale(position,-1.0));
+    }
+
+    fn ak_relief_distance(policy: AkGpuPolicy) -> F32 {
+        if policy.terrain_override { return policy.terrain_range; }
+        return 50.0;
+    }
+
+    fn ak_relief_near(box_: AkAabb, eye: AkVec3, scale: AkVec3, radius: F32) -> Bool {
+        if !(radius > 0.0) { return false; }
+        let d: AkVec3 = ak_geo_subtract(ak_raster_product(ak_geo_center(box_),scale),eye);
+        let e: AkVec3 = ak_raster_product(ak_geo_extents(box_),scale);
+        let x: F32 = ak_geo_max_scalar(0.0,abs(d.x)-abs(e.x));
+        let y: F32 = ak_geo_max_scalar(0.0,abs(d.y)-abs(e.y));
+        let z: F32 = ak_geo_max_scalar(0.0,abs(d.z)-abs(e.z));
+        return x*x+y*y+z*z <= radius*radius;
+    }
+
     // One scratch set per pass. The epoch leaves the lookup table intact
     // between tiles and adjacent patches share transformed edge vertices.
     record AkRasterTerrainSpan repr(C) { level: USize; first: USize; count: USize; }
@@ -937,7 +977,8 @@ native {
             if mapped < work.epoch {
                 mapped = work.epoch | cast<U64>(len(&dst.vertices));
                 work.lookup[src] = mapped;
-                push(&mut dst.vertices,mesh.vertices[src]);
+                if src < len(&mesh.vertices) { push(&mut dst.vertices,mesh.vertices[src]); }
+                else { push(&mut dst.vertices,mesh.relief.vertices[src-len(&mesh.vertices)]); }
             }
             dst.indices[offset+i] = cast<U32>(mapped & U64(0xffffffff));
         }
@@ -952,6 +993,10 @@ native {
         let model_view: AkMat4 = ak_geo_mat_multiply(view,model);
         let mut tolerance: F32 = 1.5;
         if policy.lod_override { tolerance = policy.error_px; }
+        if policy.terrain_override && policy.terrain_error_px >= 0.0 { tolerance = policy.terrain_error_px; }
+        let eye: AkVec3 = ak_relief_eye(object.translation,object.rotation);
+        let radius: F32 = ak_relief_distance(policy);
+        let mut refined: Bool = false;
         resize(&mut work.spans,0);
         let mut total: USize = 0;
         let mut bounds: AkAabb = ak_geo_empty_aabb();
@@ -961,13 +1006,20 @@ native {
             let visibility: U32 = ak_vis_classify(frustum,box_);
             if visibility == 0 { continue; }
             let level: USize = ak_raster_terrain_lod(patch,box_,object.scale,camera,ortho,height,tolerance);
-            if level == 0 && visibility == 1 && patch.begin_block < patch.end_block {
+            let close: Bool = ak_relief_near(patch.bounds,eye,object.scale,radius);
+            if (close || (level == 0 && visibility == 1)) && patch.begin_block < patch.end_block {
                 // A close camera can see just a few cells of a full-resolution patch.
                 for j in patch.begin_block..patch.end_block {
                     let block: AkTerrainBlock = mesh.blocks[j];
                     if ak_vis_classify(frustum,ak_transform_aabb(model_view,block.bounds)) == 0 { continue; }
-                    ak_raster_terrain_span(work,0,block.first,block.count);
-                    total = total+block.count;
+                    if close && block.detail != 0 && ak_relief_near(block.bounds,eye,object.scale,radius) {
+                        ak_raster_terrain_span(work,6,block.fine,block.detail);
+                        total = total+block.detail;
+                        refined = true;
+                    } else {
+                        ak_raster_terrain_span(work,0,block.first,block.count);
+                        total = total+block.count;
+                    }
                     bounds = ak_geo_union(bounds,block.bounds);
                 }
             } else {
@@ -976,14 +1028,16 @@ native {
                 bounds = ak_geo_union(bounds,patch.bounds);
             }
         }
-        if total == len(&mesh.indices) { return false; }
+        if !refined && total == len(&mesh.indices) { return false; }
         resize(&mut dst.vertices,0);
         resize(&mut dst.indices,total);
         resize(&mut dst.ranges,0);
         dst.bounds = bounds;
         if total == 0 { return true; }
         if len(&mesh.ranges) == 1 { push(&mut dst.ranges,AkMeshRange(0,total,mesh.ranges[0].material)); }
-        if len(&work.lookup) < len(&mesh.vertices) { resize(&mut work.lookup,len(&mesh.vertices)); }
+        let mut cap: USize = len(&mesh.vertices);
+        if refined { cap = cap+len(&mesh.relief.vertices); }
+        if len(&work.lookup) < cap { resize(&mut work.lookup,cap); }
         work.epoch = work.epoch+U64(4294967296);
         let mut offset: USize = 0;
         for i in 0..len(&work.spans) {
@@ -991,6 +1045,7 @@ native {
             let first: USize = work.spans[i].first;
             let count: USize = work.spans[i].count;
             if level == 0 { ak_raster_terrain_indices(work,dst,mesh,&mesh.indices,first,count,offset); }
+            else if level == 6 { ak_raster_terrain_indices(work,dst,mesh,&mesh.relief.indices,first,count,offset); }
             else { ak_raster_terrain_indices(work,dst,mesh,&mesh.levels[level-1].indices,first,count,offset); }
             offset = offset+count;
         }
@@ -2124,7 +2179,7 @@ native {
         if !camera.canvas {
             pass_.decals = ak_decal_batch(world,library,camera,pass_.orthographic,false);
             pass_.forward = false; pass_.has_blend = false;
-            ak_raster_geometry(frame,world,camera,library,pass_);
+            ak_raster_geometry_mode(frame,world,camera,library,pass_,!effects);
             if indirect {
                 stamp = ak_prof_draw_end(&mut frame.perf,10,stamp);
                 ak_akari_volume_update(&mut frame.akari.volume,world,camera,library);
@@ -2277,15 +2332,24 @@ native {
 
     fn ak_raster_geometry(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
         pass_: &mut AkRasterPass) -> Unit {
+        ak_raster_geometry_mode(frame,world,camera,library,pass_,false);
+    }
+
+    fn ak_raster_geometry_mode(frame: &mut AkFrameBuffer, world: &AkWorld, camera: AkRasterCamera, library: &AkMeshLibrary,
+        pass_: &mut AkRasterPass, preview: Bool) -> Unit {
         let lights: Buffer<AkRasterLight> = ak_raster_sun(world,camera.position,library);
         let mut vertices: Buffer<AkRasterVertex> = zero<Buffer<AkRasterVertex>>();
         let mut terrain: AkRasterTerrain = zero<AkRasterTerrain>();
         let mut compact: AkMesh = zero<AkMesh>();
         let mut plants: Buffer<AkMesh> = buffer<AkMesh>(0);
         let mut owner: USize = len(&world.entities);
-        // Only tagged meadow projects need this fallback. Covers the first
-        // frame, Vulkan warmup, CPU viewport, camera and asset thumbnails.
+        // During Vulkan warmup and camera thumbnails use the shared TreeGen
+        // LOD even if the scene has no meadow tile. Only meadow roots need
+        // per-instance heightfield projection.
         for k in 0..len(&library.meshes) {
+            if preview && len(&plants) == 0 && library.meshes[k].canopy.key != 0 && len(&library.meshes[k].levels) != 0 {
+                resize(&mut plants,len(&library.meshes));
+            }
             if library.meshes[k].canopy.ground_cover {
                 resize(&mut plants,len(&library.meshes));
                 for i in 0..len(&world.entities) {
@@ -2325,7 +2389,7 @@ native {
             if len(&mesh.patches) != 0 && ak_raster_terrain_select(&mut terrain,&mut compact,mesh,instance.object,
                 frustum,view,camera,pass_.orthographic,frame.height,library.policy) {
                 if len(&compact.indices) != 0 {
-                    ak_raster_mesh_pass(frame,camera,&compact,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+                    ak_raster_mesh_surface(frame,camera,&compact,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_,true);
                 }
                 continue;
             }
@@ -2337,6 +2401,10 @@ native {
                 if !pass_.orthographic { depth = ak_geo_max_scalar(camera.near,eye); }
                 let pixels: F32 = mesh.canopy.height*scale*cast<F32>(frame.height)/(2.0*camera.tangent_y*depth);
                 if pixels < 0.75 { continue; }
+                if preview && !mesh.canopy.ground_cover && pixels >= cast<F32>(frame.height)*mesh.canopy.below[1] {
+                    ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,instance.binding.material,&lights,&mut vertices,pass_);
+                    continue;
+                }
                 let item: &mut AkMesh = &mut plants[instance.binding.mesh];
                 if mesh.canopy.ground_cover {
                     if owner == len(&world.entities) || (!pass_.orthographic && eye > 52.0) { continue; }
@@ -2381,7 +2449,7 @@ native {
                 if j == 0 && ak_raster_terrain_select(&mut terrain,&mut compact,mesh,instance.object,
                     frustum,view,camera,pass_.orthographic,frame.height,library.policy) {
                     if len(&compact.indices) != 0 {
-                        ak_raster_mesh_pass(frame,camera,&compact,instance.object,library,item.binding.material,&lights,&mut vertices,pass_);
+                        ak_raster_mesh_surface(frame,camera,&compact,instance.object,library,item.binding.material,&lights,&mut vertices,pass_,true);
                     }
                 } else {
                     ak_raster_mesh_pass(frame,camera,mesh,instance.object,library,item.binding.material,&lights,&mut vertices,pass_);

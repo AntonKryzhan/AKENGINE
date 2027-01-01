@@ -109,11 +109,87 @@ native {
         return area;
     }
 
+    fn plant_page(page: &Buffer<U32>, start: USize, n: USize, count: USize) -> Bool {
+        let mut next: USize = 0;
+        for j in 0..n {
+            let at: USize = (start+j)*12;
+            if at+12 > len(page) || (page[at+8] | page[at+9]) == 0 || cast<USize>(page[at+10]) != next ||
+                page[at+11] == 0 || page[at+11]%3 != 0 { return false; }
+            for k in 0..8 {
+                let v: F32 = from_bits<F32>(page[at+k]);
+                if !is_finite(v) || (k >= 3 && v < 0.0) { return false; }
+            }
+            next = next+cast<USize>(page[at+11]);
+        }
+        return next == count;
+    }
+
+    // The first child straddles the frustum but has a hole in its middle.
+    // Its two outer strips are off screen. The second child is fully visible.
+    // A box-only implementation or a dead shader branch must fail this probe.
+    fn plant_sparse() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.generation = 1;
+        lib.policy.no_shadows = true;
+        let mut mesh: AkMesh = zero<AkMesh>();
+        mesh.bounds = ak_geo_empty_aabb();
+        mesh.canopy.key = ak_asset_hash(utf8_bytes("vegetationprobe/sparse/v1"),1);
+        mesh.canopy.height = 2.0;
+        mesh.canopy.below[0] = 1.0;
+        let normal: AkVec3 = AkVec3(0.0,0.0,-1.0);
+        for k in 0..3 {
+            let mut x: F32 = 0.0;
+            if k == 0 { x = -100.0; }
+            if k == 1 { x = 100.0; }
+            push(&mut mesh.vertices,AkMeshVertex(AkVec3(x-1.0,0.0,0.0),normal,0.0,0.0));
+            push(&mut mesh.vertices,AkMeshVertex(AkVec3(x,2.0,0.0),normal,0.5,1.0));
+            push(&mut mesh.vertices,AkMeshVertex(AkVec3(x+1.0,0.0,0.0),normal,1.0,0.0));
+        }
+        for j in 0..9 {
+            mesh.bounds = ak_geo_expand(mesh.bounds,mesh.vertices[j].position);
+            push(&mut mesh.canopy.tint,U32(0x7fffffff)); push(&mut mesh.canopy.wind,0);
+        }
+        for i in 0..2048 {
+            let mut base: U32 = 6;
+            if i < 1024 { base = cast<U32>((i%2)*3); }
+            ak_crown_triangle(&mut mesh.indices,base,0,1,2);
+        }
+        push(&mut mesh.ranges,AkMeshRange(0,6144,0));
+        ak_crown_build(&mut mesh);
+        if len(&mesh.canopy.assemblies) != 24 { return false; }
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        let id: AkEntityId = ak_ecs_create(&mut world,buffer<U8>(0));
+        let mut t: AkEulerTransform = zero<AkEulerTransform>();
+        t.position = AkVec3(0.0,0.0,14.0);
+        t.scale = AkVec3(1.0,1.0,1.0);
+        ak_ecs_set_transform(&mut world.entities[0],t);
+        world.entities[0].components = 17;
+        push(&mut lib.bindings,AkMeshBinding(len(&lib.meshes),0));
+        push(&mut lib.meshes,move mesh);
+        let cam: AkRasterCamera = ak_raster_camera(&world,161,97,true);
+        let mut before: AkFrameBuffer = zero<AkFrameBuffer>();
+        let mut after: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut before,161,97) || !ak_frame_resize(&mut after,161,97) { return false; }
+        lib.policy.no_clusters = true;
+        if ak_vk_render_deferred(&mut before,&world,cam,&lib,false).result != 0 { return false; }
+        lib.policy.no_clusters = false;
+        if ak_vk_render_deferred(&mut after,&world,cam,&lib,false).result != 0 { return false; }
+        os_console(utf8_bytes("Sparse assembly triangles before / after: "),false);
+        plant_number(cast<USize>(before.gpu_stats[11])); plant_number(cast<USize>(after.gpu_stats[11]));
+        os_console(utf8_bytes("\n"),false);
+        if before.gpu_stats[11] != 2048 || after.gpu_stats[11] != 1024 ||
+            after.gpu_stats[8] != 2 || after.gpu_stats[9] != 1 { return false; }
+        for i in 0..len(&before.pixels) { if before.pixels[i] != after.pixels[i] { return false; } }
+        return true;
+    }
+
     // Every split replaces one complete material range. A voxel pair must
     // preserve total triangle area even when the two cards differ in size.
     fn plant_crown(mesh: &AkMesh, extra: &mut USize, jobs: &mut USize) -> Bool {
         let nodes: &Buffer<AkCrownCluster> = &mesh.canopy.crown;
         let mut used: USize = 0;
+        let mut row: USize = 0;
         let mut i: USize = 0;
         while i < len(nodes) {
             let n: AkCrownCluster = (*nodes)[i];
@@ -129,14 +205,16 @@ native {
                     node.size >= node.count || node.size%3 != 0 || !ak_geo_valid_aabb(node.bounds) { return false; }
                 next = next+node.count;
                 used = used+node.size;
-                count = count+1;
+                if node.assembly != row || !plant_page(&mesh.canopy.assemblies,row,node.pieces,node.count) ||
+                    !plant_page(&mesh.canopy.assemblies,row+node.pieces,node.proxies,node.size) { return false; }
+                row = row+node.pieces+node.proxies;
+                count = count+node.pieces+node.proxies;
                 if next > span.first+span.count || used > len(&mesh.canopy.reduced) { return false; }
                 let mut area: F64 = 0.0;
                 if n.level == 0 { area = plant_area(mesh,&mesh.indices,node.first,node.count,node.bounds); }
                 else { area = plant_area(mesh,&mesh.levels[n.level-1].indices,node.first,node.count,node.bounds); }
                 if area < 0.0 { return false; }
                 if node.size != 0 {
-                    count = count+1;
                     let reduced: F64 = plant_area(mesh,&mesh.canopy.reduced,node.coarse,node.size,node.bounds);
                     if reduced < 0.0 || !is_finite(node.error) || node.error <= 0.0 { return false; }
                     if n.level != 0 && abs(reduced-area) > area*0.0003+0.000001 { return false; }
@@ -147,18 +225,80 @@ native {
             *extra = *extra+count-1;
             *jobs = *jobs+count;
         }
-        return used == len(&mesh.canopy.reduced);
+        return used == len(&mesh.canopy.reduced) && row*12 == len(&mesh.canopy.assemblies);
+    }
+
+    fn plant_words(a: &Buffer<U32>, b: &Buffer<U32>) -> Bool {
+        if len(a) != len(b) { return false; }
+        for i in 0..len(a) { if (*a)[i] != (*b)[i] { return false; } }
+        return true;
+    }
+
+    fn plant_reload(path: Slice<U8>, bytes: Slice<U8>, tree: &AkGlModel) -> Bool {
+        let reload: AkGlModel = ak_treegen_cached(path,bytes);
+        if reload.status != 0 || reload.mesh.canopy.key != tree.mesh.canopy.key ||
+            !plant_words(&tree.mesh.canopy.tint,&reload.mesh.canopy.tint) ||
+            !plant_words(&tree.mesh.canopy.assemblies,&reload.mesh.canopy.assemblies) ||
+            !plant_words(&tree.mesh.canopy.reduced,&reload.mesh.canopy.reduced) ||
+            len(&reload.materials.images) != len(&tree.materials.images) { return false; }
+        for i in 0..len(&tree.materials.images) {
+            let a: &AkTexture = &tree.materials.images[i];
+            let b: &AkTexture = &reload.materials.images[i];
+            if a.raw != b.raw || a.stamp.a != b.stamp.a || a.stamp.b != b.stamp.b ||
+                len(&a.levels) != len(&b.levels) || !plant_words(&a.pixels,&b.pixels) { return false; }
+        }
+        return true;
+    }
+
+    fn plant_rigid(instances: USize) -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        lib.generation = 1;
+        lib.policy.no_shadows = true;
+        let mut world: AkWorld = zero<AkWorld>();
+        world.post = ak_post_defaults();
+        let mut model: AkMesh = ak_mesh_build(4);
+        let count: USize = len(&model.indices);
+        push(&mut model.ranges,AkMeshRange(0,count,0));
+        let index: USize = len(&lib.meshes);
+        push(&mut lib.meshes,move model);
+        for i in 0..instances {
+            let id: AkEntityId = ak_ecs_create(&mut world,buffer<U8>(0));
+            let mut t: AkEulerTransform = zero<AkEulerTransform>();
+            t.scale = AkVec3(1.0,1.0,1.0);
+            t.position = AkVec3((cast<F32>(i)-0.5*cast<F32>(instances-1))*3.0,0.0,48.0);
+            ak_ecs_set_transform(&mut world.entities[i],t);
+            world.entities[i].components = 17;
+            push(&mut lib.bindings,AkMeshBinding(index,0));
+        }
+        let cam: AkRasterCamera = ak_raster_camera(&world,512,288,true);
+        let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut frame,512,288) { return false; }
+        if ak_vk_render_deferred(&mut frame,&world,cam,&lib,false).result != 0 { return false; }
+        os_console(utf8_bytes("Distant rigid triangles, atlas / mesh: "),false);
+        plant_number(cast<USize>(frame.gpu_stats[11]));
+        let cards: U32 = frame.gpu_stats[11];
+        lib.policy.no_clusters = true;
+        let mut full: AkFrameBuffer = zero<AkFrameBuffer>();
+        if !ak_frame_resize(&mut full,512,288) ||
+            ak_vk_render_deferred(&mut full,&world,cam,&lib,false).result != 0 { return false; }
+        plant_number(cast<USize>(full.gpu_stats[11]));
+        os_console(utf8_bytes("\n"),false);
+        return cards == cast<U32>(instances*2) && full.gpu_stats[11] > cards;
     }
 
     fn main() -> I32 {
         if os_arg_count() != 1 { return 1; }
+        if !plant_sparse() { return 37; }
+        if !plant_rigid(1) || !plant_rigid(5) || !plant_rigid(8) { return 43; }
         let path: Buffer<U8> = os_arg(0);
         let file: OsRead = os_file_read(slice(&path,0,len(&path)),268435456);
         if file.status != 0 || len(&file.bytes) < 10 { return 2; }
         let bytes: Slice<U8> = slice(&file.bytes,0,len(&file.bytes));
         let mut tree: AkGlModel = ak_treegen_load(bytes);
         if tree.status != 0 { plant_number(tree.offset); return 3; }
-        let short: AkGlModel = ak_treegen_load(slice(&bytes,0,len(bytes)-1));
+        let logical: Slice<U8> = slice(&path,0,len(&path));
+        if !plant_reload(logical,bytes,&tree) || !plant_reload(logical,bytes,&tree) { return 42; }
+        let short: AkGlModel = ak_treegen_cached(logical,slice(&bytes,0,len(bytes)-1));
         if short.status == 0 { return 4; }
         let capsules: USize = len(&tree.mesh.canopy.capsules);
         let n: USize = len(&tree.mesh.vertices);
@@ -196,17 +336,33 @@ native {
             push(&mut lib.bindings,AkMeshBinding(slot,0));
         }
         let cam: AkRasterCamera = ak_raster_camera(&world,512,288,true);
-        for j in 0..4 {
+        let mut reference: AkVkMeshCache = zero<AkVkMeshCache>();
+        for j in 0..5 {
             if j == 3 { lib.policy.no_clusters = true; extra = 0; jobs = 0; }
-            let scene: AkVkScene = ak_vk_collect_scene(&world,cam,&lib,true,true,&mut cache);
+            if j == 4 { lib.geometry_epoch = lib.geometry_epoch+1; }
+            let mut eye: AkRasterCamera = cam;
+            eye.position.x = eye.position.x+cast<F64>(j)*0.125;
+            lib.canvas_time = cast<F64>(j)*0.25;
+            let mut scene: AkVkScene = ak_vk_collect_scene(&world,eye,&lib,true,true,&mut cache);
             if scene.status.result != 0 || len(&scene.draws) != len(&lib.meshes[slot].ranges) ||
                 scene.gpu.emits != len(&scene.draws)*(lods+1)+extra || len(&cache.plants) != 1 ||
                 cast<USize>(scene.gpu.words[3109]) != jobs { return 8; }
             if len(&cache.plants[0].blocks) != 93312 { return 9; }
             if j == 1 && len(&scene.vertices) != 0 { return 10; }
             let packed: USize = 2*(n+len(&lib.meshes[slot].canopy.splats));
-            if j == 2 && packed >= 8192 && packed <= 8388608 && len(&cache.plants[0].attributes) != packed { return 36; }
+            // Force repacking in the reference slot with the same view and mesh history.
+            let check: AkVkScene = ak_vk_collect_scene(&world,eye,&lib,true,true,&mut reference);
+            if check.status.result != 0 || check.host_reused != 0 || len(&scene.gpu.words) != len(&check.gpu.words) { return 36; }
+            for k in 0..len(&scene.gpu.words) {
+                if scene.gpu.words[k] != check.gpu.words[k] { return 38; }
+            }
+            if j == 0 || j == 4 {
+                if scene.host_reused != 0 { return 39; }
+            } else if scene.host_reused < packed+len(&cache.plants[0].blocks) { return 40; }
+            reference.ready = check.keep_meshes;
             cache.ready = scene.keep_meshes;
+            ak_vk_return_packet(&mut cache,&mut scene);
+            if len(&scene.gpu.words) != 0 || len(&cache.host.words) != len(&check.gpu.words) { return 41; }
         }
         lib.policy.no_clusters = false;
         let blocks: &Buffer<U32> = &cache.plants[0].blocks;

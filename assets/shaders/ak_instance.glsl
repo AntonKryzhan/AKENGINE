@@ -16,6 +16,7 @@ vec4 jointColumn(uint p) {
     return uintBitsToFloat(uvec4(data[p],data[p+1],data[p+2],data[p+3]));
 }
 
+#ifndef AK_MEADOW_MESH
 #ifdef AK_RT_SKIN
 void skinVertex(uint descriptor, uint vertex, inout vec3 p, inout vec3 n) {
     uint row = data[1] + descriptor;
@@ -100,4 +101,5 @@ void instanceTransform(uint at, inout vec3 p, inout vec3 n) {
     float d = dot(n,n);
     n = d > 1e-12 ? n*inversesqrt(d) : vec3(0,1,0);
 }
+#endif
 #endif

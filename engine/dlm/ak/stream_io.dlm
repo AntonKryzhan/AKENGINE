@@ -6,9 +6,9 @@ import ak.image_png
 import ak.mesh_opt
 import ak.mesh_lod
 import ak.gltf
+import ak.mesh_cache
 
 native {
-    record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; }
     record AkDecodedAsset repr(C) {
         gl: AkGlMaterials; gl_cost: AkGlCost;
         order: AkMeshOrder;
@@ -22,7 +22,7 @@ native {
         kind: U32; format: U32; probe: Bool; header: Bool; overrides: Bool;
     }
     record AkStreamResult repr(C) {
-        transfer: AkStreamTransfer; decoded: AkDecodedAsset; resident: U64;
+        transfer: AkStreamTransfer; decoded: AkDecodedAsset; resident: U64; pending: AkImportWrite;
         read: USize; error_at: USize; status: I32;
     }
     record AkStreamFlight repr(C) { result: Receiver<AkStreamResult>; task: Task<Bool>; }
@@ -86,17 +86,6 @@ native {
         return ak_texture_import(move image,&linear,raw,normal,options);
     }
 
-    fn ak_stream_choose_order(mesh: &mut AkMesh, order: &mut AkMeshOrder, original: Bool) -> Unit {
-        if original == order.original || len(&order.indices) == 0 { return; }
-        let indices: Buffer<U32> = move mesh.indices;
-        let clusters: Buffer<AkMeshlet> = move mesh.meshlets;
-        mesh.indices = move order.indices;
-        mesh.meshlets = move order.meshlets;
-        order.indices = move indices;
-        order.meshlets = move clusters;
-        order.original = original;
-    }
-
     fn ak_stream_prepare_mesh(mesh: &mut AkMesh, order: &mut AkMeshOrder, keep_original: Bool) -> Unit {
         if len(&mesh.rig.weights) != 0 || len(&mesh.patches) != 0 { return; }
         if mesh.canopy.key != 0 { ak_mesh_partition(mesh); return; }
@@ -127,7 +116,7 @@ native {
         size = size+len(&mesh.canopy.tint)*8+len(&mesh.canopy.capsules)*size_of<AkPlantCapsule>();
         size = size+len(&mesh.canopy.meadow)*size_of<AkMeadowCluster>();
         size = size+len(&mesh.canopy.crown)*size_of<AkCrownCluster>()+len(&mesh.canopy.reduced)*4+
-            len(&mesh.canopy.splats)*size_of<AkCrownVertex>();
+            len(&mesh.canopy.splats)*size_of<AkCrownVertex>()+len(&mesh.canopy.assemblies)*4;
         size = size+ak_gl_rig_size(&mesh.rig);
         for i in 0..len(&mesh.levels) {
             let lod: &AkMeshLod = &mesh.levels[i];
@@ -141,7 +130,7 @@ native {
     fn ak_stream_material_size(file: &AkMtlData) -> U64 {
         let mut size: USize = len(&file.entries)*size_of<AkMtlEntry>();
         for i in 0..len(&file.entries) {
-            size = size+len(&file.entries[i].name)+len(&file.entries[i].texture);
+            size = size+len(&file.entries[i].name)+len(&file.entries[i].texture)+len(&file.entries[i].normal)+len(&file.entries[i].orm);
         }
         return cast<U64>(size);
     }
@@ -151,17 +140,26 @@ native {
         if result.transfer.kind == 1 {
             let mut model: AkObjModel = zero<AkObjModel>();
             let mut extra: USize = 0;
+            let mut cache: AkMeshCache = ak_mesh_cache_open(input,&result.transfer.path,result.transfer.offset,
+                &result.transfer.logical,result.transfer.overrides);
+            let mut eligible: Bool = len(&result.transfer.logical) == 0;
+            let mut hit: Bool = false;
             if len(&result.transfer.logical) != 0 {
                 let mut source: AkAssetSource = ak_asset_source_open(slice(&result.transfer.root,0,len(&result.transfer.root)),
                     slice(&result.transfer.package_path,0,len(&result.transfer.package_path)));
-                let gl: AkGlModel = ak_gl_load_mode(&mut source,slice(&result.transfer.logical,0,len(&result.transfer.logical)),input,true);
+                let gl: AkGlModel = ak_gl_load_prepared(&mut source,slice(&result.transfer.logical,0,len(&result.transfer.logical)),
+                    input,true,&mut result.pending,true,&mut cache.model.mesh,&mut eligible);
                 if gl.status != 0 { result.status = gl.status; result.error_at = gl.offset; return; }
+                hit = eligible && cache.model.valid && len(&gl.mesh.meshlets) != 0;
                 model.mesh = move gl.mesh;
                 model.valid = true;
                 extra = gl.materials.bytes+len(&gl.materials.entries)*size_of<AkMeshMaterial>();
                 extra = extra+len(&gl.materials.refs)*size_of<AkGlMapRef>();
                 for i in 0..len(&gl.materials.refs) { extra = extra+len(&gl.materials.refs[i].path); }
                 result.decoded.gl = move gl.materials;
+            } else if cache.model.valid {
+                model = ak_mesh_cache_take(&mut cache);
+                hit = true;
             } else { model = ak_obj_parse(input); }
             if !model.valid || !ak_mesh_validate(&model.mesh,len(&model.names)+1+len(&result.decoded.gl.entries)) {
                 result.status = -15;
@@ -169,7 +167,14 @@ native {
                 return;
             }
             let keep: Bool = result.transfer.overrides || len(&model.libraries) != 0 || extra != 0;
-            ak_stream_prepare_mesh(&mut model.mesh,&mut result.decoded.order,keep);
+            if hit {
+                result.decoded.order = move cache.order;
+            } else {
+                ak_stream_prepare_mesh(&mut model.mesh,&mut result.decoded.order,keep);
+                if eligible && len(&cache.path) != 0 {
+                    ak_mesh_cache_save(&cache,&model,&result.decoded.order,&mut result.pending);
+                }
+            }
             for i in 0..len(&model.mesh.ranges) {
                 push(&mut result.decoded.sections,model.mesh.ranges[i].material);
             }
@@ -180,8 +185,9 @@ native {
             let linear: Array<F32,256> = ak_texture_linear();
             let options: AkTextureImport = ak_texture_read_side(&result.transfer.options);
             result.decoded.gl_cost.encoded = len(input);
-            let texture: AkTexture = ak_gl_prepare_image(ak_gl_bitmap(input),result.transfer.gl_usage,options,&linear,
-                &mut result.decoded.gl_cost,268435456);
+            let texture: AkTexture = ak_gl_map_import(slice(&result.transfer.logical,0,len(&result.transfer.logical)),
+                input,result.transfer.gl_usage,options,&linear,
+                &mut result.decoded.gl_cost,268435456,&mut result.pending);
             if len(&texture.levels) == 0 { result.status = -43; return; }
             result.resident = cast<U64>(result.decoded.gl_cost.bytes);
             result.decoded.texture = move texture;

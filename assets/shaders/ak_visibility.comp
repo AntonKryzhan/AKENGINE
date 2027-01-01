@@ -112,8 +112,9 @@ bool hidden(vec3 p, vec3 e, vec2 tangent) {
     vec2 lo = min(a/z,a/(p.z+e.z));
     vec2 hi = max(b/z,b/(p.z+e.z));
     vec2 pad = 2.1 / vec2(work.width,work.height);
-    ivec2 first = ivec2(clamp(floor((lo+1.0-pad)*vec2(64,48)),vec2(0),vec2(127,95)));
-    ivec2 last = ivec2(clamp(floor((hi+1.0+pad)*vec2(64,48)),vec2(0),vec2(127,95)));
+    ivec2 fineLo = ivec2(clamp(floor((lo+1.0-pad)*vec2(128,96)),vec2(0),vec2(255,191)));
+    ivec2 fineHi = ivec2(clamp(floor((hi+1.0+pad)*vec2(128,96)),vec2(0),vec2(255,191)));
+    ivec2 first = fineLo/2, last = fineHi/2;
     uint base = word(3112);
     int width = 128;
     for (int level=0; level<3 && max(last.x-first.x,last.y-first.y)>3; ++level) {
@@ -125,9 +126,33 @@ bool hidden(vec3 p, vec3 e, vec2 tangent) {
     float nearest = scalar(3116) + scalar(3117)/z;
     if (word(3115)!=0u) nearest = -nearest;
     nearest -= 0.000032;
-    for (int y=first.y;y<=last.y;++y)
-        for (int x=first.x;x<=last.x;++x)
-            if (!(scalar(base+uint(y*width+x))<nearest)) return false;
+    // Phase 1 tests whole tiles. A failed interior tile proves we cannot
+    // cull. Only a failed boundary can benefit from a second test.
+    int scale = 256/width;
+    bool uncertain = false;
+    for (int y=first.y;y<=last.y;++y) {
+        for (int x=first.x;x<=last.x;++x) {
+            if (scalar(base+uint(y*width+x))<nearest) continue;
+            ivec2 a = ivec2(x,y)*scale;
+            if (all(greaterThanEqual(a,fineLo)) && all(lessThanEqual(a+scale-1,fineHi))) return false;
+            uncertain = true;
+        }
+    }
+    if (!uncertain) return true;
+
+    // Phase 2 clips to the projected footprint. Re-test against the next
+    // finer depth with a bounded cost. Every cell must independently pass.
+    int child = width*2;
+    ivec2 from = fineLo/(scale/2), to = fineHi/(scale/2);
+    if ((to.x-from.x+1)*(to.y-from.y+1)>48) return false;
+    uint start;
+    if (child==256) {
+        start = word(word(3112)+16320u);
+        if (start==0u) return false;
+    } else start = data[1]+base-uint(child*child*3/4);
+    for (int y=from.y;y<=to.y;++y)
+        for (int x=from.x;x<=to.x;++x)
+            if (!(uintBitsToFloat(data[start+uint(y*child+x)])<nearest)) return false;
     return true;
 }
 
@@ -143,12 +168,18 @@ uint classify(uint at, uint meta, vec2 tangent) {
     float r = scalar(at+7);
     vec3 scale = abs(vector3(at+8));
     vec3 e = vec3(r);
-    if (word(meta+6)==1u) e = worldExtent(vec4(vector3(at),scalar(at+3)),vector3(meta+8)*scale);
+    if (word(meta+6)==1u || word(meta+6)==5u) e = worldExtent(vec4(vector3(at),scalar(at+3)),vector3(meta+8)*scale);
     else if (word(meta+6)==4u) e += vec3(length(scale)*max(.21,scalar(meta+4u)));
     else if (word(meta+6)>=2u) e += vec3(length(scale)*0.21);
     uint rejected = rejectBox(p,e,tangent);
     if (rejected!=0u) return rejected;
     uint levels = word(meta+2);
+    // The final slot of a rigid atlas batch is a proxy only for rows with
+    // a validated octahedral descriptor. Other rows retain normal mesh LOD.
+    if (word(meta+6)==5u) {
+        --levels;
+        if ((word(at+15u)&0x80000000u)!=0u) return levels>=3u ? levels+2u : levels;
+    }
     if (word(meta+6)==4u) {
         uint tree=word(at+15u)&0x7fffffffu;
         if(word(tree+13u)!=0u) {
@@ -186,22 +217,32 @@ uint classify(uint at, uint meta, vec2 tangent) {
         uint chosen=0u;
         // Stagger the transitions of neighbouring crowns without temporal noise.
         uint hash=(word(at+11u)>>8u)*2654435761u;
-        float retain=1.62+.20*float(hash>>24u)/255.;
+        float phase=float(hash>>24u)/255.;
+        float retain=1.62+.20*phase;
         bool adaptive=(word(at+11u)&2u)!=0u;
-        // Keep the authored screen-fraction caps for large projections. A
-        // smaller internal target can cross a tier earlier, within one step.
+        // Preserve the authored close view. At smaller sizes spend the
+        // adjustable pixel budget on earlier reductions instead of forcing
+        // the same high tier on every camera with a budget above 1.25 px.
+        float relief=adaptive ? smoothstep(1.25,4.,budget) : 0.;
         if (adaptive) {
             float quality=clamp(float(work.height)/(720.*budget),.80,1.);
             retain*=mix(quality,1.,smoothstep(.18,.36,coverage));
+            retain=mix(retain,1.+.12*phase,relief*(1.-smoothstep(.105,.32,coverage)));
         }
         for(uint k=1u;k<realLevels;++k) if(coverage*retain<=scalar(tree+16u+k)) chosen=k;
-        float cutoff=min(.016,scalar(tree+15u+realLevels)*.35);
-        // The existing 81-view atlas has 48x48 texels per view. Reserve
-        // a filtering margin and never use it on mirrored or stretched trees.
+        float last=scalar(tree+15u+realLevels);
+        float cutoff=min(.016,last*.35);
         float pixelLimit=min(19.,18.*budget);
         if (adaptive && scalar(tree+3u)>=3.) {
-            cutoff=min(.042,scalar(tree+15u+realLevels)*.48);
+            cutoff=min(.042,last*.48);
             pixelLimit=min(31.,20.*budget);
+        }
+        // Cull by the entire projected quad, including broad, low shrubs.
+        // The 9x9 octahedral atlas provides 48 texels per view. Only enlarge
+        // its range if the complete proxy retains a filtering margin.
+        if (relief>0. && length(vector3(meta+8u))*2.08*px<=(35.+6.*phase)) {
+            cutoff=max(cutoff,min(.055,last*(.35+.53*relief)));
+            pixelLimit=max(pixelLimit,18.+21.*relief);
         }
         if(levels>realLevels && coverage<=cutoff && coverage*float(work.height)<=pixelLimit &&
            all(greaterThan(vector3(at+8),vec3(.0001))) &&
@@ -335,6 +376,40 @@ bool visibleMeadow(uint at,uint job,vec2 tangent) {
     return rejectBox(p,extent,tangent)==0u;
 }
 
+// All copies of this species share the same occupancy page. The parent owns
+// the LOD decision; these tests may only remove an entirely hidden span.
+bool visibleCrown(uint row, vec4 q, vec3 scale, vec3 origin, vec2 tangent) {
+    vec3 center=vector3(row);
+    vec3 extent=vector3(row+4u);
+    vec3 pad=vec3(scalar(row+3u),scalar(row+7u),scalar(row+3u));
+    vec3 p=rotate(q,center*scale)+origin;
+    vec3 e=worldExtent(q,(extent+pad)*scale);
+    if (rejectBox(p,e,tangent)!=0u) return false;
+    float nearZ=p.z-e.z;
+    bool inside=nearZ>=scalar(6u) && p.z+e.z<=scalar(7u) &&
+                all(lessThanEqual(abs(p.xy)+e.xy,nearZ*tangent));
+    // Interior spans without occluders require no voxel tests. Also skip
+    // refinement if a child is already smaller than one base Hi-Z tile.
+    if (inside && (word(1u)==0u || all(lessThan(e.xy,nearZ*tangent/vec2(128,96))))) return true;
+
+    uvec2 mask=uvec2(word(row+8u),word(row+9u));
+    vec3 cell=extent*.25;
+    vec3 radius=worldExtent(q,(cell+pad)*scale);
+    // Four cells per axis. Rotate the complete local cell after applying
+    // signed scale. Each occupied cell includes the full gust envelope.
+    for (uint k=0u;k<2u;++k) {
+        uint bits=mask[k];
+        while (bits!=0u) {
+            uint index=k*32u+uint(findLSB(bits));
+            vec3 xyz=vec3(index&3u,(index>>2u)&3u,index>>4u);
+            vec3 c=center+cell*(xyz*2.-3.);
+            if (rejectBox(rotate(q,c*scale)+origin,radius,tangent)==0u) return true;
+            bits&=bits-1u;
+        }
+    }
+    return false;
+}
+
 bool visibleCluster(uint at, uint job, vec2 tangent) {
     uint kind=word(job+10u);
     if (kind>=3u) return visibleMeadow(at,job,tangent);
@@ -355,6 +430,8 @@ bool visibleCluster(uint at, uint job, vec2 tangent) {
                 abs(delta)*pixels*length(vec3(abs(p.xy)+e.xy,closest))<=budget*closest*closest;
             if (coarse!=(delta<0.)) return false;
         }
+        uint row=word(job+19u);
+        if (row!=0u) return visibleCrown(row,q,scale,vector3(at+4u),tangent);
     }
     return rejectBox(p,e,tangent)==0u;
 }
@@ -366,6 +443,11 @@ void command(uint job, uint count, uint checks) {
     data[dst+2] = word(job+6);
     data[dst+3] = word(job+8);
     data[dst+4] = (work.phase==3u) ? word(job+5) : 0u;
+    // Indirect mesh grid X and Z are immutable. Replace Y even for empty
+    // runs to prevent stale instances when crossing a tier or frustum.
+    uint kind=word(job+10u);
+    if (kind>=3u && kind<=6u && word(job+19u)!=0u)
+        data[data[1]+word(job+19u)+1u]=count;
     if (checks!=0u) {
         atomicAdd(data[data[1]+3104],checks);
         if (checks>count) atomicAdd(data[data[1]+3105],checks-count);
@@ -388,9 +470,15 @@ void emitTerrain(uint lane, uint job, vec2 tangent) {
     float closest=max(scalar(6u),p.z-e.z);
     float offAxis=(length(p.xy)+length(e.xy))/closest;
     float px=0.5*float(work.height)*sqrt(1.0+offAxis*offAxis)*max(abs(scalar(at+9u)),0.000001)/(tangent.y*closest);
-    float budget=scalar(3113u);
-    uint level=0u;
-    if (rejected==0u && budget>0.0 && (word(at+11u)&1u)==0u) {
+    // The exact level never needs an error bound. Its slot holds the
+    // terrain-only threshold, with a negative value inheriting global LOD.
+    float terrainBudget=scalar(at+21u);
+    float budget=terrainBudget>=0.0 ? terrainBudget : scalar(3113u);
+    // The shadow producer locks this patch to the same camera level.
+    // Unlocked patches still use the independent GPU screen-error test.
+    uint flags=word(at+11u);
+    uint level=(flags>>1u)&7u;
+    if (rejected==0u && budget>0.0 && (flags&1u)==0u) {
         for (uint k=1u;k<word(job+6u);++k) {
             uint candidate=at+19u+3u*k;
             if (word(candidate+1u)!=0u && scalar(candidate+2u)*px<=budget) level=k;
@@ -588,6 +676,52 @@ void emitDraw(uint lane, uint group, vec2 tangent) {
 
 #endif
 
+// A mapped tile owns either 64 singleton jobs or four 16-lane lists.
+// Every job keeps its own LOD decision, visibility list and indirect slot.
+// The top bit of first tags a map, so unmapped callers still use job IDs.
+void emitGroup(uint lane, vec2 tangent) {
+    uint entry=work.first+gl_WorkGroupID.x;
+    if ((entry&0x80000000u)!=0u) entry=word(entry&0x7fffffffu);
+    if ((entry&0xc0000000u)==0u) {
+        emitDraw(lane,entry,tangent);
+        return;
+    }
+    bool single=(entry&0x80000000u)!=0u;
+    uint tile=single ? lane : lane>>4u;
+    uint local=single ? 0u : lane&15u;
+    bool valid=tile<=((entry>>24u)&63u);
+    uint job=word(3114u)+20u*((entry&0xffffffu)+tile);
+    uint source=0u;
+    bool test=false, keep=false;
+    if (valid && local<word(job+1u)) {
+        uint choices=word(job+2u);
+        source=word(job)+local*16u;
+        bool selected=word(job+11u)!=0u ?
+            (word(choices)&(1u<<local))!=0u : word(choices+local)==word(job+9u);
+        test=selected && word(job+10u)!=0u;
+        keep=selected && (!test || visibleCluster(source,job,tangent));
+    }
+    if (single) {
+        if (valid) {
+            if (keep) data[data[1]+word(job+4u)]=source;
+            command(job,uint(keep),uint(test));
+        }
+        return;
+    }
+    // Synchronize the tail lanes too. Preserve ascending IDs even on
+    // devices whose subgroups do not follow the local invocation index.
+    masks[lane]=uint(keep)|(uint(test)<<1u);
+    barrier();
+    if (!valid || local!=0u) return;
+    uint list=data[1]+word(job+4u), count=0u, checks=0u;
+    for (uint i=0u;i<word(job+1u);++i) {
+        uint flags=masks[lane+i];
+        checks+=flags>>1u;
+        if ((flags&1u)!=0u) data[list+count++]=source+i*16u;
+    }
+    command(job,count,checks);
+}
+
 void main() {
     uint lane = gl_LocalInvocationID.x;
 #ifdef AK_VIS_WAVE
@@ -599,11 +733,11 @@ void main() {
 #endif
     vec2 tangent = vec2(scalar(4),scalar(5));
 #ifdef AK_DLM_EMIT_ONLY
-    emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);
+    emitGroup(lane,tangent);
 #else
     if (work.phase==0u) {
         lightBins(lane,gl_WorkGroupID.xy,tangent);
     } else if (work.phase==1u) selectLod(lane,work.first+gl_WorkGroupID.x,tangent);
-    else emitDraw(lane,work.first+gl_WorkGroupID.x,tangent);
+    else emitGroup(lane,tangent);
 #endif
 }

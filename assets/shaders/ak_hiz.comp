@@ -10,14 +10,27 @@ void main() {
     uvec2 tile = gl_WorkGroupID.xy*8u+uvec2(lane%8u,lane/8u);
     uvec2 size = uvec2(work.width,work.height);
     // Floor/ceil overlap keeps boundary pixels conservative at odd resolutions.
-    uvec2 lo = tile*size/uvec2(128,96);
-    uvec2 hi = ((tile+1u)*size+uvec2(127,95))/uvec2(128,96);
     float signZ = data[data[1]+3115]!=0u ? -1.0 : 1.0;
-    float z = -1.0;
-    for (uint y=lo.y;y<hi.y;++y)
-        for (uint x=lo.x;x<hi.x;++x)
-            z = max(z,signZ*texelFetch(cameraDepth,ivec2(x,y),0).r);
     uint base = data[1]+data[data[1]+3112];
+    if (all(equal(tile,uvec2(0)))) data[base+16320u]=work.first;
+    // One seed-depth reduction supplies both phases. No previous-frame
+    // depth is trusted, including on camera cuts and world rebases.
+    uint side = work.first!=0u ? 2u : 1u;
+    uvec2 grid = uvec2(128,96)*side;
+    float z = -1.0;
+    for (uint j=0u;j<side*side;++j) {
+        uvec2 cell = tile*side+uvec2(j&1u,j>>1u);
+        uvec2 lo = cell*size/grid;
+        uvec2 hi = ((cell+1u)*size+grid-1u)/grid;
+        float child = -1.0;
+        for (uint y=lo.y;y<hi.y;++y)
+            for (uint x=lo.x;x<hi.x;++x) {
+                float v = signZ*texelFetch(cameraDepth,ivec2(x,y),0).r;
+                child = max(child,isnan(v) ? 1.0 : v);
+            }
+        if (work.first!=0u) data[work.first+cell.y*256u+cell.x]=floatBitsToUint(child);
+        z = max(z,child);
+    }
     data[base+tile.y*128u+tile.x]=floatBitsToUint(z);
     levelZ[lane]=z;
     barrier();

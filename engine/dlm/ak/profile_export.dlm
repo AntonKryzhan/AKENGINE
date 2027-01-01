@@ -274,6 +274,10 @@ native {
         ak_prof_field(out,"rtTlas",cast<U64>(rt.tlas));
         ak_prof_field(out,"rtBytes",rt.bytes);
         ak_prof_field(out,"rtUploadBytes",rt.upload);
+        ak_prof_field(out,"rtMeasuredBlas",cast<U64>(rt.measured_blas));
+        ak_prof_field(out,"rtCompactedBlas",cast<U64>(rt.compact_blas));
+        ak_prof_field(out,"rtCompactSavedBytes",rt.saved_blas);
+        ak_prof_field(out,"rtRetiringBytes",rt.retiring);
         ak_prof_field(out,"rtGiWidth",cast<U64>(rt.gi.width));
         ak_prof_field(out,"rtGiHeight",cast<U64>(rt.gi.height));
         ak_prof_field(out,"rtGiRays",cast<U64>(rt.gi.samples));
@@ -332,7 +336,14 @@ native {
         ak_prof_field(out,"waveVisibility",cast<U64>(v.wave));
         ak_prof_field(out,"countedCalls",cast<U64>(v.counted_calls));
         ak_prof_field(out,"countedSlots",cast<U64>(v.counted_slots));
+        ak_prof_field(out,"meshGrassRuns",cast<U64>(v.mesh_runs));
+        ak_prof_field(out,"emitJobs",cast<U64>(v.emit_jobs));
+        ak_prof_field(out,"emitGroups",cast<U64>(v.emit_groups));
+        ak_prof_field(out,"packWorkerLanes",cast<U64>(v.pack_lanes));
         ak_prof_field(out,"packetSavedBytes",v.packet_saved);
+        ak_prof_field(out,"instanceSavedBytes",v.instance_saved);
+        ak_prof_field(out,"descriptorSavedBytes",v.descriptor_saved);
+        ak_prof_field(out,"hostPacketReusedBytes",v.host_reused);
         ak_prof_field(out,"terrainPatches",cast<U64>(v.patches));
         if v.measured {
             ak_prof_field(out,"terrainLod0",cast<U64>(v.terrain[0])); ak_prof_field(out,"terrainLod1",cast<U64>(v.terrain[1]));
@@ -383,6 +394,16 @@ native {
         ak_prof_field(out,"selected",cast<U64>(p.selection));
         if p.play { ak_prof_field(out,"play",1); } else { ak_prof_field(out,"play",0); }
         ak_prof_string(out,"akari",ak_prep_action(p.action));
+        ak_prof_field(out,"terrainEpoch",p.terrain_epoch);
+        ak_prof_field(out,"opaqueLandDraws",cast<U64>(p.land_draws));
+        if p.vk_frame_ns != 0 || p.vk_post_ns != 0 || p.vk_material_ns != 0 {
+            ak_prof_field(out,"vkFrameNs",p.vk_frame_ns);
+            ak_prof_field(out,"vkPostNs",p.vk_post_ns);
+            ak_prof_field(out,"vkMaterialNs",p.vk_material_ns);
+            if p.vk_built { ak_prof_field(out,"vkFrameBuilt",1); } else { ak_prof_field(out,"vkFrameBuilt",0); }
+            if p.vk_generation { ak_prof_field(out,"vkGenerationChanged",1); } else { ak_prof_field(out,"vkGenerationChanged",0); }
+            if p.vk_sets { ak_prof_field(out,"vkSetCountChanged",1); } else { ak_prof_field(out,"vkSetCountChanged",0); }
+        }
         ak_prof_field(out,"grid",cast<U64>(p.grid));
         ak_prof_field(out,"voxels",cast<U64>(p.voxels));
         ak_prof_field(out,"workerNs",saturating_sub(p.worker.finish,p.worker.start));

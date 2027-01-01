@@ -63,7 +63,7 @@ native {
 
     record AkEditor repr(C) {
         importer: AkImportPanel;
-        studio: RawFnPtr; studio_path: Buffer<U8>;
+        studio: RawFnPtr; studio_path: Buffer<U8>; studio_source: U64;
         grade: AkGradePanel;
         stage: AkPrefabStage;
         scroll: AkScrollDrag;
@@ -91,6 +91,7 @@ native {
         number: AkNumberDrag;
         graph: AkGraphUI;
         material_panel: Bool; material_map: USize; material_field: USize; material_draft: AkSurfaceEdit;
+        flight_step: I32;
     }
 
     fn ak_command_name(id: U32) -> Utf8 {
@@ -765,6 +766,7 @@ native {
     fn ak_editor_pick(app: &mut AkEditor, id: AkEntityId, mods: U32) -> Unit {
         let target: AkEntityId = ak_tree_owner(&app.doc.live.scene.world,id);
         ak_select_many(&mut app.selection,&mut app.doc.live,target,mods);
+        app.browser.scene_pick = true;
         ak_trail_push(&mut app.desk.trail,app.doc.live.selected);
         app.play.focus = 0;
         app.inspector = 0;
@@ -818,25 +820,64 @@ native {
         return OsLibrary(resource(raw));
     }
 
+    fn ak_treegen_mesh(e: &AkEntity) -> Bool {
+        return (e.components & U32(16)) != 0 && ak_asset_has_extension(slice(&e.mesh.mesh,0,len(&e.mesh.mesh)),utf8_bytes(".treegen"));
+    }
+
+    // Project and Scene retain independent selections. Use the last explicit pick.
+    fn ak_treegen_target(app: &AkEditor) -> Buffer<U8> {
+        if !app.browser.scene_pick && app.browser.selected != 0 {
+            return ak_browser_path(&app.manifest,app.browser.selected-1);
+        }
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) != 0 {
+            let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id.index)-1];
+            if ak_treegen_mesh(e) { return ak_edit_copy(&e.mesh.mesh); }
+        }
+        return buffer<U8>(0);
+    }
+
     fn ak_treegen_selected(app: &mut AkEditor) -> Unit {
-        let mut selected: Buffer<U8> = buffer<U8>(0);
-        if app.browser.selected != 0 { selected = ak_browser_path(&app.manifest,app.browser.selected-1); }
+        let selected: Buffer<U8> = ak_treegen_target(&*app);
         ak_treegen_begin(app,slice(&selected,0,len(&selected)));
+    }
+
+    // Input is an already validated TGE1 packet. The label is local to the
+    // WebView session. Only the editor retains the actual write destination.
+    fn ak_treegen_header(input: Slice<U8>, path: Slice<U8>) -> Buffer<U8> {
+        let n: USize = cast<USize>(ak_image_le32(input,4));
+        let mut header: Buffer<U8> = ak_text_copy(slice(&input,8,n));
+        let mut end: USize = n;
+        while end > 0 && header[end-1] <= 32 { end = end-1; }
+        if end > 1 && header[end-1] == 125 && end+len(path)+20 <= 16777216 {
+            resize(&mut header,end-1);
+            ak_text_append(&mut header,utf8_bytes(",\"akEditName\":"));
+            ak_text_quoted(&mut header,path);
+            push(&mut header,U8(125));
+        }
+        return move header;
     }
 
     fn ak_treegen_begin(app: &mut AkEditor, path: Slice<U8>) -> Bool {
         if app.play.active || app.studio != zero<RawFnPtr>() { return false; }
         let mut header: Buffer<U8> = buffer<U8>(0);
         let mut selected: Buffer<U8> = ak_text_copy(path);
+        let mut source: U64 = 0;
         if len(path) != 0 && ak_asset_has_extension(path,utf8_bytes(".treegen")) {
-            if !ak_project_safe(path) { return false; }
+            if !ak_project_safe(path) { return ak_edit_fail(&mut app.doc,"Use a .treegen path inside Assets",path,0); }
+            let key: USize = ak_browser_find(&app.manifest,path);
+            if key >= 7 && key-7 < len(&app.manifest.records) && app.manifest.records[key-7].duplicate {
+                return ak_edit_fail(&mut app.doc,"Resolve duplicate asset GUID before editing",path,0);
+            }
             let file: Buffer<U8> = ak_asset_join(slice(&app.doc.root,0,len(&app.doc.root)),path);
             let pack: OsRead = os_file_read(slice(&file,0,len(&file)),268435456);
             if pack.status != 0 { return ak_edit_fail(&mut app.doc,"Cannot open TreeGen asset",path,pack.status); }
             let input: Slice<U8> = slice(&pack.bytes,0,len(&pack.bytes));
             let model: AkGlModel = ak_treegen_load(input);
             if model.status != 0 { return ak_edit_fail(&mut app.doc,"Invalid TreeGen asset",path,model.status); }
-            header = ak_text_copy(slice(&input,8,cast<USize>(ak_image_le32(input,4))));
+            if model.mesh.canopy.ground_cover { return ak_edit_fail(&mut app.doc,"Open the source plants of this baked meadow",path,0); }
+            source = model.mesh.canopy.key;
+            header = ak_treegen_header(input,path);
         } else {
             selected = ak_asset_join(slice(&app.browser.folder,0,len(&app.browser.folder)),utf8_bytes("Tree.treegen"));
         }
@@ -850,6 +891,9 @@ native {
             app.studio = proc_;
         }
         app.studio_path = move selected;
+        app.studio_source = source;
+        app.desk.last_click = 0;
+        app.drop = zero<AkDrop>();
         app.browser.info = false;
         app.notice = ak_text_copy(utf8_bytes("Opening TreeGen Studio"));
         return true;
@@ -859,12 +903,17 @@ native {
         let plant: AkGlModel = ak_treegen_load(bytes);
         if plant.status != 0 { return ak_edit_fail(&mut app.doc,"Invalid TreeGen packet",utf8_bytes(""),cast<I32>(plant.offset)); }
         let root: Buffer<U8> = ak_file_full(slice(&app.doc.root,0,len(&app.doc.root)));
+        if len(&root) == 0 { return ak_edit_fail(&mut app.doc,"Cannot resolve Assets folder",utf8_bytes(""),0); }
         let initial: Buffer<U8> = ak_asset_join(slice(&root,0,len(&root)),slice(&app.studio_path,0,len(&app.studio_path)));
         let choice: AkFileChoice = ak_file_pick(app.native_window,slice(&initial,0,len(&initial)),true,17);
         if choice.error != 0 { return ak_edit_fail(&mut app.doc,"TreeGen save dialog failed",utf8_bytes(""),cast<I32>(choice.error)); }
         let path: Slice<U8> = slice(&choice.path,0,len(&choice.path));
         if len(path) == 0 { return false; }
-        let at: USize = ak_dialog_relative(slice(&root,0,len(&root)),path);
+        return ak_studio_write(app,bytes,slice(&root,0,len(&root)),path,&plant);
+    }
+
+    fn ak_studio_write(app: &mut AkEditor, bytes: Slice<U8>, root: Slice<U8>, path: Slice<U8>, plant: &AkGlModel) -> Bool {
+        let at: USize = ak_dialog_relative(root,path);
         let mut name: Buffer<U8> = ak_text_copy(slice(&path,at,len(path)-at));
         for j in 0..len(&name) { if name[j] == 92 { name[j] = 47; } }
         let logical: Slice<U8> = slice(&name,0,len(&name));
@@ -872,6 +921,11 @@ native {
             return ak_edit_fail(&mut app.doc,"Save a .treegen inside Assets",path,0);
         }
         let old: OsRead = os_file_read(path,268435456);
+        let updating: Bool = app.studio_source != 0 && ak_asset_same_guid(ak_asset_guid(logical),
+            ak_asset_guid(slice(&app.studio_path,0,len(&app.studio_path))));
+        if updating && (old.status != 0 || (ak_asset_hash(slice(&old.bytes,0,len(&old.bytes)),U64(0x5645473300000001)) | U64(1)) != app.studio_source) {
+            return ak_edit_fail(&mut app.doc,"TreeGen source changed on disk. Save under a new name",logical,0);
+        }
         let mut rc: I32 = 0;
         if old.status == 0 { rc = os_file_write_atomic(path,bytes); }
         else { rc = ak_import_create(path,bytes); }
@@ -884,18 +938,21 @@ native {
             return false;
         }
         app.preview_revision = 0;
-        app.files = true;
+        if !updating { app.files = true; }
         let mut folder: USize = ak_settings_parent(logical);
         if folder > 0 { folder = folder-1; }
         app.browser.folder = ak_text_copy(slice(&logical,0,folder));
         app.browser.filter = 0;
         resize(&mut app.filter,0);
         ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,ak_browser_find(&app.manifest,logical));
-        app.notice = ak_text_copy(utf8_bytes("TreeGen saved   /   LODs "));
+        app.notice = ak_text_copy(utf8_bytes("TreeGen saved   /   "));
+        if updating { app.notice = ak_text_copy(utf8_bytes("TreeGen updated   /   ")); }
+        ak_text_append(&mut app.notice,logical);
+        ak_text_append(&mut app.notice,utf8_bytes("   /   LODs "));
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.levels)+1));
         ak_text_append(&mut app.notice,utf8_bytes("   /   capsules "));
         ak_text_unsigned(&mut app.notice,cast<U64>(len(&plant.mesh.canopy.capsules)));
-        ak_text_append(&mut app.notice,utf8_bytes("   /   Drag to Trees, Grass, Forests or Scene"));
+        if !updating { ak_text_append(&mut app.notice,utf8_bytes("   /   Drag to Trees, Grass, Forests or Scene")); }
         return true;
     }
 
@@ -907,6 +964,8 @@ native {
             if size == 0 { return false; }
             if size < 0 {
                 app.studio = zero<RawFnPtr>();
+                app.studio_source = 0;
+                resize(&mut app.studio_path,0);
                 if size == -2 { ak_edit_fail(&mut app.doc,"TreeGen unavailable. Check WebView2 Runtime and Vegetation files",utf8_bytes(""),size); }
                 if size == -1 { app.notice = ak_text_copy(utf8_bytes("TreeGen closed")); }
                 return true;
@@ -985,7 +1044,9 @@ native {
         ak_browser_order(&mut app.browser,&app.manifest);
         if len(&previous) != 0 {
             let at: USize = ak_browser_find(&app.manifest,slice(&previous,0,len(&previous)));
+            let scene_pick: Bool = app.browser.scene_pick;
             ak_browser_select(&mut app.browser,&app.manifest,&app.doc.root,at);
+            app.browser.scene_pick = scene_pick;
         }
         app.ui.hud.invalid = true;
         app.scanned = true;
@@ -1621,7 +1682,7 @@ native {
 
     fn ak_editor_autosave(app: &mut AkEditor, now: U64) -> Bool {
         if app.stage.active || app.play.active || app.recovery.interval == 0 || !app.recovery.valid || now < app.recovery.due ||
-            app.drag.button != 0 || app.field_ != 0 || app.pending != 0 { return false; }
+            app.drag.button != 0 || app.terrain.drag != 0 || app.field_ != 0 || app.pending != 0 { return false; }
         app.recovery.due = saturating_add(now,app.recovery.interval);
         if !ak_edit_dirty(&app.doc) || app.doc.live.revision == app.recovery.revision { return false; }
         if ak_recovery_write(&mut app.recovery,&mut app.doc) {
@@ -1800,7 +1861,7 @@ native {
             if !ak_number_parse(&mut app.text,&mut value) || abs(value) > 9999.0 { return ak_edit_fail(&mut app.doc,"Invalid location or time",utf8_bytes(""),0); }
             return ak_weather_geo(&mut app.doc,f-920,cast<F32>(value));
         }
-        if ak_number_field(f) && !(f == 717 && ak_settings_folded(slice(&app.text,0,len(&app.text)),utf8_bytes("auto"))) {
+        if ak_number_field(f) && !((f == 717 || f == 764) && ak_settings_folded(slice(&app.text,0,len(&app.text)),utf8_bytes("auto"))) {
             let mut raw: F64 = 0.0;
             if !ak_number_parse(&mut app.text,&mut raw) {
                 app.field_ = 0;
@@ -1820,6 +1881,33 @@ native {
                 if ak_editor_health_number(app,f-282,raw) { return true; }
                 if len(&app.doc.error) == 0 { return ak_edit_fail(&mut app.doc,"Invalid health value",utf8_bytes(""),0); }
                 return false;
+            }
+            let scale_index: USize = ak_paint_scale_index(f);
+            if scale_index < 6 {
+                app.field_ = 0;
+                if raw < 0.0 || raw > 65535.0 || floor(raw) != raw || cast<F32>(raw) != ak_paint_scale_limit(scale_index,cast<F32>(raw)) {
+                    if scale_index >= 3 {
+                        return ak_edit_fail(&mut app.doc,"Use whole values for near multiplier (1-64), range (50-300 m) and fade (1-300 m)",utf8_bytes(""),0);
+                    }
+                    return ak_edit_fail(&mut app.doc,"Use whole repeats (1-64, far 0 = off) or a fade start of 1-65535 metres",utf8_bytes(""),0);
+                }
+                if app.play.active || !ak_paint_scale(&mut app.doc,app.terrain.layer,scale_index,cast<USize>(raw)) { return false; }
+                ak_paint_scale_rebase(&app.doc,&mut app.terrain);
+                return true;
+            }
+            if f >= 788 && f < 796 {
+                app.field_ = 0;
+                if abs(raw) > 32768.0 || cast<F32>(raw) != ak_land_size_limit(f-788,cast<F32>(raw)) {
+                    return ak_edit_fail(&mut app.doc,"Terrain value outside range. Cells and steps must be integers",utf8_bytes(""),0);
+                }
+                app.terrain.dimensions[f-788] = cast<F32>(raw);
+                return true;
+            }
+            if f >= 796 && f < 800 {
+                app.field_ = 0;
+                if raw > 32768.0 { raw = 32768.0; }
+                if raw < -32768.0 { raw = -32768.0; }
+                return ak_paint_parameter(&mut app.terrain,f-796,cast<F32>(raw));
             }
             if f >= 800 && f <= 816 {
                 app.field_ = 0;
@@ -1935,11 +2023,12 @@ native {
         if app.field_ == 0 { return true; }
         if app.field_ == 36 { app.field_ = 0; return true; }
         ak_editor_reset_message(app);
-        if app.field_ >= 710 && app.field_ < 762 {
+        if app.field_ >= 710 && app.field_ < 766 {
             let i: USize = app.field_-710;
             let value: Slice<U8> = slice(&app.text,0,len(&app.text));
-            let mut n: U64 = ak_settings_unsigned(value,65536,65537);
-            if i == 7 {
+            let limit: U64 = cast<U64>(ak_graphics_range(i).high);
+            let mut n: U64 = ak_settings_unsigned(value,limit,limit+1);
+            if i == 7 || i == 54 {
                 n = 65537;
                 let px: F64 = ak_settings_real(value,-1.0);
                 if ak_settings_folded(value,utf8_bytes("auto")) { n = 801; }
@@ -2188,6 +2277,7 @@ native {
         let bindings: Buffer<AkInputBinding> = ak_input_defaults();
         let mut next: AkEditor = zero<AkEditor>();
         next.native_window = app.native_window;
+        next.flight_step = app.flight_step;
         next.workers = app.workers; next.gpu = app.gpu;
         next.perf = move app.perf; app.perf = zero<AkProfile>(); next.capture = app.capture;
         next.project = move project; next.doc = move doc;

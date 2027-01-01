@@ -7,20 +7,20 @@ import ak.vk_volume_shader
 native {
     unsafe fn ak_vk_compute_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle, waves: Bool) -> AkVkStatus {
         if waves {
-            let fast: Array<U32,32203> = ak_vk_visibility_wave_shader();
+            let fast: Array<U32,65548> = ak_vk_visibility_wave_shader();
             return ak_vk_compute_program(api,target,binding,slice(&fast,0,len(&fast)));
         }
-        let code: Array<U32,25286> = ak_vk_visibility_shader();
+        let code: Array<U32,52862> = ak_vk_visibility_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
     unsafe fn ak_vk_volume_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,17138> = ak_vk_volume_shader();
+        let code: Array<U32,18246> = ak_vk_volume_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
     unsafe fn ak_vk_hiz_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,1068> = ak_vk_hiz_shader();
+        let code: Array<U32,1296> = ak_vk_hiz_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
@@ -66,11 +66,20 @@ native {
 
     unsafe fn ak_vk_compute_visibility(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, set: OpaqueHandle,
         size: VkExtent2D, groups: USize, phase: U32) -> Unit {
+        ak_vk_compute_mapped(api,cmd,target,set,size,groups,phase,0);
+    }
+
+    unsafe fn ak_vk_compute_mapped(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, set: OpaqueHandle,
+        size: VkExtent2D, groups: USize, phase: U32, emit_map: USize) -> Unit {
         call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
         call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
         let mut first: USize = 0;
+        // Phase 4 has a fixed dispatch. Pass the device-only detail offset in first.
+        if phase == 4 { first = groups; }
         while phase == 0 || phase == 4 || first < groups {
-            let params: Array<U32,4> = array<Array<U32,4>>(phase,cast<U32>(first),size.width,size.height);
+            let mut start: U32 = cast<U32>(first);
+            if emit_map != 0 { start = U32(2147483648) | cast<U32>(emit_map+first); }
+            let params: Array<U32,4> = array<Array<U32,4>>(phase,start,size.width,size.height);
             call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,
                 handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
             if phase == 4 {

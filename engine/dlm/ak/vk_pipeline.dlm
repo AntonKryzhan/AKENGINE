@@ -215,7 +215,7 @@ native {
     unsafe fn ak_vk_graphics_pipeline(api: &AkVkApi, device: OpaqueHandle, cache: OpaqueHandle, target: AkVkGraphicsInfo,
         pipeline: &mut OpaqueHandle) -> AkVkStatus {
         let name: Slice<U8> = utf8_bytes("main\0");
-        let shaders: Array<VkPipelineShaderStageCreateInfo,2> = array<Array<VkPipelineShaderStageCreateInfo,2>>(
+        let mut shaders: Array<VkPipelineShaderStageCreateInfo,2> = array<Array<VkPipelineShaderStageCreateInfo,2>>(
             VkPipelineShaderStageCreateInfo(18,null<U8>(),0,1,target.vertex,data(name),null<U8>()),
             VkPipelineShaderStageCreateInfo(18,null<U8>(),0,16,target.fragment,data(name),null<U8>()));
         let binding: VkVertexInputBindingDescription = VkVertexInputBindingDescription(0,cast<U32>(size_of<AkVkVertex>()),0);
@@ -263,9 +263,12 @@ native {
         let mut info: VkGraphicsPipelineCreateInfo = zero<VkGraphicsPipelineCreateInfo>();
         info.sType = 28;
         info.stageCount = 2;
+        if target.vertex_mode == 4 { shaders[0].stage = 128; }
         info.pStages = data(&shaders);
-        info.pVertexInputState = as_raw(borrowed_ptr(&vertices));
-        info.pInputAssemblyState = as_raw(borrowed_ptr(&assembly));
+        if target.vertex_mode != 4 {
+            info.pVertexInputState = as_raw(borrowed_ptr(&vertices));
+            info.pInputAssemblyState = as_raw(borrowed_ptr(&assembly));
+        }
         info.pViewportState = as_raw(borrowed_ptr(&viewports));
         info.pRasterizationState = as_raw(borrowed_ptr(&raster));
         info.pMultisampleState = as_raw(borrowed_ptr(&samples));

@@ -596,15 +596,23 @@ native {
         return ak_geo_scale(rgb,0.17+0.83*horizon);
     }
 
+    // Average density on the exponential part of the ray. A short vertical
+    // span must converge to a horizontal ray, even on a long sight line.
+    fn ak_fog_mean(t: F32) -> F32 {
+        if t < 0.04 { return 1.0-t*(0.5-t*(0.166666667-t*0.041666667)); }
+        return (1.0-exp(-t))/t;
+    }
+
     fn ak_fog_integral(f: AkSkyFrame, ray: AkVec3, length_: F32) -> F32 {
         let h: F32 = f.eye.y-f.settings.floor_;
         let k: F32 = f.settings.falloff;
-        if k <= 0.000001 { return length_; }
-        if abs(ray.y)*length_ < 0.001 { return length_*exp(-k*ak_geo_max_scalar(h,0.0)); }
-        let end: F32 = h+ray.y*length_;
-        let a: F32 = ak_geo_min_scalar(h,0.0)+(1.0-exp(-k*ak_geo_max_scalar(h,0.0)))/k;
-        let b: F32 = ak_geo_min_scalar(end,0.0)+(1.0-exp(-k*ak_geo_max_scalar(end,0.0)))/k;
-        return ak_geo_max_scalar(0.0,(b-a)/ray.y);
+        let dy: F32 = ray.y*length_;
+        let hi: F32 = h+ak_geo_max_scalar(dy,0.0);
+        if k == 0.0 || hi <= 0.0 { return length_; }
+        let lo: F32 = h+ak_geo_min_scalar(dy,0.0);
+        if lo >= 0.0 { return length_*exp(-k*lo)*ak_fog_mean(k*abs(dy)); }
+        // Below the base density is constant. Split only when crossing it.
+        return length_*((hi*ak_fog_mean(k*hi)-lo)/abs(dy));
     }
 
     fn ak_sky_fog(f: AkSkyFrame, ray: AkVec3, length_: F32, rgb: AkVec3) -> AkVec3 {

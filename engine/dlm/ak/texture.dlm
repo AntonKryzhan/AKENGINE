@@ -154,6 +154,21 @@ native {
         return last-first;
     }
 
+    // Exact 2x2 box on opaque power-of-two levels. A common area weight
+    // cancels with the divisor. Keep the same addition order as the area filter.
+    fn ak_texture_box_channel(a: U32, b: U32, c: U32, d: U32, table: &Array<F32,256>, raw: Bool) -> U32 {
+        let mean: F32 = (table[cast<USize>(a & 255)]+table[cast<USize>(b & 255)]+
+            table[cast<USize>(c & 255)]+table[cast<USize>(d & 255)])*0.25;
+        if raw { return ak_texture_byte(mean); }
+        return ak_texture_srgb(mean);
+    }
+
+    fn ak_texture_box(a: U32, b: U32, c: U32, d: U32, table: &Array<F32,256>, raw: Bool) -> U32 {
+        return ak_image_rgba(ak_texture_box_channel(a,b,c,d,table,raw),
+            ak_texture_box_channel(a>>8,b>>8,c>>8,d>>8,table,raw),
+            ak_texture_box_channel(a>>16,b>>16,c>>16,d>>16,table,raw),255);
+    }
+
     fn ak_texture_mip_pixel(pixels: &Buffer<U32>, src: AkTextureLevel, dst: AkTextureLevel, x: USize, y: USize,
         linear: &Array<F32,256>, raw: Bool) -> U32 {
         let left: USize = x*src.width;
@@ -220,12 +235,29 @@ native {
             for i in (blocks*16)..len(&texture.pixels) { texture.pixels[i] = texture.pixels[i] | U32(0xff000000); }
         }
         resize(&mut texture.pixels,total);
+        let mut codes: Array<F32,256> = zero<Array<F32,256>>();
+        let regular: Bool = total >= 256 && (texture.levels[0].width & (texture.levels[0].width-1)) == 0 &&
+            (texture.levels[0].height & (texture.levels[0].height-1)) == 0;
+        if regular && raw {
+            for i in 0..256 { codes[i] = cast<F32>(i)/255.0; }
+        }
         for level in 1..len(&texture.levels) {
             let src: AkTextureLevel = texture.levels[level-1];
             let dst: AkTextureLevel = texture.levels[level];
+            let paired: Bool = regular && src.width > 1 && src.height > 1;
             for y in 0..dst.height {
                 for x in 0..dst.width {
-                    let texel: U32 = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear,raw);
+                    let mut texel: U32 = 0;
+                    if paired {
+                        let i: USize = src.offset+(y*src.width+x)*2;
+                        let a: U32 = texture.pixels[i];
+                        let b: U32 = texture.pixels[i+1];
+                        let c: U32 = texture.pixels[i+src.width];
+                        let d: U32 = texture.pixels[i+src.width+1];
+                        if raw { texel = ak_texture_box(a,b,c,d,&codes,true); }
+                        else if (a & b & c & d) >> 24 == 255 { texel = ak_texture_box(a,b,c,d,linear,false); }
+                        else { texel = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear,false); }
+                    } else { texel = ak_texture_mip_pixel(&texture.pixels,src,dst,x,y,linear,raw); }
                     if normal {
                         let v: AkVec3 = ak_texture_raw_pixel(texel).color;
                         let n: AkVec3 = ak_geo_normalize(ak_geo_subtract(ak_geo_scale(v,2.0),AkVec3(1.0,1.0,1.0)),AkVec3(0.0,0.0,1.0));

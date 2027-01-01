@@ -25,6 +25,7 @@ native {
         tex_jobs: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         tex_assets: Buffer<Resource<AkBootThread,ak_boot_drop>>;
         background: Bool; first_submit: Bool; startup: Buffer<Resource<AkBootThread,ak_boot_drop>>;
+        boot_preview: AkViewStamp;
     }
 
     fn ak_view_light_ready(target: &mut AkViewport) -> Bool {
@@ -186,8 +187,15 @@ native {
         target.frame.paint.active = false;
         resize(&mut target.frame.paint.rows,0);
         let mut budget: USize = w*h;
-        let starting: Bool = ak_view_starting(&*target);
-        if starting {
+        let mut preview: Bool = ak_view_starting(&*target);
+        // Keep the shared TreeGen LOD after GPU failure. Full CPU shading
+        // otherwise submits every plant at LOD0 on each Game tick.
+        if target.background && ak_view_fallback(&*target) {
+            for k in 0..len(&library.meshes) {
+                if library.meshes[k].canopy.key != 0 && len(&library.meshes[k].levels) != 0 { preview = true; break; }
+            }
+        }
+        if preview {
             if budget > 131072 { budget = 131072; }
         } else if (target.mode == 1 || target.background) && !camera.canvas {
             let sky: Bool = world.weather.enabled && !target.pass_.orthographic;
@@ -201,23 +209,28 @@ native {
                 }
             }
         }
-        if !starting && target.detail { budget = budget*4; }
+        if !preview && target.detail { budget = budget*4; }
         if budget >= w*h {
-            ak_raster_scene_layers(&mut target.frame,world,camera,library,&mut target.pass_,!starting);
+            ak_raster_scene_layers(&mut target.frame,world,camera,library,&mut target.pass_,!preview);
             return true;
         }
         let factor: F32 = sqrt(cast<F32>(budget)/cast<F32>(w*h));
         let sw: USize = cast<USize>(floor(ak_geo_max_scalar(1.0,cast<F32>(w)*factor)));
         let sh: USize = cast<USize>(floor(ak_geo_max_scalar(1.0,cast<F32>(h)*factor)));
-        if !ak_frame_resize(&mut target.preview,sw,sh) { return false; }
-        target.reduced.orthographic = target.pass_.orthographic;
-        target.reduced.picking = true;
-        target.preview.perf = target.frame.perf;
-        ak_raster_scene_layers(&mut target.preview,world,camera,library,&mut target.reduced,!starting);
-        target.frame.perf = target.preview.perf;
+        // The first GPU submission clears the output and its IDs, but the
+        // reduced CPU image is still intact, without the grid or gizmos.
+        if !preview || !target.boot_preview.valid || target.preview.width != sw || target.preview.height != sh ||
+            len(&target.reduced.ids) != sw*sh || len(&target.preview.pixels) != sw*sh {
+            if !ak_frame_resize(&mut target.preview,sw,sh) { return false; }
+            target.reduced.orthographic = target.pass_.orthographic;
+            target.reduced.picking = true;
+            target.preview.perf = target.frame.perf;
+            ak_raster_scene_layers(&mut target.preview,world,camera,library,&mut target.reduced,!preview);
+            target.frame.perf = target.preview.perf;
+        }
         ak_view_expand(&mut target.frame,&mut target.pass_.ids,&target.preview,&target.reduced);
         target.scaled = true;
-        if !starting && !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
+        if !preview && !target.detail && len(&library.workers.pool) != 0 && library.workers.lanes > 1 {
             target.detail_at = saturating_add(os_monotonic_ns(),U64(220000000));
         }
         return true;
@@ -228,6 +241,7 @@ native {
         unsafe {
             if !ak_boot_poll(resource_get_mut(&mut target.startup[0])) { return false; }
         }
+        target.boot_preview = target.stamp;
         target.stamp.valid = false;
         return true;
     }
@@ -712,7 +726,10 @@ native {
         }
         resize(&mut target.markers,0);
         target.hit = zero<AkViewHit>();
-        if !ak_view_scene(target,world,camera,&app.doc.library,!game) { return false; }
+        target.boot_preview.valid = target.scaled && len(&target.startup) != 0 && ak_view_same(stamp,target.boot_preview);
+        let rendered: Bool = ak_view_scene(target,world,camera,&app.doc.library,!game);
+        target.boot_preview.valid = false;
+        if !rendered { return false; }
         target.stamp = stamp;
         if !stamp.valid { target.detail_at = 0; }
         if target.passes >= 4 { target.gpu.refine = false; }

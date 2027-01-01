@@ -409,6 +409,8 @@ native {
                      event[1] == ak_input_ascii("d") || event[1] == ak_input_ascii("y"))) {
                     if !ak_tex_key(&mut app.tex,event[1],(mods&1)!=0,(mods&2)!=0,app.native_window) {
                         app.notice = ak_text_copy(utf8_bytes("TEXGEN command unavailable"));
+                    } else if (mods&1) != 0 && event[1] == ak_input_ascii("s") && !app.tex.dirty {
+                        app.scanned = false; app.desk.attempted = false;
                     }
                     return true;
                 }

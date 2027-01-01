@@ -197,6 +197,7 @@ native {
         let mut click: Array<U64,4> = zero<Array<U64,4>>();
         let mut queue: Buffer<Array<U64,4>> = buffer<Array<U64,4>>(0);
         let mut cursor: USize = 0;
+        let mut flight: AkSceneMotion = zero<AkSceneMotion>();
         let mut deadline: U64 = 0;
         let mut period: U64 = 0;
         let mut report_at: U64 = 0;
@@ -258,14 +259,19 @@ native {
             }
             if ak_editor_autosave(app,now) { redraw = true; }
             if !tex && visible && !busy && !waiting && !retry && ak_view_light_ready(target) { redraw = true; }
+            let terrain_pending: Bool = !tex && visible && app.media.panel == 0 && app.desk.split == 0 &&
+                target.resize_at == 0 && layout.viewport.w >= 150 && layout.viewport.h >= 125 && app.doc.library.terrain_waiting;
+            if terrain_pending && !redraw && !busy && !waiting && !retry && ak_ground_tiles_ready(&app.doc.library) { redraw = true; }
             if target.resize_at != 0 && now >= target.resize_at { target.resize_at = 0; redraw = true; }
             if !tex && target.detail_at != 0 && now >= target.detail_at && app.media.panel == 0 && !app.ui.open && app.desk.split == 0 { redraw = true; }
+            let moving: Bool = visible && !waiting && ak_scene_motion_tick(app,layout.viewport,&mut flight,now);
+            if moving { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
             if visible && ak_editor_play_frame(app,now) { redraw = true; }
             if !tex && !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
                 !app.ui.open && app.desk.split == 0 && target.resize_at == 0 { redraw = true; }
             let running: Bool = visible && ((app.play.active && !app.play.paused && !app.input.unfocused) ||
-                app.fx.last != 0 || ak_view_navigating(&*app));
+                app.fx.last != 0 || moving || ak_view_navigating(&*app));
             if !running || waiting || retry || target.resize_at != 0 || period != target.policy.target_ns ||
                 !ak_view_direct(&*target) { deadline = 0; }
             let available: Bool = !busy || (detail == 0 && target.gpu.ahead && !waiting && !retry && !reading);
@@ -336,8 +342,9 @@ native {
                 }
             }
             let mut timeout: USize = 100;
-            if visible && (redraw || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
+            if visible && (redraw || moving || (app.play.active && !app.play.paused && !app.input.unfocused) || app.fx.last != 0) { timeout = 8; }
             if design && busy && timeout > 8 { timeout = 8; }
+            if terrain_pending && timeout > 16 { timeout = 16; }
             if deadline > now && (redraw || running) { timeout = ak_view_delay(deadline,os_monotonic_ns()); }
             if ((!tex && (ak_view_starting(&*target) || len(&target.lighting) != 0)) || (tex && (len(&target.tex_jobs) != 0 ||
                 len(&target.tex_assets) != 0 || (app.tex.tab == 2 && app.tex.browser.state == 0)))) && timeout > 16 { timeout = 16; }
@@ -346,7 +353,7 @@ native {
             if !waiting && cursor < len(&queue) { timeout = 0; }
             let mut wake: U64 = 0;
             if !busy && !waiting && running {
-                if redraw && deadline > now { wake = deadline; }
+                if (redraw || moving) && deadline > now { wake = deadline; }
                 if app.play.active && !app.play.paused && !app.input.unfocused && app.play.flow.mode == 0 {
                     let tick: U64 = ak_frame_tick_deadline(app.play.previous,app.play.timing,app.play.flow.rate);
                     if wake == 0 || (tick != 0 && tick < wake) { wake = tick; }
@@ -369,7 +376,7 @@ native {
                     event = ak_frame_poll(window,&frame_wait,timeout,wake);
                     if timeout != 0 {
                         let mut kind: USize = 2;
-                        if redraw && deadline > now && wake == deadline { kind = 1; }
+                        if (redraw || moving) && deadline > now && wake == deadline { kind = 1; }
                         let serial: U64 = ak_prof_serial(&app.perf);
                         ak_prof_pacing(&mut app.perf,serial,kind,start);
                     }
@@ -394,6 +401,15 @@ native {
                     else { push(&mut queue,event); }
                     continue;
                 }
+                if kind == 2 || kind == 3 || kind == 4 || kind == 8 {
+                    flight.x = -1; flight.y = -1;
+                    if event[1] <= 2147483647 && event[2] <= 2147483647 {
+                        flight.x = cast<I32>(event[1]); flight.y = cast<I32>(event[2]);
+                    }
+                    if (kind == 2 && event[3] != 3) || (flight.held != 0 && !ak_scene_motion_allowed(&*app,layout.viewport,flight)) {
+                        flight.held = 0;
+                    }
+                }
                 // Orbit and pan use absolute positions relative to the initial press.
                 // Keep button, wheel and key boundaries in the original event order.
                 if kind == 4 && visible && (app.scroll.target != 0 || app.grade.drag != 0 ||
@@ -409,6 +425,7 @@ native {
                     ak_editor_command(app,0,utf8_bytes(""),true);
                     redraw = true;
                 } else if kind == 6 {
+                    flight = zero<AkSceneMotion>();
                     app.desk.split = 0; app.desk.menu = 0;
                     app.tex.browser.capture = 0;
                     app.ui.hud.capture = 0; app.ui.hud.held = 0; app.ui.hud.dirty = true;
@@ -438,7 +455,8 @@ native {
                     } else {
                         if visible && ak_editor_pointer(app,layout,&*target,&event) { redraw = true; }
                     }
-                } else if ak_shell_key(app,layout,&event) { redraw = true; }
+                } else if (visible && ak_scene_motion_key(app,layout.viewport,&mut flight,&event,os_monotonic_ns())) ||
+                    ak_shell_key(app,layout,&event) { redraw = true; }
                 if app.quit { break; }
             }
             if motion[0] != 0 && ak_editor_pointer(app,layout,&*target,&motion) { redraw = true; }

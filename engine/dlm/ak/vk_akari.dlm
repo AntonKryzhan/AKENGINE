@@ -199,7 +199,7 @@ native {
         let mut status: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut state.field),state.bytes,0x20,false);
         if status.result != 0 { return status; }
         {
-            let code: Array<U32,19202> = ak_vk_akari_prepare_shader();
+            let code: Array<U32,20737> = ak_vk_akari_prepare_shader();
             status = ak_vk_akari_pipeline(api,device,state,binding,slice(&code,0,len(&code)));
             if status.result != 0 { return status; }
         }

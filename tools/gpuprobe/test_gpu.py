@@ -88,6 +88,23 @@ def visibility(root, player, editor):
     print("Hi-Z, slit, alpha cutout, editor and player OK, 3480 -> 24 GBuffer triangles")
 
 
+def hiz_boundary(root, player):
+    # A column of small cubes straddles the occluder's right edge. Coarse
+    # tests alone reject 62. Refinement must leave the exposed strip intact.
+    objects = [(CUBE, 0, 0, 5, 6.09, 3, .2)]
+    objects.extend((CUBE, 7.22+j*.033, (i-15)*.14, 12, .036, .056, .036)
+                   for i in range(31) for j in range(10))
+    for reverse in (0, 1):
+        path = scene(root, f"boundary{reverse}", objects)
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "0.05 500 1", f"0.05 500 {reverse}"), encoding="utf-8")
+        row, image = capture(player, path)
+        ref, raw = capture(player, path, "--no-hiz")
+        assert image == raw and 62 < row["occluded"] < len(objects)-1
+        assert row["visibleTriangles"] == ref["visibleTriangles"] - 12*row["occluded"]
+        print("Hi-Z boundary OK, reverse", reverse, "occluded", row["occluded"])
+
+
 def detail(root, player, editor):
     path = scene(root, "detail", [(SPHERE, x, y, z, 1, 1, 1) for x, y, z in
                                  ((0, 1.1, 5), (2, 0, 20), (-2, -1, 50), (-8, 3, 200))])
@@ -323,6 +340,7 @@ def main():
         shared_maps(root, args.player, args.editor)
         if args.vulkan:
             visibility(root, args.player, args.editor)
+            hiz_boundary(root, args.player)
             detail(root, args.player, args.editor)
             terrain_lods(root, args.player)
             pine_impostors(root, args.player)

@@ -233,7 +233,7 @@ native {
                     }
                     continue;
                 }
-                if slot < len(&t.layers) && len(&t.layers[slot].pixels) == 16384 {
+                if slot < len(&t.layers) && ak_land_pixels_valid(&t.layers[slot]) {
                     result[at] = t.layers[slot].pixels[i] | U32(0xff000000); continue;
                 }
                 let u: F32 = cast<F32>(x)/127.0; let v: F32 = cast<F32>(y)/127.0;

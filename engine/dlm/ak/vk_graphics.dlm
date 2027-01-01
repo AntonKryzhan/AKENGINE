@@ -10,7 +10,7 @@ native {
     fn ak_graphics_policy(g: &AkGraphics, cli: AkGpuPolicy) -> AkGpuPolicy {
         let mut p: AkGpuPolicy = cli;
         if !g.configured { return p; }
-        let v: Array<U32,53> = g.values;
+        let v: Array<U32,56> = g.values;
         p.bc3 = v[52] != 0;
         p.forward_plus = cli.forward_plus || v[0] != 0;
         p.no_grid = cli.no_grid || v[1] == 0;
@@ -20,12 +20,19 @@ native {
         p.no_clusters = cli.no_clusters || v[5] == 0;
         p.single_draw = cli.single_draw || v[6] == 0;
         if !p.lod_override && v[7] <= 800 { p.lod_override = true; p.error_px = cast<F32>(v[7])*0.01; }
+        if !p.terrain_override {
+            p.terrain_override = true;
+            p.terrain_range = cast<F32>(v[53]);
+            p.terrain_error_px = -1.0;
+            if v[54] <= 800 { p.terrain_error_px = cast<F32>(v[54])*0.01; }
+        }
         if p.virtual_mode == 0 { p.virtual_mode = v[8]; }
         if p.texture_mb == 0 { p.texture_mb = cast<USize>(v[9]); }
         if p.upload_kb == 0 { p.upload_kb = cast<USize>(v[10]); }
         if p.target_ns == 0 && v[11] != 0 { p.target_ns = U64(1000000000)/cast<U64>(v[11]); }
         p.no_shadows = cli.no_shadows || (v[12] == 0 && v[24] == 0 && (cli.rays & 1) == 0);
         p.rt_soft = v[49] != 0; p.rt_penumbra = v[50]; p.penumbra = v[51];
+        if p.shadow_range == 0.0 { p.shadow_range = cast<F32>(v[55]); }
         if p.shadow_pages == 0 { p.shadow_pages = cast<USize>(v[13]); }
         p.no_pcss = cli.no_pcss || v[14] == 0;
         p.no_contact = cli.no_contact || v[15] == 0;
@@ -55,7 +62,7 @@ native {
     fn ak_graphics_weather(g: &AkGraphics, source: AkWeather) -> AkWeather {
         if !g.configured { return source; }
         let mut w: AkWeather = source;
-        let v: Array<U32,53> = g.values;
+        let v: Array<U32,56> = g.values;
         if v[32] == 1 { w.enabled = false; return w; }
         if v[32] == 2 || v[33] == 2 || v[34] == 2 || v[35] == 2 {
             if !ak_weather_valid(w) { w = ak_weather_default(); }
@@ -70,7 +77,7 @@ native {
     fn ak_graphics_post(g: &AkGraphics, source: AkPost) -> AkPost {
         if !g.configured { return source; }
         let mut p: AkPost = source;
-        let v: Array<U32,53> = g.values;
+        let v: Array<U32,56> = g.values;
         if v[36] == 1 { p.enabled = false; return p; }
         let mut enable: Bool = v[48] != 0 || v[42] >= 3;
         for i in 36..48 { if v[i] == 2 { enable = true; } }

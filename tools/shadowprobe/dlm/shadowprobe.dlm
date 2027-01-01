@@ -1,6 +1,8 @@
 module ak.shadowprobe
 import ak.scene
+import ak.profile_export
 import ak.vk_window
+import ak.micromap
 import std.native_os
 
 native {
@@ -28,6 +30,117 @@ native {
         let mut t: AkEulerTransform = world.entities[1].transform.value;
         t.position.x = x;
         ak_ecs_set_transform(&mut world.entities[1],t);
+    }
+
+    fn horizon_model() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = shadow_scene(&mut lib,8.0);
+        let mut t: AkTerrain = zero<AkTerrain>();
+        t.cells = 257; t.span = 4096.0;
+        resize(&mut t.heights,258*258);
+        for i in 0..258 { t.heights[129*258+i] = 180.0; }
+        let mut mesh: AkMesh = zero<AkMesh>();
+        if !ak_tile_mesh(&mut mesh,&t,zero<AkVec3>(),AkVec3(1.0,1.0,1.0),lib.policy) { return false; }
+        lib.bindings[0].mesh = len(&lib.meshes);
+        push(&mut lib.meshes,move mesh);
+        ak_ecs_set_transform(&mut world.entities[0],AkEulerTransform(zero<AkVec3>(),zero<AkVec3>(),AkVec3(1.0,1.0,1.0)));
+        let camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let mut scene: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+        if scene.status.result != 0 || len(&scene.sun.ridge) != 1 { return false; }
+        let mut cache: AkSunCache = zero<AkSunCache>();
+        let vt: AkVkTiles = zero<AkVkTiles>();
+        cache.horizon_row = 2048;
+        for i in 0..10 {
+            if i == 2 { scene.sun.eye_x = 48.0; }
+            if i == 3 { scene.sun.eye_x = 150.0; }
+            if i == 4 { scene.sun.ridge_key = scene.sun.ridge_key ^ U64(1); }
+            if i == 5 { cache.horizon_row = 2304; }
+            if i == 6 { lib.policy.no_shadows = true; }
+            if i == 7 { scene.sun.ray = true; cache.horizon_row = 0; }
+            if i == 9 { lib.policy.no_shadow_cache = true; }
+            let mut plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+            let before: U64 = plan.size;
+            if ak_shadow_plan(&mut cache,&scene,camera,lib.policy,&vt,0,&mut plan).result != 0 { return false; }
+            cache.initialized = true;
+            if plan.size != before+cast<U64>(len(&cache.words))*4 { return false; }
+            if i == 6 {
+                if len(&cache.words) != 0 || len(&cache.dirty) != 0 || cache.ridge_valid { return false; }
+                continue;
+            }
+            if len(&cache.words) < 892 || cache.words[876] != cache.horizon_row || (cache.words[16] & U32(4)) == 0 { return false; }
+            if scene.sun.ray && (cache.words[17] != 0 || cache.stats.selected != 0 || cache.trace) { return false; }
+            let mut mask: U32 = 0;
+            for j in 0..len(&cache.dirty) {
+                let page: USize = cast<USize>(cache.dirty[j]);
+                if page < 896 {
+                    if cache.tiles[page].cursor-cache.tiles[page].objects < 892 { return false; }
+                    continue;
+                }
+                if page > 898 { return false; }
+                let rect: VkRect2D = ak_shadow_rect(&cache,page);
+                if rect.offset.y < cast<I32>(cache.horizon_row) || cast<U32>(rect.offset.y)+rect.extent.height > cache.horizon_row+1536 ||
+                    cast<U32>(rect.offset.x)+rect.extent.width > 2048 { return false; }
+                let batch: AkSunBatch = cache.batches[cache.ridge[page-896].begin-1];
+                let link: USize = batch.list-len(&scene.gpu.words);
+                if link < 892 || link >= len(&cache.words) || cast<USize>(cache.words[link]) != scene.sun.ridge[0].object { return false; }
+                mask = mask | (U32(1) << cast<U32>(page-896));
+            }
+            let expected: Array<U32,10> = array<Array<U32,10>>(7,0,1,3,7,7,0,7,0,7);
+            if mask != expected[i] { return false; }
+            if cache.words[877] != 3 || cache.words[890] != bits(F32(9216.0)) { return false; }
+        }
+        // Reuse this hybrid atlas while shrinking and expanding the range.
+        lib.policy.no_shadow_cache = false;
+        let distance: Array<F32,5> = array<Array<F32,5>>(128.0,512.0,8000.0,128.0,8000.0);
+        let layers: Array<USize,5> = array<Array<USize,5>>(1,2,3,1,3);
+        let dirty: Array<USize,5> = array<Array<USize,5>>(1,2,2,1,3);
+        for i in 0..5 {
+            lib.policy.shadow_range = distance[i];
+            let mut plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+            if ak_shadow_plan(&mut cache,&scene,camera,lib.policy,&vt,0,&mut plan).result != 0 { return false; }
+            if cache.words[877] != cast<U32>(layers[i]) || len(&cache.dirty) != dirty[i] ||
+                abs(from_bits<F32>(cache.words[878+layers[i]*4])*0.36-distance[i]) > 0.01 { return false; }
+        }
+        return true;
+    }
+
+    fn shadow_distance_model() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = shadow_scene(&mut lib,8.0);
+        // A pair of large rigid casters well beyond the original horizon.
+        for i in 1..3 {
+            let at: AkVec3 = AkVec3(6000.0,0.0,cast<F32>(i)*100.0);
+            ak_ecs_set_transform(&mut world.entities[i],AkEulerTransform(at,zero<AkVec3>(),AkVec3(40.0,60.0,40.0)));
+        }
+        let camera: AkRasterCamera = ak_raster_camera(&world,320,180,true);
+        let mut cache: AkSunCache = zero<AkSunCache>();
+        let vt: AkVkTiles = zero<AkVkTiles>();
+        let radii: Array<F32,6> = array<Array<F32,6>>(0.0,16.0,8000.0,8000.0,32768.0,512.0);
+        for i in 0..6 {
+            lib.policy.shadow_range = radii[i];
+            let scene: AkVkScene = ak_vk_scene(&world,camera,&lib,true);
+            if scene.status.result != 0 || scene.gpu.words[23] != bits(radii[i]) { return false; }
+            let mut plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,false);
+            if ak_shadow_plan(&mut cache,&scene,camera,lib.policy,&vt,0,&mut plan).result != 0 { return false; }
+            cache.initialized = true;
+            if i < 2 || i == 5 {
+                if len(&scene.sun.ridge) != 0 || cache.ridge_valid { return false; }
+                continue;
+            }
+            if len(&scene.sun.distant) != 2 || len(&scene.sun.ridge) != 1 || cache.words[877] != 3 ||
+                abs(from_bits<F32>(cache.words[890])*0.36-radii[i]) > 0.01 { return false; }
+            let mut changed: Bool = false;
+            for j in 0..len(&cache.dirty) {
+                if cache.dirty[j] != 898 { continue; }
+                changed = true;
+                let batch: AkSunBatch = cache.batches[cache.ridge[2].begin-1];
+                let link: USize = batch.list-len(&scene.gpu.words);
+                if batch.instances != 2 || link+2 > len(&cache.words) || cache.words[link] != scene.sun.distant[0] ||
+                    cache.words[link+1] != scene.sun.distant[1] { return false; }
+            }
+            if changed == (i == 3) { return false; }
+        }
+        return true;
     }
 
     fn shadow_model() -> Bool {
@@ -454,6 +567,7 @@ native {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         lib.policy.rays = 3;
         lib.policy.forward_plus = !reversed;
+        let cutout: USize = probe_cutout(&mut lib,0);
         let mut world: AkWorld = shadow_scene(&mut lib,8.0);
         shadow_lamps(&mut world);
         let mut output: AkFrameBuffer = zero<AkFrameBuffer>();
@@ -545,6 +659,78 @@ native {
                 for k in 0..output.perf.gpu.count { if output.perf.gpu.ids[k] == 16 { marked = true; } }
                 if marked != (j != 2) { return 136; }
             }
+        }
+        // Mixed static arenas, compact-size query after the slot fence,
+        // address migration, steady reuse and rigid motion.
+        resize(&mut lib.bindings,0);
+        lib.materials[0].effect = 0;
+        let mut rigid: AkWorld = shadow_scene(&mut lib,8.0);
+        lib.bindings[1].mesh = 4;
+        lib.bindings[2].mesh = 5;
+        let mut sizes: Buffer<U64> = buffer<U64>(2);
+        let mut limits: Buffer<U64> = buffer<U64>(2);
+        limits[0] = 4096; limits[1] = 8192;
+        sizes[0] = 257; sizes[1] = 768;
+        if ak_ray_compact_bytes(&sizes,&limits) != 1280 { return 151; }
+        sizes[1] = 8193;
+        if ak_ray_compact_bytes(&sizes,&limits) != 0 { return 152; }
+        sizes[1] = 0;
+        if ak_ray_compact_bytes(&sizes,&limits) != 0 { return 153; }
+        for j in 0..4 {
+            if j == 3 { shadow_move(&mut rigid,0.25); }
+            let scene: AkVkScene = ak_vk_scene(&rigid,camera,&lib,true);
+            if scene.status.result != 0 { return 154; }
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,!state.resident);
+            let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            output.perf = zero<AkPerfDraw>(); output.perf.serial = cast<U64>(j+1);
+            if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,&lib).result != 0 { return 155; }
+            let r: AkPerfRays = state.rt.stats;
+            let hash: U64 = shadow_checksum(&output);
+            if j == 1 {
+                let mut line: Buffer<U8> = buffer<U8>(0);
+                ak_prof_value(&mut line,"Measured BLAS=",cast<U64>(r.measured_blas));
+                ak_prof_value(&mut line," compacted=",cast<U64>(r.compact_blas));
+                ak_prof_value(&mut line," savedBytes=",r.saved_blas);
+                ak_prof_value(&mut line," retiredBytes=",r.retiring);
+                push(&mut line,U8(10)); os_console(slice(&line,0,len(&line)),false);
+            }
+            if j == 0 && (r.builds != 3 || len(&state.rt.compaction.handles) != 2) { return 156; }
+            if j > 0 && (r.measured_blas != 2 || r.builds != 0) { return 157; }
+            if j == 1 && r.compact_blas != 0 && (r.tlas != 1 || r.retiring == 0 || r.saved_blas == 0) { return 158; }
+            if j == 2 && (r.retiring != 0 || r.tlas != 0 || r.upload != 0) { return 159; }
+            if j > 0 && j < 3 && hash != last { return 160; }
+            if j == 3 && (hash == last || r.tlas != 2) { return 161; }
+            last = hash;
+        }
+        // Add a ray-only caster so the raster input stays identical. Compare
+        // a two-geometry BLAS against independent section BLASes and exact
+        // bilinear testing, with the same UVs after a power-of-two rescale.
+        lib.materials[0].effect = 0;
+        for pass in 0..2 {
+            lib.policy.no_clusters = false;
+            let mut scene: AkVkScene = ak_vk_scene(&rigid,camera,&lib,true);
+            if scene.status.result != 0 { return 170; }
+            let mut caster: AkGpuObject = zero<AkGpuObject>();
+            caster.rotation = ak_geo_quat_identity();
+            caster.scale = AkVec3(2.5,2.0,1.0);
+            caster.position = AkVec3(0.0,0.2,2.5);
+            let mut bucket: AkGpuBucket = zero<AkGpuBucket>();
+            bucket.binding = AkMeshBinding(cutout,0);
+            push(&mut bucket.objects,caster);
+            push(&mut scene.ray_objects.buckets,move bucket);
+            if pass == 1 {
+                lib.policy.no_clusters = true;
+                lib.materials[1].texture.scale_u = 32.0;
+                lib.meshes[cutout].vertices[4].u = 0.03125;
+            }
+            let plan: AkVkUpload = ak_vk_upload_plan(&scene,&lib,true,!state.resident);
+            let order: AkVkDrawOrder = ak_vk_draw_order(&scene,true);
+            if ak_vk_deferred_capture(api,device,state,&mut output,&scene,&order,&plan,camera,&lib).result != 0 { return 171; }
+            let hash: U64 = shadow_checksum(&output);
+            if state.rt.stats.blas != 4+pass || state.rt.stats.instances != 4+pass { return 172; }
+            if pass == 0 && device.rt.limits.geometries >= 2 && state.rt.builds[3].shape.boundary != 1 { return 173; }
+            if pass == 1 && hash != last { return 174; }
+            last = hash;
         }
         return 0;
     }
@@ -669,10 +855,26 @@ native {
                     (info.history != 1 || info.reset != 0) { return 128; }
                 if (frame == 4 || frame == 6) && (info.reset != 3 || info.history != 0) { return 129; }
             }
-            if stats.selected != 96 || stats.hits+stats.dirty != stats.selected { return 33; }
-            if (frame == 11 || frame == 16) && stats.hits != 0 { return 34; }
-            if !stats.lighting.forward_plus || (frame >= 4 && stats.lighting.faces != 7) { return 46; }
-            if (frame == 11 || frame == 16) && stats.lighting.reused != 0 { return 47; }
+            if !stats.lighting.forward_plus { return 46; }
+            if rays || indirect {
+                // The RT path disables raster pages and local face storage.
+                // Validate the replacement work and the slot-local BLAS cache.
+                let rt: AkPerfRays = stats.lighting.rays;
+                if stats.capacity+stats.selected+stats.hits+stats.dirty+stats.lighting.faces+stats.lighting.reused != 0 { return 177; }
+                if rt.blas != 1 || rt.instances != 3 || rt.triangles != 12 || rt.bytes == 0 { return 178; }
+                if frame == 0 && (rt.builds != 1 || rt.tlas != 1) { return 179; }
+                if frame >= 22 && frame < 32 && rt.builds+rt.refits == 0 && rt.tlas == 0 && rt.upload == 0 {
+                    reused = reused+1;
+                }
+            } else {
+                if stats.selected != 96 || stats.hits+stats.dirty != stats.selected { return 33; }
+                if (frame == 11 || frame == 16) && stats.hits != 0 { return 34; }
+                if frame >= 4 && stats.lighting.faces != 7 { return 46; }
+                if (frame == 11 || frame == 16) && stats.lighting.reused != 0 { return 47; }
+                if frame >= 22 && frame < 32 && stats.feedback > 0 && stats.dirty == 0 && stats.lighting.reused == 7 {
+                    reused = reused+1;
+                }
+            }
             if (frame >= 9 && frame < 18) != (stats.lighting.slices == 48) { return 48; }
             if frame >= 32 {
                 let info: AkPerfProbes = stats.lighting.probes;
@@ -680,9 +882,6 @@ native {
                 if frame == 32 || frame == 35 || frame == 38 {
                     if info.history != 0 || info.updates != 256 { return 81; }
                 } else if info.history != 11 { return 82; }
-            }
-            if frame >= 22 && frame < 32 && stats.feedback > 0 && stats.dirty == 0 && stats.lighting.reused == 7 {
-                reused = reused+1;
             }
             ak_prof_commit(&mut profile,1);
         }
@@ -699,6 +898,10 @@ native {
         if !rtgi_model() { return 101; }
         if !ray_model() { return 100; }
         os_console(utf8_bytes("RT cell transforms, camera motion, world rebase and object invalidation passed\n"),false);
+        if !horizon_model() { return 202; }
+        if !shadow_distance_model() { return 203; }
+        os_console(utf8_bytes("Sun distance, instanced casters and range cache OK\n"),false);
+        os_console(utf8_bytes("Terrain cascades, cache, row relocation, hybrid and raster lists OK\n"),false);
         if !shadow_model() { return 3; }
         if !local_model() { return 4; }
         let probes: I32 = probe_model();
@@ -725,6 +928,8 @@ native {
             }
             os_console(utf8_bytes("RTGI history, cuts, motion, relighting, material and filter changes passed both depth conventions\n"),false);
         } else if ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--rt")) {
+            if !probe_micromaps() { return 169; }
+            os_console(utf8_bytes("RT opacity maps, bilinear cutoff, clamp, repeat, mixed BLAS and exact fallback passed\n"),false);
             unsafe {
                 let reversed: I32 = ray_capture(true);
                 if reversed != 0 { return reversed; }

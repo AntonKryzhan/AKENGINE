@@ -88,7 +88,10 @@ void akColumn(uvec2 cell) {
                 } else {
                     if (sunGain==0.) continue;
                     a*=sunGain;
-                    if (shadow>0. && lightHeader.w==i+1u) a*=mix(1.,akSunVisibility(p,l,l),shadow);
+                    if (shadow>0. && lightHeader.w==i+1u) {
+                        float amount=shadow*akSunWeight(p);
+                        if (amount>0.) a*=mix(1.,akSunVisibility(p,l,l),amount);
+                    }
                     if (clouds && f.eye.y+ray.y*mid/dir.z<920.) {
                         vec2 at=uvCloud+mid*stepCloud;
                         vec2 delta=at-previousCloud;

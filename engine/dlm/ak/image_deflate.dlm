@@ -2,7 +2,7 @@ module ak.image_deflate
 
 native {
     record AkDeflateBits repr(C) { at: USize; end: USize; pending: U64; count: U64; valid: Bool; }
-    record AkDeflateCodes repr(C) { counts: Array<USize,16>; symbols: Array<USize,288>; valid: Bool; }
+    record AkDeflateCodes repr(C) { counts: Array<USize,16>; symbols: Array<USize,288>; fast: Array<U16,256>; valid: Bool; }
     record AkDeflateTrees repr(C) { literal: AkDeflateCodes; distance: AkDeflateCodes; valid: Bool; }
     record AkDeflateResult repr(C) { bytes: Buffer<U8>; valid: Bool; }
 
@@ -43,11 +43,45 @@ native {
             result.symbols[offsets[size]] = i;
             offsets[size] = offsets[size]+1;
         }
+        // Prefixes are canonical in symbol order, but the bit reader
+        // consumes the low end of each byte first.
+        let mut first: USize = 0;
+        let mut symbol: USize = 0;
+        for width in 1..9 {
+            for j in 0..result.counts[width] {
+                let mut key: USize = 0;
+                for bit in 0..width { key = (key << 1) | (((first+j) >> bit) & 1); }
+                let value: U16 = cast<U16>(result.symbols[symbol]*16+width);
+                symbol = symbol+1;
+                while key < 256 {
+                    result.fast[key] = value;
+                    key = key+(USize(1) << width);
+                }
+            }
+            first = (first+result.counts[width]) << 1;
+        }
         result.valid = true;
         return result;
     }
 
     fn ak_deflate_symbol(input: Slice<U8>, bits: &mut AkDeflateBits, table: &AkDeflateCodes) -> USize {
+        // Peek without advancing. Stored blocks and the final checksum
+        // still see the exact input cursor, even at byte boundaries.
+        if bits.valid && bits.at < bits.end {
+            let look: U64 = bits.pending | (cast<U64>(input[bits.at]) << bits.count);
+            let hit: U16 = table.fast[cast<USize>(look & 255)];
+            if hit != 0 {
+                let width: U64 = cast<U64>(hit & 15);
+                if bits.count < width {
+                    bits.pending = look;
+                    bits.at = bits.at+1;
+                    bits.count = bits.count+8;
+                }
+                bits.pending = bits.pending >> width;
+                bits.count = bits.count-width;
+                return cast<USize>(hit >> 4);
+            }
+        }
         let mut code: USize = 0;
         let mut first: USize = 0;
         let mut index: USize = 0;

@@ -244,6 +244,10 @@ native {
     }
 
     fn ak_ecs_copy_entity(e: &AkEntity) -> AkEntity {
+        return ak_ecs_copy_fields(e,ak_terrain_copy(&e.terrain));
+    }
+
+    fn ak_ecs_copy_fields(e: &AkEntity, terrain: AkTerrain) -> AkEntity {
         let mesh: AkEntityMesh = AkEntityMesh(ak_ecs_bytes(&e.mesh.mesh),ak_ecs_bytes(&e.mesh.material));
         let mut maps: Buffer<AkMapPath> = buffer<AkMapPath>(0);
         for i in 0..len(&e.maps) { push(&mut maps,AkMapPath(ak_ecs_bytes(&e.maps[i].path))); }
@@ -255,7 +259,7 @@ native {
         for i in 0..len(&tasks) { tasks[i] = e.tasks[i]; }
         let mut keys: Buffer<AkSequenceKey> = buffer<AkSequenceKey>(len(&e.keys));
         for i in 0..len(&keys) { keys[i] = e.keys[i]; }
-        return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,ak_terrain_copy(&e.terrain),e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
+        return AkEntity(ak_ecs_bytes(&e.name),move mesh,e.components,e.transform,e.position,e.camera,e.light,e.bounds,e.sprite,e.ortho_height,e.script,e.playback,e.emitter,e.surface,move maps,move shader,move terrain,e.shot,move behaviours,e.family,ak_ecs_bytes(&e.prefab),
             e.widget,ak_ecs_bytes(&e.caption),e.receiver,e.sound,ak_ecs_bytes(&e.clip),move keys,
             e.surface_nav,e.agent,e.goal,move tasks,e.vfx,e.decal,e.trail,zero<AkVfxState>(),e.life,e.health,e.weapon,e.modules,e.prefab_rev,e.region);
     }

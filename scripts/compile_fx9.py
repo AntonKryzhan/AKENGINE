@@ -1,5 +1,11 @@
 """Embed and validate FX9 passes for regular, virtual, pick and ray layouts."""
-from compile_akari import emit, modules
+from compile_akari import dlm, emit, modules
+
+owners = []
+emit("ak_ownership.frag", "ownership", "vk_deferred", collection=owners)
+emit("ak_ownership.frag", "ownership_vt", "vk_deferred", define="AK_VIRTUAL", collection=owners)
+modules[dlm / "vk_ownership_shaders.dlm"] = ("module ak.vk_ownership_shaders\n\nnative {\n"
+                                            + "\n\n".join(owners) + "\n}\n")
 
 for name in ("prepare", "atlas", "trace", "denoise", "temporal"):
     emit("ak_akari.comp", "akari_"+name, "vk_akari", "vk_akari_shaders", "AKARI_"+name.upper())
@@ -29,5 +35,5 @@ stage("surface_vertex","surface.vert","deferred")
 stage("id_vertex","surface.vert","id",pick=True)
 stage("forward_vertex","surface.vert","transparent","AK_FORWARD")
 for path, text in modules.items():
-    if path.read_text() != text:
+    if not path.exists() or path.read_text() != text:
         path.write_text(text, encoding="utf-8", newline="\n")

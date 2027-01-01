@@ -14,7 +14,7 @@ native {
     }
 
     fn ak_gfx_label(i: USize) -> Utf8 {
-        let names: Array<Utf8,53> = array<Array<Utf8,53>>(
+        let names: Array<Utf8,56> = array<Array<Utf8,56>>(
             "Forward+","Clustered lights","Volumetric light","Volume slices","Hi-Z occlusion","Meshlets","Multi-draw indirect",
             "LOD error (px)","Virtual textures","Texture cache (MiB)","Upload (KiB/frame)","Adaptive target (FPS)",
             "Raster shadows","Virtual shadow pages","Soft shadows (PCSS)","Contact shadows","Shadow cache","Local light shadows","Local shadow faces",
@@ -22,7 +22,7 @@ native {
             "RT shadows","RT reflections","Global illumination (RTGI)","Ray distance (m)","Rays per cell","History (frames)","ReSTIR GI","SVGF denoising",
             "Atmosphere","Clouds","Height fog","Water","HDR / post-processing","Bloom","AKARI ambient occlusion","AKARI indirect light",
             "Voxel GI","Screen reflections","AMD FSR","Motion blur","Depth of field","Sharpen","Auto exposure","Color LUT","Render scale (%)",
-            "RT soft shadows","RT penumbra (mrad)","Penumbra (mrad)","BC3 color textures");
+            "RT soft shadows","RT penumbra (mrad)","Penumbra (mrad)","BC3 color textures","Terrain detail (m)","Terrain LOD (px)","Shadow distance (m)");
         return names[i];
     }
 
@@ -35,13 +35,13 @@ native {
     }
 
     fn ak_gfx_order(tab: USize, row: USize) -> USize {
-        let start: Array<USize,8> = array<Array<USize,8>>(0,7,12,19,24,32,36,53);
+        let start: Array<USize,8> = array<Array<USize,8>>(0,7,12,19,24,32,36,64);
         if tab == 1 {
-            let order: Array<USize,8> = array<Array<USize,8>>(63,11,48,7,8,9,10,52);
+            let order: Array<USize,10> = array<Array<USize,10>>(63,11,48,7,53,54,8,9,10,52);
             return order[row];
         }
         if tab == 2 {
-            let order: Array<USize,8> = array<Array<USize,8>>(12,14,51,13,15,16,17,18);
+            let order: Array<USize,9> = array<Array<USize,9>>(12,55,14,51,13,15,16,17,18);
             return order[row];
         }
         if tab == 4 {
@@ -56,7 +56,7 @@ native {
         let h: I32 = ak_desk_clamp(r.height-16,288,584);
         let top: I32 = ak_desk_clamp(67,8,r.height-h-8);
         let b: AkRect = AkRect(r.width-w-8,top,w,h);
-        let counts: Array<USize,8> = array<Array<USize,8>>(7,8,8,5,10,4,12,10);
+        let counts: Array<USize,8> = array<Array<USize,8>>(7,10,9,5,10,4,12,10);
         let n: USize = counts[panel.tab];
         let nav: I32 = ak_desk_clamp((h-153)/8,16,36);
         let step: I32 = ak_desk_clamp((h-186)/cast<I32>(n),27,38);
@@ -95,7 +95,7 @@ native {
             let w: I32 = (row.w-16)/4;
             return AkRect(row.x+4+cast<I32>(segment)*(w+3),y,w,24);
         }
-        if i > 52 { return row; }
+        if i >= 64 { return row; }
         let high: U32 = ak_graphics_range(i).high;
         if high == 1 { return AkRect(x-66,y,66,24); }
         let w: I32 = ak_desk_clamp(row.w/2,126,168);
@@ -109,7 +109,7 @@ native {
     }
 
     fn ak_gfx_number(i: USize, n: U32) -> Buffer<U8> {
-        if i == 7 && n != 801 { return ak_property_decimal(cast<F64>(n)/100.0,true); }
+        if (i == 7 || i == 54) && n != 801 { return ak_property_decimal(cast<F64>(n)/100.0,true); }
         let mut text: Buffer<U8> = buffer<U8>(0);
         ak_text_unsigned(&mut text,cast<U64>(n));
         return move text;
@@ -138,8 +138,8 @@ native {
             for j in 0..4 { ak_desk_toggle(c,ak_gfx_value(r,i,j),ak_gfx_preset_name(j),0,false,j == index,true); }
             return;
         }
-        if i > 52 {
-            ak_ink(c,AkRect(r.x+7,r.y,r.w-34,r.h),ak_gfx_scene_title(i-53),0xffcfdeed);
+        if i >= 64 {
+            ak_ink(c,AkRect(r.x+7,r.y,r.w-34,r.h),ak_gfx_scene_title(i-64),0xffcfdeed);
             ak_ink(c,AkRect(r.x+r.w-17,r.y,16,r.h),">",0xff8fc6ff);
             return;
         }
@@ -176,8 +176,8 @@ native {
             if app.field_ == 710+i { ak_ui_field(c,field_,app); }
             else {
                 let mut title: Buffer<U8> = ak_gfx_number(i,v);
-                if (i == 9 && v == 0) || (i == 7 && v == 801) { title = ak_text_copy(utf8_bytes("Auto")); }
-                if i == 11 && v == 0 { title = ak_text_copy(utf8_bytes("Off")); }
+                if ((i == 9 || i == 55) && v == 0) || ((i == 7 || i == 54) && v == 801) { title = ak_text_copy(utf8_bytes("Auto")); }
+                if (i == 11 || i == 53) && v == 0 { title = ak_text_copy(utf8_bytes("Off")); }
                 if i == 48 && v == 0 { title = ak_text_copy(utf8_bytes("Scene")); }
                 if i == 42 {
                     let mut name: Utf8 = "Scene";
@@ -219,9 +219,12 @@ native {
 
     fn ak_gfx_hint(app: &AkEditor, target: &AkViewport) -> Utf8 {
         let p: &AkGraphicsPanel = &app.graphics;
-        if app.field_ >= 710 && app.field_ < 762 {
+        if app.field_ >= 710 && app.field_ < 766 {
             let k: USize = app.field_-710;
             if k == 7 { return "Enter 0 to 8 px, or Auto for adaptive LOD."; }
+            if k == 53 { return "Detail radius in metres up to 8000000 (8000 km). Enter 0 to disable."; }
+            if k == 54 { return "0 to 8 px. Zero keeps full resolution. Auto uses the global LOD error."; }
+            if k == 55 { return "Sun shadows from 16 to 32768 metres. Enter 0 for Auto."; }
             if k == 11 { return "Enter 15 to 360 FPS, or 0 to disable adaptive quality."; }
             if k == 48 { return "Enter 25 to 100 percent, or 0 to use the scene scale."; }
             if k == 22 { return "Probe spacing in metres. Use 1, 2, 4 or 8."; }
@@ -391,7 +394,7 @@ native {
         else if hit >= 101 {
             let row: AkRect = ak_gfx_row(l,hit-101);
             let i: USize = ak_gfx_order(app.graphics.tab,l.first+(hit-101));
-            if i >= 53 && i < 63 { ak_gfx_scene(app,r,i-53); return true; }
+            if i >= 64 && i < 74 { ak_gfx_scene(app,r,i-64); return true; }
             if i == 63 {
                 for j in 0..4 {
                     if ak_rect_hit(ak_gfx_value(row,i,j),x,y) { app.graphics.draft[scope] = ak_graphics_preset(j); }
@@ -414,7 +417,7 @@ native {
                 else {
                     let v: U32 = app.graphics.draft[scope].values[i];
                     app.text = ak_gfx_number(i,v);
-                    if i == 7 && v == 801 { app.text = ak_text_copy(utf8_bytes("Auto")); }
+                    if (i == 7 || i == 54) && v == 801 { app.text = ak_text_copy(utf8_bytes("Auto")); }
                     app.field_ = 710+i; app.caret = AkCaret(len(&app.text),0);
                 }
             }

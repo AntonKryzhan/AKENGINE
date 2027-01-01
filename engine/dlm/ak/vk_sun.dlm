@@ -16,6 +16,7 @@ native {
         x: F32; y: F32; rx: F32; ry: F32; boxes: Array<U32,4>;
     }
     record AkSunCache repr(C) {
+        horizon: Bool; horizon_row: U32; ridge_valid: Bool; ridge: Array<AkSunTile,3>;
         projected: Buffer<AkSunProjection>;
         initialized: Bool; trace: Bool; refine: Bool; cell: AkWorldCell; basis: U64;
         grid: Array<AkSunGrid,4>; previous: Array<AkSunGrid,4>;
@@ -165,14 +166,23 @@ native {
         return ak_sun_mix(key,cast<U64>(draw.count));
     }
 
-    record AkShadowMaterial repr(C) { key: U64; changed: Bool; }
+    record AkShadowMaterial repr(C) { key: U64; changed: Bool; begin: USize; end: USize; }
 
     fn ak_shadow_stamp(scene: &AkVkScene, item: AkSunCaster, vt: &AkVkTiles) -> AkShadowMaterial {
         let mut stamp: AkShadowMaterial = zero<AkShadowMaterial>();
         for j in item.first..item.first+item.count {
-            let draw: AkVkDraw = ak_shadow_draw_at(scene,j);
+            let mut draw: AkVkDraw = ak_shadow_draw_at(scene,j);
+            if j >= 2147483648 && item.count == 1 {
+                let patch: AkTerrainShadow = scene.sun.terrain[j-2147483648];
+                if patch.begin < patch.end && scene.sun.blocks[patch.begin].stamp != 0 {
+                    // Tiled terrain has one stitched level. Its total triangle
+                    // count says nothing about a particular page's contents.
+                    stamp.begin = patch.begin; stamp.end = patch.end;
+                    draw.count = 0;
+                }
+            }
             stamp.key = ak_sun_mix(stamp.key,ak_shadow_material(draw));
-            if j >= 2147483648 || j < len(&scene.sun.levels) {
+            if stamp.end == 0 && (j >= 2147483648 || j < len(&scene.sun.levels)) {
                 let lod: AkShadowLods = ak_shadow_levels(&scene.sun,j);
                 // Every range consulted by ak_shadow_lod contributes to the key.
                 for l in 0..5 {
@@ -237,6 +247,21 @@ native {
                 let right: USize = cast<USize>((packed >> 8) & 255);
                 let top: USize = cast<USize>((packed >> 16) & 255);
                 let bottom: USize = cast<USize>(packed >> 24);
+                // Same conservative page footprint as the caster bin, including
+                // the gutter. The draw list still uses the full patch's bounds.
+                for k in material.begin..material.end {
+                    let block: AkTerrainShadowBlock = scene.sun.blocks[k];
+                    let mut region: AkSunCaster = item;
+                    region.x = block.x; region.y = block.y; region.rx = block.rx; region.ry = block.ry;
+                    let area: AkSunBox = ak_shadow_box(c.grid[level],&scene.sun,region);
+                    for by in area.top..area.bottom {
+                        let base: USize = level*256+by*side;
+                        for bx in area.left..area.right {
+                            let tile: &mut AkSunTile = &mut c.tiles[base+bx];
+                            tile.key = ak_sun_mix(tile.key,block.stamp);
+                        }
+                    }
+                }
                 for y in top..bottom {
                     let row: USize = level*256+y*side;
                     for x in left..right {
@@ -298,6 +323,9 @@ native {
             c.words[20+page] = U32(0xffffffff);
         }
         let mut extra: USize = 0;
+        // The VSM feedback ABI ends at 876. Store the cascade transforms
+        // immediately after it, before any variable-length instance lists.
+        if (c.words[16] & U32(4)) != 0 { extra = 16; }
         for rank in 0..65 {
             let mut cursor: U32 = heads[rank];
             while cursor != 0 && c.stats.selected < c.stats.capacity {
@@ -386,18 +414,108 @@ native {
         }
     }
 
+    // Three fixed-resolution terrain maps share a 2048 x 1536 tail of the
+    // depth atlas. Snapping in light space makes a cached texel independent
+    // of view rotation and of motion inside a 1/16-cascade cell.
+    fn ak_horizon_plan(c: &mut AkSunCache, scene: &AkVkScene, vt: &AkVkTiles, cache: Bool, radius: F32) -> Unit {
+        let mut spans: Array<F32,3> = array<Array<F32,3>>(640.0,2048.0,9216.0);
+        let mut layers: USize = 3;
+        if radius > 0.0 {
+            // The filter begins its border fade at 36% of the map width.
+            // Keep full coverage to the requested radial cutoff at any sun angle.
+            let width: F32 = radius/0.36;
+            spans[1] = ak_geo_max_scalar(2048.0,sqrt(spans[0]*width)*0.85);
+            if width <= spans[0] { layers = 1; }
+            else if width <= spans[1] { layers = 2; }
+            spans[layers-1] = width;
+        }
+        let mut stamp: U64 = ak_sun_mix(scene.sun.basis,scene.sun.ridge_key);
+        stamp = ak_sun_mix(stamp,cast<U64>(c.horizon_row));
+        let mut refresh: Bool = !cache || !c.initialized || !c.ridge_valid;
+        for i in 0..len(&scene.sun.ridge) {
+            let draw: AkVkDraw = scene.sun.ridge[i].draw;
+            stamp = ak_sun_mix(ak_sun_mix(stamp,ak_shadow_material(draw)),cast<U64>(draw.first));
+            if scene.sun.ridge[i].instances != 0 { stamp = ak_sun_mix(stamp,cast<U64>(scene.sun.ridge[i].instances)); }
+            let index: USize = draw.material.texture.index;
+            if vt.active && index != 0 && vt.maps[index].meta != 0 && vt.stats.uploaded != 0 { refresh = true; }
+            if draw.material.effect != 0 { stamp = ak_sun_mix(stamp,cast<U64>(scene.gpu.words[6289])); }
+        }
+        c.words[876] = c.horizon_row;
+        c.words[877] = cast<U32>(layers);
+        let mut chain: USize = 0;
+        for i in layers..3 { c.ridge[i] = zero<AkSunTile>(); }
+        for i in 0..layers {
+            let width: F32 = spans[i];
+            let snap: F32 = width/16.0;
+            let x: F32 = floor(scene.sun.eye_x/snap+0.5)*snap;
+            let y: F32 = floor(scene.sun.eye_y/snap+0.5)*snap;
+            let key: U64 = ak_sun_vec(stamp,AkVec3(x,y,width));
+            let at: USize = 880+i*4;
+            c.words[at] = bits(x-scene.sun.eye_x);
+            c.words[at+1] = bits(y-scene.sun.eye_y);
+            c.words[at+2] = bits(width);
+            c.words[at+3] = bits(F32(1.0)/width);
+            if !refresh && c.ridge[i].key == key { continue; }
+            // All dirty maps share instanced batches and one transform per
+            // landscape even if a legacy relief mesh has split ranges.
+            if chain == 0 {
+                chain = len(&c.batches)+1;
+                let mut first: USize = 0;
+                while first < len(&scene.sun.ridge) {
+                    let object: USize = scene.sun.ridge[first].object;
+                    let count: USize = scene.sun.ridge[first].instances;
+                    let mut end: USize = first+1;
+                    while end < len(&scene.sun.ridge) && scene.sun.ridge[end].object == object &&
+                        scene.sun.ridge[end].instances == count { end = end+1; }
+                    let mut next: USize = 0;
+                    if end < len(&scene.sun.ridge) { next = len(&c.batches)+2; }
+                    let list: USize = len(&scene.gpu.words)+len(&c.words);
+                    if count == 0 {
+                        push(&mut c.batches,AkSunBatch(first,end-first,list,1,next));
+                        push(&mut c.words,cast<U32>(object));
+                    } else {
+                        push(&mut c.batches,AkSunBatch(first,end-first,list,cast<U32>(count),next));
+                        for j in object..object+count { push(&mut c.words,scene.sun.distant[j]); }
+                    }
+                    first = end;
+                }
+            }
+            c.ridge[i].key = key;
+            c.ridge[i].begin = chain;
+            push(&mut c.dirty,cast<U32>(896+i));
+        }
+        c.ridge_valid = true;
+    }
+
     fn ak_shadow_plan(c: &mut AkSunCache, scene: &AkVkScene, camera: AkRasterCamera, policy: AkGpuPolicy,
         vt: &AkVkTiles, quality: USize, upload: &mut AkVkUpload) -> AkVkStatus {
         let reuse: Bool = c.initialized && c.basis == scene.sun.basis && ak_world_cells_equal(c.cell,camera.position.cell)
             && len(&c.saved) == 832;
+        if !ak_world_cells_equal(c.cell,camera.position.cell) { c.ridge_valid = false; }
         c.basis = scene.sun.basis;
         c.cell = camera.position.cell;
         c.stats = zero<AkPerfShadows>();
         c.stats.capacity = ak_shadow_capacity(policy);
         c.refine = false; c.trace = false;
         resize(&mut c.batches,0); resize(&mut c.dirty,0); resize(&mut c.words,0);
-        if scene.gpu.shadow == 0 || policy.no_shadows {
+        let horizon: Bool = scene.gpu.shadow != 0 && len(&scene.sun.ridge) != 0 && (!policy.no_shadows || scene.sun.ray);
+        if !horizon { c.ridge_valid = false; }
+        if scene.gpu.shadow == 0 || (policy.no_shadows && !horizon) {
             resize(&mut c.saved,0);
+            return ak_vk_ok();
+        }
+        if scene.sun.ray {
+            // Hardware rays still own the close range. Only the mountain
+            // maps and their instance list exist in the hybrid path.
+            resize(&mut c.saved,0);
+            resize(&mut c.words,892);
+            for i in 0..892 { c.words[i] = 0; }
+            c.words[16] = 4;
+            if len(&scene.gpu.words)+892+len(&scene.sun.ridge)+len(&scene.sun.distant) > 268435455 { return AkVkStatus(-1003,"Vulkan terrain shadows"); }
+            ak_horizon_plan(c,scene,vt,!policy.no_shadow_cache,policy.shadow_range);
+            let bytes: U64 = cast<U64>(len(&c.words))*4;
+            upload.lights_bytes = upload.lights_bytes+bytes;
+            upload.size = upload.size+bytes;
             return ak_vk_ok();
         }
         if !policy.no_pcss { c.stats.flags = 1; }
@@ -416,6 +534,7 @@ native {
             c.words[i*4+3] = bits(F32(1.0)/g.pitch);
         }
         c.words[16] = c.stats.flags | (policy.penumbra << 8);
+        if horizon { c.words[16] = c.words[16] | U32(4); }
         c.words[17] = 4;
         // Variable loop bounds keep nested resolve paths compact on drivers
         // that otherwise unroll all cascades, light samples and screen rays.
@@ -430,6 +549,10 @@ native {
         if n != 0 {
             resize(&mut c.words,876+n);
             ak_shadow_lists(c,scene);
+        }
+        if horizon {
+            if len(&scene.gpu.words)+len(&c.words)+len(&scene.sun.ridge)+len(&scene.sun.distant) > 268435455 { return AkVkStatus(-1003,"Vulkan terrain shadows"); }
+            ak_horizon_plan(c,scene,vt,!policy.no_shadow_cache,policy.shadow_range);
         }
         c.source = 16+cast<U64>(len(&scene.lights))*64+cast<U64>(len(&scene.gpu.words)+852)*4;
         c.destination = upload.lights_offset+c.source;
@@ -457,7 +580,9 @@ native {
                 last = item.first;
                 material = ak_shadow_stamp(scene,item,vt);
             }
-            let stamp: U64 = ak_sun_mix(item.stamp,material.key);
+            let mut stamp: U64 = ak_sun_mix(item.stamp,material.key);
+            // A local face draws every block in a patch.
+            for k in material.begin..material.end { stamp = ak_sun_mix(stamp,scene.sun.blocks[k].stamp); }
             let mut j: USize = 0;
             let mut mask: U64 = 0;
             while j < len(&scene.lamps.faces) {
@@ -505,7 +630,7 @@ native {
         // Generated on the device, between the upload and particle storage.
         stats.bytes = cast<U64>(18432*(groups+(groups+31)/32)+24576*stats.slices)*4;
         if scene.gpu.words[6290] != 0 {
-            stats.ocean = scene.gpu.words[6291] != 0 && from_bits<F32>(scene.gpu.words[6315]) > 0.0;
+            stats.ocean = (scene.gpu.words[6291] & U32(1)) != 0 && from_bits<F32>(scene.gpu.words[6315]) > 0.0;
             stats.clouds = from_bits<F32>(scene.gpu.words[6309]) > 0.0;
             // Two 128² spectra, eight scratch words and two resolved words per texel.
             if stats.ocean { stats.bytes = stats.bytes+2*128*128*40; }

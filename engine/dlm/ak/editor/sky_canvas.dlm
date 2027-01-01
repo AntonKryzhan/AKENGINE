@@ -755,11 +755,35 @@ native {
             }
         }
         let g: AkGraphics = ak_graphics_preview(&app.graphics,app.play.active || app.desk.game);
-        let actual: AkWeather = ak_graphics_weather(&g,w);
+        let mut medium: AkWeather = w;
+        if app.sky_volume == 2 && app.number.moved && app.field_ == app.number.field_ &&
+            app.field_ >= 162 && app.field_ <= 164 {
+            let key: USize = app.field_-157;
+            let value: F32 = parse_decimal_f32(slice(&app.text,0,len(&app.text)));
+            medium = ak_weather_adjust(w,key,ak_weather_bound(key,value));
+        }
+        let actual: AkWeather = ak_graphics_weather(&g,medium);
         let mut status: Utf8 = "God Rays  /  Shadows and local lights in Vulkan";
         let mut ink: U32 = 0xff9edcca;
-        if app.sky_volume == 2 { status = "Range to 600 m   /   Slices 0 = Auto, 16 to 64"; }
-        if g.configured && (g.values[2] == 0 || g.values[32] == 1 || g.values[34] == 1) {
+        if app.sky_volume == 2 {
+            // Extinction still works with god rays off. Show the world-space
+            // density profile so a layer far below a mountain is easy to spot.
+            if g.configured && (g.values[32] == 1 || g.values[34] == 1) {
+                status = "Graphics / Environment disables height fog"; ink = 0xffffc875;
+            } else if !actual.enabled || actual.fog == 0.0 {
+                status = "Enable Air and raise Fog density"; ink = 0xffffc875;
+            } else if actual.falloff == 0.0 {
+                status = "Uniform fog. Raise falloff to use Fog base"; ink = 0xffffc875;
+            } else {
+                let half: F64 = cast<F64>(actual.floor_)+0.69314718056/cast<F64>(actual.falloff);
+                let height: Buffer<U8> = ak_property_decimal(floor(half*100.0+0.5)*0.01,true);
+                let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("50% fog density at world Y = "));
+                ak_text_append(&mut line,slice(&height,0,len(&height)));
+                ak_text_append(&mut line,utf8_bytes(" m"));
+                ak_ui_text(canvas,AkRect(vp.x+18,vp.y+376,348,24),slice(&line,0,len(&line)),14,ink);
+                return;
+            }
+        } else if g.configured && (g.values[2] == 0 || g.values[32] == 1 || g.values[34] == 1) {
             status = "Graphics overrides Sky, Fog or Volumetrics"; ink = 0xffffc875;
         } else if !actual.enabled || !w.volume.enabled {
             status = "God Rays off   /   Toggle to enable"; ink = 0xffffc875;
@@ -987,7 +1011,7 @@ native {
             }
             return true;
         }
-        let increments: Array<F32,11> = array<Array<F32,11>>(0.5,60.0,0.2,0.05,0.5,0.002,0.025,0.5,0.25,0.025,0.05);
+        let increments: Array<F32,11> = array<Array<F32,11>>(0.5,60.0,0.2,0.05,0.5,0.002,0.001,0.5,0.25,0.025,0.05);
         for i in 0..11 {
             let r: AkRect = ak_sky_control(vp,i);
             if y < r.y || y >= r.y+r.h { continue; }

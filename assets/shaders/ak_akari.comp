@@ -175,6 +175,7 @@ void main() {
     field[i].visibility=vec4(vis,open);
     if(param(6)>0.0 || option(7)>4.0) {
         vec4 a=texelFetch(baseMetalMap,pixel,0);
+        akTerrainReceiver(glow);
         vec3 color=akRadiance(p,n,a.rgb,m.z,a.a,m.w,glow.rgb);
         field[i].donor=vec4(color,1.0);
     }

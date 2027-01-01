@@ -98,7 +98,13 @@ native {
         return AkRect(vp.x+12+cast<I32>(i)*34,vp.y+75,32,22);
     }
     fn ak_land_clip(vp: AkRect, i: USize) -> AkRect {
-        return AkRect(vp.x+348+cast<I32>(i)*88,vp.y+39,85,27);
+        let mut count: I32 = 2;
+        if vp.w >= 706 { count = 4; }
+        if vp.w >= 880 { count = 6; }
+        if vp.w >= 970 { count = 7; }
+        if vp.w >= 1056 { count = 8; }
+        let step: I32 = ak_desk_clamp((vp.w-444)/count,42,88);
+        return AkRect(vp.x+440+cast<I32>(i)*step,vp.y+39,step-3,27);
     }
     fn ak_land_palette(vp: AkRect, i: USize) -> AkRect {
         return AkRect(vp.x+12+cast<I32>(i%2)*85,vp.y+99+cast<I32>(i/2)*22,82,20);

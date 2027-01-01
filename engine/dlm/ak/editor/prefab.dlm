@@ -51,13 +51,11 @@ native {
         let parent: AkFamily = doc.live.scene.world.entities[cast<USize>(root.index)-1].family;
         if parent.children == 0 { return ak_edit_delete(doc); }
         let group: Buffer<AkEntityId> = ak_family_group(&doc.live.scene.world,root);
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
-        for i in 0..len(&group) {
-            if !ak_ecs_destroy(&mut next.scene.world,group[len(&group)-1-i]) { return false; }
-        }
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
+        ak_edit_remove_group(&mut next.scene.world,&group);
         next.selected = parent.parent;
         if next.selected.index == 0 { next.selected = ak_ecs_id_at(&next.scene.world,0); }
-        return ak_edit_apply(doc,move next,true,false);
+        return ak_edit_apply_removed(doc,move next);
     }
 
     fn ak_prefab_physics(dst: &mut AkScene, src: &AkScene, ids: &Buffer<AkEntityId>, secondary: Bool, strict: Bool) -> Bool {

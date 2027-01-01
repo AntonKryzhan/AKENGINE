@@ -11,17 +11,17 @@
 #define AK_CONTACT
 #define AK_FOLIAGE
 #define AK_RECEIVER_PLANE
+#define AK_REFLECTION_SCREEN
 vec3 akReceiverPlane;
+layout(set = 0, binding = 0) uniform sampler2D baseMetalMap;
+layout(set = 0, binding = 1) uniform sampler2D normalMap;
+layout(set = 0, binding = 2) uniform sampler2D emissiveMap;
 layout(set = 0, binding = 3) uniform sampler2D depthMap;
 #include "ak_pbr.glsl"
 #include "ak_noise.glsl"
 #include "ak_atmosphere.glsl"
 #include "ak_cumulus.glsl"
 #include "ak_probes.glsl"
-
-layout(set = 0, binding = 0) uniform sampler2D baseMetalMap;
-layout(set = 0, binding = 1) uniform sampler2D normalMap;
-layout(set = 0, binding = 2) uniform sampler2D emissiveMap;
 
 layout(location = 0) out vec4 radiance;
 
@@ -41,13 +41,100 @@ layout(push_constant) uniform Camera {
 
 #ifdef AK_RAY
 float akConfidence=0.0;
+
+// Re-intersect a rigid front-facing plane to estimate a useful tMax.
+// The screen never replaces a scene hit. The TLAS still decides visibility,
+// alpha coverage and the complete material, including offscreen blockers.
+float akRigidLimit(vec3 origin,vec3 d,ivec2 q,float lo,float hi,float facing) {
+    float key=texelFetch(emissiveMap,q,0).a;
+    if (key<1.) return 0.;
+    vec3 n=decodeNormal(texelFetch(normalMap,q,0).xy);
+    float cosine=-dot(d,n);
+    if (cosine<facing) return 0.;
+    vec3 anchor=akViewDir(vec2(q)+.5)*akViewZ(q);
+    if (dot(anchor,n)>=-.1*anchor.z) return 0.;
+    float t=dot(origin-anchor,n)/cosine;
+    if (!(t>lo && t<hi)) return 0.;
+    vec3 hit=origin+t*d;
+    if (hit.z<=camera.dimensions.w || hit.z>=camera.dimensions.z) return 0.;
+    vec2 uv=akSampleShift()+.5+vec2(.5,-.5)*hit.xy*camera.projection.xy/hit.z;
+    if (any(lessThan(min(uv,1.-uv),vec2(.025)))) return 0.;
+    ivec2 tap=ivec2(uv*vec2(textureSize(depthMap,0)));
+    float pad=max(.02,.002*t);
+    if (texelFetch(emissiveMap,tap,0).a!=key || abs(akViewZ(tap)-hit.z)>pad) return 0.;
+    return t+pad;
+}
+
+float akGlossyLimit(vec3 p,vec3 n,vec3 d,float rough,float metal) {
+    // Restrict the prepass to smooth forward rays with enough potential
+    // distance savings. Film handles residual SSR for rougher materials.
+    uint settings=akWord(6291u);
+    if ((settings&8190u)==0u || rough>.15 || d.z<=.05 || akRayRange()<4.) return 0.;
+    uint film=akWord(6324u);
+    if (film==0u || rough>=akFloat(film+10u)) return 0.;
+    float reach=min(.60*akRayRange(),float((settings>>13u)&32767u)/32.);
+    float bias=akRayBias(p);
+    vec3 origin=p+2.*bias*n;
+    float start=max(.08,p.z*.006);
+    if (reach<=start) return 0.;
+    int steps=4+int((settings>>28u)&3u);
+    ivec2 extent=textureSize(depthMap,0);
+    float lo=bias;
+    for (int i=1;i<=steps;i++) {
+        float f=float(i)/float(steps);
+        float hi=mix(start,reach,f*f*f);
+        vec3 v=origin+hi*d;
+        if (v.z<=camera.dimensions.w || v.z>=camera.dimensions.z) break;
+        vec2 uv=akSampleShift()+.5+vec2(.5,-.5)*v.xy*camera.projection.xy/v.z;
+        if (any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) break;
+        ivec2 tap=ivec2(uv*vec2(extent));
+        if (v.z>=akViewZ(tap)) {
+            if (all(equal(tap,ivec2(gl_FragCoord.xy)))) break;
+            return akRigidLimit(origin,d,tap,lo,hi,mix(.22,.42,metal));
+        }
+        lo=hi;
+    }
+    return 0.;
+}
+
+// Bilateral filter on visibility only. Reject discontinuous receiver planes,
+// motion keys and normals. Both taps must be inside a soft penumbra.
+float akSunTap(vec4 dp,vec4 dn,vec3 n,float pixel,float visibility,float delta) {
+    float other=visibility+delta;
+    if (other<=0. || other>=1. || dp.w!=0.) return 0.;
+    float w=1.-smoothstep(.08,.33,abs(delta));
+    w*=1.-smoothstep(.04,.23,length(dn.xyz));
+    w*=1.-smoothstep(.08,.42,abs(dot(n,dp.xyz))/pixel);
+    return .38*w*(1.-smoothstep(1.5,3.5,length(dp.xyz)/pixel));
+}
+
+float akSunResolve(vec3 p,vec3 n,float kind,float visibility,bool valid) {
+    // Fine differences pair each fragment with one horizontal and one
+    // vertical neighbour. Keep helpers and uncovered lanes in the quad but
+    // mark their signals invalid, along with water and vegetation.
+    float raw=valid && kind>=-1. && !gl_HelperInvocation ? visibility : -1.;
+    vec4 signal=vec4(n,raw),receiver=vec4(p,kind);
+    vec4 nx=dFdxFine(signal),ny=dFdyFine(signal);
+    vec4 px=dFdxFine(receiver),py=dFdyFine(receiver);
+    vec2 parity=vec2(ivec2(gl_FragCoord.xy)&1);
+    vec2 side=(1.-2.*parity)*vec2(dFdxFine(parity.x),dFdyFine(parity.y));
+    if (raw<=0. || raw>=1.) return visibility;
+    vec2 diff=side*vec2(nx.w,ny.w);
+    float pixel=max(1.e-6,2.*p.z*camera.dimensions.y/camera.projection.y);
+    vec2 w=vec2(akSunTap(px,nx,n,pixel,raw,diff.x),akSunTap(py,ny,n,pixel,raw,diff.y));
+    return raw+dot(w,diff)/(1.+w.x+w.y);
+}
 #endif
-vec3 akOpaque(ivec2 pixel,vec3 position,bool reflectMesh) {
-    vec4 albedo=texelFetch(baseMetalMap,pixel,0);
-    vec4 material=texelFetch(normalMap,pixel,0);
-    vec3 glow=texelFetch(emissiveMap,pixel,0).rgb;
-    vec3 n=decodeNormal(material.xy);
-    float kind=texelFetch(emissiveMap,pixel,0).w;
+
+vec3 akOpaque(ivec2 pixel,vec3 position,bool reflectMesh,bool shade,bool primary) {
+    vec4 material=vec4(0),emissive=vec4(0);
+    vec3 n=vec3(0);
+    if (shade) {
+        material=texelFetch(normalMap,pixel,0);
+        emissive=texelFetch(emissiveMap,pixel,0);
+        n=decodeNormal(material.xy);
+    }
+    float kind=emissive.w;
     if(kind == -3.) {
         // A tuft has an upward irradiance lobe on both sides. Stop the
         // two-sided surface BRDF from flipping that lobe on uphill views.
@@ -55,9 +142,27 @@ vec3 akOpaque(ivec2 pixel,vec3 position,bool reflectMesh) {
         n=normalize(n+v*max(0.,.105-dot(n,v)));
         akReceiverPlane=n;
     }
-    akReceiverKind=kind;
     akLeafTransmission=(kind<=-4. && kind> -8.) ? -kind-4. : 0.;
-    vec3 light=akRadiance(position,n,albedo.rgb,material.z,albedo.a,material.w,glow);
+    akTerrainShadow(akTerrainReceiver(emissive),position,n);
+#ifdef AK_RAY
+    if (lightHeader.w!=0u && akRayShadows()) {
+        float sun=1.;
+        if (shade && akSunWeight(position)>0.) {
+            vec3 l=-akRead4((lightHeader.w-1u)*16u+4u).xyz;
+            vec3 v=akUnit(-position,vec3(0,0,-1));
+            vec3 receiver=akUnit(n,v);
+            if (dot(receiver,v)<0.) receiver=-receiver;
+            if (akLeafTransmission>0. && dot(receiver,l)<0.) receiver=-receiver;
+            sun=akSunQuery(position+akTerrainOffset,receiver,l,kind);
+        }
+        if (primary && (rt[0]>>8u)!=0u)
+            sun=akSunResolve(position,n,kind,sun,shade && reflectMesh);
+        akFilteredSun=sun;
+    }
+#endif
+    if (!shade) return vec3(0);
+    vec4 albedo=texelFetch(baseMetalMap,pixel,0);
+    vec3 light=akRadiance(position,n,albedo.rgb,material.z,albedo.a,material.w,emissive.rgb);
     if(akWord(6290u)==2u) {
         AkAtmosphere env=akWeather();
         vec3 ws=akWorldRay(env.rotation,position)+env.eye;
@@ -69,14 +174,15 @@ vec3 akOpaque(ivec2 pixel,vec3 position,bool reflectMesh) {
             float farGrass=smoothstep(24.,103.,length(position));
             light=(light*mix(.95,.755,farGrass)+albedo.rgb*vec3(.112,.119,.09))*(1.+forward*.52);
         }
-        float depth=length(position);
-        float haze=1.-exp(-.00024*max(0.,depth-34.)*(1.+4.05*smoothstep(128.,354.,depth)));
+        // Height fog is composited once after lighting. A second distance
+        // veil here used to obscure distant terrain even with fog off.
+        light*=cloud;
         float grazing=1.-smoothstep(.13,.41,env.sun.y);
-        light=mix(light*cloud,vec3(.41,.463,.53),haze);
-        if(grazing>0.) {
-            vec3 dir=normalize(ws-env.eye);
+        if(grazing>0. && env.fog>0.) {
+            vec3 dir=akWorldRay(env.rotation,normalize(position));
             float forward=max(0.,dot(dir,env.sun));
-            float scatter=(.016+.125*pow(forward,6.)+.26*pow(forward,40.))*(1.-exp(-depth*.021));
+            float depth=akOpticalDepth(env,dir,length(position));
+            float scatter=(.016+.125*pow(forward,6.)+.26*pow(forward,40.))*(1.-exp(-depth));
             light+=grazing*vec3(1.37,.91,.49)*scatter;
         }
     }
@@ -232,7 +338,20 @@ void main() {
                 bounce.y>(akWord(6290u)==2u ? .002 : .01);
 #ifdef AK_RAY
             if (!gl_HelperInvocation && akRayReflections() && dot(n,ray)<0. && ray.y*bounce.y<0.) {
-                vec4 hit=akTraceReflection(start,akWorldRay(inverseRotation,n),dir);
+                vec3 viewNormal=akWorldRay(inverseRotation,n);
+                float limit=0.;
+                if (traceScreen && bounce.y>=.012 && dir.z>.05 && akRayRange()>=4.) {
+                    // Reuse the existing water march. On rejection or a TLAS
+                    // miss the original SSR fallback is already available.
+                    shore.a=akReflectScene(f,start,dir,bounce.y,reflectedPixel,reflectedPoint);
+                    traceScreen=false;
+                    if (shore.a>0.) {
+                        float bias=akRayBias(start);
+                        float reach=min(.60*akRayRange(),float((akWord(6291u)>>13u)&32767u)/32.);
+                        limit=akRigidLimit(start+2.*bias*viewNormal,dir,reflectedPixel,bias,reach,.28);
+                    }
+                }
+                vec4 hit=akTraceReflection(start,viewNormal,dir,limit);
                 if (hit.a>0.) {
                     rayShore.rgb=hit.rgb;
                     rayShore.a=akReflectionWeight(hit.a)*smoothstep(0.,.012,abs(bounce.y));
@@ -247,7 +366,10 @@ void main() {
                         vec3 sun=f.tint*(akMie(clamp(dot(f.sun,bounce),-1.,1.),.63)*f.intensity*.62);
                         rayShore.rgb=mix(ambient+sun,rayShore.rgb,tr);
                     }
-                    traceScreen=traceScreen && rayShore.a<1.;
+                    if (rayShore.a>=1.) {
+                        traceScreen=false;
+                        shore.a=0.;
+                    }
                 }
             }
 #endif
@@ -260,9 +382,15 @@ void main() {
     }
     // One call site for the BRDF, virtual shadows and GI. Reflections
     // require a second evaluation only when a valid hit was found.
-    for (int i=surface ? 0 : 1; i<(shore.a>0.0 ? 2 : 1); ++i) {
+    // Enter the first iteration uniformly for the visibility derivatives.
+    for (int i=0; i<(shore.a>0.0 ? 2 : 1); ++i) {
+        bool shade=i!=0 || surface;
+#ifndef AK_RAY
+        if (!shade) continue;
+#endif
         akReceiverPlane=i==0 && !submerged ? geometric : vec3(0);
-        vec3 color=akOpaque(i==0 ? pixel : reflectedPixel,i==0 ? point : reflectedPoint,!submerged);
+        vec3 color=akOpaque(i==0 ? pixel : reflectedPixel,i==0 ? point : reflectedPoint,!submerged,shade,i==0);
+        if (!shade) continue;
         if (i==0) light=color;
         else shore.rgb=color;
     }
@@ -288,7 +416,7 @@ void main() {
             if (surface && !submerged) light*=akCaustic(f,f.eye+ray*dist);
             vec3 trans=exp(-vec3(1.65,.53,.27)*dist*f.absorption);
             light=mix(vec3(.006,.085,.133)*(.045+f.day),light,trans);
-        } else if(akWord(6290u)!=2u || surface || submerged) light=akVolume(f,viewDir,ray,dist,light);
+        } else light=akVolume(f,viewDir,ray,dist,light);
     }
     // Reserve alpha above one for resolved water. The SSR pass consumes
     // confidence once. FSR also uses this tag for the reactive mask.

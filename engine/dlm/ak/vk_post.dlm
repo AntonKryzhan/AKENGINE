@@ -83,7 +83,7 @@ native {
             return ak_fsr_error(1,"AMD FSR: incompatible FidelityFX x64 ABI");
         }
         let lib: OsLibrary = ak_fsr_open();
-        if !os_library_is_open(&lib) { return ak_fsr_error(1,"AMD FSR: FidelityFX Vulkan runtime unavailable beside executable"); }
+        if !os_library_is_open(&lib) { return ak_fsr_error(1,"AMD FSR: FidelityFX Vulkan runtime unavailable beside executable, using native resolution"); }
         let create: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ffxCreateContext"));
         let destroy: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ffxDestroyContext"));
         let dispatch: RawFnPtr = os_library_procedure(&lib,utf8_bytes("ffxDispatch"));
@@ -245,12 +245,12 @@ native {
         words[6324] = 0;
         words[6291] = words[6291] & U32(1);
         if !ak_film_active(world.post) || clock.history.next.canvas { return; }
-        // Water is shaded in the deferred resolve, before the film chain.
-        // Keep the weather flag in bit zero. All post controls are per view.
-        if words[6291] != 0 && world.post.values[11] > 0.0 {
+        // Both opaque and water hybrid hits need the per-view SSR budget.
+        // Only bit zero enables water, even when the view has SSR enabled.
+        if world.post.values[11] > 0.0 {
             let amount: U32 = cast<U32>(floor(world.post.values[11]*4095.0+0.5));
             let reach: U32 = cast<U32>(floor(world.post.values[12]*32.0+0.5));
-            words[6291] = U32(1) | (amount << 1) | (reach << 13) | (cast<U32>(world.post.film[11]) << 28);
+            words[6291] = words[6291] | (amount << 1) | (reach << 13) | (cast<U32>(world.post.film[11]) << 28);
         }
         let start: USize = len(&*words);
         words[6324] = cast<U32>(start);

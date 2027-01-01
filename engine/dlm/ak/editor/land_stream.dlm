@@ -803,7 +803,11 @@ native {
             if t.cells == 0 || t.streaming || !ak_forest_present(t) { continue; }
             let tx: AkEulerTransform = e.transform.value;
             let domain: AkVec3 = AkVec3(0.0,ak_land_sealevel(e,world.weather.level),0.0);
-            let field: AkLandMaps = ak_land_sample_graph(&t.nodes,t.cells,t.seed,domain,t);
+            // Forest density is a placement mask. Root elevation still uses
+            // the native grid in ak_ground_sites, even for a 4096 px source.
+            let mut cells: USize = t.cells;
+            if cells > 256 { cells = 256; }
+            let field: AkLandMaps = ak_land_sample_graph(&t.nodes,cells,t.seed,domain,t);
             if field.side == 0 { continue; }
             if len(&lib.ground.seeds) == scratch { resize(&mut lib.ground.seeds,scratch+1); }
             resize(&mut lib.ground.seeds[scratch].points,0);
@@ -1145,9 +1149,62 @@ native {
         return true;
     }
 
+    // A static viewport still needs one frame to consume the finished cut.
+    // Polling never blocks, takes ownership or starts a second worker.
+    fn ak_ground_tiles_ready(lib: &AkMeshLibrary) -> Bool {
+        if !lib.terrain_waiting { return false; }
+        for i in 0..len(&lib.terrain_jobs) {
+            let lane: &AkTileLane = &lib.terrain_jobs[i];
+            if len(&lane.flight) != 0 && i < len(&lib.meshes) && lib.meshes[i].tiles.pending == lane.serial &&
+                task_status(&lane.flight[0].task) >= 2 { return true; }
+        }
+        return false;
+    }
+
+    fn ak_ground_retessellate(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition) -> Bool {
+        let mut changed: Bool = false;
+        let policy: AkGpuPolicy = lib.policy;
+        let size: USize = len(&lib.meshes);
+        if len(&lib.terrain_jobs) > size { resize(&mut lib.terrain_jobs,size); }
+        for i in 0..size {
+            if len(&lib.meshes[i].tiles.nodes) == 0 {
+                if i < len(&lib.terrain_jobs) && len(&lib.terrain_jobs[i].flight) != 0 {
+                    lib.terrain_jobs[i].flight = buffer<AkTileFlight>(0);
+                }
+                continue;
+            }
+            if i >= len(&lib.terrain_jobs) { resize(&mut lib.terrain_jobs,size); }
+            for slot in 0..len(&lib.bindings) {
+                if lib.bindings[slot].mesh != i || slot >= len(&world.entities) || world.slots[slot].row == 0 { continue; }
+                let e: &AkEntity = &world.entities[slot];
+                if e.terrain.cells <= 256 { continue; }
+                let tx: AkEulerTransform = e.transform.value;
+                if abs(tx.scale.x) < 0.00001 || abs(tx.scale.y) < 0.00001 || abs(tx.scale.z) < 0.00001 { continue; }
+                let q: AkQuat = ak_transform_quat_from_euler(tx.rotation);
+                let d: AkVec3 = ak_geo_rotate(AkQuat(-q.x,-q.y,-q.z,q.w),ak_world_relative(eye,ak_ecs_position(e),1024.0));
+                let local: AkVec3 = AkVec3(d.x/tx.scale.x,d.y/tx.scale.y,d.z/tx.scale.z);
+                if e.terrain.cells >= 1024 && len(&lib.workers.pool) == 0 && !lib.workers.serial {
+                    ak_frame_workers(&mut lib.workers,128,64);
+                }
+                if ak_tile_stream(&mut lib.meshes[i],&e.terrain,local,tx.scale,policy,&lib.workers,&mut lib.terrain_jobs[i]) { changed = true; }
+                if len(&lib.terrain_jobs[i].flight) != 0 { lib.terrain_waiting = true; }
+                break;
+            }
+        }
+        if changed {
+            // RT, shadows and probes still see the revised geometry. Material and
+            // texture generation is unchanged by camera-dependent tessellation.
+            lib.geometry_epoch = wrapping_add(lib.geometry_epoch,U64(1));
+            lib.terrain_epoch = wrapping_add(lib.terrain_epoch,U64(1));
+        }
+        return changed;
+    }
+
     fn ak_ground_update(lib: &mut AkMeshLibrary, world: &AkWorld, eye: AkWorldPosition, enabled: Bool,
         pivot: AkWorldPosition, orbit: Bool) -> Bool {
-        let changed: Bool = ak_ground_primary(lib,world,eye,enabled,pivot,orbit);
+        lib.terrain_waiting = false;
+        let retiled: Bool = enabled && ak_ground_retessellate(lib,world,eye);
+        let changed: Bool = ak_ground_primary(lib,world,eye,enabled,pivot,orbit) || retiled;
         if !lib.ground.active || !lib.ground.streamed || (len(&world.regions) == 0 && len(&lib.ground.centers) == 0) { return changed; }
         return ak_ground_areas(lib,world,changed) || changed;
     }

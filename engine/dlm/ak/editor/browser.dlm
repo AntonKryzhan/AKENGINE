@@ -12,7 +12,7 @@ native {
     record AkBrowser repr(C) {
         cards: Buffer<AkCardState>; generation: U64; filter: U32; info: Bool; reorder: Bool;
         check: U32; cursor: USize; archive: Buffer<U8>; base: Buffer<U8>;
-        folders: Buffer<AkFolderRow>; browse: Bool;
+        folders: Buffer<AkFolderRow>; browse: Bool; scene_pick: Bool;
         kind: U32; sort: U32; order: Buffer<USize>; selected: USize;
         folder: Buffer<U8>; preview: AkFrameBuffer; status: Buffer<U8>;
     }
@@ -27,8 +27,15 @@ native {
         return names[index];
     }
 
+    // TEXGEN recipes belong in Images but are graphs, not bitmap sources.
+    // Keep this editor-only. The asset compiler uses .aktex for cooked images.
+    fn ak_browser_recipe(path: Slice<U8>) -> Bool {
+        return ak_asset_has_extension(path,utf8_bytes(".aktex"));
+    }
+
     fn ak_browser_kind(path: Slice<U8>) -> U32 {
         if ak_tree_path(path) { return 11; }
+        if ak_browser_recipe(path) { return 3; }
         if ak_asset_has_extension(path,utf8_bytes(".dlm")) { return 7; }
         let kind: U32 = ak_asset_kind_path(path);
         if kind != 0 { return kind; }
@@ -263,6 +270,7 @@ native {
 
     fn ak_browser_select(browser: &mut AkBrowser, files: &AkAssetManifest, root: &Buffer<U8>, key: USize) -> Bool {
         if key >= len(&files.records)+7 { return false; }
+        browser.scene_pick = false;
         if browser.selected == key+1 && browser.preview.width != 0 { return true; }
         browser.selected = key+1;
         browser.preview = zero<AkFrameBuffer>();

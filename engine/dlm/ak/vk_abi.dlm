@@ -326,6 +326,8 @@ native {
     extern "C" fn vkCreateComputePipelines(device: OpaqueHandle, pipelineCache: OpaqueHandle, createInfoCount: U32,
         pCreateInfos: Ptr<VkComputePipelineCreateInfo>, pAllocator: Ptr<U8>, pPipelines: Ptr<OpaqueHandle>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDispatch(commandBuffer: OpaqueHandle, x: U32, y: U32, z: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdDrawMeshTasksIndirectEXT(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,
+        count: U32, stride: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDrawIndexedIndirectCountKHR(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,
         countBuffer: OpaqueHandle, countOffset: U64, maxDrawCount: U32, stride: U32) -> Unit from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCmdDrawIndexedIndirect(commandBuffer: OpaqueHandle, buffer_: OpaqueHandle, offset: U64,

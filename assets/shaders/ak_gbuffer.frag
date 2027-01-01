@@ -3,12 +3,14 @@
 #extension GL_EXT_ray_query : require
 #endif
 #extension GL_GOOGLE_include_directive : require
+#define AK_DRAW_OWNER
 #define AK_SURFACE_TEXTURE
 #define AK_PBR_MAPS
 #include "ak_surface.glsl"
 #define AK_LIGHT_SET 1
 #define AK_OPAQUE_GEOMETRY
 #include "ak_pbr.glsl"
+#include "ak_land.glsl"
 #include "ak_shader_graph.glsl"
 #include "ak_decal.glsl"
 #include "ak_pine.glsl"
@@ -49,7 +51,35 @@ float akPlantMipOffset() {
 #endif
 }
 
+layout(set=1,binding=11) uniform sampler2D visibilityMap;
+
+// A 2x2 quad is the smallest safe unit of rejection. Preserve helper lanes
+// at boundaries so derivatives and filtered texture samples remain intact.
+// Pixel ownership only removes work. The original depth test arbitrates
+// intersections inside each draw, ties, and any surfaces outside this pass.
+bool akOwnedQuad(uint owner) {
+    ivec2 corner=(ivec2(gl_FragCoord.xy)&~1)+1;
+    vec2 uv=vec2(corner)/vec2(textureSize(visibilityMap,0));
+    vec4 keys=textureGather(visibilityMap,uv,0);
+    vec4 instances=textureGather(visibilityMap,uv,1);
+    for(int i=0;i<4;i++)
+        if(keys[i]==float(owner) && instances[i]==motionKey) return true;
+    return false;
+}
+
+#ifdef AK_LAND_OPAQUE
+// All texels in the direct terrain atlas have full coverage. Let depth
+// rejection happen before the anisotropic material reads, including Forward+.
+layout(early_fragment_tests) in;
+#endif
+
 void main() {
+#ifdef AK_LAND_OPAQUE
+    AkSurfaceSample s;
+    vec4 texel=akLandSurface(viewPosition,viewNormal,texcoord,true,s);
+    vec3 base=akBaseColor(texel)*plantTint;
+#else
+    if(surface.pages.w!=0u && !akOwnedQuad(surface.pages.w)) discard;
     bool meadow=pineFrame.x< -2.5;
     bool blade=pineFrame.x< -3.5;
     vec4 texel;
@@ -103,15 +133,20 @@ void main() {
 #endif
         return;
     }
+    AkSurfaceSample s;
+    if ((uint(surface.maps.z)&16u)!=0u) {
+        texel = akLandSurface(viewPosition,viewNormal,texcoord,(uint(surface.maps.z)&32u)!=0u,s);
+    } else {
 #ifdef AK_VIRTUAL
-    texel=akSampleDiffuse(texcoord);
+        texel=akSampleDiffuse(texcoord);
 #else
-    float leafBias=pineFrame.x==-2. ? akPlantMipOffset() : 0.;
-    texel=texture(diffuseMap,akSurfaceUV(texcoord),leafBias);
+        float leafBias=pineFrame.x==-2. ? akPlantMipOffset() : 0.;
+        texel=texture(diffuseMap,akSurfaceUV(texcoord),leafBias);
 #endif
-    // All alpha-tested mesh passes use the same coverage-preserving mips.
-    // Compute normal variation before killing helper lanes on a cutout.
-    AkSurfaceSample s = akReadSurface(viewPosition,viewNormal,texcoord);
+        // All alpha-tested mesh passes use the same coverage-preserving mips.
+        // Compute normal variation before killing helper lanes on a cutout.
+        s = akReadSurface(viewPosition,viewNormal,texcoord);
+    }
     if (pineFrame.x==-2.) {
         vec3 dx=dFdx(s.n),dy=dFdy(s.n);
         float variance=min(.16,.10*(dot(dx,dx)+dot(dy,dy)));
@@ -132,8 +167,18 @@ void main() {
         if(plantAtlas!=0u) { base=rgb; s.roughness=.83; s.metallic=0.; }
         else base=sample_.z<.002 ? vec3(.19,.085,.039) : base*(.46+.54*sample_.z);
     } else akGraph(texcoord,viewPosition,viewNormal,s,base,alpha);
+#endif
     akDecals(viewPosition,s,base);
+    // A visible slope can have a smoothed or mapped normal behind the
+    // horizon. Keep its tangent component and leave a small positive N.V
+    // through octahedral quantization so two-sided lighting never flips it.
+    if ((uint(surface.maps.z)&64u)!=0u) {
+        vec3 v=akUnit(-viewPosition,vec3(0,0,-1));
+        float nv=dot(s.n,v);
+        if (nv<.04) s.n=normalize(s.n+v*(.04-nv));
+    }
     float tag=motionKey;
+#ifndef AK_LAND_OPAQUE
     if(pineFrame.x==-2. || pineFrame.x==-1.5) {
         bool leaf=pineFrame.x==-2.;
         vec4 optics=unpackUnorm4x8(plantOptics.x)*vec4(4.,2.,2.,2.);
@@ -165,7 +210,9 @@ void main() {
         }
     } else if(plantAtlas!=0u) {
         tag=-2.;
-    } else if(akWord(6290u)==2u && abs(s.roughness-.954)<.001) {
+    } else
+#endif
+    if(akWord(6290u)==2u && abs(s.roughness-.954)<.001) {
         vec3 q=vec3(akFloat(6292u),akFloat(6293u),akFloat(6294u));
         vec3 w=viewPosition+2.*cross(q,cross(q,viewPosition)+akFloat(6295u)*viewPosition);
         w+=vec3(akFloat(6296u),akFloat(6297u),akFloat(6298u));
@@ -197,5 +244,9 @@ void main() {
     vec3 rgb=clamp(s.emission,0.0,65504.0);
     if (akWord(6336u)!=0u)
         rgb=akRadiance(viewPosition,s.n,base,s.roughness,s.metallic,s.ao,rgb);
+    // Carry the terrain bit in the sign of nonnegative HDR red. Offset by
+    // one normal FP16 minimum so black survives zero/subnormal flushing.
+    // Both lighting consumers use texelFetch. Leave the motion key intact.
+    if ((uint(surface.maps.z)&64u)!=0u) rgb.r=-(rgb.r+1./16384.);
     emissiveCoverage = vec4(rgb,tag);
 }

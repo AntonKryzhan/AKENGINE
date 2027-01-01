@@ -14,13 +14,22 @@ native {
     }
     record AkPackedLevel repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; }
     record AkShotDelta repr(C) { camera: AkEntityId; value: AkShot; }
+    record AkEditBinding repr(C) { slot: USize; mesh: AkMeshBinding; image: USize; }
+    record AkPaintTile repr(C) { owner: AkEntityId; tile: AkTerrain; masks: Bool; tiling: Bool; }
+    record AkPaintCache repr(C) { materials: Array<USize,3>; }
+    record AkSculptDelta repr(C) {
+        owner: AkEntityId; cells: USize; x: USize; z: USize; width: USize; height: USize; data: Buffer<F32>;
+    }
+    record AkAssetDelta repr(C) { sculpt: AkSculptDelta; ground: Bool; slots: Buffer<AkEditBinding>; paint: Buffer<AkPaintTile>; }
     record AkDocument repr(C) {
-        copied_generation: U64; copied_slots: Buffer<USize>;
+        copied_generation: U64; copied_slots: Buffer<AkEditBinding>;
+        asset_slots: Buffer<AkAssetDelta>;
+        paint_generation: U64; paint_cache: Buffer<AkPaintCache>;
         resident_generation: U64; resident_start: U64; resident_end: U64;
         settings: Buffer<U8>; levels: Buffer<AkPackedLevel>;
         live: AkEditState;
         history: Buffer<AkEditState>;
-        // 0 = whole scene, 1 = post, 2 = weather, 3 = post with LUT, 4 = camera shot.
+        // 0 = whole scene, 1 = post, 2 = weather, 3 = post with LUT, 4 = camera shot, 5 = terrain texture layers, 6 = height rectangle.
         post_slots: Buffer<U8>; shot_slots: Buffer<AkShotDelta>;
         head: USize;
         cursor: USize;
@@ -36,10 +45,7 @@ native {
 
     fn ak_edit_settings(doc: &AkDocument) -> Buffer<U8> {
         if len(&doc.settings) != 0 { return ak_edit_copy(&doc.settings); }
-        let path: Slice<U8> = slice(&doc.path,0,len(&doc.path));
-        let mut settings: Buffer<U8> = ak_text_copy(slice(&path,0,ak_settings_parent(path)));
-        ak_text_append(&mut settings,utf8_bytes("project.aksettings"));
-        return move settings;
+        return ak_settings_scene_path(slice(&doc.path,0,len(&doc.path)),slice(&doc.root,0,len(&doc.root)));
     }
 
     fn ak_edit_copy(bytes: &Buffer<U8>) -> Buffer<U8> {
@@ -167,6 +173,12 @@ native {
     }
 
     fn ak_edit_branch(current: &AkEditState) -> AkEditState {
+        return ak_edit_fork(current,false);
+    }
+
+    // Structural edits only read terrain through the live scene. Keep the
+    // headers for hierarchy validation and transfer ownership after validation.
+    fn ak_edit_fork(current: &AkEditState, ground: Bool) -> AkEditState {
         let mut next: AkEditState = zero<AkEditState>();
         next.selected = current.selected;
         next.assets = current.assets;
@@ -199,7 +211,14 @@ native {
                 let index: U32 = world.order[i];
                 dst.order[i] = index;
                 let at: USize = cast<USize>(index)-1;
-                dst.entities[at] = ak_edit_entity_copy(&world.entities[at]);
+                let e: &AkEntity = &world.entities[at];
+                if ground && e.terrain.cells != 0 {
+                    let mut t: AkTerrain = zero<AkTerrain>();
+                    t.cells = e.terrain.cells; t.span = e.terrain.span; t.seed = e.terrain.seed;
+                    t.streaming = e.terrain.streaming; t.scatter = e.terrain.scatter;
+                    t.scatter_generation = e.terrain.scatter_generation; t.palette = ak_palette_copy(&e.terrain);
+                    dst.entities[at] = ak_ecs_copy_fields(e,move t);
+                } else { dst.entities[at] = ak_edit_entity_copy(e); }
             }
         }
         return move next;
@@ -246,6 +265,36 @@ native {
         b.assets = old.assets;
     }
 
+    fn ak_edit_swap_tile(a: &mut AkEntity, b: &mut AkEntity) -> Unit {
+        let t: AkTerrain = move a.terrain;
+        a.terrain = move b.terrain;
+        b.terrain = move t;
+    }
+
+    // Only a tile present on both sides participates. Deleted tiles stay
+    // complete in their own history entry. This exchange is its own rollback.
+    fn ak_edit_swap_ground(a: &mut AkWorld, b: &mut AkWorld) -> Unit {
+        for i in 0..len(&a.order) {
+            let k: USize = cast<USize>(a.order[i])-1;
+            if a.entities[k].terrain.cells == 0 || k >= len(&b.entities) ||
+                b.entities[k].terrain.cells == 0 || a.slots[k].generation != b.slots[k].generation { continue; }
+            ak_edit_swap_tile(&mut a.entities[k],&mut b.entities[k]);
+        }
+    }
+
+    fn ak_edit_binding(lib: &AkMeshLibrary, at: USize) -> AkEditBinding {
+        let mut b: AkEditBinding = zero<AkEditBinding>();
+        b.slot = at;
+        if at < len(&lib.bindings) { b.mesh = lib.bindings[at]; }
+        if at < len(&lib.ui_images) { b.image = lib.ui_images[at]; }
+        return b;
+    }
+
+    fn ak_edit_set_binding(lib: &mut AkMeshLibrary, at: USize, b: AkEditBinding) -> Unit {
+        lib.bindings[at] = b.mesh;
+        if at < len(&lib.ui_images) { lib.ui_images[at] = b.image; }
+    }
+
     fn ak_edit_dirty(doc: &AkDocument) -> Bool { return doc.live.revision != doc.saved; }
 
     fn ak_edit_history(doc: &mut AkDocument, redo: Bool) -> Bool {
@@ -261,10 +310,24 @@ native {
         // Reciprocal deltas share the hierarchy. Swap only the fields owned
         // by the edit, since selection can change between undo and redo.
         if slot < len(&doc.post_slots) && doc.post_slots[slot] != 0 {
+            let kind: U8 = doc.post_slots[slot];
+            if kind == 6 {
+                if slot >= len(&doc.asset_slots) { return false; }
+                let mut edit: AkSculptDelta = ak_edit_take_sculpt(&mut doc.asset_slots[slot].sculpt);
+                let ok: Bool = ak_edit_sculpt_exchange(doc,&mut edit);
+                doc.asset_slots[slot].sculpt = move edit;
+                if !ok { return false; }
+            }
+            if kind == 5 {
+                if slot >= len(&doc.asset_slots) { return false; }
+                let mut edits: Buffer<AkPaintTile> = ak_edit_take_paint(&mut doc.asset_slots[slot].paint);
+                let ok: Bool = ak_edit_paint_exchange(doc,&mut edits);
+                doc.asset_slots[slot].paint = move edits;
+                if !ok { return false; }
+            }
             let delta: &mut AkEditState = &mut doc.history[slot];
             let revision: U64 = doc.live.revision;
             let selected: AkEntityId = doc.live.selected;
-            let kind: U8 = doc.post_slots[slot];
             if kind == 1 || kind == 3 {
                 let p: AkPost = doc.live.scene.world.post;
                 doc.live.scene.world.post = delta.scene.world.post;
@@ -285,6 +348,10 @@ native {
                 let shot: AkShot = doc.live.scene.world.entities[at].shot;
                 doc.live.scene.world.entities[at].shot = doc.shot_slots[slot].value;
                 doc.shot_slots[slot].value = shot;
+            } else if kind == 5 || kind == 6 {
+                let assets: U64 = doc.live.assets;
+                doc.live.assets = delta.assets;
+                delta.assets = assets;
             } else { return false; }
             doc.live.selected = delta.selected;
             doc.live.revision = delta.revision;
@@ -294,13 +361,27 @@ native {
             if redo { doc.cursor = index+1; }
             return true;
         }
-        // Paste only appends bindings. The same resident table covers the entire undo interval.
+        // Recycled ECS slots may have carried a different mesh before a stroke.
+        let ground: Bool = slot < len(&doc.asset_slots) && doc.asset_slots[slot].ground;
         let prior: U64 = doc.history[slot].assets;
+        // Play can trim the tail after undo. Never reuse a table missing redo slots.
         let reuse: Bool = doc.resident_generation != 0 && doc.library.generation == doc.resident_generation &&
+            len(&doc.history[slot].scene.world.entities) <= len(&doc.library.bindings) &&
             doc.live.assets >= doc.resident_start && doc.live.assets <= doc.resident_end &&
             prior >= doc.resident_start && prior <= doc.resident_end;
+        if ground { ak_edit_swap_ground(&mut doc.live.scene.world,&mut doc.history[slot].scene.world); }
         if !reuse && doc.live.assets != prior &&
-            !ak_edit_assets(&doc.history[slot].scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
+            !ak_edit_assets(&doc.history[slot].scene.world,&doc.root,&mut doc.library,&mut doc.error) {
+            if ground { ak_edit_swap_ground(&mut doc.live.scene.world,&mut doc.history[slot].scene.world); }
+            return false;
+        }
+        if reuse && slot < len(&doc.asset_slots) {
+            for i in 0..len(&doc.asset_slots[slot].slots) {
+                let b: AkEditBinding = doc.asset_slots[slot].slots[i];
+                doc.asset_slots[slot].slots[i] = ak_edit_binding(&doc.library,b.slot);
+                ak_edit_set_binding(&mut doc.library,b.slot,b);
+            }
+        }
         ak_edit_exchange(&mut doc.live,&mut doc.history[slot]);
         doc.cursor = index;
         if redo { doc.cursor = index+1; }
@@ -308,6 +389,10 @@ native {
     }
 
     fn ak_edit_commit(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool) -> Bool {
+        return ak_edit_publish(doc,move candidate,rebind,false);
+    }
+
+    fn ak_edit_publish(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool, ground: Bool) -> Bool {
         if len(&doc.history) == 0 { return ak_edit_fail(doc,"No active scene history",utf8_bytes(""),0); }
         let mut next: AkEditState = move candidate;
         for i in 0..len(&next.scene.world.entities) {
@@ -330,25 +415,72 @@ native {
         }
         if !ak_break_validate(&next.scene) { return ak_edit_fail(doc,"Disable Break before changing the static primitive or its fitted collider",utf8_bytes(""),0); }
         if !ak_pool_validate(&next.scene) { return ak_edit_fail(doc,"Check pool limit, health response and fragment pool links",utf8_bytes(""),0); }
-        if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return false; }
+        if ground { ak_edit_swap_ground(&mut doc.live.scene.world,&mut next.scene.world); }
+        if rebind && !ak_edit_assets(&next.scene.world,&doc.root,&mut doc.library,&mut doc.error) {
+            if ground { ak_edit_swap_ground(&mut doc.live.scene.world,&mut next.scene.world); }
+            return false;
+        }
         doc.next = doc.next + 1;
         next.revision = doc.next;
         if rebind { next.assets = doc.next; }
         let slot: USize = ak_edit_reserve_history(doc,0);
+        doc.asset_slots[slot].ground = ground;
         doc.history[slot] = move doc.live;
         doc.live = move next;
+        ak_edit_grid_budget(doc);
         return true;
+    }
+
+    fn ak_edit_grid_bytes(t: &AkTerrain) -> USize {
+        if t.cells <= 256 { return 0; }
+        let mut bytes: USize = 4*(len(&t.heights)+len(&t.paint));
+        for i in 0..len(&t.layers) { bytes = bytes+len(&t.layers[i].mask); }
+        return bytes;
+    }
+
+    // The normal history count is excessive for full 4K material maps.
+    // Retain a contiguous undo chain and always keep the latest transaction.
+    fn ak_edit_grid_budget(doc: &mut AkDocument) -> Unit {
+        let capacity: USize = len(&doc.history);
+        if doc.cursor < 2 { return; }
+        let mut bytes: USize = 0;
+        for i in 0..doc.cursor {
+            let slot: USize = (doc.head+doc.cursor-1-i)%capacity;
+            {
+                let delta: &AkAssetDelta = &doc.asset_slots[slot];
+                bytes = bytes+4*len(&delta.sculpt.data);
+                for j in 0..len(&delta.paint) { bytes = bytes+ak_edit_grid_bytes(&delta.paint[j].tile); }
+                let w: &AkWorld = &doc.history[slot].scene.world;
+                for j in 0..len(&w.order) { bytes = bytes+ak_edit_grid_bytes(&w.entities[cast<USize>(w.order[j])-1].terrain); }
+            }
+            if i == 0 && bytes == 0 { return; }
+            if i != 0 && bytes > 805306368 {
+                while doc.cursor > i {
+                    doc.history[doc.head] = zero<AkEditState>();
+                    doc.asset_slots[doc.head] = zero<AkAssetDelta>();
+                    doc.head = (doc.head+1)%capacity;
+                    doc.cursor = doc.cursor-1;
+                }
+                doc.count = doc.cursor;
+                return;
+            }
+        }
     }
 
     fn ak_edit_reserve_history(doc: &mut AkDocument, kind: U8) -> USize {
         let capacity: USize = len(&doc.history);
         if len(&doc.post_slots) != capacity { resize(&mut doc.post_slots,capacity); }
-        for i in doc.cursor..doc.count { doc.history[(doc.head+i)%capacity] = zero<AkEditState>(); }
+        if len(&doc.asset_slots) != capacity { resize(&mut doc.asset_slots,capacity); }
+        for i in doc.cursor..doc.count {
+            doc.history[(doc.head+i)%capacity] = zero<AkEditState>();
+            doc.asset_slots[(doc.head+i)%capacity] = zero<AkAssetDelta>();
+        }
         if doc.cursor == capacity {
             doc.head = (doc.head+1)%capacity;
             doc.cursor = doc.cursor-1;
         }
         let slot: USize = (doc.head+doc.cursor)%capacity;
+        doc.asset_slots[slot] = zero<AkAssetDelta>();
         doc.post_slots[slot] = kind;
         doc.cursor = doc.cursor+1;
         doc.count = doc.cursor;
@@ -365,6 +497,369 @@ native {
         doc.next = doc.next+1;
         doc.live.revision = doc.next;
         return slot;
+    }
+
+    fn ak_edit_take_sculpt(edit: &mut AkSculptDelta) -> AkSculptDelta { return move *edit; }
+
+    fn ak_edit_sculpt_exchange(doc: &mut AkDocument, edit: &mut AkSculptDelta) -> Bool {
+        if ak_ecs_row(&doc.live.scene.world,edit.owner) == 0 { return false; }
+        let slot: USize = cast<USize>(edit.owner.index)-1;
+        if slot >= len(&doc.library.bindings) || edit.cells <= 256 { return false; }
+        let index: USize = doc.library.bindings[slot].mesh;
+        let side: USize = edit.cells+1;
+        if index == 0 || index >= len(&doc.library.meshes) || len(&doc.library.meshes[index].tiles.nodes) == 0 ||
+            edit.x+edit.width > side || edit.z+edit.height > side || len(&edit.data) != edit.width*edit.height { return false; }
+        let e: &mut AkEntity = &mut doc.live.scene.world.entities[slot];
+        if e.terrain.cells != edit.cells || len(&e.terrain.heights) != side*side { return false; }
+        for j in 0..edit.height {
+            let row: USize = (edit.z+j)*side+edit.x;
+            for i in 0..edit.width {
+                let k: USize = j*edit.width+i;
+                let old: F32 = e.terrain.heights[row+i];
+                e.terrain.heights[row+i] = edit.data[k];
+                edit.data[k] = old;
+            }
+        }
+        ak_tile_revise(&mut doc.library.meshes[index],&e.terrain,edit.x,edit.z,edit.width,edit.height);
+        let bounds: AkAabb = doc.library.meshes[index].bounds;
+        let half: F32 = e.terrain.span*0.5;
+        ak_ecs_set_bounds(e,AkVec3(-half,bounds.minimum.y-0.01,-half),AkVec3(half,bounds.maximum.y+0.01,half));
+        doc.library.generation = wrapping_add(doc.library.generation,U64(1));
+        doc.library.geometry_epoch = wrapping_add(doc.library.geometry_epoch,U64(1));
+        return true;
+    }
+
+    // Large maps may have hundreds of MiB of weights. Store only the modified
+    // heights and leave the imported maps, material atlas and asset IDs resident.
+    fn ak_edit_sculpt(doc: &mut AkDocument, id: AkEntityId, tile: &AkTerrain) -> Bool {
+        if len(&doc.history) == 0 || ak_ecs_row(&doc.live.scene.world,id) == 0 { return false; }
+        let slot: USize = cast<USize>(id.index)-1;
+        let side: USize = tile.cells+1;
+        let mut edit: AkSculptDelta = zero<AkSculptDelta>();
+        edit.owner = id; edit.cells = tile.cells; edit.x = side; edit.z = side;
+        let mut right: USize = 0; let mut bottom: USize = 0;
+        {
+            let t: &AkTerrain = &doc.live.scene.world.entities[slot].terrain;
+            if tile.cells != t.cells || len(&tile.heights) != side*side || len(&t.heights) != side*side { return false; }
+            for j in 0..side {
+                let row: USize = j*side;
+                // Most 4K strokes affect only a small part of each scanline.
+                // Compare full vectors, then locate exact changed samples in mixed blocks.
+                for block in 0..((side+15)/16) {
+                    let left: USize = block*16;
+                    let mut end: USize = left+16;
+                    if end <= side {
+                        let a: Simd<F32,16> = simd_load(&tile.heights,row+left);
+                        let b: Simd<F32,16> = simd_load(&t.heights,row+left);
+                        if !mask_any(a != b) { continue; }
+                    } else { end = side; }
+                    for i in left..end {
+                        if tile.heights[row+i] == t.heights[row+i] { continue; }
+                        if i < edit.x { edit.x = i; }
+                        if j < edit.z { edit.z = j; }
+                        if i >= right { right = i+1; }
+                        bottom = j+1;
+                    }
+                }
+            }
+        }
+        if right == 0 { return true; }
+        edit.width = right-edit.x; edit.height = bottom-edit.z;
+        resize(&mut edit.data,edit.width*edit.height);
+        for j in 0..edit.height {
+            let row: USize = (edit.z+j)*side+edit.x;
+            for i in 0..edit.width { edit.data[j*edit.width+i] = tile.heights[row+i]; }
+        }
+        if !ak_edit_sculpt_exchange(doc,&mut edit) { return false; }
+        let at: USize = ak_edit_delta(doc,6);
+        doc.asset_slots[at].sculpt = move edit;
+        ak_edit_grid_budget(doc);
+        doc.live.assets = doc.live.revision;
+        return true;
+    }
+
+    fn ak_edit_take_paint(items: &mut Buffer<AkPaintTile>) -> Buffer<AkPaintTile> { return move *items; }
+
+    fn ak_edit_paint_commit(doc: &mut AkDocument, changes: Buffer<AkPaintTile>) -> Bool {
+        let mut edits: Buffer<AkPaintTile> = move changes;
+        if len(&doc.history) == 0 || !ak_edit_paint_exchange(doc,&mut edits) { return false; }
+        let slot: USize = ak_edit_delta(doc,5);
+        doc.asset_slots[slot].paint = move edits;
+        ak_edit_grid_budget(doc);
+        doc.live.assets = doc.live.revision;
+        return true;
+    }
+
+    fn ak_edit_mask_swap(a: &mut AkLandLayer, b: &mut AkLandLayer) -> Unit {
+        let mask: Buffer<U8> = move a.mask;
+        a.mask = move b.mask; b.mask = move mask;
+    }
+
+    // A brush delta owns weights only. Material edits exchange the palette as well.
+    fn ak_edit_paint_swap(t: &mut AkTerrain, edit: &mut AkPaintTile) -> Unit {
+        if !edit.masks {
+            let distant: Array<U32,12> = t.distant;
+            t.distant = edit.tile.distant; edit.tile.distant = distant;
+            let close_: Array<U32,12> = t.close_tiling;
+            t.close_tiling = edit.tile.close_tiling; edit.tile.close_tiling = close_;
+        }
+        if edit.tiling {
+            for i in 0..len(&t.layers) {
+                let count: USize = t.layers[i].repeats;
+                t.layers[i].repeats = edit.tile.layers[i].repeats;
+                edit.tile.layers[i].repeats = count;
+            }
+            return;
+        }
+        let paint: Buffer<U32> = move t.paint;
+        t.paint = move edit.tile.paint; edit.tile.paint = move paint;
+        if edit.masks {
+            for j in 0..len(&t.layers) { ak_edit_mask_swap(&mut t.layers[j],&mut edit.tile.layers[j]); }
+        } else {
+            let layers: Buffer<AkLandLayer> = move t.layers;
+            t.layers = move edit.tile.layers; edit.tile.layers = move layers;
+        }
+    }
+
+    fn ak_edit_paint_mode(t: &AkTerrain) -> USize {
+        if len(&t.layers) == 0 && len(&t.paint) == 0 { return 0; }
+        if ak_land_has_pbr(t) { return 2; }
+        return 1;
+    }
+
+    fn ak_edit_paint_exchange(doc: &mut AkDocument, edits: &mut Buffer<AkPaintTile>) -> Bool {
+        if len(edits) == 0 { return false; }
+        let mut modes: Buffer<USize> = buffer<USize>(len(edits));
+        for i in 0..len(edits) {
+            let e: &AkPaintTile = &edits[i];
+            if ak_ecs_row(&doc.live.scene.world,e.owner) == 0 { return false; }
+            let t: &AkTerrain = &doc.live.scene.world.entities[cast<USize>(e.owner.index)-1].terrain;
+            if t.cells == 0 || t.cells != e.tile.cells || t.span != e.tile.span { return false; }
+            if e.masks || e.tiling {
+                if len(&t.layers) != len(&e.tile.layers) { return false; }
+                for k in 0..len(&t.layers) { if t.layers[k].channel != e.tile.layers[k].channel { return false; } }
+            }
+            modes[i] = ak_edit_paint_mode(t);
+        }
+        for i in 0..len(edits) {
+            let at: USize = cast<USize>(edits[i].owner.index)-1;
+            ak_edit_paint_swap(&mut doc.live.scene.world.entities[at].terrain,&mut edits[i]);
+        }
+        if ak_edit_paint_update(doc,&*edits,&modes) { return true; }
+        if ak_edit_assets(&doc.live.scene.world,&doc.root,&mut doc.library,&mut doc.error) { return true; }
+        for i in 0..len(edits) {
+            let at: USize = cast<USize>(edits[i].owner.index)-1;
+            ak_edit_paint_swap(&mut doc.live.scene.world.entities[at].terrain,&mut edits[i]);
+        }
+        return false;
+    }
+
+    fn ak_edit_take_ground(maps: &mut AkGroundImages) -> AkGroundImages { return move *maps; }
+
+    // Half-open rectangles keep the last sample at the outer border addressable.
+    record AkPaintArea repr(C) { x0: USize; z0: USize; x1: USize; z1: USize; }
+
+    fn ak_edit_paint_include(a: &mut AkPaintArea, i: USize, side: USize) -> Unit {
+        let x: USize = i%side; let z: USize = i/side;
+        if x < a.x0 { a.x0 = x; } if z < a.z0 { a.z0 = z; }
+        if x >= a.x1 { a.x1 = x+1; } if z >= a.z1 { a.z1 = z+1; }
+    }
+
+    fn ak_edit_paint_mips(tex: &mut AkTexture, area: AkPaintArea, linear: &Array<F32,256>) -> Unit {
+        let mut a: AkPaintArea = area;
+        for j in 1..len(&tex.levels) {
+            let s: AkTextureLevel = tex.levels[j-1];
+            let d: AkTextureLevel = tex.levels[j];
+            a = AkPaintArea(a.x0*d.width/s.width,a.z0*d.height/s.height,
+                (a.x1*d.width+s.width-1)/s.width,(a.z1*d.height+s.height-1)/s.height);
+            for z in a.z0..a.z1 {
+                for x in a.x0..a.x1 {
+                    let rgba: U32 = ak_texture_mip_pixel(&tex.pixels,s,d,x,z,linear,tex.raw);
+                    tex.pixels[d.offset+z*d.width+x] = rgba;
+                }
+            }
+        }
+        tex.stamp = zero<AkTexStamp>();
+    }
+
+    // Reuse a resident palette only for weight changes. Compare with the
+    // exchanged masks so that undo and redo cover exactly the same texels.
+    fn ak_edit_paint_patch(lib: &mut AkMeshLibrary, e: &AkEntity, old: &AkTerrain, image: USize,
+        detail: USize, pbr: Bool) -> Bool {
+        let t: &AkTerrain = &e.terrain;
+        let side: USize = t.cells+1;
+        let samples: USize = side*side;
+        if len(&t.layers) == 0 || detail == 0 || detail >= len(&lib.textures) ||
+            len(&lib.textures[detail].levels) != 1 || (len(&t.paint) != 0 && len(&t.paint) != samples) ||
+            (len(&old.paint) != 0 && len(&old.paint) != samples) { return false; }
+        let pitch: USize = lib.textures[detail].levels[0].width;
+        if pitch < side || len(&lib.textures[detail].pixels) < pitch*(side+1) { return false; }
+        let mut count: USize = 1; if pbr { count = 4; }
+        for j in 0..count {
+            let tex: &AkTexture = &lib.textures[image+j];
+            if len(&tex.levels) == 0 || tex.levels[0].width != 513 || tex.levels[0].height != 513 ||
+                tex.levels[0].offset != 0 || len(&tex.pixels) < 513*513 { return false; }
+        }
+        let mut a: AkPaintArea = AkPaintArea(side,side,0,0);
+        if len(&t.paint) != 0 && len(&old.paint) != 0 {
+            for i in 0..samples { if t.paint[i] != old.paint[i] { ak_edit_paint_include(&mut a,i,side); } }
+        } else if len(&t.paint) != 0 {
+            for i in 0..samples { if t.paint[i] != 0 { ak_edit_paint_include(&mut a,i,side); } }
+        } else if len(&old.paint) != 0 {
+            for i in 0..samples { if old.paint[i] != 0 { ak_edit_paint_include(&mut a,i,side); } }
+        }
+        for k in 0..len(&t.layers) {
+            let l: &AkLandLayer = &t.layers[k];
+            if l.channel < 4 { continue; }
+            let prev: &AkLandLayer = &old.layers[k];
+            if len(&l.mask) != samples || len(&prev.mask) != samples || (l.channel/4+1)*side > pitch { return false; }
+            for i in 0..samples { if l.mask[i] != prev.mask[i] { ak_edit_paint_include(&mut a,i,side); } }
+        }
+        if a.x1 == 0 { return true; }
+        if (a.x1-a.x0)*(a.z1-a.z0) > samples/2 { return false; }
+        {
+            let atlas: &mut AkTexture = &mut lib.textures[detail];
+            for z in a.z0..a.z1 {
+                let row: USize = (z+1)*pitch;
+                for x in a.x0..a.x1 {
+                    let i: USize = z*side+x;
+                    let mut w: U32 = 0;
+                    if len(&t.paint) != 0 { w = t.paint[i]&0xffffff; }
+                    atlas.pixels[row+x] = w;
+                    for k in 0..len(&t.layers) {
+                        let channel: USize = t.layers[k].channel;
+                        if channel < 4 { continue; }
+                        let at: USize = row+x+(channel/4)*side;
+                        let shift: U32 = cast<U32>((channel%4)*8);
+                        let mask: U32 = U32(0xffffffff) ^ (U32(255)<<shift);
+                        atlas.pixels[at] = (atlas.pixels[at]&mask) | (cast<U32>(t.layers[k].mask[i])<<shift);
+                    }
+                }
+            }
+            atlas.stamp = zero<AkTexStamp>();
+        }
+        // The CPU and compatibility paths use a 513 x 513 bilinear bake.
+        // Include both neighbours of every edited sample, also on odd grids.
+        let mut x: USize = 0; let mut z: USize = 0;
+        if a.x0 > 0 { x = (a.x0-1)*512/t.cells; }
+        if a.z0 > 0 { z = (a.z0-1)*512/t.cells; }
+        let mut right: USize = a.x1*512/t.cells+1;
+        let mut bottom: USize = a.z1*512/t.cells+1;
+        if right > 513 { right = 513; } if bottom > 513 { bottom = 513; }
+        for v in z..bottom {
+            for u in x..right {
+                let i: USize = v*513+u;
+                let sample: AkGroundPixel = ak_land_composite(t,t,e.surface.color,&lib.linear,513,i,pbr);
+                lib.textures[image].pixels[i] = sample.color;
+                if pbr {
+                    lib.textures[image+1].pixels[i] = sample.normal;
+                    lib.textures[image+2].pixels[i] = sample.packed;
+                    lib.textures[image+3].pixels[i] = sample.glow;
+                }
+            }
+        }
+        for j in 0..count {
+            ak_edit_paint_mips(&mut lib.textures[image+j],AkPaintArea(x,z,right,bottom),&lib.linear);
+        }
+        return true;
+    }
+
+    // One resident binding per layout (plain, albedo, PBR). Do not append texture
+    // chains on every undo or re-read unrelated assets while painting a tile.
+    fn ak_edit_paint_update(doc: &mut AkDocument, edits: &Buffer<AkPaintTile>, modes: &Buffer<USize>) -> Bool {
+        if doc.paint_generation != doc.library.generation { doc.paint_cache = buffer<AkPaintCache>(0); }
+        if len(&doc.paint_cache) < len(&doc.library.meshes) { resize(&mut doc.paint_cache,len(&doc.library.meshes)); }
+        let mut staged: Buffer<AkGroundImages> = buffer<AkGroundImages>(len(edits));
+        let mut headers: Buffer<USize> = buffer<USize>(len(edits));
+        let mut patched: Bool = false;
+        for i in 0..len(edits) {
+            let at: USize = cast<USize>(edits[i].owner.index)-1;
+            let e: &AkEntity = &doc.live.scene.world.entities[at];
+            if at >= len(&doc.library.bindings) || e.terrain.streaming || ak_forest_present(&e.terrain) || !e.surface.enabled { return false; }
+            let b: AkMeshBinding = doc.library.bindings[at];
+            if b.mesh < 10 || b.mesh >= len(&doc.library.meshes) || b.material == 0 || b.material >= len(&doc.library.materials) { return false; }
+            for j in 0..len(&doc.library.bindings) {
+                if j != at && doc.library.bindings[j].mesh == b.mesh { return false; }
+            }
+            let old: USize = modes[i];
+            let mode: USize = ak_edit_paint_mode(&e.terrain);
+            if mode != old && (len(&e.maps) != 0 || len(&e.shader) != 0 || (e.components & U32(64)) != 0 ||
+                (len(&e.mesh.material) != 0 && !ak_text_equal(slice(&e.mesh.material,0,len(&e.mesh.material)),utf8_bytes("builtin:default")))) { return false; }
+            if doc.paint_cache[b.mesh].materials[old] != b.material {
+                doc.paint_cache[b.mesh] = zero<AkPaintCache>();
+                doc.paint_cache[b.mesh].materials[old] = b.material;
+            }
+            let mat: USize = doc.paint_cache[b.mesh].materials[mode];
+            if mat >= len(&doc.library.materials) { return false; }
+            if mode == 0 { continue; }
+            if mat != 0 {
+                let image: USize = doc.library.materials[mat].texture.index;
+                if image == 0 || image >= len(&doc.library.textures) { return false; }
+                let mut pbr: Bool = false;
+                for j in 0..len(&doc.library.soil_maps) { if doc.library.soil_maps[j] == image { pbr = true; break; } }
+                if pbr != (mode == 2) || (pbr && image+3 >= len(&doc.library.textures)) { return false; }
+                if len(edits) == 1 && edits[i].masks && e.terrain.cells > 256 && mode == old && mat == b.material {
+                    let detail: USize = doc.library.materials[mat].land_detail;
+                    patched = ak_edit_paint_patch(&mut doc.library,e,&edits[i].tile,image,detail,pbr);
+                    if patched { continue; }
+                }
+                // Distance-dependent scales only affect the atlas header. The
+                // compatibility bake and high-resolution masks are unchanged.
+                if edits[i].tiling {
+                    let detail: USize = doc.library.materials[mat].land_detail;
+                    let mut same: Bool = detail > 0 && detail < len(&doc.library.textures) && len(&doc.library.textures[detail].pixels) >= 38;
+                    for j in 0..len(&e.terrain.layers) {
+                        if e.terrain.layers[j].repeats != edits[i].tile.layers[j].repeats { same = false; break; }
+                    }
+                    if same { headers[i] = detail; continue; }
+                }
+            }
+            staged[i] = ak_mesh_land_images(&e.terrain,e.surface.color,&doc.library.linear);
+            if len(&staged[i].tex.levels) == 0 { return false; }
+        }
+        // All images are valid before the first resident resource is changed.
+        for i in 0..len(edits) {
+            let at: USize = cast<USize>(edits[i].owner.index)-1;
+            let e: &AkEntity = &doc.live.scene.world.entities[at];
+            if patched { continue; }
+            if headers[i] != 0 {
+                let atlas: &mut AkTexture = &mut doc.library.textures[headers[i]];
+                for j in 0..len(&e.terrain.layers) {
+                    let channel: USize = e.terrain.layers[j].channel;
+                    ak_land_detail_scales(&mut atlas.pixels,channel,e.terrain.distant[channel],e.terrain.close_tiling[channel]);
+                }
+                atlas.stamp = zero<AkTexStamp>();
+                continue;
+            }
+            let mesh: USize = doc.library.bindings[at].mesh;
+            let mode: USize = ak_edit_paint_mode(&e.terrain);
+            let mat: USize = doc.paint_cache[mesh].materials[mode];
+            let mut images: Array<USize,5> = zero<Array<USize,5>>();
+            if mode != 0 {
+                let mut reuse: USize = 0;
+                if mat != 0 { reuse = doc.library.materials[mat].texture.index; }
+                images[0] = ak_mesh_land_publish(&mut doc.library,ak_edit_take_ground(&mut staged[i]),reuse);
+            }
+            if mat == 0 {
+                let b: AkMeshBinding = ak_mesh_bind_effects(&mut doc.library,mesh,0,e.surface,e.emitter,images);
+                ak_mesh_land_material(&mut doc.library,b,images[0]);
+                doc.library.bindings[at] = b;
+                doc.paint_cache[mesh].materials[mode] = b.material;
+            } else {
+                doc.library.bindings[at].material = mat;
+                let b: AkMeshBinding = doc.library.bindings[at];
+                ak_mesh_land_material(&mut doc.library,b,images[0]);
+            }
+            if (modes[i] == 0) != (mode == 0) || (len(&edits[i].tile.layers) == 0) != (len(&e.terrain.layers) == 0) {
+                doc.library.meshes[mesh] = ak_mesh_terrain(&e.terrain);
+            }
+        }
+        // A paint-only change on a finite tile leaves unrelated streamed rings intact.
+        let previous: U64 = doc.library.generation;
+        doc.library.generation = os_monotonic_ns();
+        if doc.library.ground.generation == previous { doc.library.ground.generation = doc.library.generation; }
+        doc.paint_generation = doc.library.generation;
+        return true;
     }
 
     fn ak_edit_post_commit(doc: &mut AkDocument, p: AkPost) -> Bool {
@@ -412,6 +907,10 @@ native {
     }
 
     fn ak_edit_apply(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool, duplicate: Bool) -> Bool {
+        return ak_edit_apply_mode(doc,move candidate,rebind,duplicate,false);
+    }
+
+    fn ak_edit_apply_mode(doc: &mut AkDocument, candidate: AkEditState, rebind: Bool, duplicate: Bool, ground: Bool) -> Bool {
         let mut next: AkEditState = move candidate;
         let mut source: AkEntityId = zero<AkEntityId>();
         if duplicate { source = doc.live.selected; }
@@ -421,7 +920,7 @@ native {
         if !ak_edit_physics(&mut next.scene,&doc.live.scene,source,next.selected) {
             return ak_edit_fail(doc,"Invalid physics component",utf8_bytes(""),0);
         }
-        return ak_edit_commit(doc,move next,rebind);
+        return ak_edit_publish(doc,move next,rebind,ground);
     }
 
     fn ak_edit_digest(bytes: &Buffer<U8>) -> U64 {
@@ -589,9 +1088,121 @@ native {
         return move name;
     }
 
+    fn ak_edit_extend_bindings(doc: &mut AkDocument, first: USize) -> Unit {
+        let w: &AkWorld = &doc.live.scene.world;
+        let step: USize = (doc.head+doc.cursor-1)%len(&doc.history);
+        // Only save slots that already existed. Appended slots are invisible
+        // to earlier worlds and remain available for redo.
+        for i in first..len(&w.order) {
+            let at: USize = cast<USize>(w.order[i])-1;
+            if at < len(&doc.library.bindings) {
+                push(&mut doc.asset_slots[step].slots,ak_edit_binding(&doc.library,at));
+            }
+        }
+        resize(&mut doc.library.bindings,len(&w.entities));
+        resize(&mut doc.library.rotations,len(&w.entities));
+        if len(&doc.library.ui_images) != 0 { resize(&mut doc.library.ui_images,len(&w.entities)); }
+        if doc.resident_generation != doc.library.generation || doc.live.assets < doc.resident_start || doc.live.assets > doc.resident_end {
+            doc.resident_generation = doc.library.generation;
+            doc.resident_start = doc.live.assets;
+        }
+        doc.resident_end = doc.next;
+        doc.live.assets = doc.next;
+    }
+
+    fn ak_edit_loaded_mesh(doc: &AkDocument, ref_: Slice<U8>) -> USize {
+        let builtin: U32 = ak_mesh_kind(ref_);
+        if builtin != 0 { return cast<USize>(builtin); }
+        let w: &AkWorld = &doc.live.scene.world;
+        for i in 0..len(&w.order) {
+            let at: USize = cast<USize>(w.order[i])-1;
+            if at < len(&doc.library.bindings) && w.entities[at].terrain.cells == 0 &&
+                ak_edit_equal(&w.entities[at].mesh.mesh,ref_) { return doc.library.bindings[at].mesh; }
+        }
+        return 0;
+    }
+
+    // New primitives, repeated asset drops and standard vegetation can use
+    // the existing mesh table. New files and custom materials use the loader.
+    fn ak_edit_apply_added(doc: &mut AkDocument, candidate: AkEditState) -> Bool {
+        let first: USize = len(&doc.live.scene.world.order);
+        let mut reuse: Bool = doc.library.generation != 0 && first < len(&candidate.scene.world.order);
+        let mut mesh: USize = 0;
+        if reuse {
+            let w: &AkWorld = &candidate.scene.world;
+            let src: &Buffer<U8> = &w.entities[cast<USize>(w.order[first])-1].mesh.mesh;
+            let ref_: Slice<U8> = slice(src,0,len(src));
+            mesh = ak_edit_loaded_mesh(&*doc,ref_);
+            reuse = mesh != 0 && mesh < len(&doc.library.meshes);
+            for i in first..len(&w.order) {
+                let e: &AkEntity = &w.entities[cast<USize>(w.order[i])-1];
+                if (e.components & U32(81)) != 17 || e.terrain.cells != 0 || len(&e.maps) != 0 || len(&e.shader) != 0 ||
+                    !ak_edit_equal(&e.mesh.mesh,ref_) || !ak_edit_equal(&e.mesh.material,utf8_bytes("builtin:default")) ||
+                    (e.family.detail >= 3 && reuse && len(&doc.library.meshes[mesh].rig.weights) != 0) { reuse = false; break; }
+            }
+        }
+        if !ak_edit_apply_mode(doc,move candidate,!reuse,false,true) { return false; }
+        if !reuse { return true; }
+        ak_edit_extend_bindings(doc,first);
+        for i in first..len(&doc.live.scene.world.order) {
+            let at: USize = cast<USize>(doc.live.scene.world.order[i])-1;
+            let e: &AkEntity = &doc.live.scene.world.entities[at];
+            let b: AkMeshBinding = ak_mesh_bind_effects(&mut doc.library,mesh,0,e.surface,e.emitter,zero<Array<USize,5>>());
+            ak_edit_set_binding(&mut doc.library,at,AkEditBinding(at,b,0));
+            ak_render_rotation(&mut doc.library,at,e.transform.value.rotation);
+        }
+        ak_mesh_workers(&mut doc.library,len(&doc.live.scene.world.order),64);
+        return true;
+    }
+
+    // Live ECS order selects drawables. Keep the indices of retired meshes
+    // for undo, except when removal changes the generated terrain/forest cache.
+    fn ak_edit_apply_removed(doc: &mut AkDocument, candidate: AkEditState) -> Bool {
+        let mut reload: Bool = doc.library.generation == 0;
+        {
+            let a: &AkWorld = &doc.live.scene.world;
+            let b: &AkWorld = &candidate.scene.world;
+            for i in 0..len(&a.order) {
+                let at: USize = cast<USize>(a.order[i])-1;
+                let e: &AkEntity = &a.entities[at];
+                if b.slots[at].row == 0 && (e.terrain.streaming || ak_forest_present(&e.terrain) || e.family.detail == 3) { reload = true; break; }
+                if e.terrain.cells == 0 { continue; }
+                let t: &AkTerrain = &e.terrain;
+                if t.scatter != 0 {
+                    let id: AkEntityId = AkEntityId(t.scatter,t.scatter_generation);
+                    if ak_ecs_row(a,id) != 0 && ak_ecs_row(b,id) == 0 { reload = true; break; }
+                }
+                for j in 0..len(&t.nodes) {
+                    let n: AkLandNode = t.nodes[j];
+                    if n.kind != 77 || n.amount < 1.0 || n.detail < 1.0 { continue; }
+                    let id: AkEntityId = AkEntityId(cast<U32>(n.amount),cast<U32>(n.detail));
+                    if ak_ecs_row(a,id) != 0 && ak_ecs_row(b,id) == 0 { reload = true; break; }
+                }
+                if reload { break; }
+            }
+        }
+        if !ak_edit_apply_mode(doc,move candidate,reload,false,true) { return false; }
+        if reload { return true; }
+        // Advance the asset revision even on deletion. A later full reload
+        // cannot reconstruct a deleted mesh until undo crosses this step.
+        let end: USize = len(&doc.live.scene.world.order);
+        ak_edit_extend_bindings(doc,end);
+        let step: USize = (doc.head+doc.cursor-1)%len(&doc.history);
+        let old: &AkWorld = &doc.history[step].scene.world;
+        for i in 0..len(&old.order) {
+            let at: USize = cast<USize>(old.order[i])-1;
+            if doc.live.scene.world.slots[at].row != 0 { continue; }
+            let b: AkEditBinding = ak_edit_binding(&doc.library,at);
+            if b.mesh.mesh == 0 && b.image == 0 { continue; }
+            push(&mut doc.asset_slots[step].slots,b);
+            ak_edit_set_binding(&mut doc.library,at,zero<AkEditBinding>());
+        }
+        return true;
+    }
+
     fn ak_edit_create(doc: &mut AkDocument, kind: U32, point: AkWorldPosition, reference: Slice<U8>) -> Bool {
         if kind == 0 || kind > 8 || !ak_world_is_finite(point) { return false; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
         let name: Buffer<U8> = ak_edit_unique_name(&next.scene.world,utf8_bytes(ak_edit_entity_name(kind)),doc.next+1);
         let id: AkEntityId = ak_ecs_create(&mut next.scene.world,move name);
         if id.index == 0 { return false; }
@@ -631,7 +1242,8 @@ native {
         }
         if kind != 2 && kind != 5 && kind < 7 { ak_ecs_set_bounds(&mut next.scene.world.entities[slot],ak_geo_scale(extents,-1.0),extents); }
         next.selected = id;
-        return ak_edit_apply(doc,move next,kind == 2 || kind == 5 || kind >= 7,false);
+        if kind == 2 { return ak_edit_apply_added(doc,move next); }
+        return ak_edit_apply_mode(doc,move next,kind == 5 || kind >= 7,false,true);
     }
 
     // Retire handles and compact survivors once. ak_edit_apply rebuilds the tree, VFX, widget and body indices.
@@ -677,12 +1289,12 @@ native {
         let id: AkEntityId = doc.live.selected;
         let row: U32 = ak_ecs_row(&doc.live.scene.world,id);
         if row == 0 { return false; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
         if !ak_ecs_destroy(&mut next.scene.world,id) { return false; }
         let mut at: USize = cast<USize>(row)-1;
         if at != 0 && at == len(&next.scene.world.order) { at = at-1; }
         next.selected = ak_tree_owner(&next.scene.world,ak_ecs_id_at(&next.scene.world,at));
-        return ak_edit_apply(doc,move next,true,false);
+        return ak_edit_apply_removed(doc,move next);
     }
 
     fn ak_edit_duplicate(doc: &mut AkDocument) -> Bool {

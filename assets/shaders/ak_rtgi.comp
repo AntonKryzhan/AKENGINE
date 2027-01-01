@@ -123,7 +123,9 @@ vec3 giDirection(vec3 n,vec2 sampleUV) {
     vec3 t=normalize(cross(abs(n.z)<.95 ? vec3(0,0,1) : vec3(1,0,0),n));
     return normalize((cos(a)*t+sin(a)*cross(n,t))*sqrt(sampleUV.y)+n*sqrt(1.0-sampleUV.y));
 }
-void giTrace(inout GiPath s,vec3 n,vec3 d) {
+struct GiVisibleHit { uint material; vec2 uv; vec3 normal; };
+
+void giTrace(inout GiPath s,vec3 n,vec3 d,inout GiVisibleHit hitRecord) {
     float bias=akRayBias(s.p);
     vec3 start=s.p+n*(2.0*bias);
     rayQueryEXT q;
@@ -141,7 +143,9 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
             if (hit<endT) rayQueryGenerateIntersectionEXT(q,hit);
             continue;
         }
-        if (akCandidate(m,rayQueryGetIntersectionPrimitiveIndexEXT(q,false),
+        uint tri=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,false),
+                               rayQueryGetIntersectionPrimitiveIndexEXT(q,false));
+        if (akCandidate(m,tri,
                            rayQueryGetIntersectionBarycentricsEXT(q,false))) rayQueryConfirmIntersectionEXT(q);
     }
     if (rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) {
@@ -158,6 +162,7 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
         akForestHit(m,primitive,rayQueryGetIntersectionObjectRayOriginEXT(q,true),
             rayQueryGetIntersectionObjectRayDirectionEXT(q,true),bias,akRayRange(),local);
     } else {
+        primitive=akRtPrimitive(m,rayQueryGetIntersectionGeometryIndexEXT(q,true),primitive);
         m=akRtMaterial(m,primitive);
         uvec3 tri=akRtTriangle(m,primitive);
         vec3 b=akBary(rayQueryGetIntersectionBarycentricsEXT(q,true));
@@ -169,26 +174,61 @@ void giTrace(inout GiPath s,vec3 n,vec3 d) {
     s.meta.z=1u;
     s.hit=vec4(start+d*rayQueryGetIntersectionTEXT(q,true),0);
     s.normal=giPack(hitN);
-    s.radiance=akRayShade(s.hit.xyz,hitN,-d,m,hitUV);
+    hitRecord=GiVisibleHit(m,hitUV,hitN);
 }
-void giGenerate(ivec2 cell,int index) {
-    if (index==0) giHeader=camera.params;
-    ivec2 pixel=ivec2((vec2(cell)+.5)*vec2(textureSize(depthMap,0))/vec2(extent()));
-    float key=texelFetch(emissiveMap,pixel,0).a;
-    GiPath r=GiPath(vec3(0),0u,vec4(0),vec3(0),0u,uvec4(0));
-    if ((key<=0.0 && key> -2.) || texelFetch(baseMetalMap,pixel,0).a>=.999) {
-        giData[index].current=r;
-        return;
+
+// Variable-rate material resolve of the first candidate. A 2x2 group
+// evaluates each distinct material input once (1 to 4 evaluations). Do
+// not merge textured hits at distinct UVs, even within the same texel.
+// Every path retains its own BRDF, lights, visibility, and reservoir.
+shared uvec3 giMaterialKeys[64];
+shared AkRayMaterial giMaterials[64];
+
+uint giResolveMaterial(GiVisibleHit hit) {
+    uint lane=gl_LocalInvocationIndex;
+    uint m=hit.material;
+    uvec2 uv=uvec2(0);
+    if(m!=0xffffffffu && (rt[m+2u]!=0u || rt[m+3u]!=0u)) uv=floatBitsToUint(hit.uv);
+    uvec3 key=uvec3(m,uv);
+    giMaterialKeys[lane]=key;
+    barrier();
+    uint leader=lane;
+    if(m!=0xffffffffu) {
+        uint corner=lane&~9u;
+        for(uint i=0u;i<3u;i++) {
+            uint other=corner+(i&1u)+(i>>1u)*8u;
+            if(other>=lane) break;
+            if(all(equal(giMaterialKeys[other],key))) { leader=other; break; }
+        }
+        if(leader==lane) giMaterials[lane]=akRayEvaluate(m,hit.uv);
     }
-    r.p=akViewDir(vec2(pixel)+.5)*akViewZ(pixel);
-    vec3 n=decodeNormal(texelFetch(normalMap,pixel,0).xy);
-    if (key==-3.) {
-        vec3 v=normalize(-r.p);
-        n=normalize(n+v*max(0.,.105-dot(n,v)));
-    } else if (dot(n,r.p)>0.0) n=-n;
-    r.n=giPack(n);
-    r.meta.x=giKey(key);
-    r.meta.w=giReproject(r.p,n,r.meta.x);
+    barrier();
+    return leader;
+}
+
+void giGenerate(ivec2 cell,int index) {
+    bool covered=giInside(cell,extent());
+    if (covered && index==0) giHeader=camera.params;
+    ivec2 pixel=ivec2((vec2(cell)+.5)*vec2(textureSize(depthMap,0))/vec2(extent()));
+    GiPath r=GiPath(vec3(0),0u,vec4(0),vec3(0),0u,uvec4(0));
+    vec3 n=vec3(0);
+    if (covered) {
+        float key=texelFetch(emissiveMap,pixel,0).a;
+        if ((key<=0.0 && key> -2.) || texelFetch(baseMetalMap,pixel,0).a>=.999) {
+            giData[index].current=r;
+            covered=false;
+        } else {
+            r.p=akViewDir(vec2(pixel)+.5)*akViewZ(pixel);
+            n=decodeNormal(texelFetch(normalMap,pixel,0).xy);
+            if (key==-3.) {
+                vec3 v=normalize(-r.p);
+                n=normalize(n+v*max(0.,.105-dot(n,v)));
+            } else if (dot(n,r.p)>0.0) n=-n;
+            r.n=giPack(n);
+            r.meta.x=giKey(key);
+            r.meta.w=giReproject(r.p,n,r.meta.x);
+        }
+    }
     uint seed=giHash(uint(index)+1u);
     float x=giRandom(seed),y=giRandom(seed);
     seed^=giHash(camera.frame+104729u);
@@ -199,11 +239,33 @@ void giGenerate(ivec2 cell,int index) {
     uint count=camera.params.z;
     if (giPlant(r.meta.x) && r.meta.w!=0u && filtering() && giFootprint(r.p.z)>.035)
         count=max(1u,count/2u);
-    for (uint k=0u;k<count;k++) {
-        float sequence=float((camera.frame%65536u)*camera.params.z+k);
+    // All lanes including partial workgroups rendezvous exactly once.
+    // Additional candidates can diverge and do not access shared memory.
+    GiVisibleHit hit=GiVisibleHit(0xffffffffu,vec2(0),vec3(0));
+    GiPath s=r;
+    vec3 d=vec3(0);
+    if (covered) {
+        float sequence=float((camera.frame%65536u)*camera.params.z);
         vec2 u=fract(vec2(x,y)+sequence*vec2(.754877666,.569840296));
-        GiPath s=r;
-        giTrace(s,n,giDirection(n,u));
+        d=giDirection(n,u);
+        giTrace(s,n,d,hit);
+    }
+    uint leader=giResolveMaterial(hit);
+    if (!covered) return;
+    for (uint k=0u;k<count;k++) {
+        if (k!=0u) {
+            float sequence=float((camera.frame%65536u)*camera.params.z+k);
+            vec2 u=fract(vec2(x,y)+sequence*vec2(.754877666,.569840296));
+            d=giDirection(n,u);
+            s=r;
+            giTrace(s,n,d,hit);
+        }
+        if (s.meta.z==1u) {
+            AkRayMaterial material;
+            if (k==0u) material=giMaterials[leader];
+            else material=akRayEvaluate(hit.material,hit.uv);
+            s.radiance=akRayIlluminate(s.hit.xyz,hit.normal,-d,material);
+        }
         integral+=s.radiance;
         if (resampling()) giOffer(r,sum,seed,s,giLuma(s.radiance),1u);
     }
@@ -357,7 +419,9 @@ void giWavelet(ivec2 cell,int index) {
 
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+#ifndef AK_GI_TRACE
     if (!giInside(p,extent())) return;
+#endif
     int index=giIndex(p,extent());
 #ifdef AK_GI_TRACE
     giGenerate(p,index);

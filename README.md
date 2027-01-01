@@ -113,7 +113,7 @@ WASD — движение, Shift — бег, пробел — прыжок. Мы
 
 ### Проверка сборки R01
 
-Для повторяемой сборки возьмите [закреплённую ревизию DLM](https://github.com/AntonKryzhan/DLM/tree/05cbce93a07e51b3e14c44b30079874cdb83ebb0). Укажите её корень в `DLM_HOME`, добавьте MinGW-w64 UCRT в PATH. В каталоге DLM выполните `.\tools\build_windows.ps1 -SkipTests` и добавьте `target\x86_64-pc-windows-gnu\release` в PATH. Нужны Python 3.9+ и Git. Первый запуск проверяет зависимости, второй собирает оба приложения, DLL и тест совместимости. Для автономной сборки задайте `AK_CODEC_DIR` с исходниками ufbx и stb_image.
+Для повторяемой сборки возьмите [закреплённую ревизию DLM](https://github.com/AntonKryzhan/DLM/tree/be230c602408f495570664b6cfadb76261329243). Укажите её корень в `DLM_HOME`, добавьте MinGW-w64 UCRT в PATH. В каталоге DLM выполните `.\tools\build_windows.ps1 -SkipTests` и добавьте `target\x86_64-pc-windows-gnu\release` в PATH. Нужны Python 3.9+ и Git. Первый запуск проверяет зависимости, второй собирает оба приложения, DLL и тест совместимости. Для автономной сборки задайте `AK_CODEC_DIR` с исходниками ufbx и stb_image.
 
 ```powershell
 python scripts/build_win64.py --lib "$env:DLM_HOME\lib" --locked --script-project tools/scriptprobe --script-probe --check-only
@@ -144,7 +144,7 @@ python scripts/qa_dlm.py --profile hardware --bin build/cmake/Win64
 
 Для пролёта с трассировкой запустите `Aster\Play-RTX.cmd`. Плеер пишет журнал `Aster\User\AKPlayer-*.log` и при штатном выходе сохраняет профиль `Aster\User\Aster-RTX.json`. При необработанном исключении рядом с журналом может появиться минидамп. Он может содержать фрагменты памяти процесса.
 
-Для сборки нужны DLM 0.152.1 с библиотекой языка, Python 3, MinGW-w64 UCRT x64 с windres и objdump. Добавьте инструменты в PATH и задайте DLM_HOME. Проверьте [три модуля стандартной библиотеки](tasks/NEXT_PATCH.md) в выбранном комплекте SDK. При первой сборке скрипт получает ufbx и stb_image с проверкой контрольных сумм. Для автономной сборки задайте AK_CODEC_DIR с исходниками этих библиотек.
+Для сборки нужны DLM 0.154.0 с библиотекой языка, Python 3, MinGW-w64 UCRT x64 с windres и objdump. Добавьте инструменты в PATH и задайте DLM_HOME. Проверьте [три модуля стандартной библиотеки](tasks/NEXT_PATCH.md) в выбранном комплекте SDK. При первой сборке скрипт получает ufbx и stb_image с проверкой контрольных сумм. Для автономной сборки задайте AK_CODEC_DIR с исходниками этих библиотек.
 
 Выполните команды из корня репозитория в PowerShell. В комплект входит пример Sandbox. Для Vulkan нужен совместимый драйвер. Аппаратная трассировка включается отдельно на поддерживаемом оборудовании.
 
@@ -267,7 +267,7 @@ Run `Aster\Editor.cmd` to edit the island, or press **Ctrl+O** in the editor to 
 
 Run `Aster\Play-RTX.cmd` for the ray-traced flythrough. The player writes `Aster\User\AKPlayer-*.log` on launch and `Aster\User\Aster-RTX.json` on clean exit. An unhandled exception may also produce a local minidump containing process memory.
 
-Use the PowerShell commands above from the repository root with DLM 0.152.1 and its standard library, Python 3 and MinGW-w64 UCRT x64 including windres and objdump. Put the tools on PATH and set DLM_HOME. Check the [three required standard library modules](tasks/NEXT_PATCH.md) in your SDK. The build downloads pinned, checksum-verified ufbx and stb_image sources. For offline builds, point AK_CODEC_DIR at those sources.
+Use the PowerShell commands above from the repository root with DLM 0.154.0 and its standard library, Python 3 and MinGW-w64 UCRT x64 including windres and objdump. Put the tools on PATH and set DLM_HOME. Check the [three required standard library modules](tasks/NEXT_PATCH.md) in your SDK. The build downloads pinned, checksum-verified ufbx and stb_image sources. For offline builds, point AK_CODEC_DIR at those sources.
 
 The commands open the included Sandbox project. Install a Vulkan driver for the GPU viewport. Hardware ray tracing is optional and requires a compatible device. In the player, use **F10** to change profiler views, **F11** to freeze the graph, **F3** to export a sample and **F12** to hide the panel. Keep camera, scene, resolution and quality fixed for comparisons.
 

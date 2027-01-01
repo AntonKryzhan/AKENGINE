@@ -48,13 +48,13 @@ native {
         if len(path) == 0 || (len(name)>=6 && ak_text_equal(slice(&name,0,6),utf8_bytes("asset:"))) {
             return ak_edit_fail(doc,"Dependency escapes the import folder",name,0);
         }
-        let mut message: Utf8 = "Missing map_Kd image beside the material";
+        let mut message: Utf8 = "Missing MTL image beside the material";
         if material {
             message = "Missing mtllib file beside the OBJ";
             if !ak_asset_has_extension(path,utf8_bytes(".mtl")) { return ak_edit_fail(doc,"Expected .mtl",name,0); }
         } else if !ak_composite_path(path) && !ak_asset_has_extension(path,utf8_bytes(".png")) &&
             !ak_asset_has_extension(path,utf8_bytes(".bmp")) && !ak_asset_has_extension(path,utf8_bytes(".tga")) {
-            return ak_edit_fail(doc,"Unsupported map_Kd image",path,0);
+            return ak_edit_fail(doc,"Unsupported MTL image",path,0);
         }
         if !ak_incoming_file(doc,batch,path,message) { return false; }
         let mut cut: USize = 0;
@@ -103,10 +103,15 @@ native {
                     let name: &Buffer<U8> = &model.libraries[j].text;
                     if !ak_incoming_link(doc,batch,owner,slice(name,0,len(name)),true,raw,&mut start,at,&mut copy_) { return false; }
                 }
-            } else if !obj && ak_text_equal(kind,utf8_bytes("map_Kd")) {
+            } else if !obj && ak_mtl_map_kind(kind) != 0 {
                 let mut map: AkMtlEntry = zero<AkMtlEntry>();
-                if !ak_mtl_diffuse_map(&mut map,text,&mut cursor) { return ak_edit_fail(doc,"Invalid map_Kd",owner,0); }
-                if !ak_incoming_link(doc,batch,owner,slice(&map.texture,0,len(&map.texture)),false,raw,&mut start,at,&mut copy_) { return false; }
+                let slot: U32 = ak_mtl_map_kind(kind);
+                if !ak_mtl_map(&mut map,text,&mut cursor,slot) { return ak_edit_fail(doc,"Invalid MTL image reference",owner,0); }
+                if slot == 2 {
+                    if !ak_incoming_link(doc,batch,owner,slice(&map.normal,0,len(&map.normal)),false,raw,&mut start,at,&mut copy_) { return false; }
+                } else if slot == 3 {
+                    if !ak_incoming_link(doc,batch,owner,slice(&map.orm,0,len(&map.orm)),false,raw,&mut start,at,&mut copy_) { return false; }
+                } else if !ak_incoming_link(doc,batch,owner,slice(&map.texture,0,len(&map.texture)),false,raw,&mut start,at,&mut copy_) { return false; }
             }
             ak_text_append(&mut copy_,slice(&raw,start,at-start));
         }

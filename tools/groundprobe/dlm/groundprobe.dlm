@@ -155,6 +155,53 @@ native {
             abs(cast<F32>(pos.y)-hit.p.y-(0.452+0.47/hit.n.y)) < 0.001;
     }
 
+    fn test_height_fog() -> Bool {
+        let mut frame: AkSkyFrame = zero<AkSkyFrame>();
+        frame.settings = ak_weather_default();
+        // Nearly horizontal, nonzero displacement. Subtracting primitives
+        // in single precision used to return zero for this interval.
+        frame.settings.falloff = 0.00001;
+        let shallow: AkVec3 = AkVec3(0.0,0.00000055,1.0);
+        if abs(ak_fog_integral(frame,shallow,2000.0)-2000.0) > 0.001 { return false; }
+        frame.settings.floor_ = 350.0;
+        frame.settings.falloff = 0.01;
+        frame.eye.y = 450.0;
+        let up: AkVec3 = AkVec3(0.0,1.0,0.0);
+        let down: AkVec3 = AkVec3(0.0,-1.0,0.0);
+        if abs(ak_fog_integral(frame,AkVec3(0.0,0.0,1.0),100.0)-36.787944) > 0.001 ||
+            abs(ak_fog_integral(frame,down,200.0)-163.212056) > 0.001 { return false; }
+        frame.eye.y = 250.0;
+        if abs(ak_fog_integral(frame,up,200.0)-163.212056) > 0.001 ||
+            ak_fog_integral(frame,down,120.0) != 120.0 || ak_fog_integral(frame,up,0.0) != 0.0 { return false; }
+        frame.settings.falloff = 0.0;
+        if ak_fog_integral(frame,up,2000.0) != 2000.0 { return false; }
+
+        let mut a: AkEditor = zero<AkEditor>();
+        if !ak_edit_new(&mut a.doc,false) { return false; }
+        a.doc.live.scene.world.weather = ak_weather_default();
+        a.sky_panel = true;
+        let vp: AkRect = AkRect(281,114,395,418);
+        let rate: AkRect = ak_sky_control(vp,6);
+        if !ak_sky_click(&mut a,vp,rate.x+6,rate.y+8,1) || a.field_ != 163 { return false; }
+        a.text = ak_text_copy(utf8_bytes("0.004"));
+        if !ak_editor_commit_text(&mut a) || a.doc.live.scene.world.weather.falloff != 0.004 { return false; }
+        a.sky_volume = 2;
+        let adjust: AkRect = ak_volume_control(vp,1);
+        if !ak_sky_click(&mut a,vp,adjust.x+131,adjust.y+7,1) ||
+            abs(a.doc.live.scene.world.weather.falloff-0.005) > 0.000001 { return false; }
+        let base: AkRect = ak_volume_control(vp,2);
+        if !ak_sky_click(&mut a,vp,base.x+7,base.y+7,1) || a.field_ != 164 { return false; }
+        a.text = ak_text_copy(utf8_bytes("350"));
+        if !ak_editor_commit_text(&mut a) || a.doc.live.scene.world.weather.floor_ != 350.0 ||
+            !ak_edit_history(&mut a.doc,false) || a.doc.live.scene.world.weather.floor_ != 0.0 ||
+            !ak_edit_history(&mut a.doc,true) || a.doc.live.scene.world.weather.floor_ != 350.0 { return false; }
+        let mut bytes: Buffer<U8> = buffer<U8>(0);
+        if ak_scene_encode(&a.doc.live.scene,&mut bytes) != 0 { return false; }
+        let scene: AkSceneLoad = ak_scene_parse_mode(slice(&bytes,0,len(&bytes)),true);
+        return scene.status == 0 && scene.scene.world.weather.floor_ == 350.0 &&
+            abs(scene.scene.world.weather.falloff-0.005) < 0.000001;
+    }
+
     fn test_volume() -> Bool {
         let mut a: AkEditor = zero<AkEditor>();
         if !ak_edit_new(&mut a.doc,false) { return false; }
@@ -213,7 +260,47 @@ native {
         return true;
     }
 
+    // No further camera input after retreat. A ready cut must request a
+    // redraw exactly once, and a covered orbit must not launch another job.
+    fn test_idle_tiles() -> Bool {
+        let mut world: AkWorld = zero<AkWorld>();
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let id: AkEntityId = ak_ecs_create(&mut world,buffer<U8>(0));
+        if id.index != 1 { return false; }
+        let mut tx: AkEulerTransform = zero<AkEulerTransform>();
+        tx.scale = AkVec3(1.0,1.0,1.0);
+        ak_ecs_set_transform(&mut world.entities[0],tx);
+        let mut t: AkTerrain = zero<AkTerrain>();
+        t.cells = 1024; t.span = 1024.0;
+        resize(&mut t.heights,1025*1025);
+        for z in 460..520 { t.heights[z*1025+492] = 36.0; }
+        let mesh: USize = len(&lib.meshes);
+        push(&mut lib.bindings,AkMeshBinding(mesh,0));
+        push(&mut lib.meshes,ak_mesh_terrain(&t));
+        world.entities[0].terrain = move t;
+        let eye: AkWorldPosition = ak_world_make(0.0,1200.0,7000.0,1024.0);
+        lib.policy.terrain_override = true; lib.policy.terrain_error_px = 7.75;
+        for i in 0..2 {
+            if i == 1 { lib.policy.terrain_range = 64000.0; }
+            let before: U64 = lib.geometry_epoch;
+            let materials: U64 = lib.generation;
+            let fixed: U64 = ak_vk_static_epoch(&lib);
+            let terrain: U64 = lib.terrain_epoch;
+            if ak_ground_tick(&mut lib,&world,eye,true) || !lib.terrain_waiting { return false; }
+            if task_wait(&lib.terrain_jobs[mesh].flight[0].task,30000) != 2 || !ak_ground_tiles_ready(&lib) { return false; }
+            if !ak_ground_tick(&mut lib,&world,eye,true) || lib.geometry_epoch == before ||
+                lib.generation != materials || ak_vk_static_epoch(&lib) != fixed || lib.terrain_epoch == terrain ||
+                lib.terrain_waiting || ak_ground_tiles_ready(&lib) { return false; }
+        }
+        let orbit: AkWorldPosition = ak_world_make(120.0,1200.0,7000.0,1024.0);
+        return !ak_ground_tick(&mut lib,&world,orbit,true) && !lib.terrain_waiting && !ak_ground_tiles_ready(&lib);
+    }
+
     fn main() -> I32 {
+        if !test_idle_tiles() { return 102; }
+        os_console(utf8_bytes("Idle terrain publication, detail change and covered orbit passed\n"),false);
+        if !test_height_fog() { return 101; }
+        os_console(utf8_bytes("Height fog integration, Sky and Medium controls, history and reload passed\n"),false);
         if !test_volume() { return 100; }
         os_console(utf8_bytes("Volumetric Lighting controls, undo, validation, version 38 roundtrip and legacy bytes passed\n"),false);
         if !test_views(false) { return 93; }
@@ -307,6 +394,17 @@ native {
                 app.doc.live.scene.world.lut.edge = 2;
                 app.doc.live.scene.world.lut.high = AkVec3(1.0,1.0,1.0);
                 for i in 0..8 { push(&mut app.doc.live.scene.world.lut.colors,AkVec3(cast<F32>(i/4),cast<F32>((i/2)%2),cast<F32>(i%2))); }
+            }
+            // Adaptive resolution routes to the FSR page while the previous
+            // switch has FSR enabled. Check that route before toggling it off.
+            if j == 16 && ak_fsr_mode(app.doc.live.scene.world.post) != 0 {
+                let gate: AkRect = ak_fx_cell(vp,j);
+                let fsr: AkRect = ak_fx_cell(vp,6);
+                let p: AkPost = app.doc.live.scene.world.post;
+                app.sky_page = 0;
+                if !ak_fx_switch_click(&mut app,p,vp,gate.x+90,gate.y+8) || app.sky_page != 12 ||
+                    app.doc.live.scene.world.post.film[8] != p.film[8] { return 103; }
+                if !ak_fx_switch_click(&mut app,p,vp,fsr.x+90,fsr.y+8) || ak_fsr_mode(app.doc.live.scene.world.post) != 0 { return 104; }
             }
             let cell: AkRect = ak_fx_cell(vp,j);
             for k in 0..3 {

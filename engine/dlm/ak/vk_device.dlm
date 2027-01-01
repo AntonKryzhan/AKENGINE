@@ -119,7 +119,7 @@ native {
     record AkVkAdapter repr(C) {
         device_type: U32; vendor_id: U32; device_id: U32; driver_version: U32; wave_size: U32;
         physical: OpaqueHandle; queue_family: U32; present_family: U32; depth_format: U32; storage_range: U32; score: U32; timestamp_bits: U32; timestamp_period: F32; indirect_limit: U32; image_limit: U32; feedback: Bool; bc3: Bool;
-        subgroups: Bool; draw_count: RawFnPtr;
+        subgroups: Bool; draw_count: RawFnPtr; mesh_draw: RawFnPtr;
     }
     record AkVkQueues repr(C) { graphics: U32; present: U32; timestamp_bits: U32; }
     record AkVkDevice repr(C) {
@@ -291,7 +291,7 @@ native {
                 device.rt.limits = rays;
                 device.adapter = AkVkAdapter(properties.deviceType,properties.vendorID,properties.deviceID,properties.driverVersion,0,
                     physical,queues.graphics,queues.present,depth,limits.maxStorageBufferRange,score,
-                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false,false,zero<RawFnPtr>());
+                    queues.timestamp_bits,limits.timestampPeriod,limits.maxDrawIndirectCount,limits.maxImageDimension2D,false,false,false,zero<RawFnPtr>(),zero<RawFnPtr>());
             }
         }
         if device.adapter.score == 0 { return AkVkStatus(-1001,"Vulkan graphics queue and attachment formats"); }
@@ -413,6 +413,48 @@ native {
         return false;
     }
 
+    record VkMeshFeatures repr(C) {
+        sType: U32; next: Ptr<U8>; task: U32; mesh: U32; multiview: U32; shading_rate: U32; queries: U32;
+    }
+    record VkDrawParametersFeatures repr(C) { sType: U32; next: Ptr<U8>; draw_id: U32; }
+    record VkMeshLimits repr(C) {
+        sType: U32; next: Ptr<U8>; task: Array<U32,11>;
+        total: U32; groups: Array<U32,3>; invocations: U32; local_: Array<U32,3>;
+        shared_: U32; shared_payload: U32; output: U32; output_payload: U32; components: U32;
+        vertices: U32; triangles: U32; other: Array<U32,10>;
+    }
+
+    // One dispatch per meadow run. X spans at most 2048 meshlets and Y
+    // spans up to 2048 visible instances. No task shader or subgroup size required.
+    unsafe fn ak_vk_mesh_supported(device: &AkVkDevice) -> Bool {
+        if !device.rt.capable || device.adapter.indirect_limit < 128 { return false; }
+        let physical: OpaqueHandle = device.adapter.physical;
+        let mut count: U32 = 0;
+        if call_trusted(vkEnumerateDeviceExtensionProperties,device.rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),null<VkExtensionProperties>()) != 0 || count == 0 || count > 4096 { return false; }
+        let mut items: Buffer<VkExtensionProperties> = buffer<VkExtensionProperties>(cast<USize>(count));
+        if call_trusted(vkEnumerateDeviceExtensionProperties,device.rt.extensions,physical,null<U8>(),
+            as_raw(borrowed_ptr(&mut count)),data(&mut items)) != 0 { return false; }
+        let mut available: Bool = false;
+        for i in 0..cast<USize>(count) {
+            if ak_ray_extension(&items[i],"VK_EXT_mesh_shader") { available = true; break; }
+        }
+        if !available { return false; }
+        let mut limits: VkMeshLimits = zero<VkMeshLimits>();
+        limits.sType = 1000328001;
+        let mut props: VkProperties2 = VkProperties2(1000059001,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut limits)))),
+            zero<VkPhysicalDeviceProperties>());
+        call_trusted(vkGetPhysicalDeviceProperties2,device.rt.properties,physical,as_raw(borrowed_ptr(&mut props)));
+        if props.properties.apiVersion < 0x402000 || limits.groups[0] < 2048 || limits.groups[1] < 2048 ||
+            limits.total < 4194304 || limits.invocations < 32 || limits.local_[0] < 32 ||
+            limits.vertices < 32 || limits.triangles < 32 || limits.components < 32 || limits.output < 8192 { return false; }
+        let mut draw: VkDrawParametersFeatures = VkDrawParametersFeatures(1000063000,null<U8>(),0);
+        let mut mesh: VkMeshFeatures = VkMeshFeatures(1000328000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut draw)))),0,0,0,0,0);
+        let mut features: VkFeatures2 = VkFeatures2(1000059000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mut mesh)))),zero<Array<U32,55>>());
+        call_trusted(vkGetPhysicalDeviceFeatures2,device.rt.features,physical,as_raw(borrowed_ptr(&mut features)));
+        return mesh.mesh != 0 && draw.draw_id != 0;
+    }
+
     unsafe fn ak_vk_logical_open(api: &AkVkApi, device: &mut AkVkDevice, frame: VkExtent2D, max_texture: U32,
         lights_size: U64, query: AkVkSurfaceQuery) -> AkVkStatus {
         let selected: AkVkStatus = ak_vk_pick_adapter(api,device,frame,max_texture,lights_size,query);
@@ -421,7 +463,7 @@ native {
         let queues: Array<VkDeviceQueueCreateInfo,2> = array<Array<VkDeviceQueueCreateInfo,2>>(
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.queue_family,1,as_raw(borrowed_ptr(&priority))),
             VkDeviceQueueCreateInfo(2,null<U8>(),0,device.adapter.present_family,1,as_raw(borrowed_ptr(&priority))));
-        let mut names: Array<Ptr<U8>,8> = zero<Array<Ptr<U8>,8>>();
+        let mut names: Array<Ptr<U8>,9> = zero<Array<Ptr<U8>,9>>();
         let query_: VkRayQueryFeatures = VkRayQueryFeatures(1000348013,null<U8>(),1);
         let accel: VkAccelerationFeatures = VkAccelerationFeatures(1000150013,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&query_)))),1,0,0,0,0);
         let addr: VkAddressFeatures = VkAddressFeatures(1000257000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&accel)))),1,0,0);
@@ -500,9 +542,26 @@ native {
             } else { half_.next = original.pNext; }
             logical.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&storage))));
         }
+        let before_mesh: VkDeviceCreateInfo = logical;
+        let mut mesh_enabled: Bool = lights_size != 0 && ak_vk_mesh_supported(&*device);
+        let draw: VkDrawParametersFeatures = VkDrawParametersFeatures(1000063000,logical.pNext,1);
+        let mesh: VkMeshFeatures = VkMeshFeatures(1000328000,handle_ptr<U8>(handle(as_raw(borrowed_ptr(&draw)))),0,1,0,0,0);
+        if mesh_enabled {
+            names[cast<USize>(logical.enabledExtensionCount)] = data(utf8_bytes("VK_EXT_mesh_shader\0"));
+            logical.enabledExtensionCount = logical.enabledExtensionCount+1;
+            logical.pNext = handle_ptr<U8>(handle(as_raw(borrowed_ptr(&mesh))));
+        }
         if logical.enabledExtensionCount != 0 { logical.ppEnabledExtensionNames = data(&names); }
         let mut created: I32 = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
             as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
+        if created != 0 && mesh_enabled {
+            mesh_enabled = false;
+            logical = before_mesh;
+            if logical.enabledExtensionCount != 0 { logical.ppEnabledExtensionNames = data(&names); }
+            os_console(utf8_bytes("AKENGINE: mesh feature chain rejected, retrying indexed grass\n"),true);
+            created = call_trusted(vkCreateDevice,api.createDevice,device.adapter.physical,
+                as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
+        }
         if created != 0 && device.fsr {
             device.fsr = false; enabled[29] = 0; enabled[32] = 0; enabled[41] = 0;
             logical = original;
@@ -517,6 +576,10 @@ native {
                 as_raw(borrowed_ptr(&logical)),null<U8>(),as_raw(borrowed_ptr(&mut device.logical)));
         }
         if created != 0 { return AkVkStatus(created,"vkCreateDevice"); }
+        if mesh_enabled {
+            device.adapter.mesh_draw = call_trusted(vkGetDeviceProcAddr,device.rt.get,device.logical,
+                data(utf8_bytes("vkCmdDrawMeshTasksIndirectEXT\0")));
+        }
         if counted {
             device.adapter.draw_count = call_trusted(vkGetDeviceProcAddr,device.rt.get,device.logical,
                 data(utf8_bytes("vkCmdDrawIndexedIndirectCountKHR\0")));

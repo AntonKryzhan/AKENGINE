@@ -6,9 +6,10 @@ import ak.material
 import ak.image_png
 import ak.mesh_lod
 import ak.gltf
+import ak.stream_io
 
 native {
-    record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; }
+    record AkRenderMaterialEntry repr(C) { name: Buffer<U8>; index: USize; texture: Buffer<U8>; normal: Buffer<U8>; orm: Buffer<U8>; }
     record AkRenderMaterialFile repr(C) { path: Buffer<U8>; entries: Buffer<AkRenderMaterialEntry>; }
     record AkRenderFileIndex repr(C) { path: Buffer<U8>; index: USize; normal: Bool; }
     record AkRenderIssue repr(C) { path: Buffer<U8>; offset: USize; status: I32; }
@@ -18,7 +19,7 @@ native {
     record AkRenderStore repr(C) {
         library: AkMeshLibrary;
         materials: Buffer<AkRenderMaterialFile>;
-        meshes: Buffer<AkRenderFileIndex>;
+        meshes: Buffer<AkRenderFileIndex>; orders: Buffer<AkMeshOrder>;
         textures: Buffer<AkRenderFileIndex>;
         dependencies: Buffer<AkGlBlob>;
         gl_maps: Buffer<AkRenderGlMap>; gl_buckets: Buffer<USize>;
@@ -89,7 +90,8 @@ native {
             let index: USize = len(&store_.library.materials);
             push(&mut store_.library.materials,entry.value);
             push(&mut file.entries,AkRenderMaterialEntry(ak_text_copy(slice(&entry.name,0,len(&entry.name))),index,
-                ak_text_copy(slice(&entry.texture,0,len(&entry.texture)))));
+                ak_text_copy(slice(&entry.texture,0,len(&entry.texture))),ak_text_copy(slice(&entry.normal,0,len(&entry.normal))),
+                ak_text_copy(slice(&entry.orm,0,len(&entry.orm)))));
         }
         push(&mut store_.materials,move file);
         return len(&store_.materials);
@@ -105,17 +107,22 @@ native {
 
     fn ak_render_material_slot(store_: &mut AkRenderStore, source: &mut AkAssetSource, file: USize, slot: USize) -> USize {
         let index: USize = store_.materials[file].entries[slot].index;
-        if store_.library.materials[index].texture.index == 0 {
-            let path: &Buffer<U8> = &store_.materials[file].entries[slot].texture;
-            if len(path) != 0 {
-                let owner: &Buffer<U8> = &store_.materials[file].path;
-                let logical: Buffer<U8> = ak_text_copy(slice(owner,0,len(owner)));
-                let reference: Buffer<U8> = ak_text_copy(slice(path,0,len(path)));
-                let texture: USize = ak_render_texture(store_,source,slice(&logical,0,len(&logical)),
-                    slice(&reference,0,len(&reference)));
-                if texture == 0 { return 0; }
-                store_.library.materials[index].texture.index = texture;
-            }
+        for i in 0..3 {
+            if ak_material_image(store_.library.materials[index],i) != 0 { continue; }
+            let entry: &AkRenderMaterialEntry = &store_.materials[file].entries[slot];
+            let mut reference: Buffer<U8> = buffer<U8>(0);
+            if i == 0 { reference = ak_text_copy(slice(&entry.texture,0,len(&entry.texture))); }
+            else if i == 1 { reference = ak_text_copy(slice(&entry.normal,0,len(&entry.normal))); }
+            else { reference = ak_text_copy(slice(&entry.orm,0,len(&entry.orm))); }
+            if len(&reference) == 0 { continue; }
+            let owner: &Buffer<U8> = &store_.materials[file].path;
+            let logical: Buffer<U8> = ak_text_copy(slice(owner,0,len(owner)));
+            let texture: USize = ak_render_texture_semantic(store_,source,slice(&logical,0,len(&logical)),
+                slice(&reference,0,len(&reference)),i != 0,i == 1);
+            if texture == 0 { return 0; }
+            if i == 0 { store_.library.materials[index].texture.index = texture; }
+            else { store_.library.materials[index].maps.images[i-1] = texture; }
+            if i == 2 { store_.library.materials[index].maps.images[2] = texture; }
         }
         return index;
     }
@@ -204,9 +211,11 @@ native {
         let bytes: OsRead = ak_asset_source_read(source,path,limit);
         if bytes.status != 0 { return false; }
         ref_.cost.encoded = len(&bytes.bytes);
-        let image: AkImage = ak_gl_bitmap(slice(&bytes.bytes,0,len(&bytes.bytes)));
-        let map: AkTexture = ak_gl_prepare_image(move image,ref_.usage,ak_texture_options(source,path),&store_.library.linear,
-            &mut ref_.cost,available);
+        let mut pending: AkImportWrite = zero<AkImportWrite>();
+        let map: AkTexture = ak_gl_map_import(path,slice(&bytes.bytes,0,len(&bytes.bytes)),ref_.usage,
+            ak_texture_options(source,path),&store_.library.linear,
+            &mut ref_.cost,available,&mut pending);
+        ak_import_commit(&pending);
         if len(&map.levels) == 0 { return false; }
         if len(&store_.gl_maps) >= count {
             count = count*2;
@@ -226,6 +235,23 @@ native {
         return true;
     }
 
+    // Preserve both triangle orders until the last material override is known.
+    fn ak_render_prepare_model(store_: &mut AkRenderStore, cache: &mut AkMeshCache, model: &mut AkObjModel, hit: Bool) -> Unit {
+        let slot: USize = len(&store_.library.meshes);
+        resize(&mut store_.orders,slot+1);
+        if hit {
+            store_.orders[slot] = move cache.order;
+        } else {
+            ak_stream_prepare_mesh(&mut model.mesh,&mut store_.orders[slot],true);
+            if len(&cache.path) != 0 {
+                let mut pending: AkImportWrite = zero<AkImportWrite>();
+                ak_mesh_cache_save(&*cache,&*model,&store_.orders[slot],&mut pending);
+                ak_import_commit(&pending);
+            }
+        }
+        store_.orders[slot].prepared = true;
+    }
+
     fn ak_render_mesh_reference(store_: &mut AkRenderStore, source: &mut AkAssetSource, reference: Slice<U8>) -> USize {
         let builtin: U32 = ak_mesh_kind(reference);
         if builtin != 0 { return cast<USize>(builtin); }
@@ -239,8 +265,15 @@ native {
         }
         let bytes: OsRead = ak_asset_source_read(source,path,268435456);
         if bytes.status != 0 { return ak_render_fail(store_,path,0,bytes.status); }
+        let input: Slice<U8> = slice(&bytes.bytes,0,len(&bytes.bytes));
+        let prepare: Bool = len(&store_.orders) != 0;
+        let mut cache: AkMeshCache = zero<AkMeshCache>();
         if ak_gl_path(path) {
-            let mut gl: AkGlModel = ak_gl_load_mode(source,path,slice(&bytes.bytes,0,len(&bytes.bytes)),true);
+            if prepare { cache = ak_mesh_cache_open(input,&logical,0,&logical,true); }
+            let mut pending: AkImportWrite = zero<AkImportWrite>();
+            let mut eligible: Bool = false;
+            let mut gl: AkGlModel = ak_gl_load_prepared(source,path,input,true,&mut pending,prepare,&mut cache.model.mesh,&mut eligible);
+            if gl.status == 0 { ak_import_commit(&pending); }
             if gl.status != 0 { return ak_render_fail(store_,path,gl.offset,gl.status); }
             let mut left: USize = 268435456;
             for i in 0..len(&gl.materials.refs) {
@@ -253,6 +286,13 @@ native {
                 }
                 left = left-ref_.cost.bytes;
             }
+            if eligible {
+                let hit: Bool = cache.model.valid && len(&gl.mesh.meshlets) != 0;
+                let mut rigid: AkObjModel = zero<AkObjModel>();
+                rigid.mesh = move gl.mesh;
+                ak_render_prepare_model(store_,&mut cache,&mut rigid,hit);
+                gl.mesh = move rigid.mesh;
+            }
             let empty: Buffer<USize> = buffer<USize>(0);
             ak_gl_bind(&mut store_.library,&mut gl.mesh,&mut gl.materials,&empty);
             let slot: USize = len(&store_.library.meshes);
@@ -264,8 +304,17 @@ native {
             push(&mut store_.meshes,AkRenderFileIndex(ak_text_copy(path),slot,false));
             return slot;
         }
-        let mut model: AkObjModel = ak_obj_parse(slice(&bytes.bytes,0,len(&bytes.bytes)));
-        if !model.valid { return ak_render_fail(store_,path,model.offset,-15); }
+        if prepare {
+            let physical: Buffer<U8> = ak_asset_join(slice(&source.root,0,len(&source.root)),path);
+            let empty: Buffer<U8> = buffer<U8>(0);
+            cache = ak_mesh_cache_open(input,&physical,0,&empty,true);
+        }
+        let mut model: AkObjModel = zero<AkObjModel>();
+        let hit: Bool = cache.model.valid;
+        if hit { model = ak_mesh_cache_take(&mut cache); }
+        else { model = ak_obj_parse(input); }
+        if !model.valid || !ak_mesh_validate(&model.mesh,len(&model.names)+1) { return ak_render_fail(store_,path,model.offset,-15); }
+        if prepare { ak_render_prepare_model(store_,&mut cache,&mut model,hit); }
         if !ak_render_mesh_materials(store_,source,path,&mut model) { return 0; }
         let index: USize = len(&store_.library.meshes);
         push(&mut store_.library.meshes,move model.mesh);
@@ -297,6 +346,7 @@ native {
     fn ak_render_load(world: &AkWorld, source: &mut AkAssetSource) -> AkRenderStore {
         let mut store_: AkRenderStore = ak_render_ui(world,source);
         store_.library.generation = os_monotonic_ns();
+        resize(&mut store_.orders,len(&store_.library.meshes));
         if store_.issue.status != 0 { return move store_; }
         if world.weather.enabled { store_.library.animated = true; }
         resize(&mut store_.library.bindings,len(&world.entities));
@@ -350,13 +400,15 @@ native {
             if world.entities[slot].terrain.cells != 0 { ak_mesh_land_opaque(&mut store_.library,slot); }
         }
         ak_mesh_workers(&mut store_.library,len(&world.order),64);
-        if !ak_mesh_prepare(&mut store_.library) {
+        if !ak_mesh_prepare_orders(&mut store_.library,&mut store_.orders) {
             ak_render_fail(&mut store_,utf8_bytes("Invalid indexed geometry"),0,-19);
         } else {
             for i in 10..len(&store_.library.meshes) {
+                if i < len(&store_.orders) && store_.orders[i].prepared { continue; }
                 if len(&store_.library.meshes[i].rig.weights) == 0 { ak_mesh_lods(&mut store_.library.meshes[i]); }
             }
         }
+        store_.orders = buffer<AkMeshOrder>(0);
         return move store_;
     }
 }

@@ -1,10 +1,12 @@
 module ak.material
 import ak.import_text
 import ak.mesh
+import ak.asset_path
 
 native {
     record AkMtlEntry repr(C) {
         name: Buffer<U8>; value: AkMeshMaterial; texture: Buffer<U8>; has_roughness: Bool; has_dissolve: Bool;
+        normal: Buffer<U8>; orm: Buffer<U8>; has_metallic: Bool;
     }
     record AkMtlData repr(C) { entries: Buffer<AkMtlEntry>; offset: USize; valid: Bool; }
 
@@ -17,7 +19,27 @@ native {
         return ak_import_float(line,cursor);
     }
 
+    fn ak_mtl_keyword(kind: Slice<U8>, name: Utf8) -> Bool {
+        let text: Slice<U8> = utf8_bytes(name);
+        if len(kind) != len(text) { return false; }
+        for i in 0..len(kind) { if ak_asset_lower(kind[i]) != text[i] { return false; } }
+        return true;
+    }
+
+    fn ak_mtl_map_kind(kind: Slice<U8>) -> U32 {
+        if ak_mtl_keyword(kind,"map_kd") { return 1; }
+        if ak_mtl_keyword(kind,"norm") || ak_mtl_keyword(kind,"map_kn") || ak_mtl_keyword(kind,"map_normal") ||
+            ak_mtl_keyword(kind,"map_norm") || ak_mtl_keyword(kind,"map_bump") || ak_mtl_keyword(kind,"bump") { return 2; }
+        if ak_mtl_keyword(kind,"map_orm") || ak_mtl_keyword(kind,"orm") { return 3; }
+        return 0;
+    }
+
     fn ak_mtl_diffuse_map(entry: &mut AkMtlEntry, line: Slice<U8>, cursor: &mut AkImportCursor) -> Bool {
+        return ak_mtl_map(entry,line,cursor,1);
+    }
+
+    fn ak_mtl_map(entry: &mut AkMtlEntry, line: Slice<U8>, cursor: &mut AkImportCursor, slot: U32) -> Bool {
+        let mut strength: F32 = 1.0;
         let mut map: AkTextureMap = ak_texture_map();
         while cursor.valid {
             let token: AkImportSpan = ak_import_word(line,cursor);
@@ -32,8 +54,23 @@ native {
                     start = start+1;
                     count = count-2;
                 }
-                entry.texture = ak_text_copy(slice(&line,start,count));
-                entry.value.texture = map;
+                if slot == 1 {
+                    entry.texture = ak_text_copy(slice(&line,start,count));
+                    entry.value.texture = map;
+                } else {
+                    let mut mask: U32 = 1;
+                    if slot == 2 {
+                        entry.normal = ak_text_copy(slice(&line,start,count));
+                        entry.value.maps.normal_scale = strength;
+                    } else {
+                        mask = 6;
+                        entry.orm = ak_text_copy(slice(&line,start,count));
+                        if !entry.has_roughness { entry.value.surface.roughness = 1.0; }
+                        if !entry.has_metallic { entry.value.surface.metallic = 1.0; }
+                    }
+                    entry.value.maps.clamp_mask = entry.value.maps.clamp_mask & (U32(7) ^ mask);
+                    if map.clamp_ { entry.value.maps.clamp_mask = entry.value.maps.clamp_mask | mask; }
+                }
                 return true;
             }
             let option: Slice<U8> = slice(&line,token.at,token.count);
@@ -46,6 +83,8 @@ native {
                 ak_mtl_optional_float(line,cursor,default_);
                 if scale { map.scale_u = u; map.scale_v = v; }
                 else { map.offset_u = u; map.offset_v = v; }
+            } else if slot == 2 && ak_text_equal(option,utf8_bytes("-bm")) {
+                strength = ak_import_float(line,cursor);
             } else if ak_text_equal(option,utf8_bytes("-clamp")) {
                 let word: AkImportSpan = ak_import_word(line,cursor);
                 let value: Slice<U8> = slice(&line,word.at,word.count);
@@ -95,7 +134,8 @@ native {
             let name: AkImportSpan = ak_import_rest(line,&mut cursor);
             if name.count == 0 { return false; }
             let material: AkMeshMaterial = ak_mesh_material(AkVec3(0.8,0.8,0.8));
-            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0),false,false));
+            push(&mut data_.entries,AkMtlEntry(ak_text_copy(slice(&line,name.at,name.count)),material,buffer<U8>(0),false,false,
+                buffer<U8>(0),buffer<U8>(0),false));
         } else if ak_text_equal(kind,utf8_bytes("Kd")) || ak_text_equal(kind,utf8_bytes("Ke")) {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }
@@ -113,16 +153,16 @@ native {
             if kind[1] == 114 {
                 entry.value.surface.roughness = ak_math_saturate(value);
                 entry.has_roughness = true;
-            } else if kind[1] == 109 { entry.value.surface.metallic = ak_math_saturate(value); }
+            } else if kind[1] == 109 { entry.value.surface.metallic = ak_math_saturate(value); entry.has_metallic = true; }
             else if !entry.has_roughness { entry.value.surface.roughness = sqrt(2.0/(value+2.0)); }
         } else if ak_text_equal(kind,utf8_bytes("d")) || ak_text_equal(kind,utf8_bytes("Tr")) {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }
             return ak_mtl_opacity(&mut data_.entries[count-1],line,&mut cursor,kind[0] == 100);
-        } else if ak_text_equal(kind,utf8_bytes("map_Kd")) {
+        } else if ak_mtl_map_kind(kind) != 0 {
             let count: USize = len(&data_.entries);
             if count == 0 { return false; }
-            return ak_mtl_diffuse_map(&mut data_.entries[count-1],line,&mut cursor);
+            return ak_mtl_map(&mut data_.entries[count-1],line,&mut cursor,ak_mtl_map_kind(kind));
         }
         return true;
     }

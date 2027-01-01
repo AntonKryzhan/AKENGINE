@@ -19,7 +19,7 @@ native {
             (f >= 406 && f <= 416) || (f >= 420 && f <= 426) || f == 430 || f == 433 || f == 434 ||
             (f >= 500 && f <= 505) || (f >= 507 && f <= 514) || (f >= 523 && f <= 530) ||
             (f >= 543 && f <= 548) || (f >= 550 && f <= 559) || (f >= 603 && f <= 622) || (f >= 631 && f <= 639) ||
-            (f >= 651 && f <= 662) || (f >= 710 && f < 762) || (f >= 800 && f <= 816) || (f >= 830 && f < 850);
+            (f >= 651 && f <= 662) || (f >= 710 && f < 766) || (f >= 785 && f <= 819) || (f >= 830 && f < 850);
     }
 
     fn ak_number_parse(text: &mut Buffer<U8>, value: &mut F64) -> Bool {
@@ -74,6 +74,7 @@ native {
     }
 
     fn ak_number_integer(f: USize) -> Bool {
+        if (f >= 785 && f < 788) || (f >= 817 && f < 820) || f == 789 || f == 793 { return true; }
         if f >= 511 && f <= 514 { return true; }
         if f >= 554 && f <= 559 { return true; }
         if (f >= 821 && f <= 823) || f == 826 { return true; }
@@ -81,7 +82,7 @@ native {
             f == 78 || f == 82 || (f >= 114 && f <= 118) || f == 122 || f == 130 || f == 169 ||
             f == 185 || f == 192 || f == 198 || f == 217 || f == 222 || f == 225 || f == 328 ||
             f == 232 || f == 233 || f == 266 || f == 267 || f == 332 || f == 333 || f == 402 || f == 547 || f == 548 ||
-            (f >= 710 && f != 717 && f < 762) || f == 830;
+            (f >= 710 && f != 717 && f != 764 && f < 766) || f == 830;
     }
 
     fn ak_number_wide(f: USize) -> Bool {
@@ -115,16 +116,22 @@ native {
         if f == 839 || f == 842 || f == 846 { return 0.25; }
         if f == 833 { return 0.001; }
         if f >= 830 && f < 850 { return 0.01; }
+        if f == 787 || f == 818 || f == 819 { return 1.0; }
+        if f == 788 { return 0.5; }
+        if f == 790 { return 0.01; }
+        if f == 794 { return 0.05; }
+        if f == 791 || f == 792 || f == 795 { return 0.25; }
+        if f >= 796 && f < 800 { return 0.25; }
         if f == 805 || f == 812 || f == 814 { return 0.25; }
         if f == 806 || f == 807 || f == 808 || f == 811 { return 0.5; }
         if f == 800 || f == 804 || f == 813 { return 0.05; }
-        if f >= 710 && f < 762 {
-            if f == 717 { return 0.01; }
+        if f >= 710 && f < 766 {
+            if f == 717 || f == 764 { return 0.01; }
             return cast<F64>(ak_graphics_range(f-710).step)*0.1;
         }
         if ak_number_integer(f) { return 0.125; }
         if f >= 157 && f <= 167 {
-            let steps: Array<F64,11> = array<Array<F64,11>>(0.05,6.0,0.02,0.005,0.05,0.0002,0.0025,0.05,0.025,0.0025,0.005);
+            let steps: Array<F64,11> = array<Array<F64,11>>(0.05,6.0,0.02,0.005,0.05,0.0002,0.0001,0.05,0.025,0.0025,0.005);
             return steps[f-157];
         }
         if f == 15 || f == 215 || f == 221 || f == 220 { return 0.001; }
@@ -177,11 +184,12 @@ native {
         if f >= 157 && f <= 167 { return ak_weather_bound(f-157,n); }
         if f >= 830 && f < 850 { return ak_post_bound(doc,f-768,n); }
         if f >= 168 && f < 230 { return ak_post_bound(doc,f-168,n); }
-        if f >= 710 && f < 762 {
+        if f >= 710 && f < 766 {
             let r: AkGraphicsRange = ak_graphics_range(f-710);
-            if f == 717 { return ak_math_clamp(n,0.0,8.0); }
+            if f == 717 || f == 764 { return ak_math_clamp(n,0.0,8.0); }
             let v: F32 = floor(ak_math_clamp(n,cast<F32>(r.low),cast<F32>(r.high))+0.5);
             if f == 721 && v > 0.0 && v < 15.0 { return 15.0; }
+            if f == 765 && v > 0.0 && v < 16.0 { return 16.0; }
             if f == 758 && v > 0.0 && v < 25.0 { return 25.0; }
             if f == 732 { if v < 3.0 { return v; } if v < 6.0 { return 4.0; } return 8.0; }
             return v;

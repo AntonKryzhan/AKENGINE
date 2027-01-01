@@ -32,6 +32,19 @@ native {
         return ak_tree_build(world) && ak_tree_sync(world) == 0;
     }
 
+    fn job_present() -> Bool {
+        let auto_: U32 = ak_vk_present_request(utf8_bytes(""));
+        let fifo: U32 = ak_vk_present_request(utf8_bytes("fifo"));
+        let mailbox: U32 = ak_vk_present_request(utf8_bytes("mailbox"));
+        let immediate: U32 = ak_vk_present_request(utf8_bytes("immediate"));
+        return auto_ == ak_vk_present_request(utf8_bytes("auto")) &&
+            ak_vk_present_choice(auto_,7) == 1 && ak_vk_present_choice(auto_,5) == 2 &&
+            ak_vk_present_choice(mailbox,6) == 1 && ak_vk_present_choice(mailbox,5) == 2 &&
+            ak_vk_present_choice(immediate,7) == 0 && ak_vk_present_choice(immediate,6) == 2 &&
+            ak_vk_present_choice(fifo,7) == 2 && ak_vk_present_choice(0,0) == 2 &&
+            ak_vk_present_choice(ak_vk_present_request(utf8_bytes("unknown")),7) == 2;
+    }
+
     unsafe fn job_surface() -> Bool {
         let mut owner: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
         let mut world: AkWorld = zero<AkWorld>();
@@ -110,6 +123,64 @@ native {
         return !overflow.valid;
     }
 
+    fn job_commands(workers: &AkFrameWorkers, camera: AkRasterCamera) -> Bool {
+        let policy: AkGpuPolicy = zero<AkGpuPolicy>();
+        let mut offsets: Buffer<U32> = buffer<U32>(0);
+        let mut test: AkGpuPackTrial = zero<AkGpuPackTrial>();
+        for phase in 0..3 {
+            for i in 0..6 {
+                if ak_gpu_pack_choose(&mut test,8192,phase+1) != (i%2 == 1) { return false; }
+                let mut cost: U64 = 10000;
+                if i%2 == 1 {
+                    if phase == 0 { cost = 12500; } else if phase == 1 { cost = 9800; }
+                    else { cost = 7000; }
+                }
+                if i == 3 { cost = 999999; }
+                ak_gpu_pack_sample(&mut test,8192,cost);
+            }
+            if ak_gpu_pack_choose(&mut test,8192,phase+1) != (phase == 2) { return false; }
+        }
+        if ak_gpu_pack_choose(&mut test,16384,3) || test.step != 0 { return false; }
+        ak_gpu_pack_sample(&mut test,16384,0);
+        if ak_gpu_pack_choose(&mut test,16384,3) { return false; }
+        test.step = 600;
+        if ak_gpu_pack_choose(&mut test,16384,3) || test.step != 0 { return false; }
+        // Both tail lengths, a full block, then a smaller serial packet.
+        let sizes: Array<USize,4> = array<Array<USize,4>>(16384,8192,12288,17);
+        for j in 0..4 {
+            let n: USize = sizes[j];
+            let mut stream: AkGpuStream = zero<AkGpuStream>();
+            for i in 0..n {
+                let mut e: AkGpuEmit = zero<AkGpuEmit>();
+                e.source = i*16; e.count = i%17+1; e.choices = i*4;
+                e.command = i*5; e.visible = i*32; e.first = i*13;
+                e.range = AkGpuRange(cast<U32>(i*3),24,cast<I32>(i));
+                e.lod = i%3; e.masks = i%2 == 0; e.cluster = i%5 != 0;
+                if e.cluster {
+                    e.bounds = AkAabb(AkVec3(-2.0,-0.5,0.25),AkVec3(1.5,3.5,cast<F32>(i+2)));
+                    if i%3 == 1 { e.detail = 3; e.error = 0.25; e.detail_offset = cast<U32>(i); }
+                } else if i%7 == 0 { e.lod = 4294967295; }
+                push(&mut stream.jobs,e);
+            }
+            let mut serial: AkGpuPacket = zero<AkGpuPacket>();
+            let mut parallel: AkGpuPacket = zero<AkGpuPacket>();
+            ak_gpu_begin(&mut serial,1,camera);
+            ak_gpu_begin(&mut parallel,1,camera);
+            let mut stats: AkJobStats = zero<AkJobStats>();
+            let mut trial: AkGpuPackTrial = zero<AkGpuPackTrial>();
+            if ak_gpu_pack_choose(&mut trial,n,workers.lanes) { return false; }
+            ak_gpu_pack_sample(&mut trial,n,500000);
+            if !ak_gpu_finish(&mut serial,&stream,camera,policy) ||
+                !ak_gpu_finish_frame(&mut parallel,&stream,camera,policy,workers,&mut offsets,&mut stats,&mut trial) ||
+                len(&serial.words) != len(&parallel.words) || (stats.waves != 0) != (n >= 8192) ||
+                (parallel.pack_lanes != 0) != (n >= 8192) { return false; }
+            for k in 0..len(&serial.words) {
+                if serial.words[k] != parallel.words[k] { return false; }
+            }
+        }
+        return true;
+    }
+
     fn job_ecs() -> Bool {
         let mut world: AkWorld = zero<AkWorld>();
         let mut ref_: AkWorld = zero<AkWorld>();
@@ -120,6 +191,7 @@ native {
         if !ak_jobs_configure(&mut serial.workers,0) || len(&serial.workers.pool) != 0 ||
             ak_jobs_configure(&mut lib.workers,17) || len(&lib.workers.pool) != 1 { return false; }
         let camera: AkRasterCamera = ak_raster_camera(&world,1280,720,true);
+        if !job_commands(&lib.workers,camera) { return false; }
         for i in 0..8 {
             let mut t: AkEulerTransform = world.entities[0].transform.value;
             t.rotation.x = cast<F32>(i+2);
@@ -166,6 +238,7 @@ native {
     }
 
     fn main() -> I32 {
+        if !job_present() { return 5; }
         if !job_graph() { return 3; }
         if !job_ecs() { return 4; }
         os_console(utf8_bytes("Job graph, fences, three ECS levels, physics, serial/parallel GPU packets OK\n"),false);

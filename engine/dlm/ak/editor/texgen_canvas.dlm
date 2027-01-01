@@ -312,8 +312,8 @@ native {
         return true;
     }
 
-    fn ak_tex_paint(c: &mut AkCanvas, t: &AkTexGen, v: AkRect, mesh: Bool) -> Unit {
-        let tools: Array<Utf8,10> = array<Array<Utf8,10>>("Open","Save","Bake TGA","Image","+ Graph","Undo","Redo","Tiling","Apply PBR","Close");
+    fn ak_tex_paint(c: &mut AkCanvas, t: &AkTexGen, v: AkRect, mesh: Bool, layer: USize) -> Unit {
+        let tools: Array<Utf8,10> = array<Array<Utf8,10>>("Open","Save","Bake TGA","Image","+ Graph","Undo","Redo","Tiling",ak_paint_tex_label(layer),"Close");
         for i in 0..10 {
             ak_ui_button(c,ak_tex_row(v,i,10,5),tools[i],(i == 7 && t.tiled) || i == 8,
                 (i != 8 || mesh) && (i != 5 || t.cursor > 1) && (i != 6 || t.cursor < len(&t.history)));
@@ -475,15 +475,17 @@ native {
                 app.tex.browser.request = ak_tex_requested(&app.tex,v);
                 if ak_tex_preview_needed(&mut app.tex) { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
             }
-            let can_apply: Bool = ak_mat_visible(&*app);
-            ak_tex_browser_draw(c,&mut app.tex,v,can_apply);
+            let layer: USize = ak_paint_tex_target(&*app);
+            let can_apply: Bool = layer != 0 || ak_mat_visible(&*app);
+            ak_tex_browser_draw(c,&mut app.tex,v,can_apply,layer);
             return;
         }
         if ak_tex_preview_needed(&mut app.tex) {
             if target.background { ak_tex_schedule(&mut target.tex_jobs,&mut app.tex); }
             else { ak_tex_preview_build(&mut app.tex); }
         }
-        ak_tex_paint(c,&app.tex,v,ak_mat_visible(&*app));
+        let layer: USize = ak_paint_tex_target(&*app);
+        ak_tex_paint(c,&app.tex,v,layer != 0 || ak_mat_visible(&*app),layer);
     }
 
     fn ak_tex_page(index: USize, step: USize, n: USize, up: Bool) -> USize {
@@ -622,10 +624,16 @@ native {
                         if inputs > 1 { app.notice = ak_text_copy(utf8_bytes("Select a TextureInput before replacing its image")); return true; }
                     }
                     ok = ak_tex_dialog(&mut app.tex,app.native_window,i);
+                    if ok && i == 1 && !app.tex.dirty { app.scanned = false; app.desk.attempted = false; }
                 }
                 else if i <= 6 { ok = ak_tex_restore(&mut app.tex,i == 6); }
                 else if i == 7 { app.tex.tiled = !app.tex.tiled; }
                 else if i == 8 {
+                    if ak_paint_tex_target(&*app) != 0 {
+                        ak_editor_reset_message(app);
+                        if ak_paint_tex_apply(app,0) { app.tex.open = false; }
+                        return true;
+                    }
                     ok = ak_mat_visible(&*app) && ak_tex_apply(&mut app.tex,&mut app.doc);
                     if ok {
                         app.scanned = false; app.tex.open = false;

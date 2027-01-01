@@ -42,6 +42,8 @@ native {
         caps: Ptr<VkSurfaceCapabilitiesKHR>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkGetPhysicalDeviceSurfaceFormatsKHR(physical: OpaqueHandle, surface: OpaqueHandle,
         count: Ptr<U32>, formats: Ptr<VkSurfaceFormatKHR>) -> I32 from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkGetPhysicalDeviceSurfacePresentModesKHR(physical: OpaqueHandle, surface: OpaqueHandle,
+        count: Ptr<U32>, modes: Ptr<U32>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkEnumerateDeviceExtensionProperties(physical: OpaqueHandle, layer: Ptr<U8>,
         count: Ptr<U32>, props: Ptr<VkExtensionProperties>) -> I32 from "vulkan" guarantees(NoUnwind);
     extern "C" fn vkCreateSwapchainKHR(device: OpaqueHandle, info: Ptr<VkSwapchainCreateInfoKHR>,
@@ -59,7 +61,7 @@ native {
         allocator: Ptr<U8>) -> Unit from "vulkan" guarantees(NoUnwind);
 
     record AkVkSurfaceQuery repr(C) {
-        surface: OpaqueHandle; support: RawFnPtr; capabilities: RawFnPtr; formats: RawFnPtr; device_extensions: RawFnPtr;
+        surface: OpaqueHandle; support: RawFnPtr; capabilities: RawFnPtr; formats: RawFnPtr; modes: RawFnPtr; device_extensions: RawFnPtr;
     }
     record AkVkWsiApi repr(C) {
         create: RawFnPtr; destroy: RawFnPtr; images: RawFnPtr; acquire: RawFnPtr; present: RawFnPtr;

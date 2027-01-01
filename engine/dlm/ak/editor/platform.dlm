@@ -196,9 +196,16 @@ native {
             } else if kind == 17 {
                 caption = "Save TreeGen model in Assets";
                 pattern = "TreeGen model (*.treegen)|*.treegen|"; suffix = "treegen";
+            } else if kind == 19 {
+                caption = "Import terrain heightmap"; suffix = "png";
+                pattern = "Heightmaps|*.png;*.bmp;*.jpg;*.jpeg;*.tga;*.psd|PNG (*.png)|*.png|";
+                if save { caption = "Export terrain heightmap"; pattern = "16-bit grayscale PNG (*.png)|*.png|"; }
+            } else if kind == 18 {
+                caption = "Select terrain texture";
+                pattern = "Terrain textures (Images, TEXGEN)|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd;*.aktex|TEXGEN recipe (*.aktex)|*.aktex|Images|*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd|"; suffix = "png";
             } else if kind == 5 {
                 caption = "Import into Assets";
-                pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.treegen;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB, TreeGen)|*.obj;*.fbx;*.gltf;*.glb;*.treegen|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|Audio (*.wav)|*.wav|All files|*.*|";
+                pattern = "Supported assets|*.obj;*.mtl;*.fbx;*.gltf;*.glb;*.treegen;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.aktex;*.wav;*.akmat;*.akprefab;*.akscene;*.dlm|Models (OBJ, FBX, glTF, GLB, TreeGen)|*.obj;*.fbx;*.gltf;*.glb;*.treegen|Wavefront material (*.mtl)|*.mtl|Images (PNG, JPEG, BMP, TGA, PSD composite)|*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd|TEXGEN recipe (*.aktex)|*.aktex|Audio (*.wav)|*.wav|All files|*.*|";
             }
             let proc_: RawFnPtr = os_library_procedure(&gui,utf8_bytes(symbol));
             let detail: RawFnPtr = os_library_procedure(&gui,utf8_bytes("CommDlgExtendedError"));
@@ -214,7 +221,13 @@ native {
             for i in 0..len(&dir) { if dir[i] == 47 { dir[i] = 92; } }
             let mut file: Buffer<U16> = buffer<U16>(32768);
             if save {
-                let name: Buffer<U16> = ak_install_wide(&kernel,slice(&path,start,len(path)-start));
+                // A remembered common-dialog folder must not redirect a TreeGen edit.
+                if kind == 17 { start = 0; }
+                let mut name: Buffer<U16> = ak_install_wide(&kernel,slice(&path,start,len(path)-start));
+                if kind == 17 {
+                    if len(&name) == 0 || len(&name) >= len(&file) { return move result; }
+                    for i in 0..len(&name) { if name[i] == 47 { name[i] = 92; } }
+                }
                 if len(&name) < len(&file) { for i in 0..len(&name) { file[i] = name[i]; } }
             }
             let mut req: AkFileRequest = zero<AkFileRequest>();

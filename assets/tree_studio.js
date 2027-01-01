@@ -9,7 +9,7 @@
         "display:flex;flex-direction:row;width:max-content;align-items:center;gap:6px;padding:6px;border:1px solid #53677a;border-radius:9px;" +
         "color:#d5e0ec;background:#101b27f5;font:13px system-ui;box-shadow:0 6px 24px #0005";
     const note = document.createElement("span");
-    note.style.cssText = "padding:0 8px;max-width:340px;white-space:normal";
+    note.style.cssText = "padding:0 8px;max-width:340px;white-space:normal;overflow-wrap:anywhere";
     note.textContent = "AK Engine";
     bar.append(note);
     function button(text, color, action) {
@@ -21,7 +21,7 @@
         bar.append(b);
         return b;
     }
-    let pending;
+    let pending, target = "AK Engine";
     function exchange(text) {
         if (pending) throw Error("Busy");
         return new Promise((resolve, reject) => {
@@ -54,10 +54,11 @@
                 note.textContent = Math.floor(end * 100 / bytes.length) + "%";
                 await exchange("part " + btoa(binary));
             }
-            await exchange("end");
-            note.textContent = ru ? "Выберите файл в Assets" : "Choose a file under Assets";
+            const result = await exchange("end");
+            if (result === "retry")
+                note.textContent = target + (ru ? " · Не сохранено. Повторите или выберите другое имя" : " · Not saved. Retry or choose another name");
         } catch (error) {
-            note.textContent = error.message;
+            note.textContent = target + " · " + error.message;
         } finally {
             apply.disabled = false;
         }
@@ -70,12 +71,19 @@
         document.body.append(container);
         try {
             const header = JSON.parse(await exchange("ready"));
-            if (header.recipe) await window.akRestore(header);
+            if (Object.keys(header).length) {
+                note.title = header.akEditName || header.recipe?.species || target;
+                const name = Array.from(note.title.split(/[\\/]/).pop());
+                target = name.length > 34 ? "…" + name.slice(-33).join("") : name.join("");
+                note.textContent = (ru ? "Открываем " : "Opening ") + target + "…";
+                await window.akRestore(header);
+                target += " · " + header.levels.length + " LOD";
+            }
             if (typeof window.akPack !== "function") throw Error("Studio bridge unavailable");
             apply.disabled = false;
-            note.textContent = header.recipe ? "AK  ·  " + header.levels.length + " LOD" : "AK Engine";
+            note.textContent = target;
         } catch (error) {
-            note.textContent = error.message;
+            note.textContent = target + (ru ? " · Не удалось открыть. " : " · Open failed. ") + error.message;
         }
     }, { once: true });
 })();

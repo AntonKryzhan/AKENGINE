@@ -7,7 +7,8 @@ native {
         destroy: FnPtr<OpaqueHandle,OpaqueHandle,Ptr<U8>,Unit>;
     }
     record AkVkSwapchainDesc repr(C) {
-        extent: VkExtent2D; format: VkSurfaceFormatKHR; minimum: U32; transform: U32; alpha: U32; status: AkVkStatus;
+        extent: VkExtent2D; format: VkSurfaceFormatKHR; minimum: U32; transform: U32; alpha: U32;
+        requested_mode: U32; supported_modes: U32; status: AkVkStatus;
     }
     record AkVkSwapchain repr(C) {
         device: OpaqueHandle; handle_: OpaqueHandle; available: OpaqueHandle; spare: OpaqueHandle; acquired: OpaqueHandle; acquiring: Bool;
@@ -75,6 +76,7 @@ native {
         return AkVkSurfaceQuery(surface,ak_vk_instance_function(get,instance,"vkGetPhysicalDeviceSurfaceSupportKHR\0"),
             ak_vk_instance_function(get,instance,"vkGetPhysicalDeviceSurfaceCapabilitiesKHR\0"),
             ak_vk_instance_function(get,instance,"vkGetPhysicalDeviceSurfaceFormatsKHR\0"),
+            ak_vk_instance_function(get,instance,"vkGetPhysicalDeviceSurfacePresentModesKHR\0"),
             ak_vk_instance_function(get,instance,"vkEnumerateDeviceExtensionProperties\0"));
     }
 
@@ -152,9 +154,67 @@ native {
         return AkVkStatus(-1007,"Vulkan SDR surface format");
     }
 
+    // Only an explicit immediate request permits tearing. 4 is an internal
+    // auto preference, never a VkPresentModeKHR passed to the driver.
+    fn ak_vk_present_request(name: Slice<U8>) -> U32 {
+        if len(name) == 0 || ak_text_equal(name,utf8_bytes("auto")) { return 4; }
+        if ak_text_equal(name,utf8_bytes("mailbox")) { return 1; }
+        if ak_text_equal(name,utf8_bytes("immediate")) { return 0; }
+        return 2;
+    }
+
+    fn ak_vk_present_choice(request: U32, modes: U32) -> U32 {
+        if request == 0 && (modes & 1) != 0 { return 0; }
+        if (request == 1 || request == 4) && (modes & 2) != 0 { return 1; }
+        return 2;
+    }
+
+    unsafe fn ak_vk_present_modes(device: &AkVkDevice, query: AkVkSurfaceQuery) -> U32 {
+        // FIFO is mandatory even when enumeration fails or keeps changing.
+        if query.modes == zero<RawFnPtr>() { return 4; }
+        let mut values: Buffer<U32> = buffer<U32>(0);
+        for attempt in 0..8 {
+            let mut count: U32 = 0;
+            let result: I32 = call_trusted(vkGetPhysicalDeviceSurfacePresentModesKHR,query.modes,device.adapter.physical,
+                query.surface,as_raw(borrowed_ptr(&mut count)),null<U32>());
+            if result != 0 || count == 0 || count > 4096 { return 4; }
+            resize(&mut values,cast<USize>(count));
+            let read: I32 = call_trusted(vkGetPhysicalDeviceSurfacePresentModesKHR,query.modes,device.adapter.physical,
+                query.surface,as_raw(borrowed_ptr(&mut count)),data(&mut values));
+            if read == 5 { continue; }
+            if read != 0 || cast<USize>(count) > len(&values) { return 4; }
+            let mut mask: U32 = 4;
+            for i in 0..cast<USize>(count) {
+                if values[i] < 2 { mask = mask | (U32(1) << values[i]); }
+            }
+            return mask;
+        }
+        return 4;
+    }
+
+    fn ak_vk_present_log(request: U32, modes: U32, actual: U32) -> Unit {
+        let names: Array<Utf8,5> = array<Array<Utf8,5>>("immediate","mailbox","fifo","fifo_relaxed","auto");
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Vulkan present requested="));
+        ak_text_append(&mut line,utf8_bytes(names[cast<USize>(request)]));
+        ak_text_append(&mut line,utf8_bytes(" active="));
+        ak_text_append(&mut line,utf8_bytes(names[cast<USize>(actual)]));
+        ak_text_append(&mut line,utf8_bytes(" available=fifo"));
+        if (modes & 2) != 0 { ak_text_append(&mut line,utf8_bytes(",mailbox")); }
+        if (modes & 1) != 0 { ak_text_append(&mut line,utf8_bytes(",immediate")); }
+        push(&mut line,U8(10));
+        os_console(slice(&line,0,len(&line)),true);
+    }
+
     unsafe fn ak_vk_swapchain_desc(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery, requested: VkExtent2D) ->
         AkVkSwapchainDesc {
-        return ak_vk_surface_desc(api,device,query,requested,false);
+        let mut desc: AkVkSwapchainDesc = ak_vk_surface_desc(api,device,query,requested,false);
+        if desc.status.result == 0 {
+            let mut mode: Buffer<U8> = ak_install_value(utf8_bytes("AK_PRESENT_MODE"));
+            for i in 0..len(&mode) { mode[i] = ak_asset_lower(mode[i]); }
+            desc.requested_mode = ak_vk_present_request(slice(&mode,0,len(&mode)));
+            desc.supported_modes = ak_vk_present_modes(device,query);
+        }
+        return desc;
     }
 
     unsafe fn ak_vk_surface_desc(api: &AkVkApi, device: &AkVkDevice, query: AkVkSurfaceQuery, requested: VkExtent2D,
@@ -236,11 +296,21 @@ native {
         }
         info.preTransform = desc.transform;
         info.compositeAlpha = desc.alpha;
-        info.presentMode = 2;
+        info.presentMode = ak_vk_present_choice(desc.requested_mode,desc.supported_modes);
         info.clipped = 1;
-        let created: I32 = call_trusted(vkCreateSwapchainKHR,wsi.create,device.logical,as_raw(borrowed_ptr(&info)),
-            null<U8>(),as_raw(borrowed_ptr(&mut chain.handle_)));
+        let mut swapchain: OpaqueHandle = ak_vk_null();
+        let mut created: I32 = call_trusted(vkCreateSwapchainKHR,wsi.create,device.logical,as_raw(borrowed_ptr(&info)),
+            null<U8>(),as_raw(borrowed_ptr(&mut swapchain)));
+        // A mailbox implementation can need extra images. Retry once with
+        // FIFO on allocation or initialization failure, never on surface loss.
+        if info.presentMode != 2 && (created == -2 || created == -3) {
+            info.presentMode = 2;
+            created = call_trusted(vkCreateSwapchainKHR,wsi.create,device.logical,as_raw(borrowed_ptr(&info)),
+                null<U8>(),as_raw(borrowed_ptr(&mut swapchain)));
+        }
         if created != 0 { return AkVkStatus(created,"vkCreateSwapchainKHR"); }
+        chain.handle_ = swapchain;
+        if desc.supported_modes != 0 { ak_vk_present_log(desc.requested_mode,desc.supported_modes,info.presentMode); }
         let available: AkVkStatus = ak_vk_semaphore(wsi,device.logical,&mut chain.available);
         if available.result != 0 { return available; }
         let fence_info: VkFenceCreateInfo = VkFenceCreateInfo(8,null<U8>(),0);

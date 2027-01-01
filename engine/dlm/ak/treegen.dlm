@@ -1,5 +1,6 @@
 module ak.treegen
 import ak.fbx
+import ak.archive
 import std.json
 
 native {
@@ -153,7 +154,7 @@ native {
         while first < end {
             let mut count: USize = end-first;
             if count > limit { count = limit; }
-            let mut node: AkCrownCluster = AkCrownCluster(section,level,first,count,ak_geo_empty_aabb(),len(&build.indices),0,0.0);
+            let mut node: AkCrownCluster = AkCrownCluster(section,level,first,count,ak_geo_empty_aabb(),len(&build.indices),0,0.0,0,0,0);
             let mut normal2: F32 = 1.0;
             for j in first..(first+count) {
                 let v: AkMeshVertex = mesh.vertices[cast<USize>(ids[j])];
@@ -178,7 +179,121 @@ native {
         }
     }
 
-    fn ak_crown_build(mesh: &mut AkMesh) -> Unit {
+    // A single species owns the complete hierarchy. Children reference contiguous
+    // triangle spans in their parent's original or area-preserving index page.
+    // Keep the same LOD error decision for both sets, including mirrored copies.
+    fn ak_crown_axis(value: F32, span: F32) -> USize {
+        if value < 0.0 {
+            if value < -span { return 0; }
+            return 1;
+        }
+        if value < span { return 2; }
+        return 3;
+    }
+
+    fn ak_crown_parts(count: USize) -> USize {
+        if count >= 24576 { return 8; }
+        return (count+3071)/3072;
+    }
+
+    // Voxelize whole triangle envelopes, never just vertices or card centres.
+    // A false positive costs a draw. A missed cell could remove visible leaves.
+    fn ak_crown_piece(mesh: &AkMesh, ids: &Buffer<U32>, base: USize, first: USize, count: USize,
+        boxes: &mut Buffer<AkAabb>, page: &mut Buffer<U32>, at: USize) -> Unit {
+        let mut box: AkAabb = ak_geo_empty_aabb();
+        let mut normal2: F32 = 1.0;
+        let mut tip: F32 = 0.0;
+        let n: USize = len(&mesh.vertices);
+        for j in 0..(count/3) {
+            let mut tri: AkAabb = ak_geo_empty_aabb();
+            for k in 0..3 {
+                let id: USize = cast<USize>(ids[base+first+j*3+k]);
+                let mut v: AkMeshVertex = zero<AkMeshVertex>();
+                let mut wind: U32 = 0;
+                if id < n {
+                    v = mesh.vertices[id];
+                    wind = mesh.canopy.wind[id];
+                } else {
+                    v = mesh.canopy.splats[id-n].point;
+                    wind = mesh.canopy.splats[id-n].wind;
+                }
+                tri = ak_geo_expand(tri,v.position);
+                normal2 = ak_geo_max_scalar(normal2,ak_geo_length_squared(v.normal));
+                let weight: F32 = cast<F32>(wind & 255)/255.0;
+                let noise: F32 = cast<F32>((wind >> 16) & 255)/255.0;
+                let leaf: F32 = cast<F32>(wind >> 24)/255.0;
+                tip = ak_geo_max_scalar(tip,weight*weight*leaf*(0.055+0.13*noise));
+            }
+            (*boxes)[j] = tri;
+            box = ak_geo_union(box,tri);
+        }
+        let center: AkVec3 = ak_geo_center(box);
+        let extent: AkVec3 = ak_geo_extents(box);
+        let half: AkVec3 = ak_geo_scale(extent,0.5);
+        let mut mask: Array<U32,2> = zero<Array<U32,2>>();
+        for j in 0..(count/3) {
+            let a: AkVec3 = ak_geo_subtract((*boxes)[j].minimum,center);
+            let b: AkVec3 = ak_geo_subtract((*boxes)[j].maximum,center);
+            let x: USize = ak_crown_axis(a.x,half.x);
+            let end: USize = ak_crown_axis(b.x,half.x)+1;
+            let row: U32 = ((U32(1) << cast<U32>(end-x))-1) << cast<U32>(x);
+            for z in ak_crown_axis(a.z,half.z)..(ak_crown_axis(b.z,half.z)+1) {
+                for y in ak_crown_axis(a.y,half.y)..(ak_crown_axis(b.y,half.y)+1) {
+                    let shift: U32 = cast<U32>((z%2)*16+y*4);
+                    mask[z/2] = mask[z/2] | (row << shift);
+                }
+            }
+            if mask[0] == U32(0xffffffff) && mask[1] == U32(0xffffffff) { break; }
+        }
+        // instanceTransform bends the horizontal plane and flutters in all
+        // axes. The envelope covers every wind phase and local FP rounding.
+        let height: F32 = ak_geo_max_scalar(mesh.canopy.height,0.001);
+        let f: F32 = ak_math_clamp(box.maximum.y/height,0.0,1.0);
+        let bend: F32 = mesh.canopy.strength*ak_geo_min_scalar(1.0,height*0.55)*0.291*f*f;
+        let pad: F32 = 0.0001+0.000003*(ak_geo_length(center)+ak_geo_length(extent))+
+            mesh.canopy.strength*mesh.canopy.flutter*tip*1.165*(1.34*sqrt(normal2)+0.48);
+        (*page)[at] = bits(center.x); (*page)[at+1] = bits(center.y); (*page)[at+2] = bits(center.z);
+        (*page)[at+3] = bits(pad+bend);
+        (*page)[at+4] = bits(extent.x); (*page)[at+5] = bits(extent.y); (*page)[at+6] = bits(extent.z);
+        (*page)[at+7] = bits(pad);
+        (*page)[at+8] = mask[0]; (*page)[at+9] = mask[1];
+        (*page)[at+10] = cast<U32>(first); (*page)[at+11] = cast<U32>(count);
+    }
+
+    fn ak_crown_page(mesh: &AkMesh, ids: &Buffer<U32>, base: USize, count: USize, pieces: USize,
+        boxes: &mut Buffer<AkAabb>, page: &mut Buffer<U32>, at: USize) -> Unit {
+        let mut first: USize = 0;
+        for j in 0..pieces {
+            let end: USize = ((j+1)*(count/3)/pieces)*3;
+            ak_crown_piece(mesh,ids,base,first,end-first,boxes,page,at+j*12);
+            first = end;
+        }
+    }
+
+    fn ak_crown_assemblies(mesh: &AkMesh) -> Buffer<U32> {
+        let nodes: &Buffer<AkCrownCluster> = &mesh.canopy.crown;
+        let mut size: USize = 0;
+        for i in 0..len(nodes) { size = size+(*nodes)[i].pieces+(*nodes)[i].proxies; }
+        let mut page: Buffer<U32> = buffer<U32>(size*12);
+        if size == 0 { return move page; }
+        // The largest node has 49152 indices in eight children.
+        let mut boxes: Buffer<AkAabb> = buffer<AkAabb>(2048);
+        for i in 0..len(nodes) {
+            let node: AkCrownCluster = (*nodes)[i];
+            let at: USize = node.assembly*12;
+            if node.level == 0 {
+                ak_crown_page(mesh,&mesh.indices,node.first,node.count,node.pieces,&mut boxes,&mut page,at);
+            } else {
+                ak_crown_page(mesh,&mesh.levels[node.level-1].indices,node.first,node.count,node.pieces,&mut boxes,&mut page,at);
+            }
+            if node.proxies != 0 {
+                ak_crown_page(mesh,&mesh.canopy.reduced,node.coarse,node.size,node.proxies,&mut boxes,&mut page,at+node.pieces*12);
+            }
+        }
+        return move page;
+    }
+
+    fn ak_crown_layout(mesh: &mut AkMesh) -> USize {
         let mut b: AkCrownBuild = zero<AkCrownBuild>();
         for s in 0..len(&mesh.ranges) {
             ak_crown_section(&*mesh,&mesh.indices,mesh.ranges[s],s,0,&mut b);
@@ -190,7 +305,12 @@ native {
         // Keep the parent bounds conservative without changing the radius
         // used for LOD, physics, ray geometry or shadow selection.
         let mut pad: F32 = 0.21;
+        let mut pieces: USize = 0;
         for j in 0..len(&b.nodes) {
+            b.nodes[j].assembly = pieces;
+            b.nodes[j].pieces = ak_crown_parts(b.nodes[j].count);
+            b.nodes[j].proxies = ak_crown_parts(b.nodes[j].size);
+            pieces = pieces+b.nodes[j].pieces+b.nodes[j].proxies;
             let a: AkVec3 = ak_geo_subtract(mesh.bounds.minimum,b.nodes[j].bounds.minimum);
             let z: AkVec3 = ak_geo_subtract(b.nodes[j].bounds.maximum,mesh.bounds.maximum);
             pad = ak_geo_max_scalar(pad,ak_geo_max_scalar(a.x,z.x));
@@ -201,11 +321,23 @@ native {
         mesh.canopy.crown = move b.nodes;
         mesh.canopy.reduced = move b.indices;
         mesh.canopy.splats = move b.verts;
+        return pieces;
+    }
+
+    fn ak_crown_build(mesh: &mut AkMesh) -> Unit {
+        ak_crown_layout(mesh);
+        mesh.canopy.assemblies = ak_crown_assemblies(&*mesh);
     }
 
     // TGE1 planes are little endian and can start at any byte after the JSON header.
     fn ak_tree_float(data_: Slice<U8>, at: USize) -> F32 { return from_bits<F32>(ak_image_le32(data_,at)); }
     fn ak_tree_vec(data_: Slice<U8>, at: USize) -> AkVec3 {
+        // All three vector planes are followed by at least one more word.
+        if len(data_)-at >= 16 {
+            let bytes: Simd<U8,16> = simd_load(&data_,at);
+            let xyz: Simd<F32,4> = simd_bitcast(bytes);
+            return AkVec3(simd_extract_lane(xyz,0),simd_extract_lane(xyz,1),simd_extract_lane(xyz,2));
+        }
         return AkVec3(ak_tree_float(data_,at),ak_tree_float(data_,at+4),ak_tree_float(data_,at+8));
     }
     fn ak_tree_bound(p: AkVec3) -> Bool {
@@ -277,7 +409,56 @@ native {
         return true;
     }
 
-    fn ak_tree_maps(doc: &JsonDocument, materials: &Buffer<USize>, data_: Slice<U8>, out: &mut AkGlModel) -> Bool {
+    // Only derived planes are persisted. Dimensions, index ranges, material
+    // bindings, LOD layout and all mesh validation still come from TGE1.
+    fn ak_tree_take(a: &mut AkArchive, dst: &mut Buffer<U32>, first: USize, n: USize) -> Bool {
+        if a.at > len(&a.bytes) || n > (len(&a.bytes)-a.at)/4 { return false; }
+        resize(dst,first+n);
+        for b in 0..(n/16) {
+            let bytes: Simd<U8,64> = simd_load(&a.bytes,a.at+b*64);
+            let words: Simd<U32,16> = simd_bitcast(bytes);
+            simd_store(dst,first+b*16,words);
+        }
+        for i in (n-n%16)..n { (*dst)[first+i] = read_le<U32>(&a.bytes,a.at+i*4); }
+        a.at = a.at+n*4;
+        return true;
+    }
+
+    fn ak_tree_put(a: &mut AkArchive, src: &Buffer<U32>, first: USize) -> Unit {
+        let n: USize = len(src)-first;
+        if a.bad || a.at > 16777216 || n > (16777216-a.at)/4 { a.bad = true; return; }
+        ak_geometry_put(a,src,first);
+    }
+
+    fn ak_geometry_put(a: &mut AkArchive, src: &Buffer<U32>, first: USize) -> Unit {
+        let n: USize = len(src)-first;
+        if !ak_archive_room(a,n*4) { return; }
+        for b in 0..(n/16) {
+            let words: Simd<U32,16> = simd_load(src,first+b*16);
+            let bytes: Simd<U8,64> = simd_bitcast(words);
+            simd_store(&mut a.bytes,a.at+b*64,bytes);
+        }
+        for i in (n-n%16)..n { write_le<U32>(&mut a.bytes,a.at+i*4,(*src)[first+i]); }
+        a.at = a.at+n*4;
+    }
+
+    fn ak_tree_mips(a: &mut AkArchive, t: &mut AkTexture, w: USize, h: USize) -> Bool {
+        let mut x: USize = w;
+        let mut y: USize = h;
+        let mut total: USize = 0;
+        while true {
+            push(&mut t.levels,AkTextureLevel(total,x,y));
+            total = total+x*y;
+            if x == 1 && y == 1 { break; }
+            x = ak_texture_down_size(x);
+            y = ak_texture_down_size(y);
+        }
+        if !ak_tree_take(a,&mut t.pixels,w*h,total-w*h) { return false; }
+        t.stamp = ak_texture_stamp(&*t);
+        return true;
+    }
+
+    fn ak_tree_maps(doc: &JsonDocument, materials: &Buffer<USize>, data_: Slice<U8>, out: &mut AkGlModel, cache: &mut AkArchive) -> Bool {
         let linear: Array<F32,256> = ak_texture_linear();
         for j in 0..len(materials) {
             let id: USize = materials[j];
@@ -306,6 +487,7 @@ native {
                 // before the bitcast because the JSON prefix is unaligned.
                 let mut keep: U32 = 4294967295;
                 let mut fill: U32 = 0;
+                if m == 1 { fill = U32(0xff000000); }
                 if m == 2 {
                     keep = 65535; fill = U32(0xff000000);
                     if kind == 0 { keep = 65280; fill = U32(0xff0000ff); }
@@ -322,8 +504,15 @@ native {
                     pixels[i] = (ak_image_le32(data_,out.offset+i*4) & keep) | fill;
                 }
                 out.offset = out.offset+w*h*4;
-                let mut image: AkTexture = ak_texture_build_semantic(AkImage(w,h,move pixels,true),&linear,m != 0,m == 1);
-                if m == 0 && kind == U32(0x40000000) { ak_texture_leaf_coverage(&mut image); }
+                let mut image: AkTexture = zero<AkTexture>();
+                if cache.reading {
+                    image.pixels = move pixels;
+                    image.raw = m != 0;
+                    if !ak_tree_mips(cache,&mut image,w,h) { return false; }
+                } else {
+                    image = ak_texture_build_semantic(AkImage(w,h,move pixels,true),&linear,m != 0,m == 1);
+                    if m == 0 && kind == U32(0x40000000) { ak_texture_leaf_coverage(&mut image); }
+                }
                 out.materials.bytes = out.materials.bytes+len(&image.pixels)*4+len(&image.levels)*size_of<AkTextureLevel>();
                 if out.materials.bytes > 268435456 || len(&image.levels) == 0 { return false; }
                 push(&mut out.materials.images,move image);
@@ -441,7 +630,100 @@ native {
         mesh.canopy.meadow = move runs;
     }
 
+    fn ak_tree_restore(mesh: &mut AkMesh, a: &mut AkArchive) -> Bool {
+        let n: USize = len(&mesh.canopy.tint);
+        let mut exposed: Buffer<U32> = buffer<U32>(0);
+        if !ak_tree_take(a,&mut exposed,0,n) { return false; }
+        for i in 0..n {
+            let original: U32 = mesh.canopy.tint[i];
+            if (original >> 30) == 0 {
+                if original != exposed[i] { return false; }
+            } else if ((original ^ exposed[i]) & U32(0xc0ffffff)) != 0 { return false; }
+        }
+        mesh.canopy.tint = move exposed;
+        let total: USize = ak_crown_layout(mesh);
+        if !ak_tree_take(a,&mut mesh.canopy.assemblies,0,total*12) { return false; }
+        // These last two words feed indirect draw ranges. Recheck every
+        // piece against its current parent page before publishing the mesh.
+        let page: &Buffer<U32> = &mesh.canopy.assemblies;
+        let mut at: USize = 0;
+        for i in 0..len(&mesh.canopy.crown) {
+            let node: AkCrownCluster = mesh.canopy.crown[i];
+            for k in 0..2 {
+                let mut count: USize = node.count;
+                if k == 1 { count = node.size; }
+                let pieces: USize = ak_crown_parts(count);
+                let mut first: USize = 0;
+                for j in 0..pieces {
+                    let end: USize = ((j+1)*(count/3)/pieces)*3;
+                    if (*page)[at+10] != cast<U32>(first) || (*page)[at+11] != cast<U32>(end-first) { return false; }
+                    for c in 0..8 {
+                        let v: F32 = from_bits<F32>((*page)[at+c]);
+                        if !is_finite(v) || (c >= 3 && v < 0.0) { return false; }
+                    }
+                    first = end;
+                    at = at+12;
+                }
+            }
+        }
+        return true;
+    }
+
     fn ak_treegen_load(data_: Slice<U8>) -> AkGlModel {
+        let mut empty: AkArchive = zero<AkArchive>();
+        return ak_treegen_import(data_,0,&mut empty);
+    }
+
+    // Keep one atomic slot per logical asset. The entire TGE1 stream,
+    // including recipe and materials, invalidates the versioned payload.
+    // The worker only reads files. Publication is owned by the consumer
+    // after the resource passes validation and its generation is accepted.
+    record AkImportWrite repr(C) { path: Buffer<U8>; bytes: Buffer<U8>; tree: Bool; }
+    fn ak_import_commit(pending: &AkImportWrite) -> Unit {
+        if len(&pending.bytes) == 0 { return; }
+        if pending.tree {
+            if os_make_directories(utf8_bytes(".akcache/treegen")) != 0 { return; }
+        } else if os_make_directories(utf8_bytes(".akcache/models")) != 0 { return; }
+        os_file_write_atomic(slice(&pending.path,0,len(&pending.path)),slice(&pending.bytes,0,len(&pending.bytes)));
+    }
+
+    fn ak_treegen_cached(path: Slice<U8>, data_: Slice<U8>) -> AkGlModel {
+        let mut pending: AkImportWrite = zero<AkImportWrite>();
+        let out: AkGlModel = ak_treegen_stage(path,data_,&mut pending);
+        if out.status == 0 { ak_import_commit(&pending); }
+        return move out;
+    }
+
+    fn ak_treegen_stage(path: Slice<U8>, data_: Slice<U8>, pending: &mut AkImportWrite) -> AkGlModel {
+        if len(data_) < 65536 || len(data_) > 268435456 || len(path) == 0 { return ak_treegen_load(data_); }
+        let key: U64 = ak_asset_hash(data_,U64(0x5645473300000001));
+        let mut name: Buffer<U8> = ak_text_copy(utf8_bytes(".akcache/treegen/"));
+        ak_text_unsigned(&mut name,ak_archive_hash(path));
+        ak_text_append(&mut name,utf8_bytes(".aktc"));
+        let mut saved: OsRead = os_file_read(slice(&name,0,len(&name)),16777216);
+        if saved.status == 0 && ak_archive_check(&saved.bytes,"AKTGE001",key) {
+            let mut reader: AkArchive = AkArchive(move saved.bytes,32,false,true);
+            let hit: AkGlModel = ak_treegen_import(data_,key,&mut reader);
+            if hit.status == 0 && reader.at == len(&reader.bytes) { return move hit; }
+        }
+        let mut cache: AkArchive = ak_archive_new("AKTGE001",key);
+        let out: AkGlModel = ak_treegen_import(data_,key,&mut cache);
+        if out.status != 0 { return move out; }
+        for i in 0..len(&out.materials.images) {
+            let image: &AkTexture = &out.materials.images[i];
+            ak_tree_put(&mut cache,&image.pixels,image.levels[0].width*image.levels[0].height);
+        }
+        if !out.mesh.canopy.ground_cover {
+            ak_tree_put(&mut cache,&out.mesh.canopy.tint,0);
+            ak_tree_put(&mut cache,&out.mesh.canopy.assemblies,0);
+        }
+        if cache.at > 32 && ak_archive_end(&mut cache) {
+            *pending = AkImportWrite(move name,move cache.bytes,true);
+        }
+        return move out;
+    }
+
+    fn ak_treegen_import(data_: Slice<U8>, key: U64, cache: &mut AkArchive) -> AkGlModel {
         let mut out: AkGlModel = zero<AkGlModel>();
         out.status = -48;
         if len(data_) < 10 || len(data_) > 268435456 || ak_image_le32(data_,0) != U32(0x31454754) { return move out; }
@@ -454,7 +736,7 @@ native {
         let levels: Buffer<USize> = ak_gl_array(&doc,ak_gl_get(&doc,doc.root,"levels"));
         out.offset = 8+size;
         if len(&materials) == 0 || len(&materials) > 16 || len(&levels) == 0 || len(&levels) > 8 ||
-            !ak_tree_maps(&doc,&materials,data_,&mut out) { return move out; }
+            !ak_tree_maps(&doc,&materials,data_,&mut out,cache) { return move out; }
         out.mesh.bounds = ak_geo_empty_aabb();
         for l in 0..len(&levels) {
             let below: F32 = ak_gl_number(&doc,ak_gl_get(&doc,levels[l],"below"),1.0);
@@ -491,10 +773,15 @@ native {
             ak_meadow_clusters(&mut out.mesh);
         }
         if !out.mesh.canopy.ground_cover {
-            ak_tree_exposure(&mut out.mesh);
-            ak_crown_build(&mut out.mesh);
+            if cache.reading {
+                if !ak_tree_restore(&mut out.mesh,cache) { return move out; }
+            } else {
+                ak_tree_exposure(&mut out.mesh);
+                ak_crown_build(&mut out.mesh);
+            }
         }
-        out.mesh.canopy.key = ak_asset_hash(data_,U64(0x5645473300000001)) | U64(1);
+        if key == 0 { out.mesh.canopy.key = ak_asset_hash(data_,U64(0x5645473300000001)) | U64(1); }
+        else { out.mesh.canopy.key = key | U64(1); }
         out.status = 0;
         return move out;
     }

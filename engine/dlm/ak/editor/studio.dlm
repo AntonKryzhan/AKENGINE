@@ -21,6 +21,14 @@ native {
         }
         let name: Buffer<U8> = ak_browser_path(&app.manifest,key);
         let path: Slice<U8> = slice(&name,0,len(&name));
+        if field_ == 0 && ak_browser_recipe(path) {
+            if app.play.active || app.desk.game || !app.land.open || app.terrain.page != 1 || !ak_land_selected(&app.doc) {
+                return ak_edit_fail(&mut app.doc,"Select a Landscape Paint layer to use this TEXGEN recipe",path,0);
+            }
+            ak_land_preset(&app.doc,&mut app.terrain);
+            let layer: USize = app.terrain.layer;
+            return ak_paint_import(app,key,layer,0);
+        }
         if (field_ == 0 || field_ == 400) && ak_asset_has_extension(path,utf8_bytes(".wav")) {
             if app.play.active || !ak_media_attach(&mut app.doc,path) { return false; }
             ak_editor_media_panel(app,1); app.reveal = true;
@@ -120,6 +128,9 @@ native {
         if !ak_rect_hit(vp,x,y) { return false; }
         let asset: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
         if app.media.panel == 0 && !app.desk.game && app.land.open && !app.ui.open && ak_land_selected(&app.doc) {
+            if app.terrain.page == 1 && vp.w >= 360 && vp.h >= 365 && ak_rect_hit(ak_paint_panel(&app.terrain,vp),x,y) {
+                return ak_paint_drop(app,vp,x,y,drag.key);
+            }
             let plants: Bool = ak_land_palette_target(&app.terrain,vp,x,y);
             let forest: Bool = app.terrain.page == 5 && ak_rect_hit(AkRect(vp.x+8,vp.y+71,341,288),x,y);
             if (plants || forest) && drag.key >= 7 && app.manifest.records[drag.key-7].risk {
@@ -139,14 +150,6 @@ native {
         }
         if app.land.open && !app.ui.open && ak_land_selected(&app.doc) &&
             (ak_browser_texture(slice(&asset,0,len(&asset))) || ak_asset_has_extension(slice(&asset,0,len(&asset)),utf8_bytes(".mtl"))) {
-            if app.terrain.page == 1 {
-                for i in 0..8 {
-                    if ak_rect_hit(ak_layer_rect(vp,i),x,y) { return ak_land_import(app,drag.key,i+4); }
-                }
-                for i in 0..4 {
-                    if ak_rect_hit(ak_land_row(vp,i/2,i%2,2),x,y) { return ak_land_import(app,drag.key,i); }
-                }
-            }
             if app.terrain.page == 3 && ak_rect_hit(ak_land_row(vp,5,0,1),x,y) { return ak_land_import(app,drag.key,12); }
         }
         if app.ui.open {
@@ -211,9 +214,16 @@ native {
             if drag.kind == 2 && ak_ecs_row(&app.doc.live.scene.world,drag.id) != 0 && ak_desk_click(app,cast<USize>(drag.id.index)) {
                 return ak_editor_command(app,12,utf8_bytes(""),true);
             }
-            if drag.kind == 1 && ak_rect_hit(layout.contents,drag.origin_x,drag.origin_y) && ak_desk_click(app,100000000+drag.key) {
+            let shelf: Bool = ak_rect_hit(layout.contents,drag.origin_x,drag.origin_y);
+            let list: Bool = app.files && !app.browser.browse && ak_rect_hit(layout.list,drag.origin_x,drag.origin_y);
+            if drag.kind == 1 && (shelf || list) {
+                let mut click: USize = 100000000+drag.key;
+                if list { click = 300000000+drag.key; }
+                if !ak_desk_click(app,click) { return false; }
                 let name: Buffer<U8> = ak_browser_path(&app.manifest,drag.key);
                 let path: Slice<U8> = slice(&name,0,len(&name));
+                if ak_asset_has_extension(path,utf8_bytes(".treegen")) { return ak_treegen_begin(app,path); }
+                if !shelf { return false; }
                 if ak_tree_path(path) { return ak_stage_open(app,path); }
                 if ak_browser_texture(path) { return ak_import_open(app,path); }
                 let focus: AkWorldPosition = app.view.focus;
@@ -357,6 +367,10 @@ native {
                 if at >= len(&rows.entries) { break; }
                 if ak_rect_hit(ak_shelf_cell(layout.contents,&rows,i),x,y) {
                     let name: Buffer<U8> = ak_browser_path(&app.manifest,rows.entries[at]);
+                    if ak_asset_has_extension(slice(&name,0,len(&name)),utf8_bytes(".treegen")) {
+                        ak_treegen_begin(app,slice(&name,0,len(&name)));
+                        return true;
+                    }
                     if ak_import_open(app,slice(&name,0,len(&name))) { return true; }
                     let key: USize = rows.entries[at];
                     if key >= 7 && key-7 < len(&app.browser.cards) &&
@@ -379,6 +393,12 @@ native {
         if button != 1 { return false; }
         if ak_rect_hit(layout.list,x,y) && (!app.play.active || !app.files) { ak_studio_begin(app,layout,x,y); return true; }
         if app.play.active { return false; }
+        if !app.files && layout.footer.h != 0 && ak_rect_hit(ak_studio_bottom(layout),x,y) && ak_studio_tree_button(&*app) {
+            ak_editor_reset_message(app);
+            let path: Buffer<U8> = ak_edit_copy(&app.doc.live.scene.world.entities[cast<USize>(app.doc.live.selected.index)-1].mesh.mesh);
+            ak_treegen_begin(app,slice(&path,0,len(&path)));
+            return true;
+        }
         for i in 0..3 {
             if ak_rect_hit(ak_studio_cell(layout.tools,i),x,y) {
                 ak_editor_reset_message(app);
@@ -489,6 +509,13 @@ native {
         ak_ui_button(canvas,ak_studio_cell(bottom,2),"Scan",false,active);
     }
 
+    fn ak_studio_tree_button(app: &AkEditor) -> Bool {
+        let id: AkEntityId = app.doc.live.selected;
+        if ak_ecs_row(&app.doc.live.scene.world,id) == 0 { return false; }
+        let e: &AkEntity = &app.doc.live.scene.world.entities[cast<USize>(id.index)-1];
+        return len(&e.prefab) == 0 && ak_treegen_mesh(e);
+    }
+
     fn ak_studio_tree(canvas: &mut AkCanvas, app: &AkEditor, layout: AkWorkspace) -> Unit {
         let selected: Bool = ak_ecs_row(&app.doc.live.scene.world,app.doc.live.selected) != 0;
         let active: Bool = selected && !app.play.active;
@@ -523,7 +550,11 @@ native {
             ak_studio_text(canvas,AkRect(r.x+8,r.y+22,r.w-16,21),&info,0xffa4b8c5);
             linked = len(&e.prefab) != 0;
             if linked { ak_studio_text(canvas,AkRect(r.x+8,r.y+43,r.w-16,21),&e.prefab,0xffc6a9ff); }
-            else { ak_label(canvas,AkRect(r.x+8,r.y+43,r.w-16,21),"Drag to parent or Root",0xff859cb5); }
+            else if ak_studio_tree_button(app) {
+                ak_studio_text(canvas,AkRect(r.x+8,r.y+43,r.w-16,21),&e.mesh.mesh,0xff859cb5);
+                ak_ui_button(canvas,ak_studio_bottom(layout),"Edit in TreeGen",false,active);
+                return;
+            } else { ak_label(canvas,AkRect(r.x+8,r.y+43,r.w-16,21),"Drag to parent or Root",0xff859cb5); }
         } else { ak_label(canvas,AkRect(r.x+8,r.y+12,r.w-16,30),"Select a scene object",0xff859cb5); }
         let labels: Array<Utf8,3> = array<Array<Utf8,3>>("Apply","Revert","Unpack");
         for i in 0..3 {
@@ -714,7 +745,9 @@ native {
         }
         ak_ui_button(c,ak_card_info_rect(layout,0),"Copy info",false,true);
         ak_ui_button(c,ak_card_info_rect(layout,1),"Retry",false,!app.play.active && b.cards[i].check != 3);
-        ak_ui_button(c,ak_card_info_rect(layout,2),"Import settings",false,!app.play.active && (ak_browser_texture(path) || ak_gl_path(path)));
+        let mut action: Utf8 = "Import settings";
+        if ak_asset_has_extension(path,utf8_bytes(".treegen")) { action = "Edit in TreeGen"; }
+        ak_ui_button(c,ak_card_info_rect(layout,2),action,false,!app.play.active && (ak_browser_texture(path) || ak_gl_path(path)));
         ak_ui_button(c,ak_card_info_rect(layout,3),"Close",true,true);
     }
 

@@ -367,6 +367,60 @@ native {
         desk_click(&mut app,r,r.controls[90]);
         if !app.graphics.open || app.graphics.scope != 0 { return 121; }
         let mut l: AkGraphicsLayout = ak_gfx_layout(r,&app.graphics);
+        desk_click(&mut app,r,ak_gfx_button(l,11));
+        l = ak_gfx_layout(r,&app.graphics);
+        if app.graphics.tab != 1 || l.visible < 6 || ak_gfx_order(1,4) != 53 || ak_gfx_order(1,5) != 54 { return 151; }
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,4),53,1));
+        if app.field_ != 763 { return 152; }
+        app.text = ak_text_copy(utf8_bytes("48"));
+        if !ak_editor_commit_text(&mut app) { return 153; }
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,5),54,1));
+        if app.field_ != 764 || !ak_edit_equal(&app.text,utf8_bytes("Auto")) { return 154; }
+        app.text = ak_text_copy(utf8_bytes("0.75"));
+        if !ak_editor_commit_text(&mut app) { return 155; }
+        let legacy: Slice<U8> = utf8_bytes("AKSETTINGS 1\ngraphics.lodCentiPx=100\ngraphics.extra=23\n");
+        let old: AkSettingsLoad = ak_settings_parse(legacy);
+        let base: AkGpuPolicy = ak_graphics_policy(&old.value.graphics,zero<AkGpuPolicy>());
+        if old.status != 0 || !base.terrain_override || base.terrain_range != 50.0 || base.terrain_error_px != -1.0 ||
+            !base.lod_override || base.error_px != 1.0 || base.shadow_range != 0.0 { return 156; }
+        let first: Buffer<U8> = ak_graphics_replace(legacy,&app.graphics.draft[0]);
+        let again: Buffer<U8> = ak_graphics_replace(slice(&first,0,len(&first)),&app.graphics.draft[0]);
+        let restored: AkSettingsLoad = ak_settings_parse(slice(&again,0,len(&again)));
+        let terrain: AkGpuPolicy = ak_graphics_policy(&restored.value.graphics,zero<AkGpuPolicy>());
+        if restored.status != 0 || !ak_graphics_same(&restored.value.graphics,&app.graphics.draft[0]) ||
+            !terrain.terrain_override || terrain.terrain_range != 48.0 || terrain.terrain_error_px != 0.75 ||
+            terrain.lod_override || !ak_text_contains(slice(&again,0,len(&again)),utf8_bytes("graphics.extra=23")) { return 157; }
+        desk_click(&mut app,r,ak_gfx_value(ak_gfx_row(l,5),54,1));
+        app.text = ak_text_copy(utf8_bytes("Auto"));
+        if !ak_editor_commit_text(&mut app) || app.graphics.draft[0].values[54] != 801 ||
+            !ak_graphics_valid(53,512) || !ak_graphics_valid(53,8000000) || ak_graphics_valid(53,8000001) ||
+            !ak_graphics_valid(54,0) || ak_graphics_valid(54,802) || !ak_graphics_valid(55,0) || ak_graphics_valid(55,15) ||
+            !ak_graphics_valid(55,16) || !ak_graphics_valid(55,32768) || ak_graphics_valid(55,32769) { return 158; }
+        let detail: AkRect = ak_gfx_row(l,4);
+        desk_click(&mut app,r,ak_gfx_value(detail,53,1));
+        app.text = ak_text_copy(utf8_bytes("8000000"));
+        if !ak_editor_commit_text(&mut app) || app.graphics.draft[0].values[53] != 8000000 { return 159; }
+        desk_click(&mut app,r,ak_gfx_value(detail,53,0));
+        if app.graphics.draft[0].values[53] >= 8000000 { return 160; }
+        desk_click(&mut app,r,ak_gfx_value(detail,53,2));
+        desk_click(&mut app,r,ak_gfx_button(l,12));
+        l = ak_gfx_layout(r,&app.graphics);
+        if app.graphics.tab != 2 || ak_gfx_order(2,1) != 55 { return 161; }
+        let distance: AkRect = ak_gfx_row(l,1);
+        desk_click(&mut app,r,ak_gfx_value(distance,55,2));
+        if app.graphics.draft[0].values[55] != 16 { return 162; }
+        desk_click(&mut app,r,ak_gfx_value(distance,55,0));
+        if app.graphics.draft[0].values[55] != 0 { return 163; }
+        desk_click(&mut app,r,ak_gfx_value(distance,55,1));
+        if app.field_ != 765 { return 164; }
+        app.text = ak_text_copy(utf8_bytes("8137"));
+        if !ak_editor_commit_text(&mut app) || ak_graphics_dirty(&app.graphics,1) { return 165; }
+        let edited: Buffer<U8> = ak_graphics_replace(slice(&again,0,len(&again)),&app.graphics.draft[0]);
+        let checked: AkSettingsLoad = ak_settings_parse(slice(&edited,0,len(&edited)));
+        let ranges: AkGpuPolicy = ak_graphics_policy(&checked.value.graphics,zero<AkGpuPolicy>());
+        if checked.status != 0 || ranges.terrain_range != 8000000.0 || ranges.shadow_range != 8137.0 ||
+            !ak_graphics_same(&checked.value.graphics,&app.graphics.draft[0]) { return 166; }
+        desk_click(&mut app,r,ak_gfx_button(l,6));
         desk_click(&mut app,r,ak_gfx_button(l,14));
         if app.graphics.tab != 4 { return 122; }
         l = ak_gfx_layout(r,&app.graphics);
@@ -398,7 +452,7 @@ native {
         ak_menu_open(&mut app,2,70,25);
         desk_key(&mut app,small,0x1ff52); desk_key(&mut app,small,0x1ff0d);
         if !app.graphics.open { return 131; }
-        let mut seen: Array<Bool,53> = zero<Array<Bool,53>>();
+        let mut seen: Array<Bool,56> = zero<Array<Bool,56>>();
         for tab in 0..8 {
             l = ak_gfx_layout(small,&app.graphics);
             desk_click(&mut app,small,ak_gfx_button(l,10+tab));
@@ -407,14 +461,14 @@ native {
             if l.visible == 0 || l.first != 0 { return 133; }
             for j in 0..l.count {
                 let i: USize = ak_gfx_order(tab,j);
-                if i < 53 { seen[i] = true; }
+                if i < 56 { seen[i] = true; }
             }
             if l.count > l.visible {
                 desk_pointer(&mut app,small,8,l.rows.x,l.rows.y,2);
                 if app.graphics.first == 0 { return 134; }
             }
         }
-        for i in 0..53 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
+        for i in 0..56 { if !seen[i] || ak_graphics_index(utf8_bytes(ak_graphics_key(i))) != i { return 135; } }
         for j in 0..5 {
             let mut cfg: AkProjectSettings = ak_settings_default();
             cfg.graphics = ak_graphics_preset(j);
@@ -1365,19 +1419,27 @@ native {
         if app.doc.live.scene.world.entities[slot].terrain.heights[center] <= 0.0 ||
             !ak_edit_history(&mut app.doc,false) || app.doc.live.scene.world.entities[slot].terrain.heights[center] != 0.0 { return 195; }
         desk_click(&mut app,r,ak_land_tab(vp,1));
-        desk_click(&mut app,r,ak_land_row(vp,1,0,2));
+        let initial: U64 = app.doc.live.revision;
+        desk_click(&mut app,r,ak_paint_header(vp,2));
+        if app.terrain.layer != 1 || app.terrain.paint_pending != 2 || app.doc.live.revision != initial { return 196; }
+        let mut soil: AkImage = AkImage(1,1,buffer<U32>(1),true);
+        soil.pixels[0] = 0xff1a3898;
+        if !ak_paint_layer_image(&mut app.doc,&soil,1,0) { return 196; }
+        ak_land_rebase(&app.doc,&mut app.terrain);
+        desk_click(&mut app,r,ak_paint_row(vp,1));
+        if app.terrain.paint_pending != 0 || app.terrain.layer != 1 { return 196; }
         desk_pointer(&mut app,r,2,x,y,1); desk_pointer(&mut app,r,3,x,y,1);
         if len(&app.doc.live.scene.world.entities[slot].terrain.paint) != 4225 ||
             app.doc.live.scene.world.entities[slot].terrain.paint[center] == 0 { return 196; }
         let b: AkMeshBinding = app.doc.library.bindings[slot];
         let image: USize = app.doc.library.materials[b.material].texture.index;
         if image == 0 || len(&app.doc.library.textures[image].levels) < 2 { return 197; }
-        let old_pixel: U32 = app.doc.library.textures[image].pixels[center];
+        let old_pixel: U32 = app.doc.library.textures[image].pixels[256*513+256];
         let old_assets: U64 = app.doc.live.assets;
-        desk_click(&mut app,r,ak_land_row(vp,1,1,2));
+        desk_click(&mut app,r,ak_paint_row(vp,0));
         desk_pointer(&mut app,r,2,x,y,1); desk_pointer(&mut app,r,3,x,y,1);
-        if app.doc.live.assets == old_assets || app.doc.library.textures[image].pixels[center] == old_pixel ||
-            !ak_edit_history(&mut app.doc,false) || app.doc.library.textures[image].pixels[center] != old_pixel { return 233; }
+        if app.doc.live.assets == old_assets || app.doc.library.textures[image].pixels[256*513+256] == old_pixel ||
+            !ak_edit_history(&mut app.doc,false) || app.doc.library.textures[image].pixels[256*513+256] != old_pixel { return 233; }
         if len(&app.doc.library.meshes[9].levels) != 2 || len(&app.doc.library.meshes[b.mesh].levels) != 5 ||
             len(&app.doc.library.meshes[b.mesh].patches) != 1 || len(&app.doc.library.meshes[b.mesh].blocks) != 64 { return 198; }
         for m in 9..len(&app.doc.library.meshes) {

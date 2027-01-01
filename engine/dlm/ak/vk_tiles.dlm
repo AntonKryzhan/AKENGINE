@@ -45,7 +45,7 @@ native {
     fn ak_quality_lod(q: AkVkQuality, policy: AkGpuPolicy, packet: &mut AkGpuPacket) -> Unit {
         packet.quality = cast<U32>(q.level);
         if q.level == 0 || policy.lod_override || len(&packet.words) < 3114 { return; }
-        packet.words[3113] = bits(F32(1.5)+cast<F32>(q.level)*0.875);
+        packet.words[3113] = bits(ak_vk_lod_budget(policy,q.level));
     }
 
     fn ak_vt_option(name: Slice<U8>) -> U32 {
@@ -246,6 +246,31 @@ native {
         return saturating_add(p.direct,p.table+p.minimum[0]+p.minimum[1]);
     }
 
+    // The initial budget is a target. A packed terrain atlas cannot be paged.
+    // Only Auto may expand after the device has measured the mandatory images.
+    fn ak_vt_auto_ceiling(v: &AkVkTiles, policy: AkGpuPolicy) -> U64 {
+        if policy.texture_mb != 0 || v.stats.heap == 0 { return v.stats.limit; }
+        let mut cap: U64 = v.stats.heap/8;
+        if cap > 1073741824 { cap = 1073741824; }
+        if v.slots > 1 { cap = cap/cast<U64>(v.slots); }
+        if cap < v.stats.limit { return v.stats.limit; }
+        return cap;
+    }
+
+    fn ak_vt_report_fit(v: &AkVkTiles, plan: AkTileFootprint, ceiling: U64, expanded: Bool) -> Unit {
+        let mut line: Buffer<U8> = ak_text_copy(utf8_bytes("Vulkan VT: "));
+        if expanded { ak_text_append(&mut line,utf8_bytes("expanded Auto budget")); }
+        else { ak_text_append(&mut line,utf8_bytes("no fitting layout")); }
+        ak_text_append(&mut line,utf8_bytes(" slots=")); ak_text_unsigned(&mut line,cast<U64>(v.slots));
+        ak_text_append(&mut line,utf8_bytes(" limitBytes=")); ak_text_unsigned(&mut line,v.stats.limit);
+        ak_text_append(&mut line,utf8_bytes(" ceilingBytes=")); ak_text_unsigned(&mut line,ceiling);
+        ak_text_append(&mut line,utf8_bytes(" directBytes=")); ak_text_unsigned(&mut line,plan.direct);
+        ak_text_append(&mut line,utf8_bytes(" tableBytes=")); ak_text_unsigned(&mut line,plan.table);
+        ak_text_append(&mut line,utf8_bytes(" poolMinBytes=")); ak_text_unsigned(&mut line,plan.minimum[0]+plan.minimum[1]);
+        push(&mut line,10);
+        os_console(slice(&line,0,len(&line)),!expanded);
+    }
+
     // Keep the original threshold when it can absorb a transfer batch. Under strong
     // pressure retain the most headroom that fits, even on a deliberately tiny heap.
     fn ak_vt_prefer(best: &mut AkTileFootprint, p: AkTileFootprint, limit: U64, upload: U64) -> Bool {
@@ -339,18 +364,39 @@ native {
             return ak_vk_ok();
         }
         let mut best: AkTileFootprint = zero<AkTileFootprint>();
+        let mut fallback: AkTileFootprint = zero<AkTileFootprint>();
+        let ceiling: U64 = ak_vt_auto_ceiling(&*v,lib.policy);
         let mut upload: U64 = 4194304;
         if lib.policy.upload_kb != 0 { upload = cast<U64>(lib.policy.upload_kb)*1024; }
         while threshold >= 64 {
             let mut plan: AkTileFootprint = ak_vt_estimate(lib,&sizes,&device.adapter,threshold);
-            if plan.threshold != 0 && ak_vt_required(plan) <= v.stats.limit {
+            if plan.threshold != 0 && ak_vt_required(plan) <= ceiling {
                 let status: AkVkStatus = ak_vt_measure_pool(api,device,&mut cache,&mut plan);
                 if status.result != 0 { return status; }
                 if ak_vt_prefer(&mut best,plan,v.stats.limit,upload) { break; }
             }
+            if plan.threshold != 0 && (fallback.threshold == 0 || ak_vt_required(plan) < ak_vt_required(fallback)) {
+                fallback = plan;
+            }
             threshold = threshold/2;
         }
-        if best.threshold == 0 { return AkVkStatus(-1003,"Vulkan VT direct maps, page table and pinned mips cannot fit"); }
+        if best.threshold == 0 {
+            let required: U64 = ak_vt_required(fallback);
+            if fallback.threshold == 0 || required > ceiling {
+                ak_vt_report_fit(&*v,fallback,ceiling,false);
+                if fallback.threshold == 0 { return AkVkStatus(-1003,"Vulkan VT page table or atlas exceeds device limits"); }
+                return AkVkStatus(-1003,"Vulkan VT direct maps, page table and pinned mips cannot fit");
+            }
+            // Retain a bounded working set for streaming after reserving all
+            // pinned tails. Do not allocate the entire automatic ceiling.
+            let mut reserve: U64 = v.stats.limit/4;
+            let demand: U64 = cast<U64>(fallback.pages)*67600;
+            if reserve > demand { reserve = demand; }
+            if reserve > ceiling-required { reserve = ceiling-required; }
+            v.stats.limit = required+reserve;
+            best = fallback;
+            ak_vt_report_fit(&*v,best,ceiling,true);
+        }
         v.threshold = best.threshold; v.minimum = best.minimum; v.bc = device.adapter.bc3;
         return ak_vk_ok();
     }
@@ -359,12 +405,25 @@ native {
         return cast<U32>(1+x+(slot%columns)*130) | (cast<U32>(1+y+(slot/columns)*130) << 16);
     }
 
+    // Terrain's packed ORM already supplies AO. Keep separate authored AO
+    // and transparent materials on their original descriptor layouts.
+    fn ak_vk_land_detail(m: AkMeshMaterial) -> Bool {
+        return m.land_detail != 0 && !ak_material_blends(m.surface) &&
+            (m.maps.images[2] == 0 || (m.maps.images[2] == m.maps.images[1] &&
+            m.maps.images[2] == m.texture.index+2 && m.maps.images[3] == m.texture.index+3));
+    }
+
+    fn ak_vk_material_image(m: AkMeshMaterial, channel: USize) -> USize {
+        if channel == 3 && ak_vk_land_detail(m) { return m.land_detail; }
+        return ak_material_image(m,channel);
+    }
+
     // Mips of 64x64 and below share one pinned slot. Pack the largest at
     // the left and stack the remaining levels on the right, with gutters.
     fn ak_vt_materials(v: &mut AkVkTiles, lib: &AkMeshLibrary) -> Bool {
         for i in 0..len(&lib.materials) {
             for j in 0..5 {
-                let index: USize = ak_material_image(lib.materials[i],j);
+                let index: USize = ak_vk_material_image(lib.materials[i],j);
                 if index >= len(&v.maps) { return false; }
                 let mut meta: U32 = cast<U32>(v.maps[index].meta);
                 if ak_material_clamp(lib.materials[i],j) { meta = meta | U32(0x80000000); }

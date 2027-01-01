@@ -84,7 +84,17 @@ native {
         let mut memory: VkPhysicalDeviceMemoryProperties = zero<VkPhysicalDeviceMemoryProperties>();
         memory.memoryHeapCount = 1; memory.memoryHeaps[0] = VkMemoryHeap(1073741824,1);
         let stats: AkPerfTextures = ak_vt_budget(&memory,lib.policy,2);
-        return stats.limit == 67108864 && stats.heap == 1073741824;
+        if stats.limit != 67108864 || stats.heap != 1073741824 { return false; }
+        v.stats = stats; v.slots = 2;
+        if ak_vt_auto_ceiling(&v,lib.policy) != 67108864 { return false; }
+        memory.memoryHeaps[0].size = 8589934592;
+        v.stats = ak_vt_budget(&memory,lib.policy,2);
+        if v.stats.limit != 134217728 || ak_vt_auto_ceiling(&v,lib.policy) != 536870912 { return false; }
+        v.slots = 1;
+        v.stats = ak_vt_budget(&memory,lib.policy,1);
+        if ak_vt_auto_ceiling(&v,lib.policy) != 1073741824 { return false; }
+        lib.policy.texture_mb = 256;
+        return ak_vt_auto_ceiling(&v,lib.policy) == 268435456;
     }
 
     fn vt_footprints() -> Bool {
@@ -196,6 +206,19 @@ native {
     }
 
     fn vt_sparse() -> Bool {
+        let mut ids: Buffer<U32> = buffer<U32>(35);
+        let mut dst: Buffer<U32> = buffer<U32>(37);
+        resize(&mut ids,35); resize(&mut dst,37);
+        let mut wide: U32 = 0;
+        ids[15] = 65535; ids[16] = 40000; ids[34] = 31;
+        ak_gpu_copy_indices(&mut dst,1,&ids,&mut wide);
+        if wide != 0 || dst[16] != 65535 || dst[17] != 40000 || dst[35] != 31 { return false; }
+        ids[1] = 65536;
+        ak_gpu_copy_indices(&mut dst,1,&ids,&mut wide);
+        if wide != 1 || dst[2] != 65536 { return false; }
+        ids[1] = 0; ids[34] = 65536; wide = 0;
+        ak_gpu_copy_indices(&mut dst,1,&ids,&mut wide);
+        if wide != 1 || dst[35] != 65536 { return false; }
         let mut scene: AkVkScene = zero<AkVkScene>();
         let mut cache: AkVkPacketCache = zero<AkVkPacketCache>();
         scene.keep_meshes = true;
@@ -216,12 +239,31 @@ native {
         scene.gpu.words[8524] = 0;
         cache.valid = true;
         ak_vk_packet_ranges(&mut cache,&scene,4,bytes,true);
-        if cache.saved != 12300 || len(&cache.copies) != 4 || cache.copies[2].size != 4096 ||
+        if cache.saved != 16332 || cache.instances != 12224 || len(&cache.copies) != 4 || cache.copies[2].size != 64 ||
             cache.copies[2].srcOffset != 34116 || cache.copies[2].dstOffset != 34112 { return false; }
         scene.spans[0].key = 78;
         cache.valid = true;
         ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
         if cache.saved != 12288 || len(&cache.copies) != 2 { return false; }
+        // Descriptor tails can end between SIMD vectors. Test dirtying
+        // the final word, and then invalidating an instance in the same frame.
+        ak_vk_span(&mut scene,10600,1031,0,4,0);
+        for k in 0..2 {
+            cache.valid = true;
+            ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
+            if cache.descriptors != cast<U64>(k)*4124 || cache.instances != 12288 { return false; }
+        }
+        scene.gpu.words[11630] = U32(0x80000000);
+        scene.gpu.words[10571] = 0;
+        cache.valid = true;
+        ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
+        if cache.descriptors != 4096 || cache.instances != 12224 { return false; }
+        let mut cursor: U64 = 0;
+        for j in 0..len(&cache.copies) {
+            let r: VkBufferCopy = cache.copies[j];
+            if r.dstOffset < cursor || r.size == 0 || r.dstOffset+r.size > bytes { return false; }
+            cursor = r.dstOffset+r.size;
+        }
         // No submit, reallocated buffer, changed light prefix and new geometry.
         ak_vk_packet_ranges(&mut cache,&scene,0,bytes,true);
         if cache.saved != 0 { return false; }
@@ -235,6 +277,24 @@ native {
         cache.valid = true;
         scene.resident_vertices = 0;
         ak_vk_packet_ranges(&mut cache,&scene,0,bytes+64,true);
+        if cache.saved != 0 || len(&cache.copies) != 1 || cache.copies[0].size != bytes+64 { return false; }
+        // Device-only outputs need no copy even on a cold or resized slot.
+        // Keep the initialized counters on either side and the light prefix.
+        resize(&mut scene.spans,0);
+        ak_vk_device_span(&mut scene,6400,6527);
+        ak_vk_device_span(&mut scene,6550,6800);
+        ak_vk_device_span(&mut scene,6800,7000);
+        ak_vk_device_span(&mut scene,11800,12289);
+        ak_vk_packet_ranges(&mut cache,&scene,256,bytes+64,false);
+        if cache.saved != 1800 || len(&cache.copies) != 2 || len(&cache.holes) != 1 ||
+            cache.copies[0].size != 26280 || cache.copies[1].dstOffset != 28080 ||
+            cache.copies[1].srcOffset != 28336 || cache.copies[1].size != bytes+64-28080 { return false; }
+        // Reusing that memory for host input must not inherit a hole.
+        cache.valid = true;
+        scene.resident_vertices = 3;
+        resize(&mut scene.spans,0);
+        ak_vk_span(&mut scene,6550,448,2,0,0);
+        ak_vk_packet_ranges(&mut cache,&scene,256,bytes+64,true);
         return cache.saved == 0 && len(&cache.copies) == 1 && cache.copies[0].size == bytes+64;
     }
 
@@ -288,7 +348,31 @@ native {
         if tight.result != -1003 || len(&blocked.maps) != 0 || len(&blocked.pages) != 0 { return false; }
         blocked.active = false;
         let direct: AkVkStatus = ak_vt_prepare(api,device,&lib,&mut blocked);
-        return direct.result == -1003 && len(&blocked.maps) == 0;
+        if direct.result != -1003 || len(&blocked.maps) != 0 { return false; }
+        // A mandatory atlas and paged textures compete for the same slot.
+        lib.textures[1].options.codec = 1;
+        lib.policy.virtual_mode = 1;
+        let mut elastic: AkVkTiles = zero<AkVkTiles>();
+        elastic.active = true; elastic.slots = 2;
+        elastic.stats.heap = 8589934592; elastic.stats.limit = 1048576;
+        if ak_vt_prepare(api,device,&lib,&mut elastic).result != 0 || elastic.stats.limit <= 1048576 ||
+            elastic.stats.limit > 536870912 || !ak_vt_catalog(&mut elastic,&lib) || elastic.stats.virtual_count != 8 { return false; }
+        let mut fixed: AkVkTiles = zero<AkVkTiles>();
+        fixed.active = true; fixed.slots = 2;
+        fixed.stats.heap = 8589934592; fixed.stats.limit = 1048576;
+        lib.policy.texture_mb = 2;
+        return ak_vt_prepare(api,device,&lib,&mut fixed).result == -1003 && fixed.stats.limit == 1048576;
+    }
+
+    unsafe fn vt_device() -> Bool {
+        let loader: AkVkLoader = ak_vk_loader();
+        if loader.status.result != 0 { return false; }
+        let api: &AkVkApi = &loader.api;
+        let mut owner: Resource<AkVkDevice,ak_vk_device_destroy> = ak_vk_device_owner(api);
+        let device: &mut AkVkDevice = resource_get_mut(&mut owner);
+        ak_ray_request(&mut device.rt,&loader.library,0);
+        if ak_vk_device_open(api,device,VkExtent2D(64,64),1,1048576).result != 0 { return false; }
+        return vt_preflight(api,device);
     }
 
     unsafe fn vt_window() -> Bool {
@@ -413,6 +497,11 @@ native {
         os_console(utf8_bytes("VT page tables, eviction, heap budgets, mip tails and adaptive quality OK\n"),false);
         if os_arg_count() != 0 {
             let arg: Buffer<U8> = os_arg(0);
+            if os_arg_count() == 1 && ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--device")) {
+                unsafe { if !vt_device() { return 9; } }
+                os_console(utf8_bytes("VT measured Auto expansion and fixed limits OK\n"),false);
+                return 0;
+            }
             if os_arg_count() != 1 || !ak_text_equal(slice(&arg,0,len(&arg)),utf8_bytes("--surface")) { return 2; }
             unsafe { if !vt_window() { return 5; } }
             os_console(utf8_bytes("VT color and raw maps, 31 WSI frames (two and one slot), hot reload, resize, mode changes and failed-frame recovery OK\n"),false);

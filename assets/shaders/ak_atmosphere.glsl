@@ -23,7 +23,7 @@ AkAtmosphere akWeather() {
     vec4 eye=akRead4(offset+4u), sun=akRead4(offset+8u), color=akRead4(offset+12u);
     vec4 sky=akRead4(offset+16u), sea=akRead4(offset+20u);
     return AkAtmosphere(akRead4(offset),eye.xyz,eye.w,sun.xyz,sun.w,color.rgb,color.w,
-        sky.x,sky.y,sky.z,sky.w,sea.x,sea.y,sea.z,sea.w,akFloat(6316u),akWord(6291u)!=0u);
+        sky.x,sky.y,sky.z,sky.w,sea.x,sea.y,sea.z,sea.w,akFloat(6316u),(akWord(6291u)&1u)!=0u);
 }
 
 vec3 akWorldRay(vec4 rotation,vec3 p) {
@@ -91,15 +91,23 @@ vec3 akSky(AkAtmosphere f,vec3 ray,bool cloudLayer) {
     return rgb*mix(0.17,1.0,smoothstep(-0.2,0.025,ray.y));
 }
 
-float akFogPrimitive(float h,float k) {
-    return min(h,0.0)+(1.0-exp(-k*max(h,0.0)))/k;
+// Match ak_fog_integral. Subtracting two antiderivatives loses the
+// entire column for small falloff or nearly horizontal sight lines.
+float akFogMean(float t) {
+    if (t<0.04) return 1.0-t*(0.5-t*(0.166666667-t*0.041666667));
+    return (1.0-exp(-t))/t;
 }
 
 float akOpticalDepth(AkAtmosphere f,vec3 ray,float distance_) {
     float h=f.eye.y-f.floorHeight;
-    if (f.falloff<1e-6) return f.fog*distance_;
-    if (abs(ray.y)*distance_<0.001) return distance_*f.fog*exp(-f.falloff*max(h,0.0));
-    return max(0.0,f.fog*(akFogPrimitive(h+distance_*ray.y,f.falloff)-akFogPrimitive(h,f.falloff))/ray.y);
+    float k=f.falloff;
+    float dy=ray.y*distance_;
+    float depth=f.fog*distance_;
+    float hi=h+max(dy,0.0);
+    if (k==0.0 || hi<=0.0) return depth;
+    float lo=h+min(dy,0.0);
+    if (lo>=0.0) return depth*exp(-k*lo)*akFogMean(k*abs(dy));
+    return depth*((hi*akFogMean(k*hi)-lo)/abs(dy));
 }
 
 // The volume follows the last cluster plane in GPU-only storage.

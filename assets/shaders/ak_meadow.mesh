@@ -1,0 +1,77 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x=32) in;
+layout(triangles,max_vertices=32,max_primitives=32) out;
+layout(location=0) out vec3 viewNormal[];
+layout(location=1) out vec2 texcoord[];
+layout(location=2) out vec3 viewPosition[];
+layout(location=3) flat out float motionKey[];
+layout(location=4) flat out vec2 pineFrame[];
+#ifdef AK_OBJECT_ID
+layout(location=5) flat out uint objectId[];
+#endif
+layout(location=6) flat out uint plantAtlas[];
+layout(location=7) out vec3 plantTint[];
+layout(location=8) out float skyAccess[];
+layout(location=9) flat out uvec2 plantOptics[];
+
+#define AK_VIRTUAL
+#define AK_MEADOW_MESH
+#include "ak_surface.glsl"
+#include "ak_instance.glsl"
+#include "ak_meadow.glsl"
+
+// X follows source triangle order within one species run. Y follows the
+// visibility pass's stable instance list. A packet is local to one run/LOD.
+void main() {
+    uint lane=gl_LocalInvocationIndex, h=data[1];
+    uint list=h+floatBitsToUint(surface.baseColor.w)+uint(gl_DrawID)*surface.pages.z;
+    uint at=h+data[list+gl_WorkGroupID.y];
+    uint row=h+(data[at+15u]&0x7fffffffu);
+    uint tile=h+data[row+14u];
+    uint packet=tile+data[tile+1u+2u*uint(gl_DrawID)]+65u*gl_WorkGroupID.x;
+    uint counts=data[packet];
+    uint vertices=counts&255u, triangles=counts>>8u;
+    SetMeshOutputsEXT(vertices,triangles);
+    if (lane<triangles) {
+        uint face=data[packet+33u+lane];
+        gl_PrimitiveTriangleIndicesEXT[lane]=(uvec3(face)>>uvec3(0,8,16))&255u;
+    }
+    if (lane<vertices) {
+        uint vertex=data[packet+1u+lane];
+        uint src=tile+data[tile]+5u*vertex;
+        vec3 p=instanceVector(src), n=vec3(0,1,0);
+        vec2 uv=uintBitsToFloat(uvec2(data[src+3u],data[src+4u]));
+        uint tint=data[row+24u+2u*vertex];
+        vec3 color=vec3((uvec3(tint)>>uvec3(0,10,20))&1023u)/255.75;
+        vec2 kind;
+        meadowTransform(at,row,vertex,p,n,color,kind);
+        vec4 clip=vec4(p.x*surface.projection.x,-p.y*surface.projection.y,
+                       p.z*surface.projection.z+surface.projection.w,p.z);
+        if(h+6324u<uint(data.length())) {
+            uint film=data[h+6324u];
+            if(film!=0u && h+film+23u<uint(data.length())) {
+                uint opt=data[h+film+23u];
+                uint j=h+film+opt+28u;
+                if(opt!=0u && j+1u<uint(data.length()))
+                    clip.xy+=2.0*p.z*uintBitsToFloat(uvec2(data[j],data[j+1u]));
+            }
+        }
+        gl_MeshVerticesEXT[lane].gl_Position=clip;
+        viewNormal[lane]=n;
+        texcoord[lane]=uv;
+        viewPosition[lane]=p;
+        motionKey[lane]=-1.;
+        pineFrame[lane]=kind;
+#ifdef AK_OBJECT_ID
+        uint key=data[at+11u]>>8u;
+        objectId[lane]=key>1u ? key-1u : 0u;
+#endif
+        plantAtlas[lane]=0u;
+        plantTint[lane]=color;
+        skyAccess[lane]=1.;
+        plantOptics[lane]=uvec2(0u);
+    }
+}

@@ -53,7 +53,9 @@ vec3 akLightBRDF(vec3 n, vec3 v, vec3 l, vec3 base, vec3 f0, float metallic, flo
 
 #ifdef AK_FOLIAGE
 float akLeafTransmission=0.;
-float akReceiverKind=0.;
+#ifdef AK_RAY
+float akFilteredSun=1.;
+#endif
 vec3 akLeafScatter(vec3 n,vec3 v,vec3 l,vec3 albedo,float ao) {
     float back=clamp(-dot(n,l),0.,1.);
     float forward=pow(max(dot(l,-v),0.),5.);
@@ -75,21 +77,29 @@ vec3 akRadiance(vec3 position, vec3 normal, vec3 albedo, float roughness, float 
     float alpha = r * r;
     float sun = 1.0;
 #ifndef AK_OPAQUE_GEOMETRY
-    if (lightHeader.w!=0u) {
+    float shadowWeight=akSunWeight(position);
+    if (lightHeader.w!=0u && shadowWeight>0.) {
         uint at = (lightHeader.w-1u)*16u;
         vec3 receiver=n;
 #ifdef AK_FOLIAGE
         if(akLeafTransmission>0. && dot(n,akRead4(at+4u).xyz)>0.) receiver=-n;
 #endif
 #ifdef AK_RAY
-        float kind=0.;
 #ifdef AK_FOLIAGE
-        kind=akReceiverKind;
+        if (akRayShadows()) {
+            sun=akFilteredSun;
+#else
+        if (akRayShadows()) {
+            sun=akSunQuery(position,receiver,-akRead4(at+4u).xyz,0.);
 #endif
-        if (akRayShadows()) sun=akSunQuery(position,receiver,-akRead4(at+4u).xyz,kind);
-        else
+            // A distant ridge can lie beyond the hardware query length.
+            // Min preserves contact shadows without multiplying occlusion.
+            if (sun>.001 && akWord(6327u)!=0u)
+                sun=min(sun,akSunVisibility(position,receiver,-akRead4(at+4u).xyz));
+        } else
 #endif
         sun = akSunVisibility(position,receiver,-akRead4(at+4u).xyz);
+        if (shadowWeight<1.) sun=mix(1.,sun,shadowWeight);
     }
 #endif
 #ifdef AK_CONTACT

@@ -16,12 +16,18 @@ native {
         library: Bool; library_page: USize;
         files: Buffer<AkForestSource>;
     }
+    record AkPaintRule repr(C) { enabled: Bool; low: F32; high: F32; minimum: F32; maximum: F32; }
     record AkLandStudio repr(C) {
+        paint_rules: Array<AkPaintRule,12>; paint_used: USize;
         forest: AkForestPanel;
         tree_slot: USize; grass_slot: USize; palette_fold: Bool;
         points: Buffer<AkGrovePoint>; tree: AkMesh; atlas: Buffer<U32>; image: Buffer<U32>; yaw: F32; display: USize; tree_id: USize;
         omitted: USize; history: Buffer<AkLandSnapshot>; cursor: USize; focused: Bool; copied: AkLandNode; category: USize;
+        dimensions: Array<F32,8>; height_auto: Bool; height_fit: Bool; elevation_min: F32; elevation_max: F32;
+        gully_size: F32; gully_start: F32;
         initialized: Bool; page: USize; values: Array<F32,17>; layer: USize; square: Bool; trees: Bool;
+        paint_filter: Bool; paint_low: F32; paint_high: F32; paint_min: F32; paint_max: F32;
+        paint_start: USize; paint_tab: USize; paint_map: USize; paint_pending: USize; paint_confirm: USize;
         nodes: Buffer<AkLandNode>; selected: USize; wire: USize; preview: AkLandMaps;
         owner: AkEntityId; revision: U64; pan_x: I32; pan_y: I32; zoom: F32;
         drag: USize; button: U32; x: I32; y: I32; old_x: I32; old_y: I32;
@@ -31,11 +37,64 @@ native {
         stamp_first: U64; stamp_last: U64;
     }
 
+    fn ak_paint_default() -> AkPaintRule { return AkPaintRule(false,-32768.0,32768.0,0.0,90.0); }
+
+    fn ak_paint_rule(s: &mut AkLandStudio, rule: AkPaintRule) -> Unit {
+        s.paint_filter = rule.enabled; s.paint_low = rule.low; s.paint_high = rule.high;
+        s.paint_min = rule.minimum; s.paint_max = rule.maximum;
+    }
+
+    fn ak_paint_select(s: &mut AkLandStudio, channel: USize) -> Unit {
+        if channel >= 12 { return; }
+        if s.layer < 12 {
+            s.paint_rules[s.layer] = AkPaintRule(s.paint_filter,s.paint_low,s.paint_high,s.paint_min,s.paint_max);
+        }
+        s.layer = channel; s.paint_confirm = 0; s.paint_map = 0;
+        let rule: AkPaintRule = s.paint_rules[channel];
+        ak_paint_rule(s,rule);
+    }
+
+    fn ak_paint_begin(s: &mut AkLandStudio) -> Unit {
+        s.paint_pending = 0; s.paint_start = 0; s.paint_tab = 0; s.paint_map = 0; s.paint_confirm = 0;
+        s.layer = 0; s.paint_used = 0;
+        for i in 0..12 { s.paint_rules[i] = ak_paint_default(); }
+        ak_paint_rule(s,ak_paint_default());
+    }
+
+    fn ak_paint_limit(s: &AkLandStudio, i: USize, n: F32) -> F32 {
+        if i == 0 { return ak_math_clamp(n,-32768.0,s.paint_high); }
+        if i == 1 { return ak_math_clamp(n,s.paint_low,32768.0); }
+        if i == 2 { return ak_math_clamp(n,0.0,s.paint_max); }
+        return ak_math_clamp(n,s.paint_min,90.0);
+    }
+
+    fn ak_paint_parameter(s: &mut AkLandStudio, i: USize, n: F32) -> Bool {
+        if !is_finite(n) || i >= 4 { return false; }
+        let v: F32 = ak_paint_limit(&*s,i,n);
+        if i == 0 { s.paint_low = v; }
+        if i == 1 { s.paint_high = v; }
+        if i == 2 { s.paint_min = v; }
+        if i == 3 { s.paint_max = v; }
+        s.paint_filter = true; s.paint_confirm = 0;
+        return true;
+    }
+
+    fn ak_land_size_limit(i: USize, n: F32) -> F32 {
+        let low: Array<F32,8> = array<Array<F32,8>>(1.0,4.0,0.01,-32768.0,-32768.0,1.0,0.05,15.0);
+        let high: Array<F32,8> = array<Array<F32,8>>(16384.0,4095.0,100.0,32768.0,32768.0,64.0,128.0,85.0);
+        if i >= 8 || !is_finite(n) { return 0.0; }
+        let v: F32 = ak_math_clamp(n,low[i],high[i]);
+        if i == 1 || i == 5 { return floor(v+0.5); }
+        return v;
+    }
+
     fn ak_land_init(s: &mut AkLandStudio) -> Unit {
         if s.initialized { return; }
         s.initialized = true;
+        s.dimensions = array<Array<F32,8>>(64.0,64.0,1.0,0.0,128.0,16.0,1.5,50.0);
+        s.height_auto = true; s.gully_size = 1.0;
         s.values = array<Array<F32,17>>(3.0,0.7,0.35,0.24,0.0,120.0,38.0,-32768.0,32768.0,0.65,1.35,64.0,64.0,10.0,17.0,0.0,0.0);
-        s.layer = 1; s.zoom = 1.0;
+        ak_paint_begin(s); s.zoom = 1.0;
     }
 
     fn ak_land_abort(s: &mut AkLandStudio) -> Unit {
@@ -43,6 +102,7 @@ native {
             s.nodes[s.selected-1].x = s.old_x; s.nodes[s.selected-1].y = s.old_y;
         }
         if s.drag == 3 { s.pan_x = s.old_x; s.pan_y = s.old_y; }
+        if s.drag == 6 { s.gully_size = s.gully_start; s.button = 0; }
         s.stroke = zero<AkTerrain>(); s.drag = 0; s.wire = 0; s.changed = false;
         for i in 0..len(&s.adjacent) { s.adjacent[i].stroke = zero<AkTerrain>(); }
         resize(&mut s.stamps,0); s.hover = zero<AkTerrainPoint>(); s.last = zero<AkTerrainPoint>();
@@ -1025,7 +1085,7 @@ native {
         }
         ak_land_checkpoint(s);
         let mut cells: USize = 31;
-        if s.page == 5 && s.base.cells != 0 { cells = s.base.cells; }
+        if s.page == 5 && s.base.cells != 0 { cells = s.base.cells; if cells > 256 { cells = 256; } }
         let seed: U32 = cast<U32>(s.values[14]);
         let cover: Bool = s.page == 5 && ak_cover_active(&s.nodes);
         let mut domain: AkVec3 = s.domain;

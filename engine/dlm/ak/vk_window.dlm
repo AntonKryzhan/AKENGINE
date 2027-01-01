@@ -207,6 +207,8 @@ native {
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut swap.frames[slot]);
         let mut camera: AkRasterCamera = view;
         camera.tangent_x = camera.tangent_y * cast<F32>(state.post.output.width) / cast<F32>(state.post.output.height);
+        state.mesh_cache.height = cast<USize>(state.size.height);
+        state.mesh_cache.quality = state.quality.level;
         let ahead: Bool = state.pending;
         let mut scene: AkVkScene = zero<AkVkScene>();
         let mut early: AkPerfDraw = zero<AkPerfDraw>();
@@ -224,10 +226,16 @@ native {
             if scene.status.result != 0 { return scene.status; }
             ak_prep_end(&mut early.prep,1,collect);
             let fence: U64 = ak_prof_draw_end(&mut early,5,collect);
-            let done: AkVkStatus = ak_vk_deferred_wait(api,state,1000000);
+            // Reuse the completed host work if the previous GPU frame
+            // finishes within one short, bounded wait.
+            let done: AkVkStatus = ak_vk_deferred_wait(api,state,12000000);
+            ak_prof_pacing(profile,serial,0,fence);
             ak_prof_end(profile,8,fence);
             if done.result != 0 {
-                if scene.resident_vertices != 0 { state.mesh_cache.ready = true; }
+                if scene.resident_vertices != 0 {
+                    state.mesh_cache.ready = true;
+                    ak_vk_return_packet(&mut state.mesh_cache,&mut scene);
+                }
                 return done;
             }
             if state.perf.serial != 0 { ak_prof_gpu(profile,&state.perf.gpu); }
@@ -265,9 +273,13 @@ native {
         let chain: &mut AkVkSwapchain = resource_get_mut(&mut swap.chain);
         let wait: U64 = ak_prof_draw_end(&mut state.perf,4,prep);
         let acquired: AkVkAcquiredImage = ak_vk_acquire(api,wsi,chain);
+        ak_prof_pacing(profile,serial,3,wait);
         if acquired.status.result == -1000001004 { swap.dirty = true; }
         if acquired.status.result != 0 && acquired.status.result != 1000001003 {
-            if ahead && scene.resident_vertices != 0 { state.mesh_cache.ready = true; }
+            if ahead && scene.resident_vertices != 0 {
+                state.mesh_cache.ready = true;
+                ak_vk_return_packet(&mut state.mesh_cache,&mut scene);
+            }
             return acquired.status;
         }
         // An error before submission leaves the acquire semaphore signaled
@@ -318,10 +330,12 @@ native {
                 m.images = m.images-shared.images; m.vk = m.vk-shared.vk;
                 m.local = m.local-shared.local; m.host = m.host-shared.host; m.blocks = m.blocks-shared.blocks;
             }
+            if ahead { m.prepared = state.perf.prep.ns[1]; }
             state.perf.memory = m;
         }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
         if sent.result != 0 { return sent; }
+        ak_vk_return_packet(&mut state.mesh_cache,&mut scene);
         swap.attempted = false;
         if first { ak_vk_cache_submitted(&mut swap.cache,&state.vt); }
         if slots == 2 {
@@ -332,6 +346,7 @@ native {
         }
         let present: U64 = ak_prof_clock(serial);
         let shown: AkVkStatus = ak_vk_present(wsi,device.present,chain.handle_,acquired.index,image.rendered);
+        ak_prof_pacing(profile,serial,4,present);
         ak_prof_draw_end(&mut state.perf,12,present);
         if serial != 0 && (shown.result == 0 || shown.result == 1000001003) { ak_prof_present(profile,os_monotonic_ns()); }
         if serial != 0 { ak_prof_draw(profile,&state.perf); }
@@ -366,6 +381,8 @@ native {
         library: &AkMeshLibrary, hybrid: Bool, layer: &AkUiLayer, profile: &mut AkProfile) -> AkVkStatus {
         let start: U64 = ak_prof_start(&*profile);
         let ready: AkVkStatus = ak_vk_window_poll(state,profile,false);
+        let current: U64 = ak_prof_serial(&*profile);
+        ak_prof_pacing(profile,current,0,start);
         ak_prof_end(profile,8,start);
         if ready.result != 0 {
             if (ready.result != 1 && ready.result != 2) || len(&state.swap) == 0 || camera.canvas ||

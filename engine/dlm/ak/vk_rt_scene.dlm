@@ -6,6 +6,7 @@ native {
         vertex: USize; index: USize; vertices: USize; primitives: USize;
         topology: U64; points: U64; dynamic_: Bool; wind: Bool; procedural: Bool; thin: Bool;
         source: USize; revision: U64;
+        boundary: USize; solid_first: Bool; capacity: USize;
     }
     // VkAccelerationStructureInstanceKHR, row-major object-to-cell transform.
     record AkRayInstance repr(C) { matrix: Array<F32,12>; custom: U32; flags: U32; reference: U64; }
@@ -14,10 +15,13 @@ native {
         first: USize; count: USize; effect: U32; rest: USize;
     }
     record AkRayPoseJob repr(C) { source: U32; time: U32; palette: U32; count: U32; dest: U32; }
+    record AkRayCoverage repr(C) { uniform_: U32; head: USize; }
+    record AkRayMask repr(C) { material: USize; first: USize; count: USize; next: USize; }
     record AkRayPacket repr(C) {
         tree_sections: USize; wind_instances: USize; wind_variants: USize;
         sections: Buffer<AkRaySection>;
         words: Buffer<U32>; shapes: Buffer<AkRayShape>; objects: Buffer<AkRayInstance>;
+        coverage: Buffer<AkRayCoverage>; masks: Buffer<AkRayMask>;
         images: Buffer<USize>; shared: Buffer<USize>; transforms: U64; content: U64;
         rest: Buffer<USize>; bends: Buffer<U32>; wind_base: USize; room: USize; clusters: USize;
     }
@@ -81,6 +85,13 @@ native {
             // A section stores the bucket index, so retain even the skipped
             // slots in the layout key. Meadow placement does not dirty the TLAS.
             if mesh.canopy.ground_cover { key = ak_sun_mix(key,U64(0x4D445739)); continue; }
+            let terrain: Bool = len(&batch.terrain) != 0 && len(&mesh.patches) != 0;
+            if terrain {
+                // One section per instance and patch. A change of view selects
+                // indices inside that layout and must not evict the whole BLAS pool.
+                key = ak_sun_mix(ak_sun_mix(key,U64(0x54455252)),cast<U64>(len(&group.objects)));
+                key = ak_sun_mix(ak_sun_mix(key,cast<U64>(len(&mesh.patches))),cast<U64>(len(&mesh.relief.vertices)));
+            }
             if mesh.canopy.key != 0 {
                 key = ak_sun_mix(ak_sun_mix(key,mesh.canopy.key),cast<U64>(bits(mesh.canopy.transmission)));
             }
@@ -154,6 +165,17 @@ native {
                 key = ak_sun_mix(key,(cast<U64>(bits(v.u)) << 32) | cast<U64>(bits(v.v)));
             }
             for j in 0..len(&mesh.indices) { key = ak_sun_mix(key,cast<U64>(mesh.indices[j])); }
+            if terrain {
+                for j in 0..len(&mesh.relief.vertices) {
+                    let v: AkMeshVertex = mesh.relief.vertices[j];
+                    key = ak_sun_vec(ak_sun_vec(key,v.position),v.normal);
+                    key = ak_sun_mix(key,(cast<U64>(bits(v.u)) << 32) | cast<U64>(bits(v.v)));
+                }
+                for j in 0..len(&mesh.relief.indices) { key = ak_sun_mix(key,cast<U64>(mesh.relief.indices[j])); }
+                for j in 0..len(&mesh.levels) {
+                    for k_ in 0..len(&mesh.levels[j].indices) { key = ak_sun_mix(key,cast<U64>(mesh.levels[j].indices[k_])); }
+                }
+            }
             if k.mesh == 8 || k.mesh == 9 { key = ak_sun_mix(key,cast<U64>(len(&mesh.rig.weights))); }
             if k.mesh == 9 && len(&mesh.levels) != 0 {
                 for j in 0..len(&mesh.levels[0].indices) { key = ak_sun_mix(key,cast<U64>(mesh.levels[0].indices[j])); }
@@ -190,7 +212,14 @@ native {
         packet.images[id] = at;
         ak_ray_extend(packet,at+2+n);
         packet.words[at] = cast<U32>(mip.width); packet.words[at+1] = cast<U32>(mip.height);
-        for j in 0..n { packet.words[at+2+j] = tex.pixels[mip.offset+j]; }
+        let mut filled: USize = 0;
+        for j in 0..n {
+            let rgba: U32 = tex.pixels[mip.offset+j];
+            packet.words[at+2+j] = rgba;
+            filled = filled+cast<USize>(rgba >> 31);
+        }
+        if filled == n { packet.coverage[id].uniform_ = 1; }
+        else if filled == 0 { packet.coverage[id].uniform_ = 2; }
         return at;
     }
 
@@ -212,11 +241,158 @@ native {
         packet.words[at+11] = bits(m.surface.roughness);
         packet.words[at+12] = bits(map.scale_u); packet.words[at+13] = bits(map.scale_v);
         packet.words[at+14] = bits(map.offset_u); packet.words[at+15] = bits(map.offset_v);
-        if map.clamp_ { packet.words[at+16] = 1; }
+        let mut mask: U32 = 0;
+        if color != 0 { mask = packet.coverage[map.index].uniform_ << 1; }
+        if map.clamp_ { mask = mask | 1; }
+        packet.words[at+16] = mask;
         packet.words[at+17] = m.maps.clamp_mask;
         packet.words[at+18] = 0;
         packet.words[at+19] = 0;
         return at;
+    }
+
+    fn ak_ray_solid(packet: &AkRayPacket, material: USize) -> Bool {
+        return packet.words[material+2] == 0 || (packet.words[material+16] >> 1) == 1;
+    }
+
+    // Group pending jobs by the actual mip stored in the ray buffer. All
+    // variants with the same UVs and index stream can share one map.
+    fn ak_ray_mask_job(packet: &mut AkRayPacket, m: USize, id: USize, first: USize, count: USize) -> Unit {
+        if packet.words[m+2] == 0 || packet.coverage[id].uniform_ != 0 || count == 0 { return; }
+        let next: USize = packet.coverage[id].head;
+        push(&mut packet.masks,AkRayMask(m,first,count,next));
+        packet.coverage[id].head = len(&packet.masks);
+    }
+
+    record AkRayAlpha repr(C) { width: USize; height: USize; sums: Buffer<U32>; }
+
+    // Binary summed area table with a one-texel repeat border. A bilinear
+    // combination cannot cross 127.5 if every tap is on the same side.
+    fn ak_ray_alpha(words: &Buffer<U32>, start: USize, alpha: &mut AkRayAlpha) -> Unit {
+        let w: USize = cast<USize>(words[start]);
+        let h: USize = cast<USize>(words[start+1]);
+        alpha.width = w; alpha.height = h;
+        let stride: USize = w+3;
+        resize(&mut alpha.sums,stride*(h+3));
+        for x in 0..stride { alpha.sums[x] = 0; }
+        for y in 0..h+2 {
+            alpha.sums[(y+1)*stride] = 0;
+            let row: USize = start+2+((y+h-1)%h)*w;
+            let mut sum: U32 = 0;
+            for x in 0..w+2 {
+                sum = sum+(words[row+(x+w-1)%w] >> 31);
+                let prev: USize = y*stride+x+1;
+                alpha.sums[prev+stride] = alpha.sums[prev]+sum;
+            }
+        }
+    }
+
+    // Return [first,last) in bordered texels. Keep the whole bilinear
+    // footprint, padded for FP32 interpolation, UV scale/offset and flips.
+    // Reject any wrap interval that cannot fit in the repeat border.
+    fn ak_ray_span(low: F32, high: F32, extent: USize, edge: Bool) -> U32 {
+        let n: F32 = cast<F32>(extent);
+        let mut shift: F32 = 0.0;
+        if !edge { shift = floor((low+high)*0.5); }
+        let mut a: F32 = floor((low-shift-0.0001)*n-0.5)+1.0;
+        let mut b: F32 = floor((high-shift+0.0001)*n-0.5)+3.0;
+        if edge {
+            a = ak_math_clamp(a,1.0,n);
+            b = ak_math_clamp(b,2.0,n+1.0);
+        } else if a < 0.0 || b > n+2.0 { return 0; }
+        return cast<U32>(a) | (cast<U32>(b) << 16);
+    }
+
+    fn ak_ray_footprint(alpha: &AkRayAlpha, a: AkVec3, b: AkVec3, c: AkVec3, edge: Bool) -> U32 {
+        let u: U32 = ak_ray_span(ak_raster_min(a.x,b.x,c.x),ak_raster_max(a.x,b.x,c.x),alpha.width,edge);
+        let v: U32 = ak_ray_span(ak_raster_min(a.y,b.y,c.y),ak_raster_max(a.y,b.y,c.y),alpha.height,edge);
+        if u == 0 || v == 0 { return 0; }
+        let x0: USize = cast<USize>(u & 65535); let x1: USize = cast<USize>(u >> 16);
+        let y0: USize = cast<USize>(v & 65535); let y1: USize = cast<USize>(v >> 16);
+        let top: USize = y0*(alpha.width+3); let bottom: USize = y1*(alpha.width+3);
+        let sum: U32 = (alpha.sums[bottom+x1]-alpha.sums[top+x1])-(alpha.sums[bottom+x0]-alpha.sums[top+x0]);
+        if sum == 0 { return 2; }
+        if sum == cast<U32>((x1-x0)*(y1-y0)) { return 1; }
+        return 0;
+    }
+
+    // Four edge segments form rows of 7,5,3,1 microtriangles. Pack two
+    // bits each in shader order: 0 exact test, 1 covered, 2 cut out.
+    fn ak_ray_mask_triangle(words: &Buffer<U32>, alpha: &AkRayAlpha, m: USize, tri: USize) -> U32 {
+        let edge: Bool = (words[m+16] & 1) != 0;
+        let index: USize = cast<USize>(words[m+1])+3*tri;
+        let su: F32 = from_bits<F32>(words[m+12]); let sv: F32 = from_bits<F32>(words[m+13]);
+        let ou: F32 = from_bits<F32>(words[m+14]); let ov: F32 = from_bits<F32>(words[m+15]);
+        if !(abs(su) <= 16.0 && abs(sv) <= 16.0 && abs(ou) <= 16.0 && abs(ov) <= 16.0) { return 0; }
+        let mut uv: Array<AkVec3,3> = zero<Array<AkVec3,3>>();
+        for i in 0..3 {
+            let at: USize = cast<USize>(words[m])+8*cast<USize>(words[index+i])+6;
+            if at+1 >= len(words) { return 0; }
+            let u: F32 = from_bits<F32>(words[at]); let v: F32 = from_bits<F32>(words[at+1]);
+            if !(abs(u) <= 16.0 && abs(v) <= 16.0 && abs(u*su) <= 16.0 && abs(v*sv) <= 16.0) { return 0; }
+            uv[i] = AkVec3(u*su+ou,1.0-(v*sv+ov),0.0);
+        }
+        let whole: U32 = ak_ray_footprint(alpha,uv[0],uv[1],uv[2],edge);
+        if whole != 0 { return whole*U32(0x55555555); }
+        let dx: AkVec3 = ak_geo_scale(ak_geo_subtract(uv[1],uv[0]),0.25);
+        let dy: AkVec3 = ak_geo_scale(ak_geo_subtract(uv[2],uv[0]),0.25);
+        let mut mask: U32 = 0;
+        for y in 0..4 {
+            let row: AkVec3 = ak_geo_add(uv[0],ak_geo_scale(dy,cast<F32>(y)));
+            for x in 0..(4-y) {
+                let a: AkVec3 = ak_geo_add(row,ak_geo_scale(dx,cast<F32>(x)));
+                let b: AkVec3 = ak_geo_add(a,dx); let c: AkVec3 = ak_geo_add(a,dy);
+                let shift: U32 = cast<U32>(2*(y*(8-y)+2*x));
+                mask = mask | (ak_ray_footprint(alpha,a,b,c,edge) << shift);
+                if x+y < 3 {
+                    mask = mask | (ak_ray_footprint(alpha,b,c,ak_geo_add(b,dy),edge) << (shift+2));
+                }
+            }
+        }
+        return mask;
+    }
+
+    // Append only after the mandatory payload. Bound scratch space to one
+    // mip and the extra SSBO and cold build work to one million triangles.
+    // If the device has no room, leave the original per-hit alpha test.
+    fn ak_ray_micromaps(packet: &mut AkRayPacket, limit: U64) -> Unit {
+        let mut budget: USize = 1048576;
+        let mut alpha: AkRayAlpha = zero<AkRayAlpha>();
+        for i in 0..len(&packet.coverage) {
+            let mut job: USize = packet.coverage[i].head;
+            if job == 0 { continue; }
+            let image: USize = packet.images[i];
+            if packet.words[image] > 1024 || packet.words[image+1] > 1024 { continue; }
+            let mut ready: Bool = false;
+            let mut last: AkRayMask = zero<AkRayMask>();
+            while job != 0 {
+                let item: AkRayMask = packet.masks[job-1];
+                job = item.next;
+                let m: USize = item.material;
+                let old: USize = last.material;
+                if old != 0 && last.first == item.first && last.count == item.count && packet.words[m+1] == packet.words[old+1] &&
+                    (packet.words[m+16] & 1) == (packet.words[old+16] & 1) {
+                    let mut same: Bool = true;
+                    for k in 12..16 { if packet.words[m+k] != packet.words[old+k] { same = false; } }
+                    if same { packet.words[m+16] = packet.words[old+16]; continue; }
+                }
+                let at: USize = len(&packet.words);
+                let end: USize = at+item.count;
+                if item.count > budget || end >= 0x80000000 || cast<U64>((end+3)/4)*16 > limit { continue; }
+                if !ready { ak_ray_alpha(&packet.words,image,&mut alpha); ready = true; }
+                budget = budget-item.count;
+                ak_ray_extend(packet,end);
+                let mut used: U32 = 0;
+                for k in 0..item.count {
+                    let mask: U32 = ak_ray_mask_triangle(&packet.words,&alpha,m,item.first+k);
+                    packet.words[at+k] = mask;
+                    used = used | mask;
+                }
+                if used == 0 { resize(&mut packet.words,at); }
+                else { packet.words[m+16] = (cast<U32>(at-item.first) << 1) | (packet.words[m+16] & 1); }
+                last = item;
+            }
+        }
     }
 
     fn ak_ray_vertices(words: &mut Buffer<U32>, vertex: USize, mesh: &AkMesh, effect: U32, size: F32, time: F64) -> U64 {
@@ -254,8 +430,153 @@ native {
             packet.words[index+j] = k;
             topology = ak_sun_mix(topology,cast<U64>(k));
         }
-        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false,false,0,0));
+        push(&mut packet.shapes,AkRayShape(vertex,index,n,count/3,topology,positions,dynamic_,false,false,false,0,0,0,false,0));
         return len(&packet.shapes)-1;
+    }
+
+    fn ak_ray_terrain_capacity(mesh: &AkMesh, p: &AkTerrainPatch) -> USize {
+        let mut n: USize = 0;
+        for j in p.begin_block..p.end_block {
+            let block: AkTerrainBlock = mesh.blocks[j];
+            if block.detail > block.count { n = n+block.detail; }
+            else { n = n+block.count; }
+        }
+        for l in 0..6 { if p.count[l] > n { n = p.count[l]; } }
+        return n/3;
+    }
+
+    fn ak_ray_terrain_revision(choice: AkTerrainChoice) -> U64 {
+        return ak_sun_mix(ak_sun_mix(1,cast<U64>(choice.level)),choice.detail);
+    }
+
+    // The hit descriptor and the acceleration structure point to the same
+    // index stream. Only the live prefix is submitted to the Vulkan build.
+    fn ak_ray_terrain_indices(packet: &mut AkRayPacket, mesh: &AkMesh, shape: &mut AkRayShape,
+        choice: AkTerrainChoice, hot: Bool) -> Bool {
+        if shape.source >= len(&mesh.patches) || choice.level >= 6 || choice.level > len(&mesh.levels) { return false; }
+        let p: &AkTerrainPatch = &mesh.patches[shape.source];
+        let start: USize = len(&packet.words);
+        let end: USize = start+shape.capacity*3;
+        ak_ray_extend(packet,end);
+        let mut at: USize = start;
+        let l: USize = choice.level;
+        if l != 0 || choice.detail == 0 {
+            let first: USize = p.first[l];
+            let n: USize = p.count[l];
+            if n > end-at { return false; }
+            if l == 0 {
+                if first+n > len(&mesh.indices) { return false; }
+                ak_vk_plant_copy(&mut packet.words,at,slice(&mesh.indices,first,n));
+            } else {
+                if first+n > len(&mesh.levels[l-1].indices) { return false; }
+                ak_vk_plant_copy(&mut packet.words,at,slice(&mesh.levels[l-1].indices,first,n));
+            }
+            at = at+n;
+        } else {
+            if p.end_block > p.begin_block+64 { return false; }
+            for j in p.begin_block..p.end_block {
+                let block: AkTerrainBlock = mesh.blocks[j];
+                if (choice.detail & (U64(1) << cast<U64>(j-p.begin_block))) != 0 {
+                    if block.detail == 0 || block.detail > end-at || block.fine+block.detail > len(&mesh.relief.indices) { return false; }
+                    ak_vk_plant_copy(&mut packet.words,at,slice(&mesh.relief.indices,block.fine,block.detail));
+                    at = at+block.detail;
+                } else {
+                    if block.count > end-at || block.first+block.count > len(&mesh.indices) { return false; }
+                    ak_vk_plant_copy(&mut packet.words,at,slice(&mesh.indices,block.first,block.count));
+                    at = at+block.count;
+                }
+            }
+        }
+        if at == start || (at-start)%3 != 0 { return false; }
+        let mut topology: U64 = cast<U64>(shape.vertices);
+        for i in start..at { topology = ak_sun_mix(topology,cast<U64>(packet.words[i])); }
+        shape.primitives = (at-start)/3;
+        shape.topology = topology;
+        shape.revision = ak_ray_terrain_revision(choice);
+        if hot { resize(&mut packet.words,at); }
+        return true;
+    }
+
+    fn ak_ray_terrain_pack(packet: &mut AkRayPacket, batch: &AkGpuCollector, b: USize,
+        lib: &AkMeshLibrary, first: USize, limit: U64) -> Bool {
+        let group: &AkGpuBucket = &batch.buckets[b];
+        let id: USize = group.binding.mesh;
+        let mesh: &AkMesh = &lib.meshes[id];
+        let material: AkMeshMaterial = lib.materials[group.binding.material];
+        let patches: USize = len(&mesh.patches);
+        if first+patches*len(&group.objects) > len(&batch.terrain) { return false; }
+        if ak_material_blends(material.surface) || material.surface.particle { return true; }
+        let n: USize = len(&mesh.vertices)+len(&mesh.relief.vertices);
+        let mut vertex: USize = len(&packet.words);
+        let mut points: U64 = 1;
+        if packet.shared[id] != 0 {
+            let shared: AkRayShape = packet.shapes[packet.shared[id]-1];
+            vertex = shared.vertex; points = shared.points;
+        } else {
+            if cast<U64>(vertex+8*n)*4 > limit { return false; }
+            ak_ray_extend(packet,vertex+8*n);
+            points = ak_ray_vertices(&mut packet.words,vertex,mesh,0,1.0,0.0);
+            for j in 0..len(&mesh.relief.vertices) {
+                let v: AkMeshVertex = mesh.relief.vertices[j];
+                let at: USize = vertex+8*(len(&mesh.vertices)+j);
+                ak_ray_vec(&mut packet.words,at,v.position);
+                ak_ray_vec(&mut packet.words,at+3,v.normal);
+                packet.words[at+6] = bits(v.u); packet.words[at+7] = bits(v.v);
+                points = ak_sun_vec(ak_sun_vec(points,v.position),v.normal);
+            }
+        }
+        for i in 0..len(&group.objects) {
+            let obj: AkGpuObject = group.objects[i];
+            if abs(obj.scale.x) < 0.0000001 || abs(obj.scale.y) < 0.0000001 || abs(obj.scale.z) < 0.0000001 { continue; }
+            for k in 0..patches {
+                let cap: USize = ak_ray_terrain_capacity(mesh,&mesh.patches[k]);
+                let index: USize = len(&packet.words);
+                if cap == 0 || cast<U64>(index+cap*3)*4 > limit { return false; }
+                let mut shape: AkRayShape = AkRayShape(vertex,index,n,0,0,points,true,false,false,false,k,0,0,false,cap);
+                if !ak_ray_terrain_indices(packet,mesh,&mut shape,batch.terrain[first+i*patches+k],false) { return false; }
+                let which: USize = len(&packet.shapes);
+                if packet.shared[id] == 0 { packet.shared[id] = which+1; }
+                push(&mut packet.shapes,shape);
+                // A primitive micromap would become stale on a topology change.
+                // Uniform coverage or exact per-hit UV testing remains valid.
+                let desc: USize = ak_ray_material(packet,shape,lib,material);
+                if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit { return false; }
+                let solid: Bool = ak_ray_solid(packet,desc);
+                let part: AkRaySection = AkRaySection(b,which,desc,solid,i,1,0,0);
+                push(&mut packet.sections,part);
+                ak_ray_instance(packet,obj,part);
+            }
+        }
+        return true;
+    }
+
+    // A moving eye need not move any world-space TLAS instance. Check patch
+    // selection even on stationary frames, appending only changed live indices.
+    fn ak_ray_terrain_update(packet: &mut AkRayPacket, copies: &mut Buffer<VkBufferCopy>,
+        sections: &Buffer<AkRaySection>, batch: &AkGpuCollector, lib: &AkMeshLibrary) -> Bool {
+        if len(&batch.terrain) == 0 { return true; }
+        let mut b: USize = 0;
+        let mut first: USize = 0;
+        for j in 0..len(sections) {
+            let part: AkRaySection = sections[j];
+            let mut shape: AkRayShape = packet.shapes[part.shape];
+            if shape.capacity == 0 { continue; }
+            while b < part.bucket {
+                let prev: &AkGpuBucket = &batch.buckets[b];
+                first = first+len(&prev.objects)*len(&lib.meshes[prev.binding.mesh].patches);
+                b = b+1;
+            }
+            let mesh: &AkMesh = &lib.meshes[batch.buckets[b].binding.mesh];
+            let cursor: USize = first+part.first*len(&mesh.patches)+shape.source;
+            if cursor >= len(&batch.terrain) { return false; }
+            let choice: AkTerrainChoice = batch.terrain[cursor];
+            if shape.revision == ak_ray_terrain_revision(choice) { continue; }
+            if !ak_ray_terrain_indices(packet,mesh,&mut shape,choice,true) { return false; }
+            packet.shapes[part.shape] = shape;
+            let offset: U64 = cast<U64>(shape.index)*4;
+            push(copies,VkBufferCopy(offset,offset,cast<U64>(shape.primitives)*12));
+        }
+        return true;
     }
 
     // Hot path. Keep vertex destinations and material offsets from the cold
@@ -429,7 +750,7 @@ native {
         let mut points: U64 = 1;
         if !ak_ray_boxes(packet,group,order,first,n,start,material.effect,&mut points) { return false; }
         let revision: U64 = ak_ray_revision(group,order,first,n);
-        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true,false,first,revision);
+        let shape: AkRayShape = AkRayShape(start,data_,n,n,U64(0xaabb0000)+cast<U64>(n),points,true,false,true,false,first,revision,0,false,0);
         let id: USize = len(&packet.shapes);
         push(&mut packet.shapes,shape);
         let desc: USize = ak_ray_material(packet,shape,lib,material);
@@ -554,6 +875,7 @@ native {
         ak_ray_extend(packet,table+count/3);
         let mut descriptor: USize = 0;
         let mut opaque: Bool = true;
+        let mut prefix: USize = 0; let mut suffix: USize = 0;
         for i in 0..len(&mesh.ranges) {
             let r: AkMeshRange = mesh.ranges[i];
             if r.count == 0 { continue; }
@@ -561,11 +883,26 @@ native {
             let material: USize = ak_ray_material(packet,geometry,lib,lib.materials[r.material]);
             if material/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit { return false; }
             if descriptor == 0 { descriptor = material; }
-            if packet.words[material+2] != 0 { opaque = false; }
-            if ak_ray_leaf(packet,mesh,shape,r.first,material) { opaque = false; }
+            ak_ray_mask_job(packet,material,lib.materials[r.material].texture.index,r.first/3,r.count/3);
+            let leaf: Bool = ak_ray_leaf(packet,mesh,shape,r.first,material);
+            if !leaf && ak_ray_solid(packet,material) {
+                if opaque { prefix = prefix+r.count/3; }
+                suffix = suffix+r.count/3;
+            } else { opaque = false; suffix = 0; }
             let at: USize = table+r.first/3;
             for k in 0..(r.count/3) { packet.words[at+k] = cast<U32>(material); }
             packet.tree_sections = packet.tree_sections+1;
+        }
+        // Expose the longest contiguous opaque end to hardware traversal.
+        // Preserve every index and the original triangle-to-material lookup.
+        // +17 low bits select texture clamp modes. Its upper bits restore
+        // the original primitive ID for geometry 1 in the query shaders.
+        if !opaque && (prefix != 0 || suffix != 0) && count/3 <= 0x0fffffff {
+            let mut boundary: USize = prefix;
+            if suffix > prefix { boundary = count/3-suffix; }
+            packet.shapes[shape].boundary = boundary;
+            packet.shapes[shape].solid_first = prefix >= suffix;
+            packet.words[descriptor+17] = (packet.words[descriptor+17] & 15) | (cast<U32>(boundary) << 4);
         }
         packet.words[descriptor+19] = cast<U32>(table);
         let part: AkRaySection = AkRaySection(b,shape,descriptor,opaque,0,0,0,0);
@@ -601,6 +938,7 @@ native {
         packet.words = buffer<U32>(4);
         for k in 0..4 { packet.words[k] = header[k]; }
         packet.images = buffer<USize>(len(&lib.textures));
+        packet.coverage = buffer<AkRayCoverage>(len(&lib.textures));
         packet.shared = buffer<USize>(len(&lib.meshes));
         if gpu_wind { packet.rest = buffer<USize>(len(&lib.meshes)+2); }
         // Terrain tint splits each species across material buckets. Decide
@@ -613,6 +951,7 @@ native {
         }
         let mut proxies: Buffer<AkMesh> = buffer<AkMesh>(2);
         let mut variants: Array<USize,514> = zero<Array<USize,514>>();
+        let mut terrain: USize = 0;
         for b in 0..len(&batch.buckets) {
             let bucket: &AkGpuBucket = &batch.buckets[b];
             let key: AkMeshBinding = bucket.binding;
@@ -621,6 +960,11 @@ native {
             // Its camera-facing, terrain-displaced vertices do not represent
             // world-space geometry before meadowTransform runs on the GPU.
             if mesh.canopy.ground_cover { continue; }
+            if len(&batch.terrain) != 0 && len(&mesh.patches) != 0 {
+                if !ak_ray_terrain_pack(packet,batch,b,lib,terrain,limit) { return AkVkStatus(-1003,"Vulkan terrain hit buffer range"); }
+                terrain = terrain+len(&bucket.objects)*len(&mesh.patches);
+                continue;
+            }
             let sections: Bool = key.material == 0 && len(&mesh.ranges) != 0;
             let mut parts: USize = 1;
             if sections { parts = len(&mesh.ranges); }
@@ -726,13 +1070,15 @@ native {
                         else {
                             let geometry: AkRayShape = packet.shapes[shape];
                             desc = ak_ray_material(packet,geometry,lib,m);
+                            ak_ray_mask_job(packet,desc,m.texture.index,0,geometry.primitives);
                             if stand || cover { materials[phase] = desc; }
                         }
                         if desc/4 > 0xffffff || cast<U64>(len(&packet.words))*4 > limit {
                             return AkVkStatus(-1003,"Vulkan ray hit buffer range");
                         }
                         let leaf: Bool = sections && ak_ray_leaf(packet,mesh,shape,range.first,desc);
-                        push(&mut packet.sections,AkRaySection(b,shape,desc,!leaf && packet.words[desc+2] == 0,i,0,m.effect,rest));
+                        let solid: Bool = !leaf && ak_ray_solid(packet,desc);
+                        push(&mut packet.sections,AkRaySection(b,shape,desc,solid,i,0,m.effect,rest));
                     }
                     if wind || len(&batch.poses) != 0 {
                         let at: USize = len(&packet.sections)-1;
@@ -751,6 +1097,7 @@ native {
             for i in 0..len(&packet.bends) { packet.words[at+i] = packet.bends[i]; }
         }
         if cast<U64>((len(&packet.words)+3)/4)*16 > limit { return AkVkStatus(-1003,"Vulkan ray hit buffer range"); }
+        ak_ray_micromaps(packet,limit);
         let mut hash: U64 = cast<U64>(len(&packet.words));
         for i in 4..len(&packet.words) { hash = ak_sun_mix(hash,cast<U64>(packet.words[i])); }
         packet.content = hash;

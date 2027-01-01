@@ -55,7 +55,7 @@ native {
             let key: AkSettingsRange = ak_settings_trim(raw,start,eq);
             if at < len(raw) { at = at+1; }
             if key.count >= 9 && ak_text_equal(slice(&raw,key.at,9),utf8_bytes("graphics.")) &&
-                ak_graphics_index(slice(&raw,key.at+9,key.count-9)) < 53 { continue; }
+                ak_graphics_index(slice(&raw,key.at+9,key.count-9)) < 56 { continue; }
             ak_text_append(&mut out,slice(&raw,start,at-start));
         }
         if len(&out) == 0 { ak_text_append(&mut out,utf8_bytes("AKSETTINGS 1\n")); }
@@ -130,6 +130,22 @@ native {
         return true;
     }
 
+    // Buttons visit common distances. Direct input retains every whole metre.
+    fn ak_graphics_distance(v: U32, up: Bool) -> U32 {
+        let stops: Array<U32,36> = array<Array<U32,36>>(
+            0,16,32,48,64,96,128,192,256,384,512,768,1000,1024,1500,2000,2048,3000,
+            4000,4096,6000,8000,8192,12000,16000,16384,24000,32000,32768,64000,
+            125000,250000,500000,1000000,2000000,4000000);
+        let mut prev: U32 = 0;
+        for j in 0..36 {
+            if up && stops[j] > v { return stops[j]; }
+            if !up && stops[j] >= v { return prev; }
+            prev = stops[j];
+        }
+        if up { return 8000000; }
+        return prev;
+    }
+
     fn ak_graphics_change(g: &mut AkGraphics, i: USize, up: Bool) -> Unit {
         let r: AkGraphicsRange = ak_graphics_range(i);
         let v: U32 = g.values[i];
@@ -139,8 +155,9 @@ native {
             if up { n = (v+1)%(r.high+1); }
             else { n = (v+r.high)%(r.high+1); }
         }
+        if i == 55 || (i == 53 && (v > 64 || (up && v == 64))) { n = ak_graphics_distance(v,up); }
         if i == 22 { n = v/2; if up { n = v*2; } }
-        if i == 7 && v == 801 && !up { n = 800; }
+        if (i == 7 || i == 54) && v == 801 && !up { n = 800; }
         if i == 11 && n < 15 { n = 0; if up { n = 15; } }
         if i == 48 && n < 25 { n = 0; if up { n = 25; } }
         if n < r.low { n = r.low; }

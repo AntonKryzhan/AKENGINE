@@ -307,19 +307,27 @@ native {
         return index;
     }
 
-    fn ak_residency_map(job: &AkStreamJob, entry: USize) -> Buffer<U8> {
-        let reference: &Buffer<U8> = &job.decoded.materials.entries[entry].texture;
-        return ak_model_reference(slice(&job.path,0,len(&job.path)),slice(reference,0,len(reference)));
+    fn ak_residency_map(job: &AkStreamJob, entry: USize, slot: USize) -> Buffer<U8> {
+        let m: &AkMtlEntry = &job.decoded.materials.entries[entry];
+        let owner: Slice<U8> = slice(&job.path,0,len(&job.path));
+        if slot == 1 { return ak_model_reference(owner,slice(&m.normal,0,len(&m.normal))); }
+        if slot == 2 { return ak_model_reference(owner,slice(&m.orm,0,len(&m.orm))); }
+        return ak_model_reference(owner,slice(&m.texture,0,len(&m.texture)));
     }
 
     fn ak_residency_material(state: &mut AkResidency, source: &AkAssetSource, demand: AkCellDemand,
         file: USize, entry: USize) -> USize {
-        let mut texture: USize = 0;
-        if len(&state.stream.jobs[file].decoded.materials.entries[entry].texture) != 0 {
-            let logical: Buffer<U8> = ak_residency_map(&state.stream.jobs[file],entry);
-            texture = ak_residency_texture(state,source,demand,slice(&logical,0,len(&logical)));
-            if texture == 0 { return 0; }
+        let mut images: Array<USize,3> = zero<Array<USize,3>>();
+        let kinds: Array<U32,3> = array<Array<U32,3>>(2,0xc0000002,0x80000002);
+        let mut loaded: Bool = true;
+        for i in 0..3 {
+            let m: &AkMtlEntry = &state.stream.jobs[file].decoded.materials.entries[entry];
+            if (i == 0 && len(&m.texture) == 0) || (i == 1 && len(&m.normal) == 0) || (i == 2 && len(&m.orm) == 0) { continue; }
+            let logical: Buffer<U8> = ak_residency_map(&state.stream.jobs[file],entry,i);
+            images[i] = ak_residency_texture_mode(state,source,demand,slice(&logical,0,len(&logical)),kinds[i]);
+            if images[i] == 0 { loaded = false; }
         }
+        if !loaded { return 0; }
         if !demand.draw { return 1; }
         if state.links[file].index == 0 {
             state.links[file].index = len(&state.library.materials);
@@ -327,7 +335,10 @@ native {
             for i in 0..len(&materials.entries) { push(&mut state.library.materials,materials.entries[i].value); }
         }
         let index: USize = state.links[file].index+entry;
-        state.library.materials[index].texture.index = texture;
+        state.library.materials[index].texture.index = images[0];
+        state.library.materials[index].maps.images[0] = images[1];
+        state.library.materials[index].maps.images[1] = images[2];
+        state.library.materials[index].maps.images[2] = images[2];
         return index;
     }
 
@@ -696,8 +707,12 @@ native {
         let forest: Bool = ak_forest_update(&mut state.forest,world,camera,state.grid.dirty);
         let moved: Bool = ak_partition_update(&mut state.grid,camera,state.stream.frame) || forest;
         if moved { state.pressure = false; }
-        let changed: Bool = completed || moved || state.refresh;
-        state.refresh = false;
+        // Coalesce partial completions only while synchronously opening a
+        // scene. Interactive frames still publish ready objects immediately.
+        let defer_bind: Bool = wait && !moved && state.waiting && state.stream.stats.in_flight != 0 &&
+            (completed || state.refresh);
+        let changed: Bool = !defer_bind && (completed || moved || state.refresh);
+        state.refresh = defer_bind;
         state.textures_changed = false;
         if changed { ak_residency_bind(state,source,world); }
         if state.issue.status != 0 { return false; }

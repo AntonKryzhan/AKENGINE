@@ -231,7 +231,7 @@ native {
         ak_ink_center(c,r,slice(&text,0,len(&text)),12,color);
     }
 
-    fn ak_tex_detail(c: &mut AkCanvas, t: &AkTexGen, p: AkTexShelf, id: USize, can_apply: Bool) -> Unit {
+    fn ak_tex_detail(c: &mut AkCanvas, t: &AkTexGen, p: AkTexShelf, id: USize, can_apply: Bool, layer: USize) -> Unit {
         let d: AkRect = p.detail;
         let name: Buffer<U8> = ak_tex_library_name(t,id);
         ak_tex_caption(c,AkRect(d.x+5,d.y+4,d.w-40,36),&name,14);
@@ -269,11 +269,11 @@ native {
             ak_ink_center(c,AkRect(d.x,hint,d.w,p.open.y-hint),utf8_bytes(help),12,0xffb4c7d6);
         }
         ak_tex_badge(c,p.open,"Open graph",false);
-        if can_apply { ak_tex_badge(c,p.apply,"Apply PBR",true); }
+        if can_apply { ak_tex_badge(c,p.apply,ak_paint_tex_label(layer),true); }
         else { ak_ink_center(c,p.apply,utf8_bytes("Select mesh"),13,0xff91a4b5); }
     }
 
-    fn ak_tex_browser_draw(c: &mut AkCanvas, t: &mut AkTexGen, v: AkRect, can_apply: Bool) -> Unit {
+    fn ak_tex_browser_draw(c: &mut AkCanvas, t: &mut AkTexGen, v: AkRect, can_apply: Bool, layer: USize) -> Unit {
         let p: AkTexShelf = ak_tex_shelf(&*t,v);
         let choice: USize = ak_tex_choice(&*t);
         if choice != 0 && ak_tex_has_tile(&*t,choice-1) {
@@ -336,7 +336,7 @@ native {
                 ak_chrome_box(c,p.track,0xff1e2b38);
                 ak_chrome_box(c,p.thumb,0xff66859e);
             }
-            ak_tex_detail(c,&*t,p,choice-1,can_apply);
+            ak_tex_detail(c,&*t,p,choice-1,can_apply,layer);
         }
         let mut text: Utf8 = "Click to preview   /   Enter opens graph   /   Esc back";
         if p.open.y-p.key.y < 44 && choice != 0 {
@@ -427,7 +427,21 @@ native {
     }
 
     fn ak_tex_browser_pointer(app: &mut AkEditor, v: AkRect, x: I32, y: I32, type_: U64, button: U64) -> Bool {
-        let can_apply: Bool = type_ == 2 && button == 1 && ak_mat_visible(&*app);
+        let layer: USize = ak_paint_tex_target(&*app);
+        let can_apply: Bool = type_ == 2 && button == 1 && layer == 0 && ak_mat_visible(&*app);
+        if type_ == 2 && button == 1 && layer != 0 && v.w >= 630 && v.h >= 340 &&
+            app.tex.browser.capture == 0 && !app.tex.browser.menu {
+            let layout: AkTexShelf = ak_tex_shelf(&app.tex,v);
+            let id: USize = ak_tex_choice(&app.tex);
+            if id != 0 && ak_rect_hit(layout.apply,x,y) {
+                ak_editor_reset_message(app);
+                let ok: Bool = ak_paint_tex_apply(app,id);
+                app.tex.browser.error = false; app.tex.browser.apply_error = !ok;
+                app.tex.browser.applied = id;
+                if ok { app.tex.open = false; app.tex.browser.applied = 0; }
+                return true;
+            }
+        }
         let t: &mut AkTexGen = &mut app.tex;
         if v.w < 630 || v.h < 340 { t.browser.capture = 0; return false; }
         if t.browser.capture == 0 && type_ == 4 {

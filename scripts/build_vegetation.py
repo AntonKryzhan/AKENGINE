@@ -49,11 +49,27 @@ def html(source):
         window.akPack=()=>e(false);
         window.akRestore=async h=>{
             await xQ();
-            const lod={profile:h.profile,count:h.levels.length,system:"none",
-                collision:h.capsules.some(c=>c.part!=="trunk")?"branches":h.capsules.length?"trunk":"none"};
-            await z$(DR(h.akProject||{...h.recipe,kind:"treegen-plant",version:1,lod}));
-            const {strength,direction,speed,flutter,flutterHz}=h.wind;
-            await window.treeGenStudio.call("treegen_wind",{enabled:strength>0,strength,direction,speed,flutter,flutterHz});
+            if(!h.recipe || h.akMeadow || !Array.isArray(h.levels) || !h.levels.length)
+                throw Error("Expected a single TreeGen model");
+            const caps=h.capsules||[];
+            const lod={profile:h.profile??"full",count:h.levels.length,system:"none",
+                thresholds:h.levels.slice(1).map(l=>Math.round(l.below*1e6)/1e4),
+                collision:caps.some(c=>c.part!=="trunk")?"branches":caps.length?"trunk":"none"};
+            const project=DR(h.akProject??{...h.recipe,kind:"treegen-plant",version:1,lod});
+            if(project.kind!=="treegen-plant") throw Error("Expected a TreeGen plant");
+            // Studio handles generator errors by reverting VZ to the last built plant.
+            // Never enable export if that plant is the startup preset.
+            const opening=z$(project), requested=VZ, generation=yQ;
+            await opening;
+            if(generation!==yQ || requested!==VZ || !RZ ||
+                RZ.recipe.species!==project.species || RZ.recipe.seed!==project.seed)
+                throw Error("Model build failed or was superseded");
+            eQ.length=tQ.length=0;
+            d$();
+            const {strength=.78,direction=0,speed=1,flutter=1,flutterHz=0}=h.wind||{};
+            const wind={strength,direction,speed,flutter,flutterHz};
+            if(v0(VZ)) Object.assign(LZ,wind);
+            else await window.treeGenStudio.call("treegen_wind",{enabled:strength>0,...wind});
         };
     }""" + source[end:]
     replace('<meta charset="utf-8" />', """<meta charset="utf-8" />

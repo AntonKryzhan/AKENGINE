@@ -4,6 +4,7 @@ import ak.visibility
 
 native {
     record AkMeshSubset repr(C) { filtered: Bool; data_: AkMesh; }
+    record AkMeshOrder repr(C) { indices: Buffer<U32>; meshlets: Buffer<AkMeshlet>; original: Bool; prepared: Bool; }
     record AkVertexCache repr(C) { stamp: USize; events: Buffer<USize>; }
 
     fn ak_mesh_validate(mesh: &AkMesh, materials: USize) -> Bool {
@@ -290,7 +291,29 @@ native {
         }
     }
 
+    fn ak_stream_choose_order(mesh: &mut AkMesh, order: &mut AkMeshOrder, original: Bool) -> Unit {
+        // Materials are bound after geometry import. Every LOD uses the
+        // same section order but the library slots are local to this load.
+        for level in 0..len(&mesh.levels) {
+            if len(&mesh.levels[level].ranges) != len(&mesh.ranges) { continue; }
+            for j in 0..len(&mesh.ranges) { mesh.levels[level].ranges[j].material = mesh.ranges[j].material; }
+        }
+        if original == order.original || len(&order.indices) == 0 { return; }
+        let indices: Buffer<U32> = move mesh.indices;
+        let clusters: Buffer<AkMeshlet> = move mesh.meshlets;
+        mesh.indices = move order.indices;
+        mesh.meshlets = move order.meshlets;
+        order.indices = move indices;
+        order.meshlets = move clusters;
+        order.original = original;
+    }
+
     fn ak_mesh_prepare(library: &mut AkMeshLibrary) -> Bool {
+        let mut orders: Buffer<AkMeshOrder> = buffer<AkMeshOrder>(0);
+        return ak_mesh_prepare_orders(library,&mut orders);
+    }
+
+    fn ak_mesh_prepare_orders(library: &mut AkMeshLibrary, orders: &mut Buffer<AkMeshOrder>) -> Bool {
         let count: USize = len(&library.meshes);
         let material_count: USize = len(&library.materials);
         let mut ordered: Buffer<U8> = buffer<U8>(count);
@@ -307,6 +330,10 @@ native {
             }
         }
         for i in 1..count {
+            if i < len(orders) && (*orders)[i].prepared {
+                ak_stream_choose_order(&mut library.meshes[i],&mut (*orders)[i],ordered[i] != 0);
+                continue;
+            }
             // Terrain already owns spatial index ranges and shared grid IDs.
             if len(&library.meshes[i].rig.weights) != 0 || len(&library.meshes[i].patches) != 0 { continue; }
             if library.meshes[i].canopy.key != 0 { ak_mesh_partition(&mut library.meshes[i]); continue; }

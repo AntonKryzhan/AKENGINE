@@ -16,6 +16,7 @@ native {
         decoded: AkDecodedAsset; ready: Bool; status: I32; error_at: USize;
     }
     record AkStreaming repr(C) {
+        publications: Buffer<AkImportWrite>; publication_bytes: USize;
         workers: Buffer<Executor>; manager: AkResourceManager; jobs: Buffer<AkStreamJob>;
         buckets: Buffer<USize>; free_head: USize; order: Buffer<USize>;
         budget: AkStreamingBudget; stats: AkStreamingStats; frame: U64; runnable: Bool; overrides: Bool;
@@ -74,7 +75,10 @@ native {
         }
         // glTF external images use the same path checks, package verification,
         // IO budget, worker pool and deferred eviction as ordinary texture jobs.
-        if job.kind == 0x40000002 { job.transfer.options = ak_texture_side(source,path); }
+        if job.kind == 0x40000002 {
+            job.transfer.options = ak_texture_side(source,path);
+            job.transfer.logical = ak_text_copy(path);
+        }
         if job.kind == 2 || job.kind == 0x80000002 || job.kind == 0xc0000002 {
             job.transfer.options = ak_texture_side(source,path);
             job.transfer.format = ak_stream_format(path);
@@ -199,13 +203,39 @@ native {
         stream.free_head = at+1;
     }
 
+    // Recently hidden models can be retained in O(1) by their existing
+    // handle. They count against the normal residency budget throughout.
+    fn ak_stream_retire(stream: &mut AkStreaming, id: AkResourceHandle, kind: U32) -> Unit {
+        if !ak_resource_destroy(&mut stream.manager,id,stream.frame) { return; }
+        if kind != 1 && kind != 0x40000002 && kind != 2 && kind != 0x80000002 && kind != 0xc0000002 { return; }
+        let mut reserve: U64 = stream.budget.resident/8;
+        if reserve > 134217728 { reserve = 134217728; }
+        if stream.manager.stats.pending_bytes > reserve || stream.manager.stats.bytes > stream.budget.resident { return; }
+        let slot: &mut AkResourceSlot = &mut stream.manager.slots[cast<USize>(id.index)-1];
+        if slot.desc.size >= 65536 && stream.manager.lag < 90 {
+            slot.release_after = saturating_add(stream.frame,U64(90));
+        }
+    }
+
+    // A new allocation takes precedence over reuse. Never shorten the
+    // original frames-in-flight guard or free an active generation.
+    fn ak_stream_pressure(manager: &mut AkResourceManager) -> Unit {
+        for i in 0..len(&manager.deferred) {
+            let id: AkResourceHandle = manager.deferred[i];
+            let slot: &mut AkResourceSlot = &mut manager.slots[cast<USize>(id.index)-1];
+            let safe: U64 = saturating_add(slot.requested,manager.lag);
+            if slot.release_after > safe { slot.release_after = safe; }
+        }
+    }
+
     fn ak_stream_sweep(stream: &mut AkStreaming) -> Unit {
         let count: USize = len(&stream.jobs);
         for i in 0..count {
             if len(&stream.jobs[i].path) == 0 || stream.jobs[i].refs != 0 || len(&stream.jobs[i].flight) != 0 { continue; }
             let handle_: AkResourceHandle = stream.jobs[i].handle_;
             if stream.jobs[i].ready && ak_resource_resident(&stream.manager,handle_) {
-                ak_resource_destroy(&mut stream.manager,handle_,stream.frame);
+                let kind: U32 = stream.jobs[i].kind;
+                ak_stream_retire(stream,handle_,kind);
                 continue;
             }
             if !stream.jobs[i].ready && stream.jobs[i].status == 0 { stream.stats.cancelled = stream.stats.cancelled+1; }
@@ -269,6 +299,7 @@ native {
         if cast<U64>(job.transfer.done) < job.transfer.size { return false; }
         let other: U64 = manager.stats.bytes-manager.slots[cast<USize>(job.handle_.index)-1].desc.size;
         if !ak_stream_fits(budget,other,result.resident,job.priority) {
+            ak_stream_pressure(manager);
             ak_resource_release(manager,job.handle_);
             job.handle_ = zero<AkResourceHandle>();
             job.transfer.bytes = buffer<U8>(0);
@@ -282,6 +313,7 @@ native {
                 ak_stream_fail(job,manager,stats,-22,0);
                 return true;
             }
+            ak_import_commit(&result.pending);
             job.decoded = move result.decoded;
         } else {
             let allocation: AkAllocation = manager.slots[cast<USize>(job.handle_.index)-1].allocation;
@@ -293,16 +325,38 @@ native {
         return true;
     }
 
+    fn ak_stream_take_pending(result: &mut AkStreamResult) -> AkImportWrite {
+        return move result.pending;
+    }
+
     fn ak_stream_poll(stream: &mut AkStreaming, wait: Bool) -> Bool {
         stream.frame = saturating_add(stream.frame,U64(1));
         let mut changed: Bool = false;
+        // Limit interactive cache publication to one completed model per poll.
+        while len(&stream.publications) != 0 {
+            let at: USize = len(&stream.publications)-1;
+            ak_import_commit(&stream.publications[at]);
+            stream.publication_bytes = stream.publication_bytes-len(&stream.publications[at].bytes);
+            resize(&mut stream.publications,at);
+            if !wait { break; }
+        }
         let mut collected: Bool = ak_resource_collect(&mut stream.manager,stream.frame) != 0;
         if stream.stats.in_flight != 0 {
+            // Drain any finished requests before waiting. A slow mesh decode
+            // must not leave all other worker lanes idle at a batch barrier.
+            if wait {
+                let mut first: USize = len(&stream.jobs);
+                for i in 0..len(&stream.jobs) {
+                    if len(&stream.jobs[i].flight) == 0 { continue; }
+                    if task_status(&stream.jobs[i].flight[0].task) >= 2 { first = len(&stream.jobs); break; }
+                    if first == len(&stream.jobs) { first = i; }
+                }
+                if first < len(&stream.jobs) { task_wait(&stream.jobs[first].flight[0].task,4294967295); }
+            }
             for i in 0..len(&stream.jobs) {
                 let job: &mut AkStreamJob = &mut stream.jobs[i];
                 if len(&job.flight) == 0 { continue; }
-                let mut status: U32 = task_status(&job.flight[0].task);
-                if wait && status < 2 { status = task_wait(&job.flight[0].task,4294967295); }
+                let status: U32 = task_status(&job.flight[0].task);
                 if status < 2 { continue; }
                 let mut result: AkStreamResult = zero<AkStreamResult>();
                 if status != 2 || !try_receive(&job.flight[0].result,&mut result) { result.status = -23; }
@@ -313,6 +367,13 @@ native {
                     stream.stats.read = saturating_add(stream.stats.read,cast<U64>(result.read));
                     collected = true;
                     continue;
+                }
+                if !wait && len(&result.pending.bytes) != 0 {
+                    let entry: AkImportWrite = ak_stream_take_pending(&mut result);
+                    if job.kind == 1 && !entry.tree && len(&entry.bytes) <= 67108864-stream.publication_bytes {
+                        stream.publication_bytes = stream.publication_bytes+len(&entry.bytes);
+                        push(&mut stream.publications,move entry);
+                    }
                 }
                 if ak_stream_finish(job,&mut stream.manager,stream.budget,&mut stream.stats,move result) { changed = true; }
             }
@@ -382,6 +443,7 @@ native {
                         let mut needed: U64 = size;
                         if job.required > needed { needed = job.required; }
                         if !ak_stream_fits(budget,stream.manager.stats.bytes,needed,lane) {
+                            ak_stream_pressure(&mut stream.manager);
                             stream.stats.blocked = stream.stats.blocked+1;
                             continue;
                         }

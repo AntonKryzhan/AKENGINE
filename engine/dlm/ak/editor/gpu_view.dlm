@@ -149,7 +149,8 @@ native {
             ak_screen_detach(&session.screens,session.device,session.idle);
             session.frames = buffer<Resource<AkVkDeferredFrame,ak_vk_deferred_finish>>(0);
         }
-        if len(&session.frames) == 0 {
+        let built: Bool = len(&session.frames) == 0;
+        if built {
             let mut owner: Resource<AkVkDeferredFrame,ak_vk_deferred_finish> = ak_vk_deferred_owner(api,device,size,source.reversed_z,0);
             {
                 let fresh: &mut AkVkDeferredFrame = resource_get_mut(&mut owner);
@@ -166,15 +167,21 @@ native {
             gpu.builds = gpu.builds+1;
         }
         let state: &mut AkVkDeferredFrame = resource_get_mut(&mut session.frames[0]);
-        let post: AkVkStatus = ak_vk_deferred_post(api,device,state,library,world.post,session.generation != library.generation);
+        // A plant stroke can append material tints while keeping the terrain and meshes resident.
+        let generation: Bool = session.generation != library.generation;
+        let sets: Bool = !state.canvas && len(&state.sets) != len(&library.materials);
+        let reload: Bool = generation || sets;
+        let post_start: U64 = ak_prof_clock(output.perf.serial);
+        let post: AkVkStatus = ak_vk_deferred_post(api,device,state,library,world.post,reload);
         if post.result != 0 { return post; }
-        if session.generation != library.generation || state.pick.enabled != pick {
+        let material_start: U64 = ak_prof_clock(output.perf.serial);
+        if generation || state.pick.enabled != pick {
             state.akari.history.frame = 0;
             state.post.clock.history.frame = 0;
             state.akari.volume = zero<AkAkariVolume>();
             state.probes.cache = zero<AkProbeCache>();
         }
-        if session.generation != library.generation {
+        if reload {
             let refreshed: AkVkStatus = ak_vk_deferred_textures(api,device,state,library);
             if refreshed.result != 0 { return refreshed; }
             session.generation = library.generation;
@@ -182,9 +189,20 @@ native {
         state.pick.enabled = pick;
         state.post.settings = world.post;
         let start: U64 = ak_prof_draw_end(&mut output.perf,15,startup);
+        // Subdivide Vulkan setup in the F3 trace without counting it twice.
+        if start != 0 {
+            output.perf.prep.vk_built = built;
+            output.perf.prep.vk_generation = generation;
+            output.perf.prep.vk_sets = sets;
+            output.perf.prep.vk_frame_ns = saturating_sub(post_start,startup);
+            output.perf.prep.vk_post_ns = saturating_sub(material_start,post_start);
+            output.perf.prep.vk_material_ns = saturating_sub(start,material_start);
+        }
         let camera: AkRasterCamera = ak_film_begin(&mut state.post.clock,world,source,cast<USize>(state.size.width),
             cast<USize>(state.size.height),library.canvas_time);
         let mut mark: U64 = ak_prep_end(&mut output.perf.prep,0,start);
+        state.mesh_cache.height = cast<USize>(state.size.height);
+        state.mesh_cache.quality = state.quality.level;
         state.mesh_cache.ray_shadows = state.rt.active && (library.policy.rays & 1) != 0;
         let mut scene: AkVkScene = ak_vk_collect_scene(world,camera,library,true,true,&mut state.mesh_cache);
         mark = ak_prep_end(&mut output.perf.prep,1,mark);
@@ -193,8 +211,10 @@ native {
         mark = ak_prep_end(&mut output.perf.prep,2,mark);
         mark = ak_probe_pack_timed(&mut scene.gpu.words,&mut state.probes.cache,world,camera,library,state.quality.level,
             &mut output.perf.prep,mark);
+        // Game also runs on the interactive viewport. Turning off picking
+        // must not force a cold lighting volume to build on the UI thread.
         mark = ak_vk_akari_timed(&mut scene.gpu.words,world,camera,library,state.size,&mut state.akari.volume,&mut state.akari.history,
-            q,pick && state.pick.preview,&mut output.perf.prep,mark);
+            q,state.pick.preview,&mut output.perf.prep,mark);
         if ak_film_active(world.post) {
             ak_vk_film_pack(&mut scene.gpu.words,world,&state.post.clock);
             ak_vk_fsr_pack(&mut scene.gpu.words,&state.post);
@@ -218,6 +238,7 @@ native {
             let result: AkVkStatus = ak_vk_deferred_capture(api,device,state,output,&scene,&order,&plan,camera,library);
             if result.result != 0 { return result; }
         }
+        ak_vk_return_packet(&mut state.mesh_cache,&mut scene);
         gpu.refine = state.sun.refine || (state.vt.active && state.vt.refine);
         let gi: AkPerfRtGi = state.indirect.stats;
         if gi.bytes != 0 && gi.history < 4 && gi.history+1 < gi.limit { gpu.refine = true; }

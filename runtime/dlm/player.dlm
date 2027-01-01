@@ -652,10 +652,7 @@ native {
     fn ak_player_settings_path(args: &AkPlayerArgs) -> Buffer<U8> {
         if len(&args.settings) != 0 { return ak_text_copy(slice(&args.settings,0,len(&args.settings))); }
         if len(&args.package_) != 0 { return buffer<U8>(0); }
-        let scene: Slice<U8> = slice(&args.scene,0,len(&args.scene));
-        let mut path: Buffer<U8> = ak_text_copy(slice(&scene,0,ak_settings_parent(scene)));
-        ak_text_append(&mut path,utf8_bytes("project.aksettings"));
-        return move path;
+        return ak_settings_scene_path(slice(&args.scene,0,len(&args.scene)),slice(&args.assets,0,len(&args.assets)));
     }
 
     fn ak_player_settings_diagnostics(path: Slice<U8>, config: &AkSettingsLoad) -> Unit {
@@ -1031,6 +1028,7 @@ native {
         let mut controls: AkControlState = zero<AkControlState>();
         let frame_wait: AkFrameWait = ak_frame_wait_open();
         let mut next_draw: U64 = 0;
+        let mut animated_view: Bool = false;
         let mut input: AkInputState = zero<AkInputState>();
         let mut previous: U64 = os_monotonic_ns();
         let mut redraw: Bool = true;
@@ -1044,6 +1042,9 @@ native {
         for i in 0..len(&scene.world.order) {
             if scene.world.entities[cast<USize>(scene.world.order[i])-1].shot.enabled { sequence = true; break; }
         }
+        // Terrain can finish streaming in either the simulation or the draw tick.
+        // Only a material generation change needs a descriptor/atlas refresh.
+        let mut ground_generation: U64 = state.library.generation;
         while true {
             let frame_start: U64 = os_monotonic_ns();
             if gpu && (profile.total != 0 || !redraw) {
@@ -1104,8 +1105,10 @@ native {
             }
             if ak_player_stream_error(state) { return 1; }
             ak_prof_end(profile,1,stream_start);
-            if profile.visible && !profile.frozen && !input.unfocused && !u.menu.open && flow.mode == 0 { redraw = true; }
+            let running: Bool = visible && !input.unfocused && !u.menu.open && flow.mode == 0 && flow.rate > 0.0;
+            if running && (animated_view || (profile.visible && !profile.frozen)) { redraw = true; }
             if u.toast != 0 && frame_start >= u.until { u.toast = 0; redraw = true; hud.dirty = true; }
+            if visible && !redraw && !camera.canvas && ak_ground_tiles_ready(&state.library) { redraw = true; }
             if redraw && visible && frame_start >= next_draw {
                 let ui_start: U64 = ak_prof_start(&*profile);
                 let overlay: Bool = u.menu.open || u.toast != 0 || flow.mode >= 2;
@@ -1122,18 +1125,37 @@ native {
                 let weather: AkWeather = scene.world.weather;
                 scene.world.weather = ak_graphics_weather(&settings.graphics,weather);
                 scene.world.post = ak_user_post(&u.preferences,ak_graphics_post(&settings.graphics,scene_post));
-                let moved_ground: Bool = ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
+                let ground_start: U64 = ak_prof_start(&*profile);
+                ak_ground_tick(&mut state.library,&scene.world,camera.position,!camera.canvas);
                 ak_forest_sync(&mut scene.world,&state.library,camera.position);
                 ak_ground_support_scene(&state.library,scene);
+                ak_prof_end(profile,1,ground_start);
                 if gpu {
-                    if moved_ground {
+                    // Present animated 3D views independently of the fixed simulation clock.
+                    // Advance only the renderer within this tick. Physics, saves, input and
+                    // audio continue to see the exact tick time and authoritative camera.
+                    let post: AkPost = scene.world.post;
+                    animated_view = !camera.canvas && (state.library.animated || camera.cut != 0 ||
+                        (ak_film_active(post) && (post.values[13] > 0.0 || post.film[1] > 0.0 || post.film[8] > 0.0)));
+                    let tick_time: F64 = state.library.canvas_time;
+                    let mut view: AkRasterCamera = camera;
+                    if animated_view && running && timing.accumulator > 0.0 {
+                        state.library.canvas_time = tick_time+timing.accumulator;
+                        if sequence && camera.cut != 0 {
+                            view = ak_shot_camera(&scene.world,cast<USize>(size.width),cast<USize>(size.height),
+                                settings.reversed_z,state.library.canvas_time);
+                        }
+                    }
+                    if ground_generation != state.library.generation {
+                        ground_generation = state.library.generation;
                         unsafe {
                             let streamer: &mut AkVkWindow = resource_get_mut(&mut swap[0]);
                             if len(&streamer.swap) != 0 { streamer.swap[0].reload_textures = true; }
                         }
                     }
                     unsafe {
-                        let drawn: AkVkStatus = ak_vk_window_draw_profile(resource_get_mut(&mut swap[0]),size,&scene.world,camera,&state.library,renderer == 4,&hud.layer,profile);
+                        let drawn: AkVkStatus = ak_vk_window_draw_profile(resource_get_mut(&mut swap[0]),size,&scene.world,view,&state.library,renderer == 4,&hud.layer,profile);
+                        state.library.canvas_time = tick_time;
                         if drawn.result == 0 { redraw = false; }
                         else if drawn.result != 1 && drawn.result != 2 && drawn.result != 1000001003 && drawn.result != -1000001004 {
                             scene.world.post = scene_post;
@@ -1157,12 +1179,14 @@ native {
                 }
                 scene.world.post = scene_post;
                 scene.world.weather = weather;
+                let interval: U64 = ak_user_interval(&u.preferences);
                 if !redraw || profile.current.status == 2 {
+                    if profile.active && !profile.frozen { profile.current.limit_ns = interval; }
                     ak_prof_stream(profile,&*state); ak_prof_regions(profile,&scene.world);
                     ak_prof_ai(profile,&game.ai); ak_prof_spatial(profile,&scene.physics,&game.ai); ak_prof_commit(profile,1);
                 }
                 if !redraw {
-                    next_draw = frame_start+ak_user_interval(&u.preferences);
+                    next_draw = saturating_add(frame_start,interval);
                     ak_frame_sample(&mut state.costs,saturating_sub(os_monotonic_ns(),frame_start));
                     if report && state.costs.total%120 == 0 {
                         ak_player_stream_info(state); ak_player_region_info(&*scene); ak_player_forest_info(&scene.world.foliage);
@@ -1176,14 +1200,23 @@ native {
             let was_open: Bool = u.menu.open;
             let modal: Bool = flow.mode >= 2;
             let mut wake: U64 = 0;
-            if visible && !input.unfocused && !was_open && !modal {
+            let mut wait_kind: USize = 2;
+            if running {
                 wake = ak_frame_tick_deadline(previous,timing,flow.rate);
-                if redraw && next_draw > frame_start && (wake == 0 || next_draw < wake) { wake = next_draw; }
+                // A ready view may draw again before the next tick. A failed
+                // swapchain attempt still keeps its short retry delay.
+                if !redraw && animated_view && next_draw <= frame_start { timeout = 0; }
+                if (redraw || animated_view) && next_draw > frame_start && (wake == 0 || next_draw < wake) {
+                    wake = next_draw; wait_kind = 1;
+                }
             }
             let old_port: U32 = controls.port;
+            let wait_serial: U64 = ak_prof_serial(&*profile);
+            let wait_start: U64 = ak_prof_clock(wait_serial);
             for i in 0..256 {
                 if u.menu.request != 0 { break; }
                 let event: Array<U64,4> = ak_frame_poll(&window,&frame_wait,timeout,wake);
+                if timeout != 0 { ak_prof_pacing(profile,wait_serial,wait_kind,wait_start); }
                 timeout = 0;
                 if event[0] == 0 { break; }
                 if event[0] == 1 { flow.mode = 6; break; }

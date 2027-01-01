@@ -100,6 +100,11 @@ native {
 
     fn ak_asset_cookable(asset: &AkAsset) -> Bool { return asset.kind != 0 && asset.bytes <= U64(536870912); }
 
+    fn ak_asset_package_limit(kind: U32) -> U64 {
+        if kind == 1 { return 536870912; }
+        return 268435456;
+    }
+
     fn ak_asset_stamp(ns: I64) -> I64 {
         if os_path_separator(U8(92)) { return ns / 100 + I64(116444736000000000); }
         return saturating_sub(ns,I64(6437664000000000000));
@@ -176,7 +181,7 @@ native {
             ak_asset_write_guid(&mut cooked,guid);
             ak_text_append(&mut cooked,utf8_bytes(ak_asset_cooked_extension(kind)));
             let mut hash: U64 = 0;
-            if len(&*block) != 0 && next.bytes <= U64(268435456) {
+            if len(&*block) != 0 && next.bytes <= ak_asset_package_limit(kind) {
                 let file: Buffer<U8> = ak_asset_join(base,slice(&source,0,len(&source)));
                 let digest: AkAssetDigest = ak_asset_digest(slice(&file,0,len(&file)),next.bytes,block);
                 if digest.status != 0 {

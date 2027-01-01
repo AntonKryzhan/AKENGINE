@@ -97,9 +97,9 @@ native {
         }
         if r.mode == old.mode && r.active == old.active && r.preload == old.preload && r.retain == old.retain &&
             r.radius == old.radius && r.margin == old.margin && r.priority == old.priority { return true; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
         next.scene.world.entities[slot].region = r;
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_apply_mode(doc,move next,false,false,true);
     }
 
     fn ak_region_line(doc: &mut AkDocument, input: Slice<U8>) -> Bool {
@@ -765,7 +765,7 @@ native {
         }
         let old: Buffer<U8> = ak_property_text(&doc.live.scene.world.entities[slot],field_,false);
         if ak_edit_equal(&old,text) { return true; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
         if (field_ == 102 && ak_text_equal(text,utf8_bytes("custom"))) ||
             (field_ >= 149 && field_ <= 153 && !next.scene.world.entities[slot].surface.enabled) {
             if ak_edit_mesh(&*doc,slot) == 0 { return false; }
@@ -818,7 +818,7 @@ native {
                 if other != slot { next.scene.world.entities[other].camera.primary = false; }
             }
         }
-        return ak_edit_apply(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61 ||
-            field_ == 81 || (field_ >= 102 && field_ <= 111) || (field_ >= 147 && field_ <= 153),false);
+        return ak_edit_apply_mode(doc,move next,field_ == 26 || field_ == 27 || field_ == 49 || field_ == 60 || field_ == 61 ||
+            field_ == 81 || (field_ >= 102 && field_ <= 111) || (field_ >= 147 && field_ <= 153),false,true);
     }
 }

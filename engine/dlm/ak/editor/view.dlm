@@ -223,6 +223,53 @@ native {
         if ak_edit_position_valid(point) { view.focus = point; }
     }
 
+    // Three wheel steps per doubling. The integer setting makes reversing
+    // a scroll return to exactly the same rate, even after long sessions.
+    fn ak_view_flight_speed(distance: F32, step: I32, fast: Bool) -> F32 {
+        let mut speed: F32 = ak_math_clamp(distance*0.5,0.25,60.0);
+        if step != 0 { speed = speed*exp(cast<F32>(step)*0.23104906019); }
+        if fast { speed = speed*4.0; }
+        return speed;
+    }
+
+    // Translate the orbit pivot and eye together. W/S follow the lens in
+    // perspective, while Q/E always move along the world's vertical axis.
+    fn ak_view_fly(view: &mut AkView, right: F32, forward: F32, up: F32, seconds: F32, fast: Bool, step: I32) -> Bool {
+        if !(seconds > 0.0 && view.distance > 0.0) || !is_finite(view.distance) { return false; }
+        if right == 0.0 && forward == 0.0 && (view.ortho || up == 0.0) { return false; }
+        let rotation: AkQuat = ak_view_rotation(*view);
+        let mut direction: AkVec3 = zero<AkVec3>();
+        let mut speed: F32 = 0.0;
+        if view.ortho {
+            direction = ak_geo_rotate(rotation,AkVec3(right,forward,0.0));
+            speed = view.distance*0.5;
+            if fast { speed = speed*4.0; }
+        } else {
+            direction = ak_geo_rotate(rotation,AkVec3(right,0.0,forward));
+            direction.y = direction.y+up;
+            speed = ak_view_flight_speed(view.distance,step,fast);
+        }
+        // Cap diagonals without amplifying near-cancellation at steep pitch.
+        let length: F32 = ak_geo_length(direction);
+        if length < 0.000001 { return false; }
+        let offset: AkVec3 = ak_geo_scale(direction,speed*seconds/ak_geo_max_scalar(1.0,length));
+        if !ak_geo_vec_finite(offset) { return false; }
+        let point: AkWorldPosition = ak_world_add_offset(view.focus,offset,1024.0);
+        if !ak_edit_position_valid(point) { return false; }
+        if ak_view_matched(*view) {
+            let eye: AkWorldPosition = ak_world_add_offset(view.match_.camera.position,offset,1024.0);
+            if !ak_edit_position_valid(eye) { return false; }
+            view.match_.camera.position = eye;
+            view.match_.pivot = point;
+        }
+        view.focus = point;
+        return true;
+    }
+
+    fn ak_view_travel(view: &mut AkView, right: F32, forward: F32, seconds: F32, fast: Bool) -> Bool {
+        return ak_view_fly(view,right,forward,0.0,seconds,fast,0);
+    }
+
     // A dolly step has a minimum travel in metres. When the orbit pivot gets
     // close, carry it forward with the eye instead of stopping at the pivot.
     fn ak_view_scroll(view: &mut AkView, x: F32, y: F32, height: F32, closer: Bool, mods: U32) -> Unit {
@@ -526,9 +573,9 @@ native {
         let position: AkWorldPosition = ak_ecs_position(&doc.live.scene.world.entities[slot]);
         ak_drag_restore(&mut doc.live.scene.world.entities[slot],old);
         if !commit { return false; }
-        let mut next: AkEditState = ak_edit_branch(&doc.live);
+        let mut next: AkEditState = ak_edit_fork(&doc.live,true);
         if old.view.tool == 18 { ak_edit_position(&mut next.scene.world.entities[slot],position); }
         else { ak_ecs_set_transform(&mut next.scene.world.entities[slot],t.value); }
-        return ak_edit_apply(doc,move next,false,false);
+        return ak_edit_apply_mode(doc,move next,false,false,true);
     }
 }

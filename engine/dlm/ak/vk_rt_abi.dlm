@@ -38,6 +38,7 @@ native {
     record VkRtBuildRange repr(C) { count: U32; offset: U32; first: U32; transform: U32; }
     record VkRtSizes repr(C) { sType: U32; next: Ptr<U8>; storage: U64; update_: U64; build: U64; }
     record VkRtWrite repr(C) { sType: U32; next: Ptr<U8>; count: U32; structures: Ptr<OpaqueHandle>; }
+    record VkRtCopy repr(C) { sType: U32; next: Ptr<U8>; source: OpaqueHandle; target: OpaqueHandle; mode: U32; }
     record VkRtBarrier repr(C) { sType: U32; next: Ptr<U8>; source: U32; target: U32; }
 
     extern "C" fn vkEnumerateInstanceVersion(version: Ptr<U32>) -> I32 from "vulkan" guarantees(NoUnwind);
@@ -53,10 +54,14 @@ native {
     extern "C" fn vkCmdBuildAccelerationStructuresKHR(cmd: OpaqueHandle, count: U32, infos: Ptr<VkRtBuildInfo>,
         ranges: Ptr<Ptr<VkRtBuildRange>>) -> Unit from "vulkan" guarantees(NoUnwind);
 
+    extern "C" fn vkCmdWriteAccelerationStructuresPropertiesKHR(cmd: OpaqueHandle, count: U32, items: Ptr<OpaqueHandle>,
+        kind: U32, pool: OpaqueHandle, first: U32) -> Unit from "vulkan" guarantees(NoUnwind);
+    extern "C" fn vkCmdCopyAccelerationStructureKHR(cmd: OpaqueHandle, info: Ptr<VkRtCopy>) -> Unit from "vulkan" guarantees(NoUnwind);
+
     record AkRayApi repr(C) {
         requested: U32; capable: Bool; enabled: Bool; limits: VkAccelerationLimits;
         instance_extensions: RawFnPtr; extensions: RawFnPtr; features: RawFnPtr; properties: RawFnPtr; get: RawFnPtr;
-        address_: RawFnPtr; reference: RawFnPtr; create: RawFnPtr; destroy: RawFnPtr; sizes: RawFnPtr; build: RawFnPtr;
+        address_: RawFnPtr; reference: RawFnPtr; create: RawFnPtr; destroy: RawFnPtr; sizes: RawFnPtr; build: RawFnPtr; measure: RawFnPtr; compact: RawFnPtr;
     }
 
     unsafe fn ak_ray_request(rt: &mut AkRayApi, loader: &OsLibrary, mode: U32) -> Unit {
@@ -122,6 +127,8 @@ native {
         rt.destroy = call_trusted(vkGetDeviceProcAddr,rt.get,device,data(utf8_bytes("vkDestroyAccelerationStructureKHR\0")));
         rt.sizes = call_trusted(vkGetDeviceProcAddr,rt.get,device,data(utf8_bytes("vkGetAccelerationStructureBuildSizesKHR\0")));
         rt.build = call_trusted(vkGetDeviceProcAddr,rt.get,device,data(utf8_bytes("vkCmdBuildAccelerationStructuresKHR\0")));
+        rt.measure = call_trusted(vkGetDeviceProcAddr,rt.get,device,data(utf8_bytes("vkCmdWriteAccelerationStructuresPropertiesKHR\0")));
+        rt.compact = call_trusted(vkGetDeviceProcAddr,rt.get,device,data(utf8_bytes("vkCmdCopyAccelerationStructureKHR\0")));
         return rt.address_ != zero<RawFnPtr>() && rt.reference != zero<RawFnPtr>() && rt.create != zero<RawFnPtr>() &&
             rt.destroy != zero<RawFnPtr>() && rt.sizes != zero<RawFnPtr>() && rt.build != zero<RawFnPtr>();
     }

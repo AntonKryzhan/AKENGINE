@@ -32,6 +32,6 @@
     "AkScriptWorld": "54d9ea0d6f23b0ba56a7957cf1f8cc40bf0377602d50b20b1178c30a689074b1",
     "AkWorldRequest": "90b2a4b9daa67474738851cb01ef420c64ab01d13cbcece0515237fbaff5022d"
   },
-  "revision": "82375b044d1d3ad15be5a4e04c17c8df92a824b2",
-  "version": "dlm 0.152.1"
+  "revision": "be230c602408f495570664b6cfadb76261329243",
+  "version": "dlm 0.154.0"
 }

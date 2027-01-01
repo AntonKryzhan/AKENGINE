@@ -22,7 +22,7 @@ native {
                 plan.unsupported = plan.unsupported + 1;
                 continue;
             }
-            if asset.bytes > 268435456 {
+            if asset.bytes > ak_asset_package_limit(asset.kind) {
                 plan.too_large = plan.too_large + 1;
                 continue;
             }

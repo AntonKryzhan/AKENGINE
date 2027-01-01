@@ -14,19 +14,22 @@ native {
     record AkGpuRange repr(C) { first: U32; count: U32; base: I32; }
     record AkGpuGeometry repr(C) { levels: USize; ranges: Array<AkGpuRange,9>; canopy: USize; bucket: USize; mixed: Bool; skin: USize; sets: USize; morph: USize; }
     record AkGpuBucket repr(C) { binding: AkMeshBinding; next: USize; objects: Buffer<AkGpuObject>; ray_order: Buffer<USize>; }
+    // One bit per 8x8 block inside a patch of at most 64x64 cells.
+    record AkTerrainChoice repr(C) { level: USize; detail: U64; }
     record AkGpuCollector repr(C) {
+        terrain: Buffer<AkTerrainChoice>;
         lookup: Buffer<USize>; geometry: Buffer<AkGpuGeometry>; buckets: Buffer<AkGpuBucket>; groups: USize; poses: Buffer<AkPose>;
         palettes: Buffer<U32>; resident: Bool;
     }
     record AkGpuCall repr(C) {
-        command: USize; visible: USize; source: USize; casters: U32; commands: USize; count_slot: USize;
+        command: USize; visible: USize; source: USize; casters: U32; commands: USize; count_slot: USize; mesh_commands: USize;
     }
     record AkGpuSeed repr(C) { range: AkGpuRange; slot: USize; score: F32; }
     record AkGpuPacket repr(C) {
         terrain_patches: USize; terrain_jobs: USize; terrain_metrics: USize;
-        compact_first: USize; compactions: USize;
+        compact_first: USize; compactions: USize; mesh_runs: USize;
         words: Buffer<U32>; groups: USize; shadow: U32; quality: U32;
-        live_groups: USize; mask_groups: USize; mask_words: USize; seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; single_draw: Bool;
+        live_groups: USize; mask_groups: USize; mask_words: USize; seeds: Buffer<AkGpuSeed>; weakest: USize; emits: USize; emit_map: USize; emit_groups: USize; pack_lanes: USize; single_draw: Bool;
     }
 
     // Keep insertion order in buckets. The table stores one-based indices, never pointers.
@@ -71,7 +74,7 @@ native {
         return count+1;
     }
 
-    record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; }
+    record AkGpuReady repr(C) { binding: AkMeshBinding; object: AkGpuObject; mode: U32; pivot: AkVec3; }
 
     record AkGpuHistory repr(C) {
         position: AkWorldPosition; view: AkQuat; moved: Bool; turned: Bool; bounds: Buffer<AkAabb>; rows: Buffer<AkGpuReady>;
@@ -113,7 +116,8 @@ native {
     // and screen-space LOD. Rebase cell coordinates before converting to float.
     fn ak_sun_stamp(p: AkWorldPosition, t: AkEulerTransform, cell: AkWorldCell, binding: AkMeshBinding) -> U64 {
         let mut h: U64 = ak_sun_mix(cast<U64>(binding.mesh),cast<U64>(binding.material));
-        h = ak_sun_vec(h,ak_world_cell_delta(cell,p.cell,1024.0));
+        if ak_world_cells_equal(cell,p.cell) { h = ak_sun_vec(h,zero<AkVec3>()); }
+        else { h = ak_sun_vec(h,ak_world_cell_delta(cell,p.cell,1024.0)); }
         h = ak_sun_mix(ak_sun_mix(ak_sun_mix(h,bits(p.x)),bits(p.y)),bits(p.z));
         return ak_sun_vec(ak_sun_vec(h,t.rotation),t.scale);
     }
@@ -134,7 +138,8 @@ native {
         let caster: AkCasterPose = AkCasterPose(orientation,ak_world_relative(origin,camera.position,1024.0));
         let rotation: AkQuat = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,caster.orientation));
         let position: AkVec3 = ak_geo_rotate(camera.view,caster.origin);
-        let center: AkVec3 = ak_geo_add(position,ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale)));
+        let pivot: AkVec3 = ak_geo_rotate(rotation,ak_raster_product(ak_geo_center(bounds),t.scale));
+        let center: AkVec3 = ak_geo_add(position,pivot);
         let radius: F32 = ak_geo_length(ak_raster_product(ak_geo_extents(bounds),t.scale))*1.00001+0.00001;
         if !is_finite(radius) || !ak_geo_vec_finite(center) || !ak_geo_vec_finite(position) { return zero<AkGpuReady>(); }
         let mut key: U32 = 0;
@@ -148,7 +153,24 @@ native {
             cell = ak_world_relative(origin,AkWorldPosition(camera.position.cell,0.0,0.0,0.0),1024.0);
         }
         return AkGpuReady(binding,AkGpuObject(caster,rotation,position,radius,t.scale,center,cell,pose,key,moving,false,true,
-            ak_sun_stamp(origin,t,camera.position.cell,binding),site),1);
+            ak_sun_stamp(origin,t,camera.position.cell,binding),site),1,pivot);
+    }
+
+    // The rotated pivot is independent of the eye translation. Keep it explicitly:
+    // subtracting the previous position from the rounded center loses precision.
+    fn ak_gpu_reproject(old: &AkGpuReady, history: &AkGpuHistory, bounds: AkAabb, origin: AkWorldPosition) -> AkGpuReady {
+        if !history.moved && !history.turned { return *old; }
+        let mut o: AkGpuObject = old.object;
+        let mut pivot: AkVec3 = old.pivot;
+        if history.moved { o.caster.origin = ak_world_relative(origin,history.position,1024.0); }
+        if history.turned {
+            o.rotation = ak_geo_quat_normalize(ak_geo_quat_multiply(history.view,o.caster.orientation));
+            pivot = ak_geo_rotate(o.rotation,ak_raster_product(ak_geo_center(bounds),o.scale));
+        }
+        o.position = ak_geo_rotate(history.view,o.caster.origin);
+        o.center = ak_geo_add(o.position,pivot);
+        if !ak_geo_vec_finite(o.center) || !ak_geo_vec_finite(o.position) { return zero<AkGpuReady>(); }
+        return AkGpuReady(old.binding,o,1,pivot);
     }
 
     fn ak_gpu_prepare(entity: &AkEntity, slot: USize, meshes: &Buffer<AkMesh>, materials: &Buffer<AkMeshMaterial>,
@@ -175,26 +197,19 @@ native {
         let mesh: &AkMesh = &meshes[index];
         if len(&mesh.indices) == 0 || !ak_geo_valid_aabb(mesh.bounds) { return zero<AkGpuReady>(); }
         if ak_material_blends(materials[binding.material].surface) || (binding.material == 0 && geometry[index].mixed) {
-            return AkGpuReady(binding,zero<AkGpuObject>(),2);
+            return AkGpuReady(binding,zero<AkGpuObject>(),2,zero<AkVec3>());
         }
-        if len(&mesh.rig.weights) != 0 { return AkGpuReady(binding,zero<AkGpuObject>(),3); }
+        if len(&mesh.rig.weights) != 0 { return AkGpuReady(binding,zero<AkGpuObject>(),3,zero<AkVec3>()); }
         // Check visibility, binding, geometry and pose eligibility before reuse.
         // Jitter, projection, wind and lighting are applied downstream.
         if row < len(&history.rows) && slot < 16777214 {
             let old: &AkGpuReady = &history.rows[row];
             if old.mode == 1 && old.object.key == cast<U32>(slot+2) && old.binding.mesh == index &&
-                old.binding.material == binding.material && old.object.stamp ==
-                ak_sun_stamp(ak_ecs_position(entity),entity.transform.value,camera.position.cell,binding) {
-                if !history.moved && !history.turned { return *old; }
-                // Reproject from the authoritative position, never accumulate
-                // camera deltas into last frame's floats.
-                let mut o: AkGpuObject = old.object;
-                if history.moved { o.caster.origin = ak_world_relative(ak_ecs_position(entity),camera.position,1024.0); }
-                if history.turned { o.rotation = ak_geo_quat_normalize(ak_geo_quat_multiply(camera.view,o.caster.orientation)); }
-                o.position = ak_geo_rotate(camera.view,o.caster.origin);
-                o.center = ak_geo_add(o.position,ak_geo_rotate(o.rotation,ak_raster_product(ak_geo_center(mesh.bounds),o.scale)));
-                if !ak_geo_vec_finite(o.center) || !ak_geo_vec_finite(o.position) { return zero<AkGpuReady>(); }
-                return AkGpuReady(binding,o,1);
+                old.binding.material == binding.material && old.object.moving == ak_ecs_driven(entity) {
+                let p: AkWorldPosition = ak_ecs_position(entity);
+                if old.object.stamp == ak_sun_stamp(p,entity.transform.value,camera.position.cell,binding) {
+                    return ak_gpu_reproject(old,history,mesh.bounds,p);
+                }
             }
         }
         if ak_mesh_rotation_matches(entry,entity.transform.value.rotation) {
@@ -262,27 +277,37 @@ native {
     // in the original order, including tile surfaces, scars and extra stumps.
     record AkGroundRange repr(C) { row: USize; first: USize; slot: USize; }
     fn ak_gpu_ground_row(tile: &AkGroundTile, foliage: &AkFoliage, meshes: &Buffer<AkMesh>,
-        camera: AkRasterCamera, range: AkGroundRange, row: USize) -> AkGpuReady {
+        camera: AkRasterCamera, range: AkGroundRange, row: USize, history: &AkGpuHistory) -> AkGpuReady {
         let mut j: USize = row-range.first;
         if tile.static_owner != 0 { j = j+1; }
         let mut item: AkGroundItem = tile.shape;
         if j != 0 { item = ak_stem_item(foliage,range.row,j-1,tile); }
+        let p: AkWorldPosition = item.position;
+        let t: AkEulerTransform = AkEulerTransform(zero<AkVec3>(),item.rotation,item.scale);
         let mut orientation: AkQuat = zero<AkQuat>();
         let bent: Bool = j != 0 && j <= len(&tile.objects) && !ak_gpu_same_vec(tile.objects[j-1].rotation,item.rotation);
+        // Resolve live poses and extra stumps before consulting the static tile cache.
+        // A ring slot may now refer to a different species or another world position.
+        if !bent && row < len(&history.rows) && range.slot < 16777214 {
+            let old: &AkGpuReady = &history.rows[row];
+            if old.mode == 1 && !old.object.bent && old.object.key == cast<U32>(range.slot+2) &&
+                old.binding.mesh == item.binding.mesh && old.binding.material == item.binding.material &&
+                old.object.stamp == ak_sun_stamp(p,t,camera.position.cell,item.binding) {
+                return ak_gpu_reproject(old,history,meshes[item.binding.mesh].bounds,p);
+            }
+        }
         if j != 0 && j <= len(&tile.rotations) && !bent {
             orientation = tile.rotations[j-1];
         } else { orientation = ak_transform_quat_from_euler(item.rotation); }
         // Wind, contacts and a falling trunk do not change XZ membership.
-        let p: AkWorldPosition = item.position;
         let site: U64 = ak_sun_mix(ak_sun_mix(ak_sun_vec(1,ak_world_cell_delta(camera.position.cell,p.cell,1024.0)),bits(p.x)),bits(p.z)) | U64(1);
-        let t: AkEulerTransform = AkEulerTransform(zero<AkVec3>(),item.rotation,item.scale);
         let mut ready: AkGpuReady = ak_gpu_transform(range.slot,item.binding,meshes[item.binding.mesh].bounds,camera,0,orientation,t,p,false,site);
         ready.object.bent = bent;
         return ready;
     }
 
     fn ak_gpu_ground_job(row: USize, tiles: &Buffer<AkGroundTile>, foliage: &AkFoliage, meshes: &Buffer<AkMesh>,
-        camera: AkRasterCamera, spans: &Buffer<AkGroundRange>) -> AkGpuReady guarantees(ThreadSafe) {
+        camera: AkRasterCamera, spans: &Buffer<AkGroundRange>, history: &AkGpuHistory) -> AkGpuReady guarantees(ThreadSafe) {
         let mut low: USize = 0;
         let mut high: USize = len(spans);
         while low+1 < high {
@@ -291,11 +316,17 @@ native {
             else { high = mid; }
         }
         let range: AkGroundRange = spans[low];
-        return ak_gpu_ground_row(&(*tiles)[range.row],foliage,meshes,camera,range,row);
+        return ak_gpu_ground_row(&(*tiles)[range.row],foliage,meshes,camera,range,row,history);
     }
 
     fn ak_gpu_ground(collector: &mut AkGpuCollector, f: &AkFoliage, lib: &AkMeshLibrary,
         camera: AkRasterCamera, jobs: &mut AkJobStats) -> Unit {
+        let mut fresh: AkGpuHistory = zero<AkGpuHistory>();
+        ak_gpu_ground_cached(collector,f,lib,camera,jobs,&mut fresh,false);
+    }
+
+    fn ak_gpu_ground_cached(collector: &mut AkGpuCollector, f: &AkFoliage, lib: &AkMeshLibrary,
+        camera: AkRasterCamera, jobs: &mut AkJobStats, history: &mut AkGpuHistory, persistent: Bool) -> Unit {
         let mut spans: Buffer<AkGroundRange> = buffer<AkGroundRange>(0);
         let mut count: USize = 0;
         for i in 0..len(&lib.ground.tiles) {
@@ -307,21 +338,28 @@ native {
             push(&mut spans,AkGroundRange(i,count,owner-1));
             count = count+n;
         }
+        // Cap persistent history per frame slot. Larger streams still use the normal parallel path.
+        let keep: Bool = persistent && count >= 32 && count <= 65536;
+        if keep { ak_gpu_history_begin(history,camera,&lib.meshes); }
+        else if len(&history.rows) != 0 { *history = zero<AkGpuHistory>(); }
         let grain: USize = ak_jobs_grain(&lib.workers,count,128);
         if count >= 1024 && ak_jobs_parallel(&lib.workers,count,grain) {
             ak_jobs_record(jobs,&lib.workers,count,grain);
             let rows: Buffer<AkGpuReady> = parallel_map(&lib.workers.pool[0],0,count,grain,ak_gpu_ground_job,
-                &lib.ground.tiles,f,&lib.meshes,camera,&spans);
+                &lib.ground.tiles,f,&lib.meshes,camera,&spans,&*history);
             for j in 0..count {
                 if rows[j].mode != 0 { ak_gpu_append(collector,rows[j].binding,rows[j].object); }
             }
+            if keep { history.rows = move rows; }
         } else {
+            if keep && len(&history.rows) != count { resize(&mut history.rows,count); }
             for i in 0..len(&spans) {
                 let b: AkGroundRange = spans[i];
                 let mut end: USize = count;
                 if i+1 < len(&spans) { end = spans[i+1].first; }
                 for j in b.first..end {
-                    let item: AkGpuReady = ak_gpu_ground_row(&lib.ground.tiles[b.row],f,&lib.meshes,camera,b,j);
+                    let item: AkGpuReady = ak_gpu_ground_row(&lib.ground.tiles[b.row],f,&lib.meshes,camera,b,j,&*history);
+                    if keep { history.rows[j] = item; }
                     if item.mode != 0 { ak_gpu_append(collector,item.binding,item.object); }
                 }
             }
@@ -351,6 +389,24 @@ native {
         return move collector;
     }
 
+    // OR the high bits across all lanes while copying. A single wide
+    // index in any mesh, LOD or tail forces the entire packet to U32.
+    fn ak_gpu_copy_indices(dst: &mut Buffer<U32>, at: USize, src: &Buffer<U32>, wide: &mut U32) -> Unit {
+        let groups: USize = len(src)/16;
+        let mut mask: Simd<U32,16> = simd_splat(U32(0));
+        for i in 0..groups {
+            let ids: Simd<U32,16> = simd_load(src,i*16);
+            simd_store(dst,at+i*16,ids);
+            mask = simd_or(mask,ids);
+        }
+        if simd_reduce_max(mask) > 65535 { *wide = 1; }
+        for i in (groups*16)..len(src) {
+            let id: U32 = (*src)[i];
+            if id > 65535 { *wide = 1; }
+            (*dst)[at+i] = id;
+        }
+    }
+
     fn ak_gpu_copy_mesh(vertices: &mut Buffer<AkVkVertex>, indices: &mut Buffer<U32>, mesh: &AkMesh,
         index_type: &mut U32) -> AkGpuRange {
         let first: USize = len(indices);
@@ -364,11 +420,7 @@ native {
             vertices[base+i] = AkVkVertex(v.position,v.normal,v.u,v.v);
         }
         resize(indices,first+len(&mesh.indices));
-        for i in 0..len(&mesh.indices) {
-            let id: U32 = mesh.indices[i];
-            if id > 65535 { *index_type = 1; }
-            indices[first+i] = id;
-        }
+        ak_gpu_copy_indices(indices,first,&mesh.indices,index_type);
         return AkGpuRange(cast<U32>(first),cast<U32>(len(&mesh.indices)),cast<I32>(base));
     }
 
@@ -532,6 +584,10 @@ native {
     fn ak_gpu_begin(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
         // Keep the packet layout stable. Visibility counters start at 3104.
         resize(&mut packet.words,6352+groups*16);
+        ak_gpu_header(packet,groups,camera);
+    }
+
+    fn ak_gpu_header(packet: &mut AkGpuPacket, groups: USize, camera: AkRasterCamera) -> Unit {
         packet.groups = groups;
         packet.words[0] = cast<U32>(groups);
         packet.words[2] = 6224;

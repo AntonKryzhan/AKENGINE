@@ -286,6 +286,65 @@ native {
     }
 
 
+    fn gpu_ground_history() -> Bool {
+        let mut lib: AkMeshLibrary = ak_mesh_library();
+        let mut world: AkWorld = zero<AkWorld>();
+        let mut camera: AkRasterCamera = ak_raster_camera(&world,321,197,true);
+        let mut history: AkGpuHistory = zero<AkGpuHistory>();
+        let mut jobs: AkJobStats = zero<AkJobStats>();
+        let mut tile: AkGroundTile = zero<AkGroundTile>();
+        tile.static_owner = 1;
+        for i in 0..1031 {
+            let p: AkWorldPosition = ak_world_make(cast<F64>(i)*1.75,0.25,10.7,1024.0);
+            push(&mut tile.objects,AkGroundItem(AkMeshBinding(8,0),p,AkVec3(0.0,cast<F32>(i),0.0),AkVec3(0.6,1.25,0.7)));
+        }
+        ak_ground_rotations(&mut tile);
+        push(&mut lib.ground.tiles,move tile);
+        for step in 0..11 {
+            if step == 1 { camera.position.z = -13.125; }
+            if step == 2 { ak_jobs_prepare(&mut lib.workers,5,1031); }
+            if step == 3 { camera.view = ak_transform_quat_from_euler(AkVec3(11.1,-30.0,9.0)); }
+            if step == 4 {
+                lib.ground.tiles[0].objects[123].scale.y = 3.0;
+                lib.ground.tiles[0].objects[449].position.y = 1.625;
+                lib.ground.tiles[0].objects[718].binding.mesh = 3;
+            }
+            if step == 5 { camera.position = ak_world_make(-727.0,0.125,5.0,1024.0); }
+            if step == 6 {
+                world.foliage.active = true;
+                resize(&mut world.foliage.grid.tiles,1);
+                resize(&mut world.foliage.grid.tiles[0].slots,1);
+                world.foliage.grid.tiles[0].slots[0] = 1;
+                resize(&mut world.foliage.grid.plants,1);
+                world.foliage.grid.plants[0].pose = lib.ground.tiles[0].objects[0];
+                world.foliage.grid.plants[0].pose.rotation.x = 24.0;
+                push(&mut world.foliage.grid.tiles[0].stumps,lib.ground.tiles[0].objects[45]);
+            }
+            if step == 7 { world.foliage.active = false; }
+            if step == 8 { lib.meshes[8].bounds.maximum.y = 3.5; }
+            if step == 9 { lib.ground.tiles[0].static_owner = 3; }
+            if step == 10 { resize(&mut lib.ground.tiles[0].objects,17); }
+            let mut cached: AkGpuCollector = ak_gpu_collector(&lib);
+            let mut fresh: AkGpuCollector = ak_gpu_collector(&lib);
+            ak_gpu_ground_cached(&mut cached,&world.foliage,&lib,camera,&mut jobs,&mut history,true);
+            ak_gpu_ground(&mut fresh,&world.foliage,&lib,camera,&mut jobs);
+            if (step < 10) != (len(&history.rows) >= 1031) || len(&cached.buckets) != len(&fresh.buckets) { return false; }
+            for i in 0..len(&fresh.buckets) {
+                if len(&cached.buckets[i].objects) != len(&fresh.buckets[i].objects) { return false; }
+                for j in 0..len(&fresh.buckets[i].objects) {
+                    let a: AkGpuObject = cached.buckets[i].objects[j];
+                    let b: AkGpuObject = fresh.buckets[i].objects[j];
+                    if a.stamp != b.stamp || a.bent != b.bent || a.site != b.site || !ak_gpu_same_vec(a.caster.origin,b.caster.origin) { return false; }
+                    let mut words: Array<U32,32> = zero<Array<U32,32>>();
+                    simd_store(&mut words,0,ak_gpu_object_words(a));
+                    simd_store(&mut words,16,ak_gpu_object_words(b));
+                    for k in 0..16 { if words[k] != words[k+16] { return false; } }
+                }
+            }
+        }
+        return true;
+    }
+
     fn gpu_grass(render: Bool) -> Bool {
         let mut lib: AkMeshLibrary = ak_mesh_library();
         let mut world: AkWorld = zero<AkWorld>();
@@ -580,7 +639,34 @@ native {
         return !ak_forest_update(&mut state.forest,&world,ak_world_make(330.0,0.0,0.0,1024.0),false);
     }
 
+    fn gpu_emit_groups() -> Bool {
+        let mut stream: AkGpuStream = zero<AkGpuStream>();
+        let mut packet: AkGpuPacket = zero<AkGpuPacket>();
+        resize(&mut packet.words,6352);
+        for i in 0..78 {
+            let mut job: AkGpuEmit = zero<AkGpuEmit>();
+            job.count = 1;
+            if i >= 67 && i < 73 { job.count = 2+(i-67)*2; }
+            if i == 72 { job.count = 16; }
+            if i == 73 { job.count = 17; }
+            if i == 74 { job.lod = 4294967295; }
+            if i == 75 { job.count = 0; }
+            push(&mut stream.jobs,job);
+        }
+        if !ak_gpu_finish(&mut packet,&stream,zero<AkRasterCamera>(),zero<AkGpuPolicy>()) { return false; }
+        let expected: Array<U32,8> = array<Array<U32,8>>(0xbf000000,0x82000040,0x43000043,0x41000047,73,74,75,0x8100004c);
+        let start: USize = packet.emit_map;
+        if start != packet.terrain_metrics+8 || packet.emits != 78 || packet.emit_groups != 8 ||
+            len(&packet.words) != start+8 { return false; }
+        for i in 0..8 { if packet.words[start+i] != expected[i] { return false; } }
+        for i in 0..78 { stream.jobs[i].count = 2048; }
+        resize(&mut packet.words,6352);
+        if !ak_gpu_finish(&mut packet,&stream,zero<AkRasterCamera>(),zero<AkGpuPolicy>()) { return false; }
+        return packet.emit_map == 0 && packet.emit_groups == 78 && len(&packet.words) == start;
+    }
+
     fn main() -> I32 {
+        if !gpu_emit_groups() { return 15; }
         if !gpu_forest_residency() { return 13; }
         if os_arg_count() != 0 && !gpu_oct_bake() { return 12; }
         if !gpu_oct_views() { return 11; }
@@ -589,6 +675,7 @@ native {
             let mode: Buffer<U8> = os_arg(0);
             if ak_text_equal(slice(&mode,0,len(&mode)),utf8_bytes("--foliage")) { return gpu_forest(); }
         }
+        if !gpu_ground_history() { return 15; }
         if !gpu_grass(os_arg_count() != 0) { return 8; }
         if !gpu_script_trails() { return 14; }
         if !gpu_dynamic_reuse() { return 9; }

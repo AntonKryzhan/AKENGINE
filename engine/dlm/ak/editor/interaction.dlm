@@ -2,6 +2,74 @@ module ak.editor.interaction
 import ak.editor.studio
 
 native {
+    // Only keys first pressed over Scene belong to the camera. A later
+    // modifier release or auto-repeat must not turn a shortcut into travel.
+    record AkSceneMotion repr(C) { x: I32; y: I32; held: U32; last: U64; }
+
+    fn ak_scene_motion_allowed(app: &AkEditor, vp: AkRect, motion: AkSceneMotion) -> Bool {
+        if app.input.unfocused || app.play.active || app.desk.game || app.media.panel != 0 || app.ui.open || app.tex.open ||
+            app.field_ != 0 || app.number.field_ != 0 || app.pending != 0 || app.desk.menu != 0 || app.desk.split != 0 ||
+            app.scroll.target != 0 || app.drop.kind != 0 || app.browser.info || app.importer.open || app.grade.open ||
+            app.project_panel || app.graphics.open || app.graph.open || app.nodes_menu.mode != 0 || app.terrain.drag != 0 ||
+            (app.land.open && (app.terrain.page == 4 || app.terrain.page == 5)) || (ak_input_modifiers(&app.input)&1) != 0 ||
+            ak_input_key(&app.input,0x1ffe9).down || ak_input_key(&app.input,0x1ffea).down { return false; }
+        // Perspective orbit changes only the angles. Pan restores the initial
+        // pivot on each mouse move, so it must own the camera exclusively.
+        if app.drag.button != 0 { return app.drag.button == 3 && !app.view.ortho && ak_view_navigating(app); }
+        return vp.w >= 150 && vp.h >= 125 && ak_rect_hit(vp,motion.x,motion.y);
+    }
+
+    fn ak_scene_motion_tick(app: &mut AkEditor, vp: AkRect, motion: &mut AkSceneMotion, now: U64) -> Bool {
+        if app.view.ortho { motion.held = motion.held&15; }
+        if motion.held == 0 { return false; }
+        if !ak_scene_motion_allowed(&*app,vp,*motion) { motion.held = 0; return false; }
+        let elapsed: U64 = saturating_sub(now,motion.last);
+        motion.last = now;
+        let mut right: F32 = 0.0;
+        let mut forward: F32 = 0.0;
+        let mut up: F32 = 0.0;
+        if (motion.held&1) != 0 { forward = forward+1.0; }
+        if (motion.held&2) != 0 { forward = forward-1.0; }
+        if (motion.held&4) != 0 { right = right-1.0; }
+        if (motion.held&8) != 0 { right = right+1.0; }
+        if (motion.held&16) != 0 { up = up-1.0; }
+        if (motion.held&32) != 0 { up = up+1.0; }
+        let fast: Bool = (ak_input_modifiers(&app.input)&2) != 0;
+        let step: I32 = app.flight_step;
+        let seconds: F32 = ak_geo_min_scalar(0.1,cast<F32>(elapsed)*0.000000001);
+        return ak_view_fly(&mut app.view,right,forward,up,seconds,fast,step);
+    }
+
+    fn ak_scene_motion_key(app: &mut AkEditor, vp: AkRect, motion: &mut AkSceneMotion, event: &Array<U64,4>, now: U64) -> Bool {
+        if event[0] == 12 || event[0] == 13 { motion.held = 0; return false; }
+        if event[0] != 10 && event[0] != 11 { return false; }
+        let key: U64 = event[1];
+        if event[0] == 10 && (key == 0x1ff1b || key == 0x1ffe3 || key == 0x1ffe4 || key == 0x1ffe9 || key == 0x1ffea) {
+            motion.held = 0; return false;
+        }
+        let mut bit: U32 = 0;
+        if key == ak_input_ascii("w") { bit = 1; }
+        else if key == ak_input_ascii("s") { bit = 2; }
+        else if key == ak_input_ascii("a") { bit = 4; }
+        else if key == ak_input_ascii("d") { bit = 8; }
+        else if key == ak_input_ascii("q") { bit = 16; }
+        else if key == ak_input_ascii("e") { bit = 32; }
+        else { return false; }
+        if event[0] == 11 {
+            if (motion.held&bit) == 0 { return false; }
+            ak_scene_motion_tick(app,vp,motion,now);
+            motion.held = motion.held & ~bit;
+            return true;
+        }
+        if app.view.ortho && bit >= 16 { return false; }
+        if event[2] != 0 { return (motion.held&bit) != 0; }
+        if !ak_scene_motion_allowed(&*app,vp,*motion) { motion.held = 0; return false; }
+        ak_scene_motion_tick(app,vp,motion,now);
+        motion.held = motion.held|bit;
+        motion.last = now;
+        return true;
+    }
+
     // Keep the cadence independent of render time and the OS timer quantum.
     // Rebase after a missed interval instead of issuing catch-up frames.
     fn ak_view_deadline(previous: U64, now: U64, period: U64) -> U64 {
@@ -168,13 +236,14 @@ native {
                 (app.pools.open && app.play.panel && app.field_ >= 266 && app.field_ <= 268) ||
                 (app.query.open && app.play.panel && (app.field_ == 264 || app.field_ == 265)) ||
                 (app.sky_panel && (ak_sky_number(app.field_) || (app.field_ >= 920 && app.field_ < 930) || (app.field_ >= 157 && app.field_ < 230) || (app.field_ >= 830 && app.field_ < 850))) ||
-                (app.land.open && app.field_ >= 800 && app.field_ <= 816);
+                (app.land.open && app.field_ >= 785 && app.field_ <= 819);
             if !ak_editor_commit_text(app) { return; }
             if ak_rect_hit(layout.viewport,x,y) {
                 if !overlay { return; }
                 if app.sky_panel && !ak_rect_hit(AkRect(layout.viewport.x+8,layout.viewport.y+7,270,400),x,y) &&
                     !(app.sky_page == 0 && ak_sky_panel_hit(&*app,layout.viewport,x,y)) { return; }
                 if app.land.open && y >= layout.viewport.y+70 && x >= layout.viewport.x+253 &&
+                    !(app.terrain.page == 1 && ak_rect_hit(ak_paint_panel(&app.terrain,layout.viewport),x,y)) &&
                     !(ak_land_palette_inside(&app.terrain,layout.viewport,x,y) && ak_land_selected(&app.doc)) { return; }
             }
         }
@@ -255,7 +324,7 @@ native {
         if !ak_number_field(app.field_) || app.drag.button != 0 || app.number.track != 0 { return; }
         let mut start: F64 = 0.0;
         if !ak_number_parse(&mut app.text,&mut start) {
-            if app.field_ != 717 { return; }
+            if app.field_ != 717 && app.field_ != 764 { return; }
             start = 8.0;
         }
         app.number = AkNumberDrag(app.field_,x,start,false,0);
@@ -290,7 +359,11 @@ native {
             if (mods & 2) != 0 { step = step*0.1; }
             if (mods & 1) != 0 { step = step*10.0; }
             let mut n: F64 = app.number.start+step*dx;
-            if f >= 800 && f <= 816 { n = cast<F64>(ak_land_limit(&app.terrain,f-800,cast<F32>(n))); }
+            let scale_index: USize = ak_paint_scale_index(f);
+            if scale_index < 6 { n = cast<F64>(ak_paint_scale_limit(scale_index,cast<F32>(n))); }
+            else if f >= 788 && f < 796 { n = cast<F64>(ak_land_size_limit(f-788,cast<F32>(n))); }
+            else if f >= 796 && f < 800 { n = cast<F64>(ak_paint_limit(&app.terrain,f-796,cast<F32>(n))); }
+            else if f >= 800 && f <= 816 { n = cast<F64>(ak_land_limit(&app.terrain,f-800,cast<F32>(n))); }
             else if abs(n) <= 1.0e30 && !ak_number_wide(f) && f != 82 && f != 332 && f != 50 {
                 n = cast<F64>(ak_number_bound(&app.doc,f,cast<F32>(n)));
             }
@@ -332,7 +405,8 @@ native {
         if !app.play.active && !app.graphics.open && !app.project_panel && app.desk.menu == 0 {
             if event[0] == 2 && ak_rect_hit(ak_studio_tab(layout),x,y) {
                 if app.field_ != 0 && !ak_editor_commit_text(app) { return true; }
-                ak_treegen_selected(app);
+                if event[3] == 3 { ak_treegen_begin(app,utf8_bytes("")); }
+                else if event[3] == 1 { ak_treegen_selected(app); }
                 return true;
             }
             if event[0] == 2 && ak_rect_hit(ak_tex_tab(layout),x,y) {
@@ -356,6 +430,7 @@ native {
         if app.terrain.drag != 0 {
             if event[0] == 4 || (event[0] == 3 && event[3] == cast<U64>(app.terrain.button)) {
                 if app.terrain.drag == 1 { ak_land_motion(app,vp,x,y,event[0] == 3); }
+                else if app.terrain.drag == 6 { ak_land_gully_slide(&mut app.terrain,vp,x,event[0] == 3); }
                 else { ak_land_nodes_motion(app,vp,x,y,event[0] == 3); }
             }
             return true;
@@ -438,6 +513,9 @@ native {
         }
         if app.land.open && !app.play.active && !app.project_panel && !app.desk.game && !app.ui.open && app.media.panel == 0 &&
             app.field_ == 0 && app.drag.button == 0 && vp.w >= 360 && vp.h >= 365 && ak_land_selected(&app.doc) {
+            if app.terrain.page == 1 && event[0] == 8 && ak_rect_hit(ak_paint_panel(&app.terrain,vp),x,y) {
+                ak_paint_scroll(app,vp,event[3] == 1); return true;
+            }
             if app.terrain.page == 5 && event[0] == 8 && ak_rect_hit(vp,x,y) {
                 let mut direction: I32 = -1; if event[3] == 1 { direction = 1; }
                 if ak_forest_press(app,vp,x,y,direction) { return true; }
@@ -461,6 +539,12 @@ native {
             app.desk.hover = hit; return true;
         }
         if event[0] == 8 && app.field_ == 36 { ak_palette_step(&mut app.palette,event[3] != 1); return true; }
+        if event[0] == 8 && app.drag.button == 3 && (event[3] == 1 || event[3] == 2) &&
+            ak_scene_motion_allowed(&*app,vp,AkSceneMotion(x,y,0,0)) {
+            if event[3] == 1 && app.flight_step < 12 { app.flight_step = app.flight_step+1; }
+            if event[3] == 2 && app.flight_step > -12 { app.flight_step = app.flight_step-1; }
+            return true;
+        }
         if event[0] != 8 || app.drag.button != 0 || (app.field_ != 0 && app.field_ != 34 && app.field_ != 701 && app.field_ != 700) { return false; }
         let up: Bool = event[3] == 1;
         if app.project_panel {

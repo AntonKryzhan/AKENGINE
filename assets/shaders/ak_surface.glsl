@@ -5,7 +5,7 @@ layout(push_constant) uniform Surface {
     vec4 factors;
     vec4 emission;
     vec4 maps;
-#ifdef AK_VIRTUAL
+#if defined(AK_VIRTUAL) || defined(AK_DRAW_OWNER)
     uvec4 pages;
 #endif
 } surface;
