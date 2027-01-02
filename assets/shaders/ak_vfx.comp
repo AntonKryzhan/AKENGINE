@@ -111,7 +111,8 @@ void main() {
     while (n<count) n*=2u;
     for (uint i=lane;i<count;i+=128u) {
         float z=simulate(job,i,base+12u*i);
-        keys[i]=(~floatBitsToUint(z)&0xfffff000u)|i;
+        if (ordered) keys[i]=(~floatBitsToUint(z)&0xfffff000u)|i;
+        else data[base+12u*i+10u]=i;
     }
     if (ordered) {
         for (uint i=count+lane;i<n;i+=128u) keys[i]=0xffffffffu;
@@ -129,6 +130,6 @@ void main() {
                 barrier();
             }
         }
+        for (uint i=lane;i<count;i+=128u) data[base+12u*i+10u]=keys[i]&4095u;
     }
-    for (uint i=lane;i<count;i+=128u) data[base+12u*i+10u]=ordered ? keys[i]&4095u : i;
 }

@@ -2900,6 +2900,11 @@ native {
     }
 
     fn ak_editor_play_frame(app: &mut AkEditor, now: U64) -> Bool {
+        let mut off: AkVkPhysics = zero<AkVkPhysics>();
+        return ak_editor_play_frame_device(app,now,&mut off);
+    }
+
+    fn ak_editor_play_frame_device(app: &mut AkEditor, now: U64, physics_: &mut AkVkPhysics) -> Bool {
         if !app.play.active || app.input.unfocused { return false; }
         if app.drag.id.index != 0 || (app.field_ >= 2 && app.field_ <= 10) {
             app.play.previous = now;
@@ -2946,7 +2951,7 @@ native {
             ak_control_finish(&mut app.play.controls,&mut app.input,c.buttons.active);
             ak_jobs_prepare(&mut app.doc.library.workers,app.workers,ak_cut_work(app.play.game.arsenal.cutting,len(&app.doc.live.scene.world.order)));
             ak_editor_play_regions(app);
-            if !ak_play_profile(&mut app.play,&mut app.doc,input,&mut app.perf) { return true; }
+            if !ak_play_profile_device(&mut app.play,&mut app.doc,input,&mut app.perf,physics_) { return true; }
             if app.play.paused || app.play.flow.mode != 0 {
                 app.ui.hud.dirty = true;
                 ak_control_reset(&mut app.play.controls,&mut app.input);

@@ -1,6 +1,7 @@
 module ak.editor.dynamics
 import ak.editor.view
 import ak.simulation
+import ak.vk_physics
 import ak.profile_export
 import ak.timeline
 import ak.settings
@@ -522,13 +523,19 @@ native {
     }
 
     fn ak_play_profile(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput, p: &mut AkProfile) -> Bool {
+        let mut off: AkVkPhysics = zero<AkVkPhysics>();
+        return ak_play_profile_device(session,doc,command,p,&mut off);
+    }
+
+    fn ak_play_profile_device(session: &mut AkPlaySession, doc: &mut AkDocument, command: AkCharacterInput,
+        p: &mut AkProfile, physics_: &mut AkVkPhysics) -> Bool {
         if !session.active || session.invalid || session.flow.mode != 0 { return false; }
         let simulation: U64 = ak_prof_start(&*p);
         if doc.library.ground.active && doc.library.ground.interactive && !doc.live.scene.world.foliage.active {
             let view: AkRasterCamera = ak_raster_camera(&doc.live.scene.world,1,1,session.camera.reversed_z);
             ak_forest_sync(&mut doc.live.scene.world,&doc.library,view.position);
         }
-        if !ak_simulation_jobs(&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta,&doc.library.workers) {
+        if !ak_vk_simulation_jobs(physics_,&mut doc.live.scene,&mut session.game,command,session.config.fixed_delta,&doc.library.workers) {
             session.invalid = true; session.paused = true;
             if session.game.host.fault != 0 {
                 session.panel = true; session.inspect = session.game.host.failed;

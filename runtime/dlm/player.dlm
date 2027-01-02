@@ -10,6 +10,7 @@ import ak.timeline
 import ak.ui_events
 import ak.asset_render
 import ak.simulation
+import ak.vk_physics
 import ak.input
 import ak.level_runtime
 import ak.level_overlay
@@ -29,7 +30,7 @@ native {
     record AkFlowOrder repr(C) { tick: USize; index: USize; }
     record AkPlayerArgs repr(C) {
         trace: Buffer<U8>; profiler: Bool; profile_frames: USize; budget: U64; workers: USize; gpu: AkGpuPolicy;
-        orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool;
+        orders: Buffer<AkFlowOrder>; loading_frame: Buffer<U8>; flow_stats: Bool; fracture_show: Bool;
         scene: Buffer<U8>;
         package_: Buffer<U8>;
         title: Buffer<U8>; level: Buffer<U8>;
@@ -305,6 +306,8 @@ native {
                 if i == count || len(&args.level) != 0 { return move args; }
                 args.level = os_arg(i); i = i+1;
                 if len(&args.level) == 0 { return move args; }
+            } else if ak_text_equal(text,utf8_bytes("--fracture-show")) {
+                args.fracture_show = true;
             } else if ak_text_equal(text,utf8_bytes("--walk")) {
                 args.walk = true;
             } else if ak_text_equal(text,utf8_bytes("--stream-stats")) {
@@ -641,9 +644,36 @@ native {
         os_console(slice(&message,0,len(&message)),false);
     }
 
-    fn ak_player_physics_step(scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64,
+    // Optional fixed-clock test sequence. Drive the existing scene weapons in
+    // mounting order, then sweep the target faces with synchronized volleys.
+    fn ak_player_fracture_show(scene: &AkScene, game: &mut AkGameState, dt: F64) -> Unit {
+        let count: USize = len(&game.arsenal.members);
+        if count == 0 || !game.arsenal.cutting || game.elapsed > 24.0 { return; }
+        let phase: F64 = (game.elapsed+dt-0.8)/0.48;
+        if phase < 0.0 || floor(phase) == floor((game.elapsed-0.8)/0.48) { return; }
+        let cue: USize = cast<USize>(floor(phase));
+        if cue >= count+16 { return; }
+        for i in 0..count {
+            if cue < count && i != cue { continue; }
+            if len(&game.arsenal.commands) >= 4096 { break; }
+            let at: USize = game.arsenal.members[i];
+            let e: &AkEntity = &scene.world.entities[at];
+            if e.weapon.input == 0 { continue; }
+            let mut aim: AkVec3 = zero<AkVec3>();
+            if cue >= count {
+                let wave: USize = cue-count;
+                let angle: F32 = cast<F32>(wave)*2.399963+cast<F32>(i)*0.81;
+                let reach: F32 = 0.105+0.012*cast<F32>(wave);
+                let local: AkVec3 = AkVec3(cos(angle)*reach,sin(angle)*reach,1.0);
+                aim = ak_geo_rotate(ak_transform_quat_from_euler(e.transform.value.rotation),local);
+            }
+            push(&mut game.arsenal.commands,AkWeaponCommand(ak_pool_id(&scene.world,at),0,aim,0));
+        }
+    }
+
+    fn ak_player_physics_step(physics_: &mut AkVkPhysics, scene: &mut AkScene, game: &mut AkGameState, command: AkCharacterInput, seconds: F64,
         workers: &AkFrameWorkers) -> Bool {
-        if ak_simulation_jobs(scene,game,command,seconds,workers) { return true; }
+        if ak_vk_simulation_jobs(physics_,scene,game,command,seconds,workers) { return true; }
         if game.host.fault != 0 { ak_player_script_error(&*game); return false; }
         os_console(utf8_bytes("Gameplay or physics could not advance the configured fixed timestep\n"),true);
         return false;
@@ -1001,6 +1031,7 @@ native {
         let mut walker: AkWalkState = ak_walk_bind(args.walk,&*scene,u.view);
         let mut gpu: Bool = renderer >= 3;
         let mut swap: Buffer<Resource<AkVkWindow,ak_vk_window_finish>> = buffer<Resource<AkVkWindow,ak_vk_window_finish>>(0);
+        let mut physics_: AkVkPhysics = zero<AkVkPhysics>();
         let mut size: VkExtent2D = VkExtent2D(cast<U32>(width),cast<U32>(height));
         let mut frame: AkFrameBuffer = zero<AkFrameBuffer>();
         if gpu {
@@ -1055,7 +1086,7 @@ native {
                 }
             }
             if flow.mode == 6 {
-                if gpu { ak_vk_window_store(resource_get(&swap[0])); }
+                if gpu { ak_vk_physics_report(&physics_); ak_vk_window_store(resource_get(&swap[0])); }
                 return 0;
             }
             let level_start: U64 = ak_prof_start(&*profile);
@@ -1390,7 +1421,18 @@ native {
                         ak_forest_sync(&mut scene.world,&state.library,camera.position);
                         ak_ground_support_scene(&state.library,scene);
                     }
-                    if !ak_player_physics_step(scene,game,command,clock.fixed_delta,&state.library.workers) { return 1; }
+                    if args.fracture_show { ak_player_fracture_show(&*scene,game,clock.fixed_delta); }
+                    if len(&scene.world.grains.events) != 0 { redraw = true; }
+                    scene.world.grains.gpu = gpu && !camera.canvas && game.arsenal.cutting;
+                    if gpu && !camera.canvas && ak_vk_physics_needed(&*game) {
+                        let live: &AkVkWindow = resource_get(&swap[0]);
+                        ak_vk_physics_open(&mut physics_,&live.loader.api,resource_get(&live.device),&*game);
+                        if len(&live.swap) != 0 && live.swap[0].rubble_cache.piles &&
+                            live.swap[0].rubble_cache.session == scene.world.grains.rubble.session {
+                            physics_.solver.feedback = live.swap[0].rubble_cache.handle_;
+                        }
+                    }
+                    if !ak_player_physics_step(&mut physics_,scene,game,command,clock.fixed_delta,&state.library.workers) { return 1; }
                     if scene.world.foliage.active { redraw = true; }
                     if report && len(&game.events) != 0 { ak_player_game_info(&*game,len(&scene.world.pieces)); }
                     if game.camera.index != 0 {
@@ -1558,7 +1600,7 @@ native {
         let mut flow: AkFlow = zero<AkFlow>();
         let mut args: AkPlayerArgs = ak_player_args(&mut flow);
         if args.help || !args.valid {
-            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--walk] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--visibility reference|cpu|shared|subgroup|auto] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
+            os_console(utf8_bytes("AKENGINE_PLAYER_ABI_1\nUsage: ak_player [scene.akscene|game.akpak] [--verify-game] [--list-levels] [--level scene.akscene] [--portable] [--project directory] [--pak path.akpak] [--assets directory] [--scripts module.akdlm] [--settings path.aksettings] [--save-settings path.aksettings] [--headless] [--walk] [--fracture-show] [--stream-stats] [--workers 0..16] [--shadow-pages 64..256] [--no-shadows] [--no-shadow-cache] [--no-pcss] [--no-contact-shadows] [--local-shadow-faces 6..64] [--forward-plus] [--rt|--rt-shadows|--rt-reflections] [--rt-distance 1..8192] [--rtgi] [--rtgi-rays 1..8] [--rtgi-history 1..64] [--no-restir] [--no-svgf] [--ddgi|--irradiance-probes|--reflection-probes] [--probe-spacing 1|2|4|8] [--probe-budget 1..256] [--no-probe-denoise] [--no-local-shadows] [--no-clustered] [--volume-slices 16..64] [--no-volumetrics] [--vt|--no-vt] [--vram-mb 1..8192] [--texture-upload-kb 67..65536] [--auto-quality|--target-fps 15..360] [--lod-error-px 0..8] [--visibility reference|cpu|shared|subgroup|auto] [--no-hiz] [--no-meshlets] [--no-mdi] [--profiler] [--profile trace.json] [--profile-frames count] [--frame-budget-us us] [--ticks count] [--at tick action] [--flow-stats] [--loading-frame image.bmp] [--audio-out mix.wav] [--ui-click name] [--save path.akscene] [--save-game path | --save-slot 0..6] [--load-game path | --load-slot 0..6 | --resume-slot 0..6] [--replay path.akreplay] [--user-dir directory] [--hold key] [--menu Main|Video|Audio|Controls|Gamepad|Saves] [--render path.bmp] [--renderer software|vulkan|vulkan-deferred|vulkan-hybrid|vulkan-forward-plus]\n"), !args.valid);
             if args.help && args.valid { return 0; }
             return 2;
         }
@@ -1703,6 +1745,9 @@ native {
             living || len(&scene.world.regions) != 0 || scene.world.sim_policy.mode != 0 || args.replay.ticks != 0 || len(&args.held) != 0 ||
             len(&scene.world.tree) != 0 || len(&scene.physics.bodies) != 0 || ak_game_active(&game) || media.running ||
             media.mixer.record_ || len(&media.mixer.emitters) != 0)) {
+            let mut loaders: Buffer<AkVkLoader> = zero<Buffer<AkVkLoader>>();
+            let mut devices: Buffer<Resource<AkVkDevice,ak_vk_device_destroy>> = zero<Buffer<Resource<AkVkDevice,ak_vk_device_destroy>>>();
+            let mut physics_: AkVkPhysics = zero<AkVkPhysics>();
             let mut players: Buffer<AkEntityId> = ak_simulation_players(&scene.world);
             let mut step: USize = 0;
             while true {
@@ -1787,7 +1832,22 @@ native {
                     ak_ground_support_scene(&state.library,&mut scene);
                 }
                 ak_jobs_prepare(&mut state.library.workers,args.workers,ak_cut_work(game.arsenal.cutting,len(&scene.world.order)));
-                if !ak_player_physics_step(&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
+                if args.fracture_show { ak_player_fracture_show(&scene,&mut game,dt); }
+                scene.world.grains.gpu = renderer >= 3 && game.arsenal.cutting;
+                if renderer >= 3 && len(&loaders) == 0 && ak_vk_physics_needed(&game) {
+                    push(&mut loaders,ak_vk_loader());
+                    let loader: &AkVkLoader = &loaders[0];
+                    if loader.status.result == 0 {
+                        unsafe {
+                            push(&mut devices,ak_vk_device_owner(&loader.api));
+                            let opened: AkVkStatus = ak_vk_device_open(&loader.api,resource_get_mut(&mut devices[0]),VkExtent2D(128,128),1,16);
+                            if opened.result == 0 {
+                                ak_vk_physics_open(&mut physics_,&loader.api,resource_get(&devices[0]),&game);
+                            } else { os_console(utf8_bytes(opened.operation),true); }
+                        }
+                    } else { os_console(utf8_bytes(loader.status.operation),true); }
+                }
+                if !ak_player_physics_step(&mut physics_,&mut scene,&mut game,command,dt,&state.library.workers) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 if walk.enabled {
                     ak_walk_eye(&scene,walk,&mut pov);
                     user.view = AkSaveView(user.view.time,true,pov.position,pov.view,pov.tangent_y);
@@ -1831,6 +1891,7 @@ native {
                     if ak_player_stream_error(&state) { ak_scripts_close(&mut game,&mut scene); return 1; }
                 }
             }
+            ak_vk_physics_report(&physics_);
             if walk.enabled {
                 if args.stream_stats { ak_walk_report(walk,pov); }
                 walk.drop = 0.0;

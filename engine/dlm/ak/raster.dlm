@@ -1121,7 +1121,7 @@ native {
             let id: U32 = ak_raster_instance_id(world,&library.selection,row);
             let slot: USize = cast<USize>(id)-1;
             let entity: &AkEntity = &world.entities[slot];
-            if gpu && entity.vfx.shape != 0 && entity.vfx.cpu == 0 { continue; }
+            if gpu && (entity.vfx.shape != 0 || entity.vfx.blend == 1) && entity.vfx.cpu == 0 { continue; }
             if entity.emitter.mode == 0 || (entity.components & U32(81)) != 17 || !ak_ecs_visible(entity) ||
                 slot >= len(&library.bindings) || library.bindings[slot].mesh == 0 { continue; }
             let t: AkEulerTransform = entity.transform.value;

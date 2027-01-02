@@ -18,6 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = {"ak_editor": "editor/dlm/editor.dlm", "ak_player": "runtime/dlm/player.dlm"}
 QA_PROGRAMS = {"ak_workspaceprobe": "tools/workspaceprobe/dlm/workspaceprobe.dlm",
+               "ak_grainprobe": "tools/grainprobe/dlm/grainprobe.dlm",
                "ak_playprobe": "tools/playprobe/dlm/playprobe.dlm"}
 LIBS = "user32 gdi32 shell32 ole32 ws2_32 bcrypt winmm uuid comdlg32 advapi32".split()
 
@@ -379,7 +380,7 @@ def main():
     parser.add_argument("--locked", action="store_true", help="Require the pinned DLM checkout and library")
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=2)
     parser.add_argument("--script-project", type=Path, help="Build and verify game/*.dlm as test.akdlm and Win64 DLL")
-    parser.add_argument("--qa", action="store_true", help="Build Workspace, Play, script probe and test module")
+    parser.add_argument("--qa", action="store_true", help="Build Workspace, Play, grain and script probes and the test module")
     parser.add_argument("--script-probe", action="store_true", help="Build the hot reload integration probe")
     parser.add_argument("--report", type=Path, help="Write machine-readable results even on failure")
     parser.add_argument("--compare", type=Path, help="Reject differences from a previous successful report")

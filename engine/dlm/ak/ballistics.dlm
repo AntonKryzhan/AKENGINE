@@ -110,7 +110,8 @@ native {
     }
 
     fn ak_weapon_update(s: &mut AkScene, g: &mut AkGameState, seconds: F64) -> Unit {
-        resize(&mut g.arsenal.events,0); resize(&mut g.arsenal.pulses,0);
+        if !g.arsenal.received { resize(&mut g.arsenal.events,0); resize(&mut g.arsenal.pulses,0); }
+        g.arsenal.received = false;
         for i in 0..len(&g.arsenal.commands) {
             let cmd: AkWeaponCommand = g.arsenal.commands[i];
             let at: USize = cast<USize>(cmd.id.index)-1;
@@ -577,6 +578,9 @@ native {
     // Only the closest collision fragments need secondary impulses. Keep the 96-body limit
     // and cap cover queries independently of how many visual splinters the effect produced.
     fn ak_blast_chips(s: &mut AkScene, g: &mut AkGameState, origin: AkWorldPosition, p: AkWeaponProfile) -> Unit {
+        if s.world.grains.rubble.enabled && p.layers != 0 && p.blast > 0.0 {
+            ak_rubble_pulse(&mut s.world.grains.rubble,origin,p.blast,p.layers);
+        }
         if len(&s.world.pieces) == 0 || p.layers == 0 { return; }
         resize(&mut g.arsenal.chip_layers,len(&s.physics.bodies));
         for i in 0..len(&s.physics.bodies) { g.arsenal.chip_layers[i] = 0; }
@@ -699,6 +703,26 @@ native {
         }
     }
 
+    fn ak_blast_apply(s: &mut AkScene, g: &mut AkGameState, owner: AkEntityId, p: AkWeaponProfile, h: AkBlastContact,
+        direct: USize, gain: F32) -> Unit {
+        let c: AkPhysicsCollider = s.physics.colliders[h.collider];
+        let b: AkPhysicsBody = s.physics.bodies[c.body];
+        if b.kind == 2 && ak_physics_fracturable(b) { ak_body_vector(&mut s.physics,c.body,3,h.velocity); }
+        if c.fracture.cells != 0 && ak_physics_fracturable(b) && h.collider != direct && h.weight > 0.001 {
+            let energy: F32 = (600.0*p.blast)*h.weight;
+            if energy >= c.fracture.threshold || c.fracture.heat > 0.0 {
+                ak_cut_queue(&mut g.arsenal,AkStrike(h.collider,h.point,h.direction,h.normal,energy,1));
+            }
+        }
+        let at: USize = cast<USize>(h.target.index)-1;
+        if p.power > 0.0 && s.world.entities[at].health.maximum > 0.0 &&
+            !ak_damage_queue(&mut g.damage,ak_damage_direct(owner,h.target,3,p.power*gain)) {
+            g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
+        }
+        if g.arsenal.capture_shots && len(&g.arsenal.pulses) < 4096 { push(&mut g.arsenal.pulses,h); }
+        g.arsenal.impacts.affected = wrapping_add(g.arsenal.impacts.affected,U64(1));
+    }
+
     fn ak_weapon_blast(s: &mut AkScene, g: &mut AkGameState, owner: AkEntityId, p: AkWeaponProfile,
         point: AkWorldPosition, normal: AkVec3, direct: USize) -> Unit {
         if p.blast <= 0.0 { return; }
@@ -729,20 +753,7 @@ native {
             }
             let dv: F32 = ak_pc_min(12.0,h.weight*area*820.0/ak_pc_max(1.0,b.mass));
             h.velocity = ak_geo_scale(h.direction,dv);
-            if b.kind == 2 && !b.driven { ak_body_vector(&mut s.physics,c.body,3,h.velocity); }
-            if c.fracture.cells != 0 && b.kind == 0 && h.collider != direct && h.weight > 0.001 {
-                let energy: F32 = (600.0*p.blast)*h.weight;
-                if energy >= c.fracture.threshold || c.fracture.heat > 0.0 {
-                    ak_cut_queue(&mut g.arsenal,AkStrike(h.collider,h.point,ak_geo_scale(h.normal,-1.0),h.normal,energy,1));
-                }
-            }
-            let at: USize = cast<USize>(h.target.index)-1;
-            if p.power > 0.0 && s.world.entities[at].health.maximum > 0.0 &&
-                !ak_damage_queue(&mut g.damage,ak_damage_direct(owner,h.target,3,p.power*fade*cover)) {
-                g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
-            }
-            if g.arsenal.capture_shots && len(&g.arsenal.pulses) < 4096 { push(&mut g.arsenal.pulses,h); }
-            g.arsenal.impacts.affected = wrapping_add(g.arsenal.impacts.affected,U64(1));
+            ak_blast_apply(s,g,owner,p,h,direct,fade*cover);
         }
         ak_blast_chips(s,g,origin,p);
         if p.power <= 0.0 || (p.layers & U32(1)) == 0 { return; }
@@ -774,13 +785,23 @@ native {
         let r: AkImpactResult = ak_flight_response(c,p,&*f,hit);
         let next: AkVec3 = ak_geo_scale(r.direction,sqrt(2.0*r.retained/p.mass));
         let impulse: AkVec3 = ak_geo_scale(ak_geo_subtract(f.velocity,next),p.mass);
+        return ak_flight_apply(s,g,f,p,hit,c,r,next,impulse,false);
+    }
+
+    // Apply accepted hits in launch order. Compute already resolved contact
+    // energy, material response, trajectories and exposure on one snapshot.
+    fn ak_flight_apply(s: &mut AkScene, g: &mut AkGameState, f: &mut AkFlight, p: AkWeaponProfile, hit: AkFlightHit,
+        c: AkPhysicsCollider, r: AkImpactResult, next: AkVec3, impulse: AkVec3, computed: Bool) -> U32 {
+        let timber: Bool = hit.collider >= 2147483648;
         if !timber { ak_body_vector(&mut s.physics,c.body,2,impulse); }
         let mut transfer: F32 = r.spent;
         if p.rotor.length != 0.0 {
             let heat: F32 = 0.08*transfer;
-            f.kelvin = ak_pc_min(10000.0,f.kelvin+heat*ak_heat_curve(0,298.0)/(p.mass*p.rotor.specific*ak_heat_curve(0,f.kelvin)));
             transfer = transfer-heat;
-            f.momentum = ak_geo_subtract(f.momentum,ak_geo_scale(ak_geo_cross(f.axis,impulse),0.5*p.rotor.length));
+            if !computed {
+                f.kelvin = ak_pc_min(10000.0,f.kelvin+heat*ak_heat_curve(0,298.0)/(p.mass*p.rotor.specific*ak_heat_curve(0,f.kelvin)));
+                f.momentum = ak_geo_subtract(f.momentum,ak_geo_scale(ak_geo_cross(f.axis,impulse),0.5*p.rotor.length));
+            }
         }
         if timber {
             s.world.foliage.stats.shots = wrapping_add(s.world.foliage.stats.shots,U64(1));
@@ -816,7 +837,7 @@ native {
             !ak_damage_queue(&mut g.damage,ak_damage_direct(f.owner,hit.id,p.kind,amount)) {
             g.arsenal.rejected = wrapping_add(g.arsenal.rejected,U64(1));
         }
-        if r.code == 1 && p.blast > 0.0 { ak_weapon_blast(s,g,f.owner,p,f.position,hit.normal,hit.collider); }
+        if !computed && r.code == 1 && p.blast > 0.0 { ak_weapon_blast(s,g,f.owner,p,f.position,hit.normal,hit.collider); }
         return r.code;
     }
 
@@ -1061,10 +1082,37 @@ native {
             if line.life > 0.0 { s.world.tracers[paths] = line; paths = paths+1; }
         }
         resize(&mut s.world.tracers,paths);
+        g.arsenal.deferred = false;
         if len(&g.arsenal.flights) == 0 { return; }
         let dt: F32 = cast<F32>(seconds);
+        if g.arsenal.compute_flights && len(&g.arsenal.flights) <= 64 {
+            // Preserve ordered inter-projectile contacts before tracing the scene.
+            let mut supported: Bool = true;
+            let mut explosives: USize = 0;
+            let mut rebound: USize = 0;
+            for i in 0..len(&g.arsenal.flights) {
+                let f: AkFlight = g.arsenal.flights[i];
+                let p: AkWeaponProfile = s.world.entities[cast<USize>(f.owner.index)-1].weapon;
+                if p.passes > 8 || p.bounces > 8 { supported = false; break; }
+                if p.blast > 0.0 { explosives = explosives+1; }
+                if p.instant == 0 && f.bounces < p.bounces { rebound = rebound+1; }
+            }
+            if supported && explosives <= 4 {
+                if rebound > 1 {
+                    ak_flight_index(&s.physics,&mut g.arsenal,dt);
+                    ak_round_contacts(s,g,dt);
+                }
+                g.arsenal.deferred = true;
+                return;
+            }
+        }
+        ak_ballistics_scalar(s,g,dt,false);
+    }
+
+    fn ak_ballistics_scalar(s: &mut AkScene, g: &mut AkGameState, dt: F32, contacts_done: Bool) -> Unit {
+        g.arsenal.scalar_steps = wrapping_add(g.arsenal.scalar_steps,cast<U64>(len(&g.arsenal.flights)));
         ak_flight_index(&s.physics,&mut g.arsenal,dt);
-        ak_round_contacts(s,g,dt);
+        if !contacts_done { ak_round_contacts(s,g,dt); }
         let mut kept: USize = 0;
         for i in 0..len(&g.arsenal.flights) {
             let mut f: AkFlight = g.arsenal.flights[i];

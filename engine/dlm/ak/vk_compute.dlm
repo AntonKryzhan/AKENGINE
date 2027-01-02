@@ -1,6 +1,7 @@
 module ak.vk_compute
 import ak.vk_deferred_pipeline
 import ak.vk_compute_shaders
+import ak.vk_grain_shader
 import ak.vk_vfx_shaders
 import ak.vk_volume_shader
 
@@ -24,8 +25,40 @@ native {
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 
+    unsafe fn ak_vk_rubble_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
+        let code: Array<U32,25062> = ak_vk_rubble_shader();
+        return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
+    }
+
+    unsafe fn ak_vk_rubble_dispatch(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, set: OpaqueHandle,
+        start: USize, phase: U32, count: USize, retained: USize) -> Unit {
+        if count == 0 { return; }
+        let params: Array<U32,4> = array<Array<U32,4>>(cast<U32>(start),phase,cast<U32>(retained),0);
+        call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
+        call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
+        call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,
+            handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
+        call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,cast<U32>((count+63)/64),1,1);
+    }
+
+    unsafe fn ak_vk_grains_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
+        let code: Array<U32,15660> = ak_vk_grains_shader();
+        return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
+    }
+
+    unsafe fn ak_vk_compute_grains(api: &AkVkApi, cmd: OpaqueHandle, target: &AkVkRenderTarget, set: OpaqueHandle,
+        start: USize, groups: USize, history: U64, mask: U64) -> Unit {
+        let params: Array<U32,4> = array<Array<U32,4>>(cast<U32>(start),cast<U32>(history/4),
+            cast<U32>(mask & U64(4294967295)),cast<U32>(mask >> 32));
+        call_trusted(vkCmdBindPipeline,api.cmdBindPipeline,cmd,1,target.pipeline);
+        call_trusted(vkCmdBindDescriptorSets,api.cmdBindDescriptorSets,cmd,1,target.layout,0,1,as_raw(borrowed_ptr(&set)),0,null<U32>());
+        call_trusted(vkCmdPushConstants,api.cmdPushConstants,cmd,target.layout,32,0,16,
+            handle_ptr<U8>(handle(as_raw(borrowed_ptr(&params)))));
+        call_trusted(vkCmdDispatch,api.cmdDispatch,cmd,cast<U32>(groups),1,1);
+    }
+
     unsafe fn ak_vk_vfx_create(api: &AkVkApi, target: &mut AkVkRenderTarget, binding: OpaqueHandle) -> AkVkStatus {
-        let code: Array<U32,5429> = ak_vk_vfx_shader();
+        let code: Array<U32,5432> = ak_vk_vfx_shader();
         return ak_vk_compute_program(api,target,binding,slice(&code,0,len(&code)));
     }
 

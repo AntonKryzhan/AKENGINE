@@ -26,6 +26,25 @@ void main() {
     if (surface.factors.w >= 2.0) {
         float packedAlpha = floor(texcoord.y * 0.5);
         vec2 uv = vec2(texcoord.x,texcoord.y - 2.0 * packedAlpha);
+        if (uv.x>3.5 && surface.factors.w<3.0) {
+            float kind=floor(uv.x*.5);
+            vec2 d=vec2(uv.x-2.0*kind,uv.y)*2.0-1.0;
+            float a=packedAlpha/255.0;
+            vec3 rgb=viewNormal;
+            if (kind==3.0) {
+                float r=dot(d,d);
+                float cloud=sin(d.x*8.0+sin(d.y*9.0))*sin(d.y*6.0+d.x);
+                a*=pow(max(0.0,1.0-r),2.0)*(.83+.17*cloud);
+            } else if (kind==4.0) {
+                a*=max(0.0,1.0-dot(d,d));
+            } else {
+                float edge=max(max(abs(d.x+.14*d.y),abs(d.y-.11*d.x)),abs(d.x*.61+d.y*.82)+.12);
+                a*=1.0-smoothstep(.78,.96,edge);
+                rgb*=.65+.35*step(-.12,d.x-.6*d.y)+.21*step(.42,-d.y);
+            }
+            hdr=vec4(rgb*a,a);
+            return;
+        }
         bool flame=uv.x>1.5;
         if (flame) uv.x-=2.0;
         float opacity = packedAlpha / 255.0;

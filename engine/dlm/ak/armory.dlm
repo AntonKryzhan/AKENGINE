@@ -21,6 +21,25 @@ native {
         collider: USize; point: AkWorldPosition; direction: AkVec3; normal: AkVec3; joules: F32; code: U32;
     }
 
+    // Transient fracture emitters. Only event data crosses the CPU/GPU boundary.
+    record AkGrainBurst repr(C) {
+        origin: AkWorldPosition; normal: AkVec3; gravity: AkVec3; color: AkVec3; plane: AkVec3;
+        clearance: F32; radius: F32; speed: F32; friction: F32; bounce: F32; age: F32;
+        style: U32; seed: U32; stamp: U32; source: U32;
+    }
+    // GPU-only transient debris. All positions are relative to a fixed world cell.
+    // Slots carry immutable launch data so in-flight frames can reuse their upload.
+    record AkRubblePool repr(C) {
+        enabled: Bool; anchor: AkWorldPosition; gravity: AkVec3; tick: U32; epoch: U32;
+        serial: U32; expiry: U32; launch: Buffer<U32>; hulls: Buffer<U32>;
+        pulses: Buffer<U32>; cursor: USize; clipped: U32;
+        session: U32; revision: U32; sources: Buffer<U32>; members: Buffer<U32>;
+        moving: Bool; reactive_until: U32; static_rows: USize; static_revision: U32;
+    }
+    record AkGrainPool repr(C) {
+        rubble: AkRubblePool;
+        gpu: Bool; compute_cuts: Bool; serial: U32; replaced: U32; events: Buffer<AkGrainBurst>;
+    }
     record AkPiece repr(C) {
         tips: Array<AkVec3,8>; source: AkEntityId; origin: AkWorldPosition; velocity: AkVec3; rotation: AkQuat; spin: AkVec3; half: AkVec3;
         color: AkVec3; age: F32; life: F32; bounce: F32; friction: F32; style: U32; flags: U32;

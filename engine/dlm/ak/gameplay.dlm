@@ -65,7 +65,12 @@ native {
     }
 
     record AkRoundSweep repr(C) { speed: AkVec3; radius: F32; layers: U32; end_: F32; checked: Bool; }
+    record AkBlastRequest repr(C) {
+        owner: AkEntityId; point: AkWorldPosition; normal: AkVec3; profile: AkWeaponProfile;
+    }
     record AkArsenal repr(C) {
+        compute_flights: Bool; received: Bool; deferred: Bool; external_blasts: Buffer<AkBlastRequest>;
+        scalar_steps: U64;
         sweeps: Buffer<AkRoundSweep>; rounds: Buffer<AkPhysicsProxy>; intercepts: U64; pair_limits: U64;
         cutting: Bool; thermo: Bool; capture_shots: Bool; fracture: AkCutStats; strikes: Buffer<AkStrike>; processed: USize;
         members: Buffer<USize>; surfaces: Buffer<USize>; commands: Buffer<AkWeaponCommand>;

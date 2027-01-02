@@ -31,6 +31,7 @@ native {
         screens: Buffer<AkEditorScreen>;
         scopes: Buffer<Resource<AkVkRenderTarget,ak_vk_target_destroy>>;
         generation: U64; device: OpaqueHandle; idle: FnPtr<OpaqueHandle,I32>;
+        physics_: AkVkPhysics;
     }
 
     record AkViewGpu repr(C) {

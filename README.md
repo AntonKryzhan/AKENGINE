@@ -2,6 +2,12 @@
 
 **DLM · Vulkan · Windows x64**  /  [Русский](#русский)  /  [English](#english)  /  [План разработки · Roadmap](ENGINE_ROADMAP.md)
 
+**FX30–FX37 · Windows x64 · 2027-01-02**  [Исходники / Source ZIP](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/FX37/AKENGINE_FX30-FX37_Source.zip)  ·  [Скачать сборку / Get Win64](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/FX37/Get_FX37.cmd)  ·  [Шесть частей / All parts](downloads/FX37)  ·  [SHA-256](downloads/FX37/AKENGINE_FX30-FX37_Win64.sha256)
+
+Запустите `Get_FX37.cmd` в папке с правом записи. Он скачает недостающие части, соберёт ZIP и проверит SHA-256. Распакуйте ZIP в корень AKENGINE поверх FX29–FX36. В нём есть исходники, Editor, Player, Granular и Black Tide со всеми ресурсами. Для проверки разрушений запустите `projects/Faultline_BlackTide/CheckEdge.cmd`, для проверки движка — `projects/Granular/Test.cmd`. Отдельный архив исходников не включает EXE и графику Black Tide.
+
+Run `Get_FX37.cmd` in a writable folder. It downloads any missing parts, joins the ZIP and verifies SHA-256. Extract it at the AKENGINE root over FX29–FX36. It includes the sources, editor, player, Granular and Black Tide with art. Run `projects/Faultline_BlackTide/Play.cmd` to play, `CheckEdge.cmd` in that folder to test the ruins, or `projects/Granular/Test.cmd` to test the engine. The source-only ZIP excludes executables and Black Tide art. [GPU coverage and limits](ENGINE_STATE.md)
+
 **Windows x64 · 2027-01-01 · FX29**  [Редактор / Editor](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Editor_Win64_2027-01-01.zip)  ·  [Плеер / Player](https://github.com/AntonKryzhan/AKENGINE/raw/refs/heads/main/downloads/AKENGINE_Player_Win64_2027-01-01.zip)  ·  [SHA-256](downloads/AKENGINE_Win64_2027-01-01.sha256)
 
 Распакуйте редактор и плеер в корень AKENGINE с сохранением пути `build/Win64`. Для ZIP редактора используйте 7-Zip (LZMA). Проекты и дополнительные библиотеки устанавливаются отдельно.

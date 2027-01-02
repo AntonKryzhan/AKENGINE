@@ -1,0 +1,229 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=4) buffer Physics { uint data[]; };
+layout(push_constant) uniform Dispatch { uint start; uint phase; uint retained; uint reserved; };
+const float dt=1./60.;
+vec4 read4(uint k) { return uintBitsToFloat(uvec4(data[k],data[k+1],data[k+2],data[k+3])); }
+void store3(uint k,vec3 v) {
+    uvec3 bits=floatBitsToUint(v);
+    data[k]=bits.x; data[k+1]=bits.y; data[k+2]=bits.z;
+}
+void store4(uint k,vec4 v) { store3(k,v.xyz); data[k+3]=floatBitsToUint(v.w); }
+vec3 rotateQ(vec4 q,vec3 p) { return p+2.*cross(q.xyz,cross(q.xyz,p)+q.w*p); }
+#include "ak_rubble.glsl"
+
+void snapshot(uint h,uint id) {
+    uint n=data[h], tick=data[h+3u], at=sphereAt(h,id);
+    for(uint k=9u;k<12u;k++) data[at+k]=0u;
+    if(id>=n) {
+        uint a=sleepSlot(h,id-n);
+        if(data[a+3u]!=0u) binSolid(h,id,read4(a).xyz,read4(a+8u).xyz,read4(a+16u).xyz);
+        return;
+    }
+    uint launch=data[1]+data[h+4u]+28u*id, prev=data[1]+data[h+7u]+16u*id;
+    if(tick-data[launch+7u]>=data[launch+11u]) return;
+    bool valid=id<retained && data[prev+15u]==(data[launch+3u]^data[h+13u])
+               && data[prev+3u]>=data[launch+7u] && data[prev+3u]<=tick;
+    if(valid && data[prev+7u]==2u) return;
+    uint pose=valid?prev:launch;
+    binSolid(h,id,read4(pose).xyz,read4(launch+16u).xyz,read4(pose+4u).xyz);
+}
+
+void sleepingSolid(uint h,uint id) {
+    uint a=sleepSlot(h,id), state=data[a+3u];
+    if(state==0u) return;
+    uint tick=data[h+3u], last=data[a+19u], instance=data[h]+id;
+    vec3 p=read4(a).xyz,size=read4(a+8u).xyz;
+    vec4 q=read4(a+4u);
+    if(last!=tick) {
+        vec3 velocity=read4(a+16u).xyz;
+        float r=supportRadius(size);
+        vec3 dv=reaction(h,instance);
+        if(data[sleeps(h)+1u]>last) for(uint j=0u;j<data[h+9u];++j) {
+            uint k=data[1]+data[h+8u]+8u*j;
+            if(data[k+4u]<=last || data[k+4u]>tick) continue;
+            vec4 blast=read4(k);
+            vec3 d=p-blast.xyz;
+            float dist=length(d);
+            if(dist>1e-5 && dist<blast.w) {
+                float f=1.-dist/blast.w;
+                dv+=d*(7.*f*f/dist);
+            }
+        }
+        if(dot(dv,dv)>.012) { velocity+=dv*min(1.,14./length(dv)); state=2u; }
+        if(state==1u && (retained==1u || (retained==2u && (tick+id)%8u==0u))) {
+            vec3 normal,v;
+            if(rubbleSweep(h,p+vec3(0,.008,0),vec3(0,-.044,0),r,0u,normal,v)>1. ||
+               normal.y<.5 || dot(v,v)>.04) state=2u;
+        }
+        if(state==2u) {
+            uint steps=data[a+3u]==2u ? min(tick-last,8u) : 1u;
+            for(uint k=0u;k<steps;++k) {
+                velocity+=read4(h+16u).xyz*dt;
+                vec3 d=velocity*dt,n,v;
+                float t=rubbleSweep(h,p,d,r,0u,n,v);
+                if(t<=1.) {
+                    p+=d*t+n*.0005;
+                    vec3 rel=velocity-v;
+                    float vn=min(0.,dot(rel,n));
+                    velocity=v+(rel-vn*n)*.72-vn*n*.13;
+                    returnImpulse(h,p-r*n,size,rel+v,velocity,data[a+11u]);
+                    if(n.y>.7 && dot(velocity,velocity)<.024) { state=1u; velocity=vec3(0); break; }
+                } else p+=d;
+            }
+            if(p.y < -160.) { data[a+3u]=0u; return; }
+            store3(a,p); data[a+3u]=state; store3(a+16u,velocity);
+        }
+        if(state==2u || data[sleeps(h)+1u]>last || last+8u<tick) data[a+19u]=tick;
+    }
+    rubbleDraw(h,instance,rubbleGroup(h,data[a+15u]),data[a+11u],p,q,size,read4(a+12u).xyz,true);
+}
+
+void main() {
+    uint id=gl_GlobalInvocationID.x,root=data[1],head=root+start;
+    uint grid=root+data[head+6],width=data[head+2];
+    if(phase==4u) {
+        if(id==0u) data[sleeps(head)]=0u;
+        data[sleepSlot(head,id)+3u]=0u;
+        return;
+    }
+    if(phase==5u) { if(id<data[head]+archiveSize) snapshot(head,id); return; }
+    if(phase==6u) {
+        if(id>=data[head]) return;
+        uint a=root+data[head+7u]+id*16u;
+        if(data[a+7u]==2u || data[a+3u]!=data[head+3u]) return;
+        vec3 kick=reaction(head,id);
+        float speed=length(kick);
+        if(speed>.0001) {
+            store3(a+4u,read4(a+4u).xyz+kick*min(1.,9./speed));
+            data[a+7u]=0u;
+        }
+        return;
+    }
+    if(phase==3u) { sleepingSolid(head,id); return; }
+    if(phase==0u) {
+        if(id==0u) {
+            uint newest=0u;
+            for(uint i=0u;i<data[head+9u];++i) newest=max(newest,data[root+data[head+8u]+i*8u+4u]);
+            data[sleeps(head)+1u]=newest;
+        }
+        if(id<4096u) data[reactionBase(head)+id]=0u;
+        if(id<1024u*width+8192u) data[grid+id]=0u;
+        return;
+    }
+    if(phase==1u) {
+        if(id>=data[head+1]) return;
+        uint b=root+data[head+5]+16u*id;
+        vec4 q=read4(b+8u);
+        vec3 h=read4(b+4u).xyz;
+        vec2 e=abs(rotateQ(q,vec3(h.x,0,0)).xz)+abs(rotateQ(q,vec3(0,h.y,0)).xz)+abs(rotateQ(q,vec3(0,0,h.z)).xz);
+        uint shape=data[b+7u]&255u;
+        if(shape==3u || shape==0u) e=abs(rotateQ(q,vec3(0,h.y,0)).xz)+h.x;
+        vec2 center=read4(b).xz;
+        ivec2 a=rubbleTile(center-e),z=rubbleTile(center+e);
+        for(int y=a.y;y<=z.y;++y) for(int x=a.x;x<=z.x;++x)
+            atomicOr(data[grid+rubbleCell(ivec2(x,y))*width+id/32u],1u<<(id&31u));
+        return;
+    }
+    if(id>=data[head]) return;
+    uint k=root+data[head+4]+id*28u, history=root+data[head+7]+id*16u;
+    uint tick=data[head+3], born=data[k+7], age=tick-born, life=data[k+11];
+    uint key=data[k+3]^data[head+13],style=data[k+24];
+    if(age>=life) { data[history+7u]=2u; data[history+15]=~key; return; }
+    vec3 p=read4(k).xyz, velocity=read4(k+4u).xyz, spin=read4(k+8u).xyz;
+    vec4 rotation=read4(k+12u), size=read4(k+16u), tint=read4(k+20u);
+    vec3 gravity=read4(head+16u).xyz;
+    float radius=supportRadius(size.xyz);
+    uint pattern=((data[k+3u]*2654435761u)&0xffffff00u)|(style&127u);
+    uint begin=born;
+    bool asleep=false;
+    if(id<retained && data[history+15u]==key && data[history+3u]>=born && data[history+3u]<=tick) {
+        if(data[history+7u]==2u) return;
+        begin=data[history+3u]; p=read4(history).xyz;
+        velocity=read4(history+4u).xyz; asleep=data[history+7u]!=0u;
+        rotation=read4(history+8u); spin=read4(history+12u).xyz;
+    }
+    // Each pulse is consumed at most once by this slot, never by later spawns.
+    uint nextPulse=0xffffffffu;
+    for(uint j=0u;j<data[head+9u];++j) {
+        uint b=root+data[head+8u]+8u*j;
+        uint t=data[b+4u];
+        if(t>begin && t<=tick && (data[b+5u]&data[k+27u])!=0u) nextPulse=min(t,nextPulse);
+    }
+    for(uint step=begin+1u;step<=tick;++step) {
+        if(step==nextPulse) {
+            nextPulse=0xffffffffu;
+            for(uint j=0u;j<data[head+9u];++j) {
+                uint b=root+data[head+8u]+8u*j;
+                if((data[b+5u]&data[k+27u])==0u) continue;
+                uint t=data[b+4u];
+                if(t>step && t<=tick) nextPulse=min(t,nextPulse);
+                if(t!=step) continue;
+                vec4 blast=read4(b); vec3 delta=p-blast.xyz;
+                float dist=length(delta);
+                if(dist>=blast.w || dist<1e-5) continue;
+                vec3 ray=delta/dist,n,v;
+                float cover=rubbleSweep(head,blast.xyz+.03*ray,delta-.03*ray,0.,0u,n,v);
+                float f=1.-dist/blast.w,force=9.*f*f*(cover<.96 ? .18 : 1.);
+                if(force>.25) {
+                    velocity+=force*ray;
+                    spin+=force*cross(ray,vec3(0,1,0));
+                    asleep=false;
+                }
+            }
+        }
+        if(asleep) {
+            // Stagger support checks across ticks. A disappearing support wakes the piece.
+            uint probe=step+(12u-(step+id)%12u)%12u;
+            if(probe>step) {
+                uint next=min(probe,nextPulse);
+                if(next>tick) break;
+                step=next-1u; continue;
+            }
+            vec3 normal,support;
+            if(rubbleSweep(head,p,gravity*.004,radius,0u,normal,support)<=1. && dot(support,support)<=.02) continue;
+            asleep=false;
+        }
+        velocity+=gravity*dt;
+        vec3 d=velocity*dt,n,v;
+        if(step==tick && step>born+1u && step-begin<6u) {
+            float proxy=clamp(min(length(size.xyz)*.46,1.65*radius),.002,.24);
+            solidContacts(head,id,p,proxy,massProxy(size.xyz),velocity,d);
+        }
+        float t=rubbleSweep(head,p,d,radius,step-born<3u ? data[k+25] : 0u,n,v);
+        if(t<=1.) {
+            p+=d*t+n*.0006;
+            vec3 rel=velocity-v;
+            float inward=min(0.,dot(rel,n)), drag=clamp(1.-.55*tint.w,0.,1.);
+            velocity=v+(rel-n*inward)*drag-n*inward*clamp(size.w,0.,1.);
+            returnImpulse(head,p-radius*n,size.xyz,rel+v,velocity,pattern);
+            spin*=drag;
+            if(dot(n,gravity)<0. && dot(velocity,velocity)<.023) {
+                velocity=vec3(0); spin=vec3(0); asleep=true;
+                // Put the broad face down instead of balancing a long splinter on its tip.
+                vec3 thin=size.x<size.y && size.x<size.z ? vec3(1,0,0) :
+                          (size.y<size.z ? vec3(0,1,0) : vec3(0,0,1));
+                vec3 up=rotateQ(rotation,thin);
+                if(dot(up,n)<0.) up=-up;
+                rotation=normalize(product(normalize(vec4(cross(up,n),1.+dot(up,n))),rotation));
+            }
+        } else p+=d;
+        float speed=length(spin);
+        if(speed>.0001) {
+            float a=.5*speed*dt;
+            rotation=normalize(product(vec4(spin*(sin(a)/speed),cos(a)),rotation));
+        }
+        if(p.y< -160. && gravity.y<=0.) break;
+    }
+    if(asleep || age+8u>=life) {
+        rubbleSleep(head,p,rotation,size.xyz,tint.rgb,data[k+25u],pattern,velocity,!asleep);
+        data[history+3u]=tick; data[history+7u]=2u; data[history+15u]=key;
+        return;
+    }
+    store3(history,p); data[history+3u]=tick;
+    store3(history+4u,velocity); data[history+7u]=asleep?1u:0u;
+    store4(history+8u,rotation); store3(history+12u,spin); data[history+15u]=key;
+    uint material=rubbleGroup(head,data[k+25u]);
+    rubbleDraw(head,id,material,pattern,p,rotation,size.xyz,tint.rgb,false);
+}

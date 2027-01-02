@@ -1,0 +1,427 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "ak_fracture_heat.glsl"
+// The graph and static shapes stay in local memory. The two dynamic regions
+// alternate so that all pairs in a substep read the same poses and velocities.
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=4) coherent buffer World { uint u[]; };
+layout(push_constant) uniform Batch { uint count; uint phase; uint members; uint tickBits; };
+const uint graph=65536u;
+const uint results=32768u;
+uint node(uint i) { return graph+4u+i*40u; }
+uint result(uint i) { return results+i*16u; }
+float get(uint k) { return uintBitsToFloat(u[k]); }
+vec3 v3(uint k) { return vec3(get(k),get(k+1),get(k+2)); }
+vec4 v4(uint k) { return vec4(v3(k),get(k+3)); }
+void put(uint k,float v) { u[k]=floatBitsToUint(v); }
+void put3(uint k,vec3 v) { put(k,v.x);put(k+1,v.y);put(k+2,v.z); }
+void put4(uint k,vec4 v) { put3(k,v.xyz);put(k+3,v.w); }
+vec4 product(vec4 a,vec4 b) { return vec4(a.w*b.xyz+b.w*a.xyz+cross(a.xyz,b.xyz),a.w*b.w-dot(a.xyz,b.xyz)); }
+vec3 rotateQ(vec4 q,vec3 p) { return p+2.*cross(q.xyz,cross(q.xyz,p)+q.w*p); }
+
+shared uint rows[32];
+void section(uint i,uint lane) {
+    uint a=node(i), b=result(i), mask=u[a+20];
+    if(lane<32u) rows[lane]=0u;
+    barrier();
+    if(mask!=0u && u[a+28]==3u) {
+        uint nx=u[a+21], ny=u[a+22];
+        for(uint j=lane;j<nx*ny;j+=64u) atomicAdd(rows[j/nx],bitCount(u[graph+mask+j]));
+    }
+    barrier();
+    if(lane!=0u) return;
+    float fraction=get(a+27), neck=fraction, foot=1.;
+    if(mask!=0u && u[a+28]==3u) {
+        neck=1.;
+        float area=float(u[a+21]*u[a+23]);
+        if(u[a+16]==0u) foot=float(rows[0])/area;
+        for(uint y=0u;y<u[a+22];y++) if(rows[y]!=0u) neck=min(neck,float(rows[y])/area);
+        if(get(a+5)<max(get(a+4),get(a+6))*.24) neck=fraction;
+    }
+    if(fraction<=0.) { neck=0.;foot=0.; }
+    put(b+2,fraction); put(b+3,neck); put(b+7,foot);
+    put(b+15,get(a+31));
+}
+float socket(uint a,vec3 point) {
+    if(u[a+20]==0u) return 1.;
+    vec4 q=v4(a+8);
+    vec3 local=rotateQ(vec4(-q.xyz,q.w),point-v3(a));
+    ivec3 dims=ivec3(u[a+21],u[a+22],u[a+23]);
+    ivec3 cell=clamp(ivec3((local+v3(a+4))/v3(a+24)),ivec3(0),dims-1);
+    ivec3 lo=max(cell-1,ivec3(0)),hi=min(cell+2,dims);
+    uint mask=((1u<<uint(hi.z-lo.z))-1u)<<uint(lo.z);
+    uint intact=0u;
+    for(int y=lo.y;y<hi.y;++y) for(int x=lo.x;x<hi.x;++x)
+        intact+=bitCount(u[graph+u[a+20]+uint(x+y*dims.x)]&mask);
+    ivec3 d=hi-lo;
+    return float(intact)/float(d.x*d.y*d.z);
+}
+// Each row owns its result. Gather child reactions in topological layers,
+// avoiding floating-point atomics and order-dependent tear decisions.
+void reactions(uint lane) {
+    for(uint level=u[graph+1];level>0u;--level) {
+        for(uint i=lane+1u;i<members;i+=64u) {
+            uint a=node(i), b=result(i);
+            if(u[a+19]==0u || u[a+29]!=level) continue;
+            vec3 center=v3(a), h=v3(a+4), first=vec3(0);
+            float load=get(a+3)*get(b+2);
+            for(uint edge=u[a+30];edge!=0u;) {
+                uint child=edge>>2, k=edge&3u, c=result(child);
+                edge=u[node(child)+32u+k];
+                if(u[node(child)+19]==0u) continue;
+                float force=get(c+8u+k);
+                if(force<=0.) continue;
+                first+=clamp(v3(c+12)-center,-h,h)*force;
+                load+=force;
+            }
+            center.xz+=first.xz/max(load,.01);
+            float span=max(.25,length(h.xz)), bearing=0., total=0.;
+            uint live=0u;
+            vec4 share=vec4(0);
+            vec2 pivot=vec2(0);
+            for(uint k=0u;k<4u;k++) {
+                uint id=u[a+12+k], p=node(id), r=result(id);
+                if(id==0u || u[p+19]==0u || get(r+7)<=0.) continue;
+                float area=min(get(r+3),min(socket(a,v3(p)),socket(p,v3(a))));
+                if(area<=.02) continue;
+                vec2 arm=v3(p).xz-center.xz;
+                share[k]=area/(.32+length(arm)/span);
+                total+=share[k]; pivot+=share[k]*arm; bearing+=area; ++live;
+            }
+            pivot/=max(.000001,total);
+            float bend=max(0.,length(pivot)/span-get(a+18));
+            float risk=load*(1.+.72*bend)/max(.001,get(a+7)*get(a+17)*min(get(b+7),get(b+3)));
+            uint need=u[a+16];
+            if(need>0u) {
+                risk=max(risk,(float(need)-.26)*(1.+.24*max(0.,bend-.12))/max(.01,bearing));
+                if(live==0u || (live==1u && need>=2u)) risk=8.;
+            }
+            if(get(b+7)==0. || get(b+2)<.055) risk=8.;
+            put(b,load); put(b+1,risk);
+            put3(b+4,length(pivot)>.00001?normalize(vec3(-pivot.y,0,pivot.x)):vec3(.71,0,.704));
+            put4(b+8,share*(load/max(.000001,total))); put3(b+12,center);
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+}
+
+void fatigue(uint id) {
+    if(id>=members || u[node(id)+19]==0u) return;
+    uint b=result(id);
+    float risk=get(b+1), t=uintBitsToFloat(tickBits);
+    float change=risk>1. ? min(18.,1.35+6.*(risk-1.)) : -.62;
+    put(b+15,max(0.,get(b+15)+change*t));
+}
+
+// Oriented solid contacts. a.p is the centre of the surviving material.
+struct Box {
+    vec3 p,h,v,w;
+    mat3 axis;
+    float inv,mu,bounce;
+};
+mat3 axes(vec4 q) {
+    return mat3(rotateQ(q,vec3(1,0,0)),rotateQ(q,vec3(0,1,0)),rotateQ(q,vec3(0,0,1)));
+}
+float extent(Box a,vec3 n) { return dot(abs(transpose(a.axis)*n),a.h); }
+vec3 worldSize(Box a) { return abs(a.axis[0])*a.h.x+abs(a.axis[1])*a.h.y+abs(a.axis[2])*a.h.z; }
+bool separate(Box a,Box b,vec3 delta,vec3 n,inout float gap,inout vec3 normal) {
+    float d=dot(delta,n);
+    float overlap=extent(a,n)+extent(b,n)-abs(d);
+    if(overlap<-.001) return true;
+    if(overlap<gap) { normal=d<0.?-n:n; gap=overlap; }
+    return false;
+}
+bool manifold(Box a,Box b,out vec3 n,out float depth) {
+    vec3 d=a.p-b.p;
+    depth=1e8;
+    n=vec3(0);
+    for(int i=0;i<3;++i) {
+        if(separate(a,b,d,a.axis[i],depth,n)) return false;
+        if(separate(a,b,d,b.axis[i],depth,n)) return false;
+    }
+    for(int i=0;i<3;++i) for(int j=0;j<3;++j) {
+        vec3 edge=cross(a.axis[i],b.axis[j]);
+        float d2=dot(edge,edge);
+        if(d2>.00001 && separate(a,b,d,edge*inversesqrt(d2),depth,n)) return false;
+    }
+    return true;
+}
+vec3 facePoint(Box a,vec3 n,vec3 other) {
+    vec3 local=transpose(a.axis)*n;
+    vec3 projected=clamp(transpose(a.axis)*(other-a.p),-a.h,a.h);
+    return a.p+a.axis*mix(projected,sign(local)*a.h,greaterThan(abs(local),vec3(.012)));
+}
+vec3 invI(Box a,vec3 angular) {
+    vec3 d=a.h*a.h;
+    vec3 inertia=max(d.yzx+d.zxy,vec3(.0001));
+    return a.axis*((transpose(a.axis)*angular)*(3.*a.inv)/inertia);
+}
+Box readBody(uint a) {
+    Box b;
+    b.p=v3(a); b.inv=get(a+3); b.axis=axes(v4(a+4));
+    b.v=v3(a+8); b.w=v3(a+12); b.h=v3(a+16);
+    b.mu=get(a+15); b.bounce=get(a+19);
+    // Consume the previous render's contact impulses once, at the first
+    // substep. All participants in this Jacobi pass see identical velocities.
+    uint id=u[a+27];
+    if(phase==2u && id>0u && id<=512u) {
+        uint r=900000u+8u*(id-1u);
+        vec3 j=vec3(ivec3(u[r],u[r+1],u[r+2]))/256.;
+        vec3 torque=vec3(ivec3(u[r+4],u[r+5],u[r+6]))/256.;
+        vec3 dv=j*b.inv;
+        b.v+=dv*min(1.,14./max(.0001,length(dv)));
+        b.w+=invI(b,torque);
+    }
+    return b;
+}
+float effective(Box a,vec3 arm,vec3 axis) {
+    vec3 spin=cross(arm,axis);
+    return a.inv+dot(spin,invI(a,spin));
+}
+shared vec4 linearStep[64],angularStep[64],correction[64];
+void advance(uint id,uint lane) {
+    uint src=(phase&1u)*16384u, dst=(16384u-src)+id*32u;
+    uint k=src+id*32u;
+    Box a=readBody(k);
+    float dt=uintBitsToFloat(tickBits)*.25;
+    a.v+=v3(k+24)*dt;
+    a.p+=a.v*dt;
+    vec4 q=normalize(v4(k+4)+.5*dt*product(vec4(a.w,0),v4(k+4)));
+    a.axis=axes(q);
+    vec3 bound=worldSize(a)+.001;
+    uint total=u[graph+3]+count;
+    float hits=0.,impact=0.,support=0.;
+    vec3 dv=vec3(0),dw=vec3(0),fix=vec3(0);
+    for(uint j=lane;j<total;j+=64u) {
+        if(j==id) continue;
+        Box b;
+        if(j<count) {
+            b=readBody(src+j*32u);
+            b.v+=v3(src+j*32u+24u)*dt;
+            b.p+=b.v*dt;
+            b.axis=axes(normalize(v4(src+j*32u+4u)+.5*dt*product(vec4(b.w,0),v4(src+j*32u+4u))));
+        } else {
+            uint t=graph+u[graph+2]+16u*(j-count);
+            b.p=v3(t);
+            if(any(greaterThan(abs(a.p-b.p),bound+v3(t+12)))) continue;
+            b.h=v3(t+4); b.axis=axes(v4(t+8)); b.inv=0.;
+            b.v=vec3(0); b.w=vec3(0);
+            b.mu=get(t+3); b.bounce=get(t+7);
+        }
+        if(any(greaterThan(abs(a.p-b.p),bound+worldSize(b)))) continue;
+        vec3 n; float depth;
+        if(!manifold(a,b,n,depth)) continue;
+        vec3 pa=facePoint(a,-n,b.p);
+        vec3 pb=facePoint(b,n,pa);
+        vec3 anchor=.5*(pb+facePoint(a,-n,pb));
+        vec3 ra=anchor-a.p,rb=anchor-b.p;
+        vec3 relative=a.v+cross(a.w,ra)-b.v-cross(b.w,rb);
+        float vn=dot(relative,n);
+        float closing=max(0.,-vn);
+        float bounce=closing>.8?min(.48,max(a.bounce,b.bounce)):0.;
+        float denom=max(1e-8,effective(a,ra,n)+effective(b,rb,n));
+        float jn=closing*(1.+bounce)/denom;
+        vec3 tangent=relative-vn*n;
+        float vt=length(tangent);
+        tangent/=max(vt,.00001);
+        float jt=min(sqrt(max(0.,a.mu*b.mu))*jn,vt/max(.00000001,effective(a,ra,tangent)+effective(b,rb,tangent)));
+        vec3 impulse=n*jn-tangent*jt;
+        dv+=impulse*a.inv;
+        dw+=invI(a,cross(ra,impulse));
+        fix+=n*(clamp((depth-.001)*.47,0.,.045)*a.inv/(a.inv+b.inv));
+        impact=max(impact,closing*sqrt(clamp(a.inv/denom,0.,1.)));
+        support=max(support,n.y);
+        hits+=1.;
+    }
+    linearStep[lane]=vec4(dv,hits); angularStep[lane]=vec4(dw,impact); correction[lane]=vec4(fix,support);
+    barrier();
+    for(uint stride=32u;stride>0u;stride>>=1u) {
+        if(lane<stride) {
+            linearStep[lane]+=linearStep[lane+stride];
+            angularStep[lane].xyz+=angularStep[lane+stride].xyz;
+            angularStep[lane].w=max(angularStep[lane].w,angularStep[lane+stride].w);
+            correction[lane].xyz+=correction[lane+stride].xyz;
+            correction[lane].w=max(correction[lane].w,correction[lane+stride].w);
+        }
+        barrier();
+    }
+    if(lane!=0u) return;
+    float relax=1./max(1.,linearStep[0].w);
+    a.p+=correction[0].xyz*relax;
+    a.v+=linearStep[0].xyz*relax;
+    a.w+=angularStep[0].xyz*relax;
+    a.w*=min(.9995,12./max(length(a.w),1e-5));
+    bool supported=correction[0].w>.52;
+    if(supported) {
+        a.w*=.974;
+        if(length(a.v)<.048 && length(a.w)*length(a.h)<.07) { a.v=vec3(0); a.w=vec3(0); }
+    }
+    float rest=(supported && length(a.v)<.07 && length(a.w)*length(a.h)<.09)?get(k+20)+dt:0.;
+    float peak=max(phase==2u?0.:get(k+11),angularStep[0].w);
+    float damage=max(0.,peak*peak-get(k+21)*get(k+21))*get(k+22);
+    put3(dst,a.p); u[dst+3]=u[k+3]; put4(dst+4,q);
+    put3(dst+8,a.v); put(dst+11,peak);
+    put3(dst+12,a.w);
+    for(uint j=15u;j<28u;++j) u[dst+j]=u[k+j];
+    put(dst+20,rest);
+    // Phase 5 writes back into the initial device buffer. Carry damage
+    // once, never the previous fixed step's impact maximum or one-shot force.
+    put(dst+28,get(k+23)-damage);
+    if(phase==5u) put(dst+23,get(k+23)-damage);
+}
+// One independent strike per workgroup. Columns are 32-bit Z masks. Integer
+// reductions give deterministic centres, bounds and eight diagonal extrema.
+shared vec3 sites[16];
+shared uint part[320];
+shared uint flood[2048];
+shared uint originCell, changes, deepest, survivors;
+shared float strikeRadius;
+float noise01(uint x) {
+    x=(x^(x>>16))*2146121005u;
+    x=(x^(x>>15))*2221713035u;
+    return float((x^(x>>16))&16777215u)*(1./16777216.);
+}
+vec3 unitOr(vec3 x,vec3 axis) { return dot(x,x)<1e-12?axis:normalize(x); }
+void crater(uint job,uint lane) {
+    uint a=800000u+job*1536u;
+    vec3 entry=v3(a), dir=v3(a+4), normal=v3(a+8), pitch=v3(a+12), halfSize=v3(a+16);
+    uint nx=u[a+15], ny=u[a+19], nz=u[a+20], style=u[a+21], grain=min(u[a+22],2u), seed=u[a+23];
+    uint cols=nx*ny;
+    bool pierce=u[a+24]==2u, dent=style==3u && !pierce;
+    float cell=max(pitch.x,max(pitch.y,pitch.z));
+    // One thermal deposit per independent contact. Cold or sub-threshold
+    // impacts still update enthalpy but must not open a hole or emit chips.
+    if(lane==0u) {
+        originCell=1024u; deepest=0u; survivors=0u;
+        uint h=a+1376u;
+        float deposited=get(h)*get(h+1);
+        float rise=deposited/max(.000001,pitch.x*pitch.y*pitch.z*get(h+8));
+        float energy=min(1e9,get(h+10)+rise);
+        float temp=materialTemp(u[h+9],get(h+6),get(h+5),get(h+7),energy);
+        float strength=1.-.8*clamp((temp-298.)/(get(h+5)-298.),0.,1.);
+        float budget=(get(h)-deposited)-get(h+2)*strength;
+        float radius=sqrt(max(0.,budget)*.9/(3141.59265*get(h+3)*strength));
+        strikeRadius=(budget>0. || pierce)?max(cell*.88,min(radius,get(h+4))):0.;
+        put4(h+12,vec4(deposited,rise,temp,budget));
+        put(a+3,strikeRadius); u[a+29]=0u;
+    }
+    barrier();
+    float r=strikeRadius, stretch=get(a+7), span=pierce?2.1*length(halfSize):r*.24;
+    if(r==0.) return;
+    uint kept=0u;
+    if(lane<16u) {
+        uint key=seed^(lane*811u);
+        sites[lane]=lane==0u?vec3(0):(vec3(noise01(key),noise01(key^159u),noise01(key^431u))-.5)*(r*2.25);
+    }
+    for(uint k=lane;k<320;k+=64u) part[k]=(k%20u>=4u && k%20u<=6u)?32u:0u;
+    barrier();
+    for(uint k=lane;k<cols;k+=64u) {
+        uint x=k%nx, y=k/nx, remain=u[a+32+k], check=remain;
+        while(check!=0u) {
+            uint z=findLSB(check); check&=check-1u;
+            vec3 q=(vec3(x,y,z)+.5)*pitch-halfSize;
+            vec3 delta=q-entry, rel=delta-dir*clamp(dot(delta,dir),0.,span);
+            vec3 scaled=rel;
+            scaled[grain]=style==7u?rel[grain]*stretch:rel[grain]/stretch;
+            float d2=dot(scaled,scaled)/(r*r);
+            bool core=dot(rel,rel)<=cell*cell*.77;
+            if(d2>1.96 && !core) continue;
+            if(dent) {
+                float thickness=dot(abs(dir),halfSize), thin=dot(abs(dir),pitch);
+                if(dot(q,dir)>thickness-thin || d2>=1. ||
+                    -dot(delta,normal)>min(thickness*.8,max(thin*.60,r*.58*(1.-d2)))) continue;
+            }
+            uint pick=0u; float best=1e20;
+            for(uint i=0u;i<16u;i++) {
+                vec3 gap=scaled-sites[i];
+                float dist=dot(gap,gap);
+                if(dist<best) { pick=i; best=dist; }
+            }
+            vec3 site=sites[pick];
+            if(!core) {
+                if(style==4u) {
+                    float cosAngle=abs(dot(unitOr(scaled,dir),unitOr(site,dir)));
+                    if(d2>.57+cosAngle*cosAngle*cosAngle*1.35) continue;
+                } else if(style==3u || style==8u || style==5u) {
+                    if(d2>1.) continue;
+                } else if(style==6u) {
+                    if(d2>.28+noise01(seed^(k+z*1024u))) continue;
+                } else if((dot(site,site)>=r*r && d2>.42) || d2>1.52) continue;
+            }
+            uint b=pick*20u;
+            if(style!=9u) {
+                remain&=~(1u<<z);
+                atomicMax(deepest,floatBitsToUint(max(0.,dot(delta,dir))));
+                if(dent) continue;
+                atomicAdd(part[b],1u);
+            } else {
+                if(d2>=.4 || atomicAdd(part[b],1u)>=2u) continue;
+            }
+            atomicAdd(part[b+1],x); atomicAdd(part[b+2],y); atomicAdd(part[b+3],z);
+            atomicMin(part[b+4],x); atomicMin(part[b+5],y); atomicMin(part[b+6],z);
+            atomicMax(part[b+7],x); atomicMax(part[b+8],y); atomicMax(part[b+9],z);
+            for(uint j=0u;j<8u;j++) {
+                vec3 signDir=vec3(j&1u,(j>>1)&1u,j>>2)*2.-1.;
+                uint rank=uint(clamp(65536.+dot(q,signDir)*65000./dot(halfSize,vec3(1)),1.,131071.));
+                atomicMax(part[b+10+j],(rank<<15)|(z<<10)|(y<<5)|x);
+            }
+        }
+        kept+=bitCount(remain);
+        u[a+32+k]=remain;
+        if(remain!=0u) atomicMin(originCell,k);
+    }
+    atomicAdd(survivors,kept);
+    memoryBarrierBuffer(); barrier();
+    for(uint i=lane;i<320u;i+=64u) u[a+1056+i]=part[i];
+    if(lane==0u) {
+        u[a+25]=deepest; u[a+26]=0u;
+        u[a+29]=survivors<u[a+28]?2u:1u;
+        u[a+28]=survivors;
+    }
+    // Verify six-neighbour connectivity on the GPU. Only an actual split
+    // or a very long winding path needs host enumeration of loose islands.
+    for(uint k=lane;k<cols;k+=64u) {
+        uint m=u[a+32+k];
+        flood[k]=k==originCell?(m&(~m+1u)):0u;
+    }
+    barrier();
+    uint readAt=0u;
+    for(uint step=0u;step<96u;step++) {
+        if(lane==0u) changes=0u;
+        barrier();
+        for(uint k=lane;k<cols;k+=64u) {
+            uint mask=u[a+32+k], old=flood[readAt+k], next=old;
+            if(k%nx>0u) next|=flood[readAt+k-1];
+            if(k%nx+1u<nx) next|=flood[readAt+k+1];
+            if(k>=nx) next|=flood[readAt+k-nx];
+            if(k+nx<cols) next|=flood[readAt+k+nx];
+            next&=mask;
+            while(next!=0u && next!=mask) {
+                uint more=mask&(next|(next<<1)|(next>>1));
+                if(more==next) break;
+                next=more;
+            }
+            flood[1024u-readAt+k]=next;
+            if(next!=old) atomicOr(changes,1u);
+            if(next!=mask) atomicOr(changes,2u);
+        }
+        barrier();
+        uint work=changes;
+        barrier();
+        if(work!=3u || step==95u) {
+            if(lane==0u) u[a+26]=work&2u;
+            break;
+        }
+        readAt=1024u-readAt;
+    }
+}
+
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    if(phase==0u) section(gl_WorkGroupID.x,lane);
+    else if(phase==1u) reactions(lane);
+    else if(phase==6u) fatigue(gl_GlobalInvocationID.x);
+    else if(phase==7u) crater(gl_WorkGroupID.x,lane);
+    else advance(gl_WorkGroupID.x,lane);
+}

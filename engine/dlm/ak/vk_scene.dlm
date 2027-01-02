@@ -37,13 +37,16 @@ native {
         words: Buffer<U32>; plants: Buffer<AkPlantPage>; header: USize; end: USize;
         grass: Bool; rigid: Bool; reserve: USize;
     }
+    record AkVkCutRange repr(C) { revision: U64; owner: USize; range_: AkGpuRange; }
+    record AkVkCutDraw repr(C) { index: USize; draw: USize; object: AkGpuObject; }
     record AkVkMeshCache repr(C) {
+        cut_session: U32; cuts: Buffer<AkVkCutRange>;
         host: AkHostPacket;
         height: USize; quality: USize; plants: Buffer<AkPlantAtlas>;
         ray_shadows: Bool; mesh_grass: Bool;
         ground_history: AkGpuHistory;
         history: AkGpuHistory; grass: Buffer<AkGrassOrder>; pack_offsets: Buffer<U32>; pack_trial: AkGpuPackTrial;
-        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; atlas: Buffer<U32>; pine_key: U64;
+        ready: Bool; generation: U64; epoch: U64; pine: Bool; particles: Bool; rubble: Bool; atlas: Buffer<U32>; pine_key: U64;
         slots: Buffer<USize>; ranges: Buffer<AkGpuGeometry>;
         vertices: USize; indices: USize; index_type: U32;
         direct_vertices: USize; direct_indices: USize;
@@ -57,6 +60,7 @@ native {
         holes: Buffer<AkVkSpan>; copies: Buffer<VkBufferCopy>; saved: U64; instances: U64; descriptors: U64;
     }
     record AkVkScene repr(C) {
+        cut_draws: Buffer<AkVkCutDraw>; cut_reused: USize;
         host_reused: USize; spans: Buffer<AkVkSpan>;
         keep_meshes: Bool; resident_vertices: USize; resident_indices: USize;
         ribbon_vertices: Buffer<AkVkVertex>; ribbon_indices: Buffer<U32>;
@@ -65,6 +69,9 @@ native {
         sun: AkSunFrame; lamps: AkLightFrame;
         jobs: AkJobStats;
         gpu: AkGpuPacket; fx_offset: USize; fx_jobs: USize; fx_particles: USize;
+        grain_offset: USize; grain_jobs: USize; grain_mask: U64; particle_quad: Bool;
+        rubble: Bool; rubble_at: USize; rubble_count: USize; rubble_hulls: USize; rubble_history: USize;
+        rubble_session: U32; rubble_revision: U32; rubble_moving: Bool;
         vertices: Buffer<AkVkVertex>; indices: Buffer<U32>; draws: Buffer<AkVkDraw>; lights: Buffer<AkVkLight>; index_type: U32; status: AkVkStatus;
     }
     record AkVkUpload repr(C) {
@@ -470,9 +477,9 @@ native {
         return wrapping_sub(lib.geometry_epoch,lib.terrain_epoch);
     }
 
-    fn ak_vk_mesh_reusable(cache: &AkVkMeshCache, collector: &AkGpuCollector, lib: &AkMeshLibrary) -> Bool {
+    fn ak_vk_mesh_reusable(cache: &AkVkMeshCache, collector: &AkGpuCollector, lib: &AkMeshLibrary, quad: Bool) -> Bool {
         if !cache.ready || cache.generation != lib.generation || cache.epoch != ak_vk_static_epoch(lib) ||
-            cache.particles != lib.particles || cache.pine != lib.pine_enabled || len(&cache.slots) != len(&collector.buckets) ||
+            cache.particles != quad || cache.pine != lib.pine_enabled || len(&cache.slots) != len(&collector.buckets) ||
             len(&cache.ranges) != len(&lib.meshes) { return false; }
         for i in 0..len(&collector.buckets) {
             let index: USize = collector.buckets[i].binding.mesh;
@@ -544,7 +551,8 @@ native {
                 }
             }
         }
-        if lib.particles { vertices = vertices+4; indices = indices+6; }
+        if scene.rubble { vertices = vertices+192; indices = indices+192; }
+        if scene.particle_quad { vertices = vertices+4; indices = indices+6; }
         if vertices > 2147483647 || indices > 4294967295 { return; }
         resize(&mut scene.vertices,vertices); resize(&mut scene.vertices,base);
         resize(&mut scene.indices,indices); resize(&mut scene.indices,first);
@@ -996,6 +1004,61 @@ native {
         return true;
     }
 
+    // Opaque fracture surfaces use the same vertex transform as an ordinary
+    // rigid instance. Positions and normals remain local across camera moves.
+    // Append them behind the direct/terrain prefix in the fenced geometry slot.
+    fn ak_vk_cut_reusable(scene: &AkVkScene, world: &AkWorld, cache: &AkVkMeshCache) -> Bool {
+        if len(&scene.cut_draws) == 0 { return true; }
+        if cache.cut_session == 0 || cache.cut_session != world.grains.rubble.session { return false; }
+        for i in 0..len(&scene.cut_draws) {
+            let k: USize = scene.cut_draws[i].index;
+            if k >= len(&cache.cuts) { return false; }
+            let old: AkVkCutRange = cache.cuts[k];
+            let d: &AkBreakView = &world.broken[k];
+            if old.range_.count == 0 || old.owner != d.owner || old.revision != d.revision ||
+                cast<USize>(old.range_.count) != len(&d.mesh.indices) { return false; }
+        }
+        return true;
+    }
+
+    fn ak_vk_cut_geometry(scene: &mut AkVkScene, world: &AkWorld, cache: &mut AkVkMeshCache, reuse: Bool) -> Bool {
+        if !reuse {
+            cache.cut_session = world.grains.rubble.session;
+            resize(&mut cache.cuts,0);
+            if len(&scene.cut_draws) != 0 {
+                resize(&mut cache.cuts,len(&world.broken));
+                for i in 0..len(&cache.cuts) { cache.cuts[i] = zero<AkVkCutRange>(); }
+            }
+        }
+        for i in 0..len(&scene.cut_draws) {
+            let item: AkVkCutDraw = scene.cut_draws[i];
+            let k: USize = item.index;
+            if !reuse {
+                let d: &AkBreakView = &world.broken[k];
+                let r: AkGpuRange = ak_gpu_copy_mesh(&mut scene.vertices,&mut scene.indices,&d.mesh,&mut scene.index_type);
+                if r.count == 0 { return false; }
+                cache.cuts[k] = AkVkCutRange(d.revision,d.owner,r);
+            } else { scene.cut_reused = scene.cut_reused+1; }
+            let range_: AkGpuRange = cache.cuts[k].range_;
+            scene.draws[item.draw].first = range_.first;
+            scene.draws[item.draw].base = range_.base;
+        }
+        return true;
+    }
+
+    fn ak_vk_cut_instances(scene: &mut AkVkScene) -> Unit {
+        if len(&scene.cut_draws) == 0 { return; }
+        let base: USize = len(&scene.gpu.words);
+        resize(&mut scene.gpu.words,base+len(&scene.cut_draws)*17);
+        for i in 0..len(&scene.cut_draws) {
+            let row: USize = base+i*17;
+            let item: AkVkCutDraw = scene.cut_draws[i];
+            scene.draws[item.draw].gpu.visible = row;
+            scene.gpu.words[row] = cast<U32>(row+1);
+            simd_store(&mut scene.gpu.words,row+1,ak_gpu_object_words(item.object));
+        }
+    }
+
     fn ak_vk_gpu_pack(scene: &mut AkVkScene, collector: &mut AkGpuCollector, camera: AkRasterCamera, world: &AkWorld,
         library: &AkMeshLibrary, lights: &Buffer<AkRasterLight>, cache: &mut AkVkMeshCache) -> AkVkStatus {
         if collector.groups > 4194304 { return AkVkStatus(-1003,"Vulkan indirect batch count"); }
@@ -1025,11 +1088,13 @@ native {
         // Padding a 16-bit prefix must not overwrite the first resident index.
         if scene.keep_meshes && direct_i%2 != 0 { scene.index_type = 1; }
         let mut reuse: Bool = scene.keep_meshes && direct_v <= cache.direct_vertices && direct_i <= cache.direct_indices &&
-            scene.index_type <= cache.index_type && ak_vk_mesh_reusable(&*cache,&*collector,library);
+            scene.rubble == cache.rubble && scene.index_type <= cache.index_type && ak_vk_mesh_reusable(&*cache,&*collector,library,scene.particle_quad) &&
+            ak_vk_cut_reusable(&*scene,world,&*cache);
         cache.next_terrain = library.terrain_epoch;
         if scene.keep_meshes && !ak_vk_tile_prefix(scene,collector,library,cache,&mut reuse) {
             return AkVkStatus(-1003,"Vulkan tiled terrain range");
         }
+        if !ak_vk_cut_geometry(scene,world,cache,reuse) { return AkVkStatus(-1003,"Vulkan fracture geometry range"); }
         let header: USize = 6352+collector.groups*16;
         let grass_path: Bool = cache.mesh_grass && !library.policy.no_clusters && !library.policy.single_draw;
         let hot: Bool = reuse && ak_vk_prefix_match(&*cache,library,header,grass_path);
@@ -1465,9 +1530,10 @@ native {
         if scene.keep_meshes && !reuse {
             cache.generation = library.generation; cache.epoch = ak_vk_static_epoch(library);
             cache.pine = library.pine_enabled;
-            cache.particles = library.particles;
+            cache.particles = scene.particle_quad; cache.rubble = scene.rubble;
+            if scene.rubble { ak_vk_rubble_mesh(scene); }
             // The forward shader reads only UVs from this quad. Compute supplies positions and colors.
-            if library.particles {
+            if scene.particle_quad {
                 if len(&scene.vertices) > 2147483643 || len(&scene.indices) > 4294967289 {
                     return AkVkStatus(-1003,"Vulkan particle range");
                 }
@@ -1683,6 +1749,8 @@ native {
             let e: &AkEntity = &world.entities[slot];
             if e.emitter.mode == 0 || (e.components & U32(81)) != 17 || !ak_ecs_visible(e) ||
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
+            // Untextured and textured additive jobs need no inter-emitter alpha sort.
+            if e.vfx.cpu == 0 && e.vfx.blend == 1 { continue; }
             if e.vfx.cpu != 0 || point { return AkVkEmitterRoute(true,false); }
             if e.vfx.shape != 0 { other = true; continue; }
             if other || len(&world.trails) != 0 || len(&world.tracers) != 0 { return AkVkEmitterRoute(true,false); }
@@ -1705,7 +1773,7 @@ native {
         for row in 0..count {
             let slot: USize = cast<USize>(ak_raster_instance_id(world,&lib.selection,row))-1;
             let entity: &AkEntity = &world.entities[slot];
-            if (entity.vfx.shape == 0 && !point) || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
+            if (entity.vfx.shape == 0 && entity.vfx.blend != 1 && !point) || entity.vfx.cpu != 0 || entity.emitter.mode == 0 ||
                 (entity.components & U32(81)) != 17 || !ak_ecs_visible(entity) ||
                 slot >= len(&lib.bindings) || lib.bindings[slot].mesh == 0 { continue; }
             let span: AkParticleSpan = ak_vfx_span(entity,lib.canvas_time);
@@ -1756,6 +1824,172 @@ native {
             if !scene.keep_meshes { ak_vk_vfx_quad(scene,p,m.diffuse); }
             scene.fx_particles = scene.fx_particles+n; scene.fx_jobs = scene.fx_jobs+1;
             if scene.fx_particles == 65536 { break; }
+        }
+        scene.gpu.words[6326] = cast<U32>(scene.fx_particles);
+    }
+
+    fn ak_vk_rubble_face(scene: &mut AkVkScene, base: USize, a: AkVec3, b: AkVec3, c: AkVec3) -> Unit {
+        let n: AkVec3 = ak_geo_normalize(ak_geo_cross(ak_geo_subtract(b,a),ak_geo_subtract(c,a)),AkVec3(0.0,1.0,0.0));
+        let start: USize = len(&scene.vertices)-base;
+        push(&mut scene.vertices,AkVkVertex(a,n,0.0,0.0)); push(&mut scene.vertices,AkVkVertex(b,n,1.0,0.0));
+        push(&mut scene.vertices,AkVkVertex(c,n,0.0,1.0));
+        for j in 0..3 { push(&mut scene.indices,cast<U32>(start+j)); }
+    }
+
+    fn ak_vk_rubble_mesh(scene: &mut AkVkScene) -> Unit {
+        // Four uneven rings form a fractured core with two chipped rims. 64 triangles.
+        let base: USize = len(&scene.vertices);
+        let mut ring: Array<AkVec3,32> = zero<Array<AkVec3,32>>();
+        for j in 0..4 {
+            for k in 0..8 {
+                let a: F32 = cast<F32>(k)*0.78539816;
+                let mut y: F32 = -0.68+cast<F32>(j)*0.465;
+                let mut radius: F32 = 1.0;
+                if j == 0 { y = -0.98; radius = 0.72; }
+                if j == 3 { y = 0.98; radius = 0.69; }
+                let d: F32 = sin(cast<F32>(j*17+k*61))*0.085;
+                ring[8*j+k] = AkVec3((radius+d)*cos(a),y+d,(radius-d)*sin(a));
+            }
+        }
+        for k in 0..8 {
+            let next: USize = (k+1)%8;
+            ak_vk_rubble_face(scene,base,AkVec3(0.05,-1.02,0.0),ring[k],ring[next]);
+            ak_vk_rubble_face(scene,base,AkVec3(-0.1,1.02,0.0),ring[24+next],ring[24+k]);
+            for j in 0..3 {
+                let a: USize = j*8+k; let b: USize = j*8+next;
+                ak_vk_rubble_face(scene,base,ring[a],ring[a+8],ring[b]);
+                ak_vk_rubble_face(scene,base,ring[b],ring[a+8],ring[b+8]);
+            }
+        }
+    }
+
+    fn ak_vk_rubble_pack(scene: &mut AkVkScene, r: &AkRubblePool, camera: AkRasterCamera, lib: &AkMeshLibrary, fine: USize) -> Unit {
+        // Resolve real texture and PBR sets, also for a source that has just been removed.
+        let mut palette: Array<USize,24> = zero<Array<USize,24>>();
+        let mut groups: USize = 1;
+        let mut lookup: Buffer<U32> = zero<Buffer<U32>>();
+        resize(&mut lookup,len(&lib.bindings)+1);
+        for i in 0..len(&r.sources) {
+            let id: USize = cast<USize>(r.sources[i]);
+            if id == 0 || id > len(&lib.bindings) { continue; }
+            let slot: USize = lib.bindings[id-1].material;
+            if slot >= len(&lib.materials) { continue; }
+            let m: AkMeshMaterial = lib.materials[slot];
+            if m.texture.index == 0 || m.terrain || m.effect != 0 || m.surface.particle { continue; }
+            let mut group: USize = 1;
+            while group < groups {
+                let ref_: AkMeshMaterial = lib.materials[palette[group]];
+                if m.texture.index == ref_.texture.index && m.maps.images[0] == ref_.maps.images[0] &&
+                    m.maps.images[1] == ref_.maps.images[1] && m.maps.images[2] == ref_.maps.images[2] { break; }
+                group = group+1;
+            }
+            if group >= 24 { continue; }
+            if group == groups { palette[group] = slot; groups = groups+1; }
+            lookup[id] = cast<U32>(group);
+        }
+        let at: USize = len(&scene.gpu.words);
+        let n: USize = len(&r.launch)/28;
+        let boxes: USize = len(&r.hulls)/16;
+        let width: USize = (boxes+31)/32;
+        let table: USize = at+32+16*groups;
+        let seeds: USize = table+len(&lookup);
+        let hulls: USize = seeds+len(&r.launch);
+        let blasts: USize = hulls+len(&r.hulls);
+        let grid: USize = blasts+len(&r.pulses);
+        // Device-only hash heads and immutable sphere snapshots. The last four
+        // words of each snapshot accumulate fixed-point contact impulses.
+        let history: USize = grid+1024*width+8192+12*(n+16384)+4096;
+        let heaps: USize = history+16*n;
+        let instances: USize = heaps+4+20*16384;
+        let list: USize = instances+16*(n+16384+fine);
+        let end: USize = list+(n+16384+fine)*groups;
+        scene.rubble_session = r.session; scene.rubble_revision = r.revision; scene.rubble_moving = r.moving;
+        scene.rubble_at = at; scene.rubble_count = n; scene.rubble_hulls = boxes; scene.rubble_history = history;
+        resize(&mut scene.gpu.words,end);
+        let head: Array<U32,16> = array<Array<U32,16>>(cast<U32>(n),cast<U32>(boxes),cast<U32>(width),r.tick,
+            cast<U32>(seeds),cast<U32>(hulls),cast<U32>(grid),cast<U32>(history),cast<U32>(blasts),
+            cast<U32>(len(&r.pulses)/8),cast<U32>(at+32),cast<U32>(fine),cast<U32>(instances),r.epoch,cast<U32>(heaps),cast<U32>(table));
+        for i in 0..16 { scene.gpu.words[at+i] = head[i]; }
+        let q: AkQuat = camera.view;
+        ak_vk_shadow_row(&mut scene.gpu,at+16,r.gravity,0.0);
+        ak_vk_shadow_row(&mut scene.gpu,at+20,ak_world_relative(camera.position,r.anchor,1024.0),0.0);
+        ak_vk_shadow_row(&mut scene.gpu,at+24,AkVec3(q.x,q.y,q.z),q.w);
+        ak_vk_shadow_row(&mut scene.gpu,at+28,AkVec3(camera.tangent_x,camera.tangent_y,camera.near),camera.far);
+        scene.gpu.words[at+19] = cast<U32>(groups);
+        scene.gpu.words[at+23] = cast<U32>(len(&lookup));
+        ak_vk_plant_copy(&mut scene.gpu.words,table,slice(&lookup,0,len(&lookup)));
+        ak_vk_plant_copy(&mut scene.gpu.words,seeds,slice(&r.launch,0,len(&r.launch)));
+        ak_vk_plant_copy(&mut scene.gpu.words,hulls,slice(&r.hulls,0,len(&r.hulls)));
+        ak_vk_plant_copy(&mut scene.gpu.words,blasts,slice(&r.pulses,0,len(&r.pulses)));
+        if blasts > seeds && len(&scene.spans) < 1024 { push(&mut scene.spans,AkVkSpan(seeds,blasts-seeds,0,4,0)); }
+        ak_vk_device_span(scene,grid,end);
+        let mut base: USize = len(&scene.vertices); let mut first: USize = len(&scene.indices);
+        if scene.keep_meshes {
+            base = ak_vk_vertex_count(&*scene)-196; first = ak_vk_index_count(&*scene)-198;
+        } else { ak_vk_rubble_mesh(scene); }
+        for group in 0..groups {
+            let slot: USize = palette[group];
+            let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
+            m.surface.roughness = 0.58;
+            if slot != 0 {
+                let source: AkMeshMaterial = lib.materials[slot];
+                m.texture = source.texture; m.maps = source.maps;
+                m.surface.roughness = ak_pc_max(0.32,source.surface.roughness);
+                m.surface.metallic = source.surface.metallic;
+            }
+            for kind in 0..2 {
+                let command: USize = at+32+16*group+kind*8;
+                let count: U32 = 192;
+                let mut visible: USize = list+group*(n+16384+fine);
+                if kind == 1 { visible = visible+n+fine; }
+                else if n+fine == 0 { continue; }
+                scene.gpu.words[command] = count; scene.gpu.words[command+1] = 0;
+                scene.gpu.words[command+2] = cast<U32>(first);
+                scene.gpu.words[command+3] = cast<U32>(base);
+                scene.gpu.words[command+4] = 0; scene.gpu.words[command+5] = cast<U32>(visible);
+                // One GPU-visible command per occupied material and sleep state.
+                scene.gpu.words[command+6] = 0;
+                push(&mut scene.draws,AkVkDraw(cast<U32>(first),count,cast<I32>(base),m,
+                    AkGpuCall(command,visible,instances,1,1,command+6,0),slot));
+            }
+        }
+    }
+
+    // 40 words per impact, 128 solids + 32 dust sprites + 16 flecks per workgroup.
+    fn ak_vk_grain_pack(scene: &mut AkVkScene, pool: &AkGrainPool, camera: AkRasterCamera) -> Unit {
+        scene.grain_offset = len(&scene.gpu.words);
+        let q: AkQuat = camera.view;
+        let mut m: AkMeshMaterial = ak_mesh_material(AkVec3(1.0,1.0,1.0));
+        m.surface.particle = true; m.surface.blend = true; m.surface.opacity = 1.0;
+        let mut base: USize = len(&scene.vertices); let mut start: USize = len(&scene.indices);
+        if scene.keep_meshes { base = ak_vk_vertex_count(&*scene)-4; start = ak_vk_index_count(&*scene)-6; }
+        for i in 0..len(&pool.events) {
+            if i >= 64 || scene.fx_particles+176 > 65536 { break; }
+            let b: AkGrainBurst = pool.events[i];
+            if b.stamp == 0 { continue; }
+            let p: AkVec3 = ak_geo_rotate(q,ak_world_relative(b.origin,camera.position,1024.0));
+            if !ak_geo_vec_finite(p) || (p.z < -24.0 && scene.rubble_at == 0) { continue; }
+            let at: USize = len(&scene.gpu.words);
+            resize(&mut scene.gpu.words,at+40);
+            scene.gpu.words[at] = cast<U32>(scene.fx_particles); scene.gpu.words[at+1] = 176;
+            scene.gpu.words[at+2] = b.seed; scene.gpu.words[at+3] = b.stamp;
+            scene.gpu.words[at+4] = b.style; scene.gpu.words[at+5] = cast<U32>(i);
+            scene.gpu.words[at+6] = 7; scene.gpu.words[at+7] = cast<U32>(floor(b.age*60.0+0.0001));
+            ak_vk_shadow_row(&mut scene.gpu,at+8,b.normal,b.radius);
+            ak_vk_shadow_row(&mut scene.gpu,at+12,b.gravity,b.speed);
+            ak_vk_shadow_row(&mut scene.gpu,at+16,b.color,b.friction);
+            ak_vk_shadow_row(&mut scene.gpu,at+20,b.plane,b.bounce);
+            ak_vk_shadow_row(&mut scene.gpu,at+24,AkVec3(q.x,q.y,q.z),q.w);
+            ak_vk_shadow_row(&mut scene.gpu,at+28,AkVec3(b.age,b.clearance,0.0),0.0);
+            scene.gpu.words[at+30] = cast<U32>(scene.rubble_at);
+            scene.gpu.words[at+31] = b.source;
+            ak_vk_shadow_row(&mut scene.gpu,at+32,ak_world_relative(b.origin,pool.rubble.anchor,1024.0),0.0);
+            ak_vk_shadow_row(&mut scene.gpu,at+36,p,1.0);
+            if !scene.keep_meshes && scene.grain_jobs == 0 { ak_vk_vfx_quad(scene,p,m.diffuse); }
+            push(&mut scene.draws,AkVkDraw(cast<U32>(start),6,cast<I32>(base),m,AkGpuCall(0,at,176,0,0,0,0),0));
+            scene.grain_mask = scene.grain_mask | (U64(1) << cast<U64>(i));
+            scene.grain_jobs = scene.grain_jobs+1; scene.fx_jobs = scene.fx_jobs+1;
+            scene.fx_particles = scene.fx_particles+176;
         }
         scene.gpu.words[6326] = cast<U32>(scene.fx_particles);
     }
@@ -1844,7 +2078,16 @@ native {
                 let item: AkRasterInstance = ak_raster_instance(&world.entities[slot],slot,camera,library,frustum,view);
                 if !item.visible { continue; }
                 let first: USize = len(&scene.draws);
-                if !ak_vk_append_geometry(&mut scene,&world.broken[cut-1].mesh,item,camera,library,&lights,deferred) { return move scene; }
+                let damaged: &AkMesh = &world.broken[cut-1].mesh;
+                if len(&damaged.indices) == 0 { continue; }
+                let material: AkMeshMaterial = library.materials[item.binding.material];
+                if deferred && material.effect == 0 && !material.surface.particle && !ak_material_blends(material.surface) &&
+                    len(&damaged.ranges) == 0 {
+                    let obj: AkGpuReady = ak_gpu_rotated_object(&world.entities[slot],slot,item.binding,damaged.bounds,camera,0,item.object.rotation);
+                    if obj.mode == 0 { continue; }
+                    push(&mut scene.cut_draws,AkVkCutDraw(cut-1,first,obj.object));
+                    push(&mut scene.draws,AkVkDraw(0,cast<U32>(len(&damaged.indices)),0,material,zero<AkGpuCall>(),item.binding.material));
+                } else if !ak_vk_append_geometry(&mut scene,damaged,item,camera,library,&lights,deferred) { return move scene; }
                 if deferred { for j in first..len(&scene.draws) { push(&mut scene.direct_ids,id); } }
                 continue;
             }
@@ -1919,6 +2162,8 @@ native {
             if len(&cache.grass) > len(&collector.buckets) { resize(&mut cache.grass,len(&collector.buckets)); }
             scene.keep_meshes = persistent && (library.generation != 0 || library.geometry_epoch != 0) &&
                 len(&collector.buckets) != 0 && !route.cpu;
+            scene.rubble = world.grains.rubble.enabled;
+            scene.particle_quad = scene.rubble || library.particles || world.grains.gpu || len(&world.grains.events) != 0;
             scene.status = ak_vk_gpu_pack(&mut scene,&mut collector,camera,world,library,&lights,cache);
             if scene.status.result != 0 { return move scene; }
             if library.policy.rays != 0 {
@@ -1938,8 +2183,13 @@ native {
                 }
                 scene.ray_objects = move collector;
             }
+            ak_vk_cut_instances(&mut scene);
             if route.point { ak_vk_vfx_jobs(&mut scene,world,camera,library,true); }
             else if library.particles { ak_vk_vfx_pack(&mut scene,world,camera,library); }
+            if scene.rubble && (len(&world.grains.rubble.sources) != 0 || len(&world.grains.rubble.launch) != 0 || len(&world.grains.events) != 0) {
+                ak_vk_rubble_pack(&mut scene,&world.grains.rubble,camera,library,len(&world.grains.events)*128);
+            }
+            if len(&world.grains.events) != 0 { ak_vk_grain_pack(&mut scene,&world.grains,camera); }
             ak_vk_ribbons(&mut scene,world,camera,library);
             ak_vk_decals(&mut scene,world,camera,library);
             scene.gpu.words[23] = bits(library.policy.shadow_range);

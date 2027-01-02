@@ -1,0 +1,368 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "ak_fracture_heat.glsl"
+// Workgroups share one immutable collider snapshot. Contact order is
+// independent of subgroup width, including ties on adjacent panel edges.
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=4) coherent buffer Physics { uint u[]; };
+layout(push_constant) uniform Batch { uint shots; uint phase; uint colliders; uint tickBits; };
+const uint base=1048576u, shapes=base+131072u, answers=base+786432u;
+const uint blows=answers+32768u, none=0xffffffffu;
+float g(uint i){return uintBitsToFloat(u[i]);}
+vec3 v(uint i){return vec3(g(i),g(i+1),g(i+2));}
+vec4 q4(uint i){return vec4(v(i),g(i+3));}
+void put(uint i,float f){u[i]=floatBitsToUint(f);}
+void put3(uint i,vec3 p){put(i,p.x);put(i+1,p.y);put(i+2,p.z);}
+vec3 turn(vec4 q,vec3 p){return p+2.*cross(q.xyz,cross(q.xyz,p)+q.w*p);}
+vec3 inv(vec4 q,vec3 p){return turn(vec4(-q.xyz,q.w),p);}
+vec3 unit(vec3 p,vec3 d){float w=dot(p,p);return w<1e-16 ? d:p*inversesqrt(w);}
+uint desc(uint i){return shapes+i*48u;}
+uint live(uint i){return base+4096u+i*4u;}
+uint pose(uint i){return u[live(i)];}
+uint shot(uint i){return base+16u+i*48u;}
+float sat(float a){return clamp(a,0.,1.);}
+float sq(vec3 x){return dot(x,x);}
+vec3 closestAxis(vec3 x,float h){return vec3(0,clamp(x.y,-h,h),0);}
+
+// Test both caps and a finite cylinder. Retain the far root for thickness.
+void roots(vec3 a,vec3 b,float r,float h,bool side,inout float lo,inout float hi){
+    vec3 o=a,d=b;
+    if(side){o.y=0.;d.y=0.;}
+    float m=sq(d);
+    if(m<1e-18)return;
+    float mid=-dot(o,d)/m, det=(r*r-sq(o+d*mid))/m;
+    if(det<0.)return;
+    for(int k=0;k<2;k++){
+        float t=mid+(k==0 ? -sqrt(det):sqrt(det));
+        if(side && abs(a.y+t*b.y)>h)continue;
+        lo=min(t,lo);hi=max(t,hi);
+    }
+}
+bool slab(vec3 p,vec3 d,vec3 h,out float enter,out float leave,out vec3 norm){
+    enter=0.;leave=1e30;norm=vec3(0);
+    for(int k=0;k<3;k++){
+        if(abs(d[k])<1e-10){if(abs(p[k])>h[k])return false;continue;}
+        float a=(-h[k]-p[k])/d[k], b=(h[k]-p[k])/d[k];
+        if(min(a,b)>enter){enter=min(a,b);norm=vec3(0);norm[k]=-sign(d[k]);}
+        leave=min(leave,max(a,b));
+    }
+    if(leave<enter || enter>1.)return false;
+    if(enter==0.){
+        vec3 f=h-abs(p);
+        int k=f.x<=min(f.y,f.z)?0:f.y<=f.z?1:2;
+        norm[k]=p[k]<0.?-1.:1.;
+    }
+    return true;
+}
+// Walk the remaining occupancy, not the broad proxy. A chord ends at the
+// first void after the entry cell, even when the segment ends inside.
+bool cells(uint a,vec3 p,vec3 d,inout float t,inout float last,inout vec3 n){
+    ivec3 res=ivec3(u[a+32],u[a+33],u[a+34]);
+    vec3 cell=v(a+36), h=v(a+12);
+    ivec3 k=ivec3(clamp(floor((p+d*t+h)/cell+sign(d)*.00002),vec3(0),vec3(res-1)));
+    ivec3 inc=ivec3(sign(d));
+    vec3 stride=cell/max(abs(d),vec3(1e-20));
+    vec3 edge=vec3(k)+max(sign(d),vec3(0));
+    vec3 times=vec3(1e30);
+    for(int j=0;j<3;j++)if(abs(d[j])>1e-10)times[j]=(edge[j]*cell[j]-h[j]-p[j])/d[j];
+    bool found=false;
+    float at=t;
+    for(uint step=0;step<98;step++){
+        if(any(lessThan(k,ivec3(0))) || any(greaterThanEqual(k,res)))break;
+        uint mask=u[u[a+35]+uint(k.x+res.x*k.y)];
+        bool solid=(mask&(1u<<k.z))!=0;
+        if(!solid && found){last=at;return true;}
+        if(solid && !found){t=at;found=true;}
+        int axis=times.x<=min(times.y,times.z)?0:times.y<=times.z?1:2;
+        at=max(at,times[axis]);
+        if(at>last || (!found && at>1.))break;
+        if(!found){n=vec3(0);n[axis]=-float(inc[axis]);}
+        for(int j=0;j<3;j++)if(times[j]<=at+1e-7){k[j]+=inc[j];times[j]+=stride[j];}
+    }
+    return found;
+}
+bool castBody(uint i,vec3 start,vec3 ray,float offset,float interval,out float t,out vec3 normal,out float path){
+    uint a=desc(i),m=pose(i);
+    vec3 vel=v(m+8);
+    vec3 p=start-v(m)-vel*offset,d=ray-vel*interval;
+    if(any(greaterThan(abs(p+d*.5),abs(d)*.5+vec3(g(a+3)))))return false;
+    vec4 q=q4(m+4);
+    p=inv(q,p);d=inv(q,d);
+    float last;vec3 n;
+    if(u[a+15]==0u || u[a+15]==3u){
+        float r=g(a+12),h=g(a+13);
+        t=1e30;last=-1e30;
+        roots(p-vec3(0,h,0),d,r,h,false,t,last);
+        if(h>0.){roots(p+vec3(0,h,0),d,r,h,false,t,last);roots(p,d,r,h,true,t,last);}
+        if(last<0. || t>1.)return false;
+        t=max(0.,t);
+        vec3 hit=p+d*t;
+        n=unit(hit-closestAxis(hit,h),unit(-d,vec3(0,1,0)));
+    }else{
+        if(!slab(p,d,v(a+12),t,last,n))return false;
+        if(u[a+35]!=0u && !cells(a,p,d,t,last,n))return false;
+    }
+    normal=turn(q,n);
+    path=max(0.,last-t)*length(d);
+    return true;
+}
+float softness(uint i,vec3 point){
+    uint l=live(i),a=desc(i);
+    if(u[l+3]==0u)return 0.;
+    vec3 local=inv(q4(pose(i)+4),point-v(pose(i)));
+    uvec3 dims=uvec3(u[a+32],u[a+33],u[a+34]);
+    uvec3 k=uvec3(clamp(floor((local+v(a+12))/v(a+36)),vec3(0),vec3(dims-1)));
+    uint cell=k.x+dims.x*(k.y+k.z*dims.y);
+    for(uint j=0;j<u[l+3];j++){uint p=u[l+2]+2*j;if(u[p]==cell){
+        float temp=materialTemp(u[a+45],g(a+42),g(a+43),g(a+44),g(p+1));
+        return sat((temp-298.)/(g(a+43)-298.));
+    }}
+    return 0.;
+}
+vec3 velocity(uint b,vec3 before,float dt){
+    vec3 halfG=v(base)*(.5*dt*g(b+13)),wind=v(b+16);
+    vec3 relative=before+halfG-wind;
+    float drag=.39269908*g(b+19)*g(b+12)*g(b+11)*g(b+11)*length(relative)*dt/g(b+10);
+    return relative/(1.+drag)+wind+halfG;
+}
+// Symmetric top. Split the aerodynamic torque about the exact free
+// precession step, including Magnus lift and convective cooling.
+float rotorHeat(float kelvin){
+    float t=clamp(kelvin,298.,1358.)*.001;
+    return (17.72891+t*(28.0987+t*(-31.25289+t*13.97243))+.068611/(t*t))/.063546;
+}
+vec3 spinAround(vec3 axis,float angle,vec3 a){
+    float h=.5*angle;
+    return turn(vec4(axis*sin(h),cos(h)),a);
+}
+void advanceRotor(uint b,float dt,vec3 prior,inout vec3 speed,inout vec3 axis,inout vec3 momentum,inout float kelvin){
+    float r=g(b+11)*.5,m=g(b+10),l=g(b+34),area=3.14159265*r*r;
+    vec3 wind=v(b+16),air=speed-wind;
+    float v0=length(air),pressure=.5*g(b+19)*v0*v0*area;
+    vec3 dir=unit(air,axis);
+    float kick=.5*g(b+35)*pressure*l*dt;
+    vec3 halfL=momentum+cross(axis,dir)*kick;
+    float mag=length(halfL);
+    if(mag>1e-18)axis=unit(spinAround(halfL/mag,(mag*dt)/(m*(3.*r*r+l*l)/12.),axis),axis);
+    momentum=(halfL+kick*cross(axis,dir))/(1.+g(b+36)*dt);
+    float spin=dot(momentum,axis)/(.5*m*r*r);
+    if(v0>1e-5)speed=wind+spinAround(axis,pressure*g(b+37)*clamp(spin*r/v0,-1.,1.)*dt/(m*v0),air);
+    vec3 halfG=v(base)*(.5*dt*g(b+13));
+    float work=.5*m*max(0.,sq(prior-wind+halfG)-sq(air-halfG));
+    float cap=m*g(b+38)*rotorHeat(kelvin)/rotorHeat(298.);
+    float cool=g(b+39)*2.*(area+3.14159265*r*l)*dt;
+    kelvin=min(10000.,298.+((kelvin-298.)*cap+.05*work)/(cap+cool));
+}
+uint respond(uint b,uint i,vec3 n,vec3 pos,float path,uint passes,uint bounces,
+             inout vec3 speed,out float spent,out float remain,out float wear,out float paid){
+    uint a=desc(i);
+    float mass=g(b+10),v2=sq(speed),energy=.5*mass*v2;
+    vec3 d=unit(speed,vec3(0,0,1));
+    uint code=1u;
+    float vn=dot(speed,n);
+    remain=0.;wear=0.;paid=path;
+    if(u[a+19]==0u){
+        if(bounces<u[b+21] && g(a+17)>0. && vn<0. && vn*vn<.16*v2){
+            vec3 reflected=speed-(1.+g(a+17))*vn*n;
+            float keep=.5*mass*sq(reflected)*(1.-.25*sat(g(a+18)));
+            if(keep>.5*mass){code=3u;remain=min(energy,keep);d=unit(reflected,d);}
+        }
+    }else{
+        float inc=sat(abs(dot(d,n)));
+        if(g(a+26)>0.)paid=g(a+26)/max(.001,inc);
+        float length_=max(1e-6,paid),swept=.78539816*g(b+11)*g(b+11)*length_;
+        float strength=g(a+20)*(1.-.85*softness(i,pos))*1e6*(1.-.85*g(live(i)+1));
+        float work=swept*(strength+.5*g(a+16)*v2*g(a+25));
+        float stiff=g(a+21)*1e9,loss=g(a+22);
+        float graze=min(.48,sat(sqrt(strength/stiff)*g(a+24)/max(1.,sqrt(v2)))*(1.-loss));
+        if(work>=energy && bounces<u[b+21] && inc<graze && loss<1. && vn<0.){
+            d=unit(reflect(d,n),d);remain=energy*(1.-loss)*(1.-inc*inc);code=3u;
+        }else if(work<energy && passes<u[b+20]){remain=energy-work;code=2u;}
+        if(remain<=.5*mass){remain=0.;code=1u;}
+        spent=max(0.,energy-remain);
+        wear=sat(min(1.,spent/max(1e-6,swept*stiff))*length_/g(a+23));
+    }
+    spent=max(0.,energy-remain);speed=d*sqrt(2.*remain/mass);
+    return code;
+}
+shared vec4 picked[64];
+shared float depths[64];
+shared uint ids[64];
+shared uint inside[8];
+shared vec3 position_,speed_,ray_;
+shared float left_,offset_,age_,range_,interval_;
+shared uint pass_,bounce_,running,rounds,segments,alive_;
+void fly(uint id,uint lane){
+    uint b=shot(id),dst=answers+id*u[base+3];
+    vec3 axis=vec3(0),momentum=vec3(0);
+    float kelvin=0.;
+    bool spin=g(b+34)>0.;
+    if(lane==0 && spin){axis=v(b+40);kelvin=g(b+43);momentum=v(b+44);}
+    if(lane<8)inside[lane]=u[b+24+lane];
+    if(lane==0){
+        position_=v(b);range_=g(b+3);speed_=v(b+4);age_=g(b+7);
+        offset_=g(b+8);left_=max(0.,uintBitsToFloat(tickBits)-offset_);
+        pass_=u[b+22];bounce_=u[b+23];
+        running=1;alive_=0;segments=0;rounds=0;
+        u[dst+11]=0;
+    }
+    barrier();
+    bool instant=u[b+14]!=0;
+    for(uint j=0;j<=u[b+20]+u[b+21];j++){
+        if(lane==0){
+            float room=g(b+9)-range_;
+            if(room<=1e-6 || age_>=60.)running=0;
+            if(running!=0 && !instant && left_<=1e-7){alive_=1;running=0;}
+            if(running!=0){
+                ray_=instant ? unit(speed_,vec3(0,0,1))*room : velocity(b,speed_,left_*.5)*left_;
+                interval_=instant ? 0.:left_;
+                float len=length(ray_);
+                if(len>room){interval_*=room/len;ray_*=room/len;}
+            }
+        }
+        barrier();
+        if(running==0)break;
+        float near_=2.,depth=0.;vec3 normal=vec3(0);
+        uint best=none;
+        for(uint i=lane;i<colliders;i+=64){
+            uint a=desc(i);
+            if(pose(i)==0 || (u[a+27]&u[b+15])==0 || u[a+28]==u[b+32])continue;
+            float t,path;vec3 n;
+            if(!castBody(i,position_,ray_,offset_,interval_,t,n,path) || t>=near_)continue;
+            bool known=false;
+            if(t<=1e-6)for(uint k=0;k<pass_;k++)if(inside[k]==i)known=true;
+            if(known)continue;
+            near_=t;depth=path;normal=n;best=i;
+        }
+        picked[lane]=vec4(normal,near_);depths[lane]=depth;ids[lane]=best;
+        barrier();
+        for(uint gap=32;gap!=0;gap>>=1){
+            if(lane<gap){
+                uint r=lane+gap;
+                if(picked[r].w<picked[lane].w || (picked[r].w==picked[lane].w && ids[r]<ids[lane])){
+                    picked[lane]=picked[r];ids[lane]=ids[r];depths[lane]=depths[r];
+                }
+            }
+            barrier();
+        }
+        if(lane==0){
+            float t=min(1.,picked[0].w),step=interval_*t;
+            position_+=ray_*t;range_+=length(ray_*t);
+            if(!instant){
+                vec3 prior=speed_;
+                speed_=velocity(b,speed_,step);
+                if(spin && step>0.)advanceRotor(b,step,prior,speed_,axis,momentum,kelvin);
+                age_+=step;left_-=step;offset_+=step;
+            }
+            segments++;
+            if(ids[0]==none){
+                running=0;alive_=(!instant && left_<1e-6 && range_<g(b+9) && age_<60.)?1u:0u;
+            }else{
+                uint i=ids[0],p=dst+20+rounds*28;
+                vec3 n=picked[0].xyz,old=speed_;
+                float spent,kept,wear,paid;
+                uint code=respond(b,i,n,position_,depths[0],pass_,bounce_,speed_,spent,kept,wear,paid);
+                if(spin){
+                    kelvin=min(10000.,kelvin+.08*spent*rotorHeat(298.)/(g(b+10)*g(b+38)*rotorHeat(kelvin)));
+                    momentum-=.5*g(b+34)*cross(axis,(old-speed_)*g(b+10));
+                }
+                put3(p,position_);u[p+3]=i;
+                put3(p+4,n);u[p+7]=code;
+                put3(p+8,old);put(p+11,range_);
+                put3(p+12,speed_);put(p+15,spent);
+                put3(p+16,(old-speed_)*g(b+10));put(p+19,kept);
+                put(p+20,wear);put(p+21,paid);u[p+22]=u[desc(i)+28];u[p+23]=u[desc(i)+29];
+                rounds++;
+                if(code==1u){running=0;u[dst+11]=p;}
+                if(code==2u){inside[pass_]=i;pass_++;}
+                if(code==3u){position_+=.00005*n;bounce_++;}
+            }
+        }
+        barrier();
+    }
+    if(lane==0){
+        put3(dst,position_);put(dst+3,range_);put3(dst+4,speed_);put(dst+7,age_);
+        if(spin){put3(dst+12,axis);put(dst+15,kelvin);put3(dst+16,momentum);}
+        u[dst+8]=alive_;u[dst+9]=rounds;u[dst+10]=segments;
+    }
+}
+
+vec3 nearestPoint(uint a,vec3 p){
+    if(u[a+15]==0 || u[a+15]==3){
+        vec3 q=closestAxis(p,g(a+13)),r=p-q;
+        return q+r*min(1.,g(a+12)/max(1e-10,length(r)));
+    }
+    if(u[a+35]==0)return clamp(p,-v(a+12),v(a+12));
+    float best=1e30;vec3 result=vec3(0);
+    for(uint j=0;j<u[a+40];j++){
+        uint k=u[a+41]+8*j;
+        vec3 center=v(k),h=v(k+4);
+        vec3 point=center+clamp(p-center,-h,h);
+        float dist=sq(point-p);
+        if(dist<best){result=point;best=dist;}
+    }
+    return result;
+}
+shared vec3 origin_,dir_,point_;
+shared float gap_;
+void pressure(uint slot,uint i,uint lane){
+    uint id=u[base+3800+slot],p=shot(id),a=desc(i),m=pose(i);
+    uint dst=blows+(slot*colliders+i)*16;
+    if(lane==0){
+        put(dst+15,-1.);
+        gap_=-1.;
+        vec3 impact=v(p),normal=v(p+4);
+        bool valid=true;
+        if(id<shots){
+            uint hit=u[answers+u[base+3]*id+11];
+            if(hit==0)valid=false;
+            else {impact=v(hit);normal=v(hit+4);}
+        }
+        float radius=g(p+33);
+        origin_=impact+normal*min(.012,radius*.01);
+        if(valid && m!=0 && (u[a+27]&u[p+15])!=0 && (u[a+31]&7u)==1 &&
+            sq(v(m)-origin_)<=(radius+g(a+3))*(radius+g(a+3))){
+            vec4 q=q4(m+4);
+            point_=v(m)+turn(q,nearestPoint(a,inv(q,origin_-v(m))));
+            vec3 delta=point_-origin_;
+            float d=length(delta);
+            if(d<radius){gap_=d;dir_=unit(delta,unit(v(m)-origin_,normal));}
+        }
+    }
+    barrier();
+    if(gap_<0.)return;
+    float pass=1.;
+    vec3 ray=point_-origin_;
+    if(gap_>=.001){
+        for(uint j=lane;j<colliders;j+=64){
+            uint part=desc(j);
+            if(j==i || pose(j)==0 || (u[part+27]&u[p+15])==0 || (u[part+31]&7u)!=1)continue;
+            float transmit=g(part+30);
+            if(transmit>=pass)continue;
+            float t,len;vec3 n;
+            if(castBody(j,origin_,ray,0.,0.,t,n,len) && t<.9998)
+                pass=min(pass,mix(transmit,1.,g(live(j)+1)*.65));
+        }
+    }
+    depths[lane]=pass;
+    barrier();
+    for(uint k=32;k!=0;k>>=1){
+        if(lane<k)depths[lane]=min(depths[lane],depths[lane+k]);
+        barrier();
+    }
+    if(lane==0){
+        float fade=1.-gap_/g(p+33),weight=fade*fade*depths[0];
+        vec3 h=v(a+12),d=inv(q4(m+4),dir_);
+        float area=4.*dot(abs(d),h.yzx*h.zxy);
+        if(u[a+15]==0 || u[a+15]==3)area=3.14159265*h.x*h.x+4.*h.x*h.y*length(d.xz);
+        put3(dst,point_);put(dst+3,gap_);
+        put3(dst+4,dir_);put(dst+7,weight);
+        put3(dst+8,dir_*min(12.,weight*area*820./max(1.,g(m+11))));
+        put(dst+11,fade*depths[0]);
+        u[dst+12]=u[a+28];u[dst+13]=u[a+29];put(dst+15,depths[0]);
+    }
+}
+void main(){
+    if(phase==0u)fly(gl_WorkGroupID.x,gl_LocalInvocationID.x);
+    else pressure(gl_WorkGroupID.y,gl_WorkGroupID.x,gl_LocalInvocationID.x);
+}

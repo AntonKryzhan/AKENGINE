@@ -15,10 +15,13 @@ native {
     fn ak_body_vector(w: &mut AkPhysicsWorld, slot: USize, mode: U32, value: AkVec3) -> Bool {
         if slot >= len(&w.bodies) || mode > 3 || !ak_geo_vec_finite(value) || ak_geo_length_squared(value) > 1.0e18 { return false; }
         let b: AkPhysicsBody = w.bodies[slot];
-        if !ak_physics_dynamic(b) || b.driven { return false; }
+        let proxy: Bool = ak_physics_proxy(b);
+        if !proxy && (!ak_physics_dynamic(b) || b.driven) { return false; }
+        let mut inverse: F32 = b.inverse_mass;
+        if proxy { inverse = 1.0/ak_pc_max(0.000001,b.mass); }
         let mut v: AkVec3 = value;
-        if mode == 1 { v = ak_geo_scale(v,1.0/b.inverse_mass); }
-        if mode == 2 { v = ak_geo_scale(v,b.inverse_mass); }
+        if mode == 1 { v = ak_geo_scale(v,1.0/inverse); }
+        if mode == 2 { v = ak_geo_scale(v,inverse); }
         if mode < 2 { v = ak_geo_add(b.force,v); }
         else { v = ak_geo_add(b.velocity,v); }
         if !ak_geo_vec_finite(v) || !is_finite(ak_geo_length_squared(v)) { return false; }

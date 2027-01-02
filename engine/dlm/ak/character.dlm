@@ -244,6 +244,13 @@ native {
             if !walkable && u > 0.0 { plane = ak_geo_normalize(ak_character_project(hit.normal,up),hit.normal); }
             remaining = ak_geo_scale(ak_character_project(remaining,plane),1.0-hit.time);
             if ak_geo_dot(velocity,plane) < 0.0 { velocity = ak_character_project(velocity,plane); }
+            // Horizontal wall rejection prevents climbing. At a rounded lip
+            // gravity still points into the real contact plane. Remove only
+            // that inward component so a falling capsule slides off the edge.
+            if !walkable && u > 0.0 {
+                if ak_geo_dot(remaining,hit.normal) < 0.0 { remaining = ak_character_project(remaining,hit.normal); }
+                if ak_geo_dot(velocity,hit.normal) < 0.0 { velocity = ak_character_project(velocity,hit.normal); }
+            }
             if ak_geo_dot(remaining,prior) < -0.000001 {
                 let edge: AkVec3 = ak_geo_normalize(ak_geo_cross(prior,plane),zero<AkVec3>());
                 remaining = ak_geo_scale(edge,ak_geo_dot(remaining,edge));

@@ -174,7 +174,7 @@ native {
     record AkTreeJobs repr(C) { ids: Buffer<AkEntityId>; plan: AkJobPlan; }
     record AkShotPath repr(C) { a: AkWorldPosition; b: AkWorldPosition; width: F32; life: F32; code: U32; }
     record AkBreakView repr(C) {
-        owner: USize; mesh: AkMesh; parts: Buffer<AkMesh>;
+        owner: USize; mesh: AkMesh; parts: Buffer<AkMesh>; revision: U64;
     }
     // Fixed tick runtime state. One membership bit per source keeps independent
     // hysteresis at overlapping boundaries, even when source priorities change.
@@ -215,7 +215,7 @@ native {
     }
     record AkWorld repr(C) {
         foliage: AkFoliage;
-        cut_map: Buffer<USize>; broken: Buffer<AkBreakView>; pieces: Buffer<AkPiece>;
+        cut_map: Buffer<USize>; broken: Buffer<AkBreakView>; pieces: Buffer<AkPiece>; grains: AkGrainPool;
         hierarchy: AkTreeJobs;
         slots: Buffer<AkEntitySlot>;
         entities: Buffer<AkEntity>;

@@ -188,6 +188,16 @@ native {
     fn ak_physics_enabled(body: AkPhysicsBody) -> Bool { return (body.flags & U32(1)) != 0; }
     fn ak_physics_running(body: AkPhysicsBody) -> Bool { return !body.dormant && ak_physics_enabled(body); }
 
+    // A driven rigid proxy is advanced by the external solver. Keep it queryable
+    // for the character, ray casts and damage, with zero CPU contact weight.
+    fn ak_physics_proxy(b: AkPhysicsBody) -> Bool {
+        return b.kind == 2 && b.driven && b.inverse_mass == 0.0 && b.mass > 0.0 && ak_physics_enabled(b);
+    }
+
+    fn ak_physics_fracturable(b: AkPhysicsBody) -> Bool {
+        return b.kind == 0 || (b.kind == 2 && (!b.driven || ak_physics_proxy(b)));
+    }
+
     fn ak_physics_dynamic(body: AkPhysicsBody) -> Bool {
         return ak_physics_enabled(body) && body.kind == 2 && body.inverse_mass > 0.0;
     }
@@ -634,10 +644,14 @@ native {
     fn ak_physics_broadphase(world: &mut AkPhysicsWorld, dt: F32) -> Unit {
         resize(&mut world.proxies,0);
         resize(&mut world.pairs,0);
+        let mut movers: USize = 0;
+        let mut triggers: Bool = false;
         for i in 0..len(&world.colliders) {
             let c: AkPhysicsCollider = world.colliders[i];
             let body: AkPhysicsBody = world.bodies[c.body];
             if !ak_physics_collision_enabled(c) || !ak_physics_running(body) { continue; }
+            if (c.flags & U32(2)) != 0 { triggers = true; }
+            if ak_physics_dynamic(body) { movers = movers+1; }
             let box_: AkAabb = ak_pc_bounds(ak_physics_shape(body,c,zero<AkVec3>()));
             let pad: F32 = c.contact_offset + 0.02;
             let v: AkVec3 = ak_geo_scale(body.velocity,dt);
@@ -647,13 +661,24 @@ native {
             push(&mut world.proxies,AkPhysicsProxy(low,high,i));
         }
         ak_physics_proxy_sort(&mut world.proxies);
+        // Keep the sorted proxies for rays and CCD. Without sensors a static pair
+        // cannot produce a contact. Use the normal sweep for dense moving scenes.
+        let sparse: Bool = !triggers && movers*16 < len(&world.proxies);
+        if sparse && movers == 0 { world.stats.pairs = 0; return; }
         for i in 0..len(&world.proxies) {
             let a: AkPhysicsProxy = world.proxies[i];
             let c: AkPhysicsCollider = world.colliders[a.collider];
             let b0: AkPhysicsBody = world.bodies[c.body];
-            for j in i + 1..len(&world.proxies) {
+            let mut start: USize = i+1;
+            if sparse {
+                if !ak_physics_dynamic(b0) { continue; }
+                start = 0;
+            }
+            for j in start..len(&world.proxies) {
                 let b: AkPhysicsProxy = world.proxies[j];
                 if ak_physics_axis_before(a.high.cell.x,a.high.x,b.low.cell.x,b.low.x) { break; }
+                if sparse && j <= i && (j == i || ak_physics_axis_before(b.high.cell.x,b.high.x,a.low.cell.x,a.low.x) ||
+                    ak_physics_dynamic(world.bodies[world.colliders[b.collider].body])) { continue; }
                 if ak_physics_axis_before(a.high.cell.y,a.high.y,b.low.cell.y,b.low.y) ||
                     ak_physics_axis_before(b.high.cell.y,b.high.y,a.low.cell.y,a.low.y) ||
                     ak_physics_axis_before(a.high.cell.z,a.high.z,b.low.cell.z,b.low.z) ||
@@ -1290,6 +1315,10 @@ native {
     }
 
     fn ak_physics_step(world: &mut AkPhysicsWorld, dt: F32) -> Bool {
+        return ak_physics_step_mode(world,dt,false);
+    }
+
+    fn ak_physics_step_mode(world: &mut AkPhysicsWorld, dt: F32, device_pieces: Bool) -> Bool {
         if !is_finite(dt) || dt <= 0.0 { return false; }
         let tick: U64 = wrapping_add(world.stats.tick,U64(1));
         world.stats = zero<AkPhysicsStats>();
@@ -1304,7 +1333,17 @@ native {
             ak_physics_integrate(world,i,dt);
         }
         ak_query_end(world);
-        ak_physics_broadphase(world,dt);
+        // GPU slabs are driven proxies. With no native dynamic body or
+        // sensor, their CPU broad phase would build and sort every box just
+        // to return zero pairs. Character casts use the independent BVH.
+        let mut empty: Bool = device_pieces && world.stats.dynamic_bodies == 0 && len(&world.constraints) == 0;
+        if empty {
+            for i in 0..len(&world.colliders) {
+                if (world.colliders[i].flags & U32(2)) != 0 { empty = false; break; }
+            }
+        }
+        if empty { resize(&mut world.proxies,0); resize(&mut world.pairs,0); }
+        else { ak_physics_broadphase(world,dt); }
         ak_physics_build_contacts(world,dt);
         ak_physics_warm_start(world);
         let iterations: USize = world.config.iterations;

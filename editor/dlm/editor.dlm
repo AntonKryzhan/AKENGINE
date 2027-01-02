@@ -267,7 +267,22 @@ native {
             let moving: Bool = visible && !waiting && ak_scene_motion_tick(app,layout.viewport,&mut flight,now);
             if moving { redraw = true; }
             if visible && ak_fx_tick(app,now) { redraw = true; }
-            if visible && ak_editor_play_frame(app,now) { redraw = true; }
+            if app.play.active { app.doc.live.scene.world.grains.gpu = ak_view_direct(&*target) && app.play.game.arsenal.cutting; }
+            if visible && app.play.active && ak_view_direct(&*target) && len(&target.gpu.live) != 0 {
+                unsafe {
+                    let session: &mut AkViewSession = resource_get_mut(&mut target.gpu.live[0]);
+                    let live: &AkVkWindow = resource_get(&session.host[0]);
+                    ak_vk_physics_open(&mut session.physics_,&live.loader.api,resource_get(&live.device),&app.play.game);
+                    session.physics_.solver.feedback = ak_vk_null();
+                    if len(&session.frames) != 0 {
+                        let frame_: &AkVkDeferredFrame = resource_get(&session.frames[0]);
+                        if frame_.rubble_cache.piles && frame_.rubble_cache.session == app.doc.live.scene.world.grains.rubble.session {
+                            session.physics_.solver.feedback = frame_.rubble_cache.handle_;
+                        }
+                    }
+                    if ak_editor_play_frame_device(app,now,&mut session.physics_) { redraw = true; }
+                }
+            } else if visible && ak_editor_play_frame(app,now) { redraw = true; }
             if !tex && !busy && !waiting && !retry && target.gpu.refine && target.passes < 4 && app.media.panel == 0 &&
                 !app.ui.open && app.desk.split == 0 && target.resize_at == 0 { redraw = true; }
             let running: Bool = visible && ((app.play.active && !app.play.paused && !app.input.unfocused) ||

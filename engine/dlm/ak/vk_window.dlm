@@ -12,6 +12,7 @@ native {
         dirty: Bool;
         reload_textures: Bool; attempted: Bool;
         quality: AkVkQuality; cache: AkVkImageCache;
+        rubble_store: Resource<AkVkMemory,ak_vk_memory_destroy>; rubble_cache: AkVkRubbleHistory;
     }
 
     record AkVkWindow repr(C) {
@@ -160,7 +161,8 @@ native {
             if created.result != 0 { return created; }
             push(&mut images,move image);
         }
-        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,false,quality,move cache));
+        push(live,AkVkWindowSwap(move chain,move frames,0,0,move images,requested,false,false,false,quality,move cache,
+            ak_vk_memory_owner(api,device),zero<AkVkRubbleHistory>()));
         return ak_vk_ok();
     }
 
@@ -314,6 +316,12 @@ native {
         let plan: AkVkUpload = ak_vk_upload_masked(&scene,library,!camera.canvas,first,slice(&state.vt.ready,0,len(&state.vt.ready)));
         ak_prep_end(&mut state.perf.prep,13,mark);
         ak_prof_draw_end(&mut state.perf,5,scene_start);
+        if scene.rubble_at != 0 && swap.rubble_cache.handle_ == ak_vk_null() {
+            let made: AkVkStatus = ak_vk_buffer(api,device,resource_get_mut(&mut swap.rubble_store),1721360,3,false);
+            if made.result != 0 { return made; }
+            swap.rubble_cache.handle_ = resource_get(&swap.rubble_store).buffer_;
+        }
+        state.rubble_cache = swap.rubble_cache;
         let recorded: AkVkStatus = ak_vk_deferred_record(api,device,state,&scene,&order,&plan,camera,library,
             image.image,image.framebuffer,false);
         if recorded.result != 0 { return recorded; }
@@ -330,11 +338,17 @@ native {
                 m.images = m.images-shared.images; m.vk = m.vk-shared.vk;
                 m.local = m.local-shared.local; m.host = m.host-shared.host; m.blocks = m.blocks-shared.blocks;
             }
+            ak_vk_prof_allocation(&mut m,resource_get(&swap.rubble_store));
             if ahead { m.prepared = state.perf.prep.ns[1]; }
             state.perf.memory = m;
         }
         let sent: AkVkStatus = ak_vk_deferred_submit(api,device,state,chain.available,image.rendered);
         if sent.result != 0 { return sent; }
+        swap.rubble_cache.piles = scene.rubble_at != 0;
+        swap.rubble_cache.session = scene.rubble_session;
+        swap.rubble_cache.revision = scene.rubble_revision;
+        swap.rubble_cache.slots = scene.rubble_count;
+        swap.rubble_cache.grains = state.grain_mask;
         ak_vk_return_packet(&mut state.mesh_cache,&mut scene);
         swap.attempted = false;
         if first { ak_vk_cache_submitted(&mut swap.cache,&state.vt); }

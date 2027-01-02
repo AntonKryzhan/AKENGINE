@@ -26,6 +26,56 @@ layout(location=7) out vec3 plantTint;
 layout(location=8) out float skyAccess;
 layout(location=9) flat out uvec2 plantOptics;
 layout(location = 3) flat out float motionKey;
+
+// Stable in the material frame, including when the shard spins. Adjacent
+// triangles share the same displacement along every fracture edge.
+float rubbleNoise(vec3 v) {
+    vec3 q=fract(v*.1031);
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+
+void rubbleSurface(uint at,inout vec3 p,inout vec3 n) {
+    uint code=data[at+7u], style=code&127u;
+    vec3 size=instanceVector(at+8u);
+    vec3 seed=vec3((uvec3(code)>>uvec3(8,16,24))&255u)*.00392157;
+    bool wood=style==2u || style==7u;
+    bool glass=style==4u || style==9u;
+    float noise=rubbleNoise(seed*13.7+p*5.1)-.5;
+    float taper=1.+p.y*(seed.x-.5)*(wood?.65:.31);
+    vec2 shear=(seed.yz-.5)*(wood?.18:.49);
+    p.xz=p.xz*taper+p.y*shear;
+    n.y-=dot(n.xz,shear);
+    p*=1.+noise*(glass?.19:.38);
+    if(wood) {
+        p.xz*=.72;
+        p.y+=.32*noise;
+        if(size.x>max(size.y,size.z)) { p=vec3(p.y,-p.x,p.z); n=vec3(n.y,-n.x,n.z); }
+        else if(size.z>size.y) { p=vec3(p.x,-p.z,p.y); n=vec3(n.x,-n.z,n.y); }
+    } else if(glass) {
+        // A broken pane has a sharp tip and a thin cut edge.
+        p.x*=.53-.27*p.z;
+        p.z*=.73;
+        p.y*=.36;
+        if(size.x<min(size.y,size.z)) { p=vec3(p.y,-p.x,p.z); n=vec3(n.y,-n.x,n.z); }
+        else if(size.z<size.y) { p=vec3(p.x,-p.z,p.y); n=vec3(n.x,-n.z,n.y); }
+    }
+    vec3 q=p*size;
+    vec3 face=abs(n)/max(size,vec3(.0001));
+    vec2 plane=face.y>max(face.x,face.z) ? q.xz : (face.x>face.z ? q.zy : q.xy);
+    texcoord=seed.xy+plane*(wood?.92:1.43);
+    plantTint=instanceVector(at+12u);
+    float grain=rubbleNoise(seed*23.+floor(p*12.));
+    plantTint*=mix(.76,1.16,grain);
+    if(glass) {
+        vec3 eye=normalize(-instanceVector(at+4u)+vec3(0,0,.0001));
+        vec3 normalV=rotateInstance(jointColumn(at),normalize(n/max(size,vec3(.0001))));
+        float rim=1.-abs(dot(normalV,eye));
+        float sky=smoothstep(-.45,.32,reflect(-eye,normalV).y);
+        vec3 reflection=mix(vec3(.082,.138,.162),vec3(.54,.73,.82),sky);
+        plantTint=reflection*(.72+.32*grain)+vec3(.76,.93,1.)*rim*rim*rim;
+    }
+}
 #else
 layout(std430,set=1,binding=4) readonly buffer ParticleTable { uint data[]; };
 vec3 particleVector(uint at) { return uintBitsToFloat(uvec3(data[at],data[at+1],data[at+2])); }
@@ -35,6 +85,7 @@ void main() {
     vec3 p = position;
     vec3 n = normal;
 #ifndef AK_FORWARD
+    texcoord = uv;
     uint list = floatBitsToUint(surface.baseColor.w);
 #ifdef AK_OBJECT_ID
     objectId=surface.pages.y;
@@ -66,6 +117,7 @@ void main() {
                 }
             }
         } else if (surface.emission.w==2.0 && uv.x>1.5) pineFrame=akPineFace(at,p,n,0u);
+        if(data[at+11u]==0xfffffffeu) rubbleSurface(at,p,n);
         if(!grass) instanceTransform(at,p,n);
         uint key=data[at+11]>>8;
 #ifdef AK_OBJECT_ID
@@ -84,6 +136,12 @@ void main() {
         vec2 cs=uintBitsToFloat(uvec2(data[at+8u],data[at+9u]));
         vec2 d=(uv*vec2(2.0,-2.0)+vec2(-1,1))*uintBitsToFloat(data[at+3u]);
         bool flame=data[data[1]+list+6u]==6u && surface.factors.w<3.0;
+        if (data[data[1]+list+6u]==7u) {
+            uint kind=data[at+11u];
+            texcoord.x+=2.0*float(kind);
+            if (kind==4u) d*=vec2(1.85,.16);
+            if (kind==5u) d*=vec2(2.2,.43);
+        }
         if (flame) d.x*=.68;
         p=particleVector(at);
         p.xy+=mat2(cs,vec2(-cs.y,cs.x))*d;
@@ -105,8 +163,5 @@ void main() {
         }
     }
     viewNormal = n;
-#ifndef AK_FORWARD
-    texcoord = uv;
-#endif
     viewPosition = p;
 }

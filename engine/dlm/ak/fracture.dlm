@@ -1,5 +1,6 @@
 module ak.fracture
 import ak.damage
+import ak.rubble
 
 native {
     fn ak_cut_work(enabled: Bool, count: USize) -> USize {
@@ -84,7 +85,7 @@ native {
         let owner: USize = cast<USize>(s.physics.bodies[c.body].entity.index)-1;
         if c.cut != 0 { return c.cut; }
         if len(&s.world.cut_map) == 0 { resize(&mut s.world.cut_map,len(&s.world.entities)); }
-        if owner >= len(&s.world.cut_map) || s.world.cut_map[owner] != 0 || len(&s.physics.cuts) >= 128 { return 0; }
+        if owner >= len(&s.world.cut_map) || s.world.cut_map[owner] != 0 || len(&s.physics.cuts) >= 512 { return 0; }
         let v: AkCutVolume = ak_cut_volume(index,&s.world.entities[owner],c.fracture.cells);
         if v.nx == 0 { return 0; }
         let mut draw: AkBreakView = zero<AkBreakView>();
@@ -152,6 +153,15 @@ native {
                 if edges > 1 { factor = 0.0; }
             }
             p = ak_geo_add(p,ak_geo_scale(sum,factor/n));
+            // Jitter only fracture corners. Shared voxel coordinates give matching
+            // seams on both slices, even when the two jobs run concurrently.
+            if factor > 0.0 && v.kind == 3 && style != 3 {
+                let seed: U32 = cast<U32>(x+y*43+z*1879);
+                let rough: F32 = 0.32*factor;
+                p.x = p.x+(ak_cut_random(seed ^ 79)-0.5)*rough;
+                p.y = p.y+(ak_cut_random(seed ^ 951)-0.5)*rough;
+                p.z = p.z+(ak_cut_random(seed ^ 131)-0.5)*rough;
+            }
         }
         p = AkVec3(p.x/cast<F32>(v.nx)-0.5,p.y/cast<F32>(v.ny)-0.5,p.z/cast<F32>(v.nz)-0.5);
         if v.kind == 6 { p.y = p.y*2.0; }
@@ -203,6 +213,14 @@ native {
                         let mut u: F32 = q.x; let mut t: F32 = q.y;
                         if face < 2 { u = q.z; }
                         if face == 2 || face == 3 { t = q.z; }
+                        let inner: Bool = (face == 0 && x > 0) || (face == 1 && skip < v.nx) ||
+                            (face == 2 && y > 0) || (face == 3 && y+1 < v.ny) ||
+                            (face == 4 && z > 0) || (face == 5 && z+1 < v.nz);
+                        if inner && v.kind == 3 {
+                            u = u*v.extent.x*2.0; t = t*v.extent.y*2.0;
+                            if face < 2 { u = q.z*v.extent.z*2.0; }
+                            if face == 2 || face == 3 { t = q.z*v.extent.z*2.0; }
+                        }
                         ak_mesh_vertex(&mut mesh,q,normal,u+0.5,t+0.5);
                     }
                     ak_mesh_triangle(&mut mesh,base,base+1,base+2);
@@ -221,6 +239,8 @@ native {
         ak_cut_boxes(v);
         let style: U32 = s.physics.colliders[v.collider].fracture.style;
         let d: &mut AkBreakView = &mut s.world.broken[i];
+        d.revision = wrapping_add(d.revision,U64(1));
+        if len(&d.parts) != v.nz { v.low = 0; v.high = v.nz; }
         resize(&mut d.parts,v.nz);
         let lo: USize = v.low;
         let hi: USize = v.high;
@@ -366,7 +386,7 @@ native {
         item.source = b.entity; item.origin = ak_world_add_offset(b.position,ak_geo_rotate(b.rotation,center),1024.0);
         item.half = ak_geo_scale(ak_geo_add(ak_geo_subtract(chip.hi,chip.lo),step),0.47);
         let rnd: AkVec3 = AkVec3(ak_cut_random(seed)-0.5,ak_cut_random(seed ^ 93)-0.24,ak_cut_random(seed ^ 32)-0.5);
-        item.velocity = ak_geo_add(b.velocity,ak_geo_scale(ak_geo_normalize(ak_geo_add(axis,ak_geo_scale(rnd,1.8)),axis),speed));
+        item.velocity = ak_geo_add(b.velocity,ak_geo_scale(ak_geo_normalize(ak_geo_add(axis,ak_geo_scale(rnd,0.64)),axis),speed));
         item.rotation = b.rotation; item.spin = ak_geo_scale(rnd,ak_pc_min(22.0,1.0+speed*4.0));
         item.color = ak_geo_scale(color,0.55+ak_cut_random(seed ^ 12)*0.55); item.style = p.style;
         item.bounce = c.material.restitution; item.friction = c.material.friction;
@@ -424,18 +444,86 @@ native {
     }
 
     // Voronoi ownership is evaluated in the material frame. A common core keeps through holes open.
+    fn ak_grain_impact(pool: &mut AkGrainPool, w: &AkPhysicsWorld, c: AkPhysicsCollider, hit: AkStrike,
+        color: AkVec3, seed: U32, radius: F32, speed: F32) -> Unit {
+        let mut burst: AkGrainBurst = zero<AkGrainBurst>();
+        burst.normal = ak_geo_normalize(hit.normal,AkVec3(0.0,1.0,0.0));
+        burst.origin = ak_world_add_offset(hit.point,ak_geo_scale(burst.normal,0.012),1024.0);
+        burst.color = color; burst.style = c.fracture.style; burst.gravity = w.config.gravity;
+        burst.radius = ak_pc_max(0.025,ak_pc_min(radius,0.48));
+        burst.speed = speed;
+        burst.friction = ak_math_saturate(c.material.friction);
+        burst.bounce = ak_math_saturate(c.material.restitution);
+        burst.source = w.bodies[c.body].entity.index;
+        ak_rubble_source(&mut pool.rubble,burst.source);
+        if !pool.rubble.enabled {
+            let mut sample: AkPiece = zero<AkPiece>();
+            sample.origin = burst.origin; sample.source = w.bodies[c.body].entity;
+            let down: AkVec3 = ak_geo_scale(ak_geo_normalize(burst.gravity,AkVec3(0.0,-1.0,0.0)),32.0);
+            let floor_hit: AkPhysicsShapeHit = ak_piece_sweep(w,sample,down,0.001);
+            if floor_hit.hit {
+                burst.plane = floor_hit.normal;
+                burst.clearance = -ak_geo_dot(down,burst.plane)*floor_hit.time;
+            }
+        }
+        pool.serial = wrapping_add(pool.serial,U32(1));
+        if pool.serial == 0 { pool.serial = 1; }
+        burst.stamp = pool.serial; burst.seed = seed ^ wrapping_mul(pool.serial,U32(2654435761));
+        let mut oldest: USize = 0;
+        for i in 0..len(&pool.events) {
+            if pool.events[i].stamp == 0 { pool.events[i] = burst; return; }
+            if pool.events[i].age > pool.events[oldest].age { oldest = i; }
+        }
+        if len(&pool.events) < 64 { push(&mut pool.events,burst); }
+        else {
+            if pool.events[oldest].age == 0.0 { oldest = cast<USize>((pool.serial-1)%64); }
+            pool.events[oldest] = burst; pool.replaced = wrapping_add(pool.replaced,U32(1));
+        }
+    }
+
     fn ak_cut_strike(s: &mut AkScene, g: &mut AkGameState, hit: AkStrike) -> Unit {
+        let mut event: AkGrainBurst = zero<AkGrainBurst>();
+        ak_cut_modify(s,g,hit,&mut event);
+        ak_cut_burst(s,hit,event);
+    }
+
+    fn ak_cut_burst(s: &mut AkScene, hit: AkStrike, event: AkGrainBurst) -> Unit {
+        if event.radius > 0.0 {
+            let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+            let mut jet: AkStrike = hit;
+            jet.point = event.origin; jet.normal = event.normal;
+            ak_grain_impact(&mut s.world.grains,&s.physics,c,jet,event.color,event.seed,event.radius,event.speed);
+        }
+    }
+
+    record AkCutPlan repr(C) {
+        hit: AkStrike; handle: USize; seed: U32; local: AkVec3; axis: AkVec3; radius: F32; budget: F32;
+    }
+    fn ak_cut_stage(s: &mut AkScene, g: &mut AkGameState, hit: AkStrike, plan: &mut AkCutPlan) -> Bool {
+        if hit.collider >= len(&s.physics.colliders) { return false; }
         let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
         let p: AkBreakProfile = c.fracture;
         let b: AkPhysicsBody = s.physics.bodies[c.body];
-        if p.cells == 0 || b.kind != 0 || hit.joules <= 0.0 || !is_finite(hit.joules) || !ak_physics_enabled(b) { return; }
+        if p.cells == 0 || !ak_physics_fracturable(b) || hit.joules <= 0.0 || !is_finite(hit.joules) || !ak_physics_enabled(b) { return false; }
         let stats: &mut AkCutStats = &mut g.arsenal.fracture;
         let handle: USize = ak_cut_attach(s,hit.collider);
-        if handle == 0 { stats.overflow = wrapping_add(stats.overflow,U64(1)); return; }
+        if handle == 0 { stats.overflow = wrapping_add(stats.overflow,U64(1)); return false; }
         let v: &mut AkCutVolume = &mut s.physics.cuts[handle-1];
-        if v.remaining == 0 { return; }
+        if v.remaining == 0 { return false; }
         let local: AkVec3 = ak_cut_inverse(b.rotation,ak_world_relative(hit.point,b.position,1024.0));
         let axis: AkVec3 = ak_geo_normalize(ak_cut_inverse(b.rotation,hit.direction),AkVec3(0.0,0.0,1.0));
+        let seed: U32 = p.seed ^ wrapping_mul(wrapping_add(v.strikes,U32(1)),U32(599));
+        *plan = AkCutPlan(hit,handle,seed,local,axis,0.0,0.0);
+        return true;
+    }
+
+    fn ak_cut_prepare(s: &mut AkScene, g: &mut AkGameState, hit: AkStrike, plan: &mut AkCutPlan) -> Bool {
+        if !ak_cut_stage(s,g,hit,plan) { return false; }
+        let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        let p: AkBreakProfile = c.fracture;
+        let stats: &mut AkCutStats = &mut g.arsenal.fracture;
+        let v: &mut AkCutVolume = &mut s.physics.cuts[plan.handle-1];
+        let local: AkVec3 = plan.local;
         let volume: F32 = v.step.x*v.step.y*v.step.z;
         let deposited: F32 = hit.joules*p.heat;
         let address: USize = ak_cut_address(&*v,local);
@@ -449,14 +537,34 @@ native {
         let soften: F32 = ak_math_saturate((temp-298.0)/(p.soften-298.0));
         let budget: F32 = (hit.joules-deposited)-p.threshold*(1.0-0.8*soften);
         let pierce: Bool = hit.code == 2;
-        if budget <= 0.0 && !pierce { return; }
+        if budget <= 0.0 && !pierce { return false; }
         let cell: F32 = ak_pc_max(v.step.x,ak_pc_max(v.step.y,v.step.z));
         let work: F32 = ak_pc_max(0.0,budget)*0.9;
         let size: F32 = sqrt(work/(3141.59265*p.toughness*(1.0-0.8*soften)));
         let r: F32 = ak_pc_max(cell*0.88,ak_pc_min(size,p.radius));
-        let dent: Bool = p.style == 3 && !pierce;
-        let seed: U32 = p.seed ^ wrapping_mul(v.strikes,U32(599));
+        plan.radius = r; plan.budget = budget;
+        return true;
+    }
+
+    fn ak_cut_modify(s: &mut AkScene, g: &mut AkGameState, hit: AkStrike, event: &mut AkGrainBurst) -> Unit {
+        let mut plan: AkCutPlan = zero<AkCutPlan>();
+        if !ak_cut_prepare(s,g,hit,&mut plan) { return; }
         let mut chips: Array<AkChip,16> = zero<Array<AkChip,16>>();
+        let mut eject_depth: F32 = 0.0;
+        let removed: USize = ak_cut_scalar(s,plan,&mut chips,&mut eject_depth);
+        ak_cut_emit(s,g,plan,event,chips,removed,eject_depth);
+    }
+
+    fn ak_cut_scalar(s: &mut AkScene, plan: AkCutPlan, chips: &mut Array<AkChip,16>, eject_depth: &mut F32) -> USize {
+        let hit: AkStrike = plan.hit;
+        let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        let b: AkPhysicsBody = s.physics.bodies[c.body];
+        let p: AkBreakProfile = c.fracture;
+        let v: &mut AkCutVolume = &mut s.physics.cuts[plan.handle-1];
+        let local: AkVec3 = plan.local; let axis: AkVec3 = plan.axis;
+        let r: F32 = plan.radius; let seed: U32 = plan.seed;
+        let cell: F32 = ak_pc_max(v.step.x,ak_pc_max(v.step.y,v.step.z));
+        let pierce: Bool = hit.code == 2; let dent: Bool = p.style == 3 && !pierce;
         for i in 0..16 {
             let key: U32 = seed ^ (cast<U32>(i)*811);
             let sample: AkVec3 = AkVec3(ak_cut_random(key)-0.5,ak_cut_random(key ^ 159)-0.5,ak_cut_random(key ^ 431)-0.5);
@@ -522,32 +630,81 @@ native {
                         } else if (!chips[site].cut && d2 > 0.42) || d2 > 1.52 { continue; }
                     }
                     if p.style != 9 {
+                        *eject_depth = ak_pc_max(*eject_depth,ak_geo_dot(diff,axis));
                         ak_cut_mark(v,k,z);
                         if !dent { ak_chip_add(&mut chips[site],q); }
                     } else if d2 < 0.4 && chips[site].count < 2 { ak_chip_add(&mut chips[site],q); }
                 }
             }
         }
-        let removed: USize = before-v.remaining;
+        return before-v.remaining;
+    }
+
+    fn ak_cut_emit(s: &mut AkScene, g: &mut AkGameState, plan: AkCutPlan, event: &mut AkGrainBurst,
+        clusters: Array<AkChip,16>, removed: USize, eject_depth: F32) -> Unit {
+        let mut chips: Array<AkChip,16> = clusters;
+        let hit: AkStrike = plan.hit;
+        let c: AkPhysicsCollider = s.physics.colliders[hit.collider];
+        let p: AkBreakProfile = c.fracture;
+        let b: AkPhysicsBody = s.physics.bodies[c.body];
+        let stats: &mut AkCutStats = &mut g.arsenal.fracture;
+        let v: &AkCutVolume = &s.physics.cuts[plan.handle-1];
+        let local: AkVec3 = plan.local; let axis: AkVec3 = plan.axis;
+        let budget: F32 = plan.budget; let r: F32 = plan.radius; let seed: U32 = plan.seed;
+        let volume: F32 = v.step.x*v.step.y*v.step.z;
+        let pierce: Bool = hit.code == 2; let dent: Bool = p.style == 3 && !pierce;
         stats.removed = wrapping_add(stats.removed,cast<U64>(removed));
         if dent && removed != 0 { stats.dents = wrapping_add(stats.dents,U64(1)); }
-        if dent { return; }
         let color: AkVec3 = ak_cut_color(s.world.entities[cast<USize>(b.entity.index)-1].surface,p.style);
+        let grains: Bool = s.world.grains.gpu && removed != 0;
+        // Measure along the actual shot from the entry point in local space.
+        // A shallow crater throws back spall. A perforation has an exit jet.
+        let ray: AkVec3 = ak_geo_rotate(b.rotation,axis);
+        let shell: F32 = 0.5*(abs(axis.x)*v.step.x+abs(axis.y)*v.step.y+abs(axis.z)*v.step.z);
+        let exit: AkVec3 = ak_geo_add(local,ak_geo_scale(axis,eject_depth+1.12*shell));
+        let through: Bool = hit.code != 3 && (pierce || abs(exit.x) >= v.extent.x ||
+            abs(exit.y) >= v.extent.y || abs(exit.z) >= v.extent.z);
+        let spall: AkVec3 = ak_geo_normalize(ak_geo_add(hit.normal,ak_geo_scale(ray,0.32)),hit.normal);
+        let kinetic: F32 = ak_pc_max(0.0,budget)*0.10;
+        let mass: F32 = ak_pc_max(0.0001,volume*cast<F32>(removed)*c.material.density);
+        if grains {
+            event.color = color; event.seed = seed; event.radius = r;
+            event.speed = ak_pc_min(21.0,sqrt(2.0*kinetic*0.12/(mass*0.035)));
+            event.origin = hit.point; event.normal = spall;
+            if through {
+                event.origin = ak_world_add_offset(hit.point,ak_geo_scale(ray,eject_depth+shell),1024.0);
+                event.normal = ray;
+            }
+        }
+        if dent { return; }
         // Spend collision budget on the largest detached regions first.
         let mut used: U32 = 0;
         for i in 0..16 {
+            if grains && used >= p.budget { break; }
             let mut largest: USize = i;
             for j in i+1..16 { if chips[j].count > chips[largest].count { largest = j; } }
             if chips[largest].count == 0 { break; }
             if largest != i {
                 let tmp: AkChip = chips[i]; chips[i] = chips[largest]; chips[largest] = tmp;
             }
-            let mut launch: AkVec3 = hit.normal;
-            if pierce && ak_geo_dot(chips[i].sum,axis) > 0.0 { launch = hit.direction; }
+            let center: AkVec3 = ak_geo_scale(chips[i].sum,1.0/cast<F32>(chips[i].count));
+            let along: F32 = ak_geo_dot(ak_geo_subtract(center,local),axis);
+            let forward: Bool = through && (i == 0 || along >= eject_depth*0.21 || i%4 != 3);
+            let mut launch: AkVec3 = spall;
+            if forward { launch = ray; }
             let mut fraction: F32 = cast<F32>(chips[i].count)/ak_pc_max(1.0,cast<F32>(removed));
             if p.style == 9 { fraction = cast<F32>(chips[i].count)/32.0; }
-            ak_cut_chip(&mut s.world.pieces,stats,b,c,chips[i],v.step,seed ^ cast<U32>(i),color,launch,
-                ak_pc_max(0.0,budget)*0.1*fraction,used < p.budget);
+            let slot: USize = len(&s.world.pieces);
+            let mut share: F32 = kinetic*fraction;
+            if grains { share = share*0.88; }
+            ak_cut_chip(&mut s.world.pieces,stats,b,c,chips[i],v.step,seed ^ cast<U32>(i),color,launch,share,used < p.budget);
+            if slot < len(&s.world.pieces) {
+                let item: &mut AkPiece = &mut s.world.pieces[slot];
+                let gap: F32 = 0.9*ak_pc_min(item.half.x,ak_pc_min(item.half.y,item.half.z));
+                let mut offset: F32 = -ak_pc_max(0.0,along+gap);
+                if forward { offset = ak_pc_max(0.0,eject_depth+shell+gap-along); }
+                item.origin = ak_world_add_offset(item.origin,ak_geo_scale(ray,offset),1024.0);
+            }
             used = used+1;
         }
     }
@@ -663,6 +820,7 @@ native {
     }
 
     fn ak_cut_flush(s: &mut AkScene, g: &mut AkGameState, workers: &AkFrameWorkers) -> Unit {
+        if s.world.grains.compute_cuts { return; }
         // One shared budget per fixed tick, including contacts and script phases. Keep excess work FIFO.
         let count: USize = len(&g.arsenal.strikes);
         if count == 0 || g.arsenal.processed >= 32 { return; }
@@ -792,6 +950,16 @@ native {
     }
 
     fn ak_cut_tick(s: &mut AkScene, g: &mut AkGameState, dt: F32, workers: &AkFrameWorkers) -> Unit {
+        let mut live: USize = 0;
+        for i in 0..len(&s.world.grains.events) {
+            let burst: &mut AkGrainBurst = &mut s.world.grains.events[i];
+            if burst.stamp == 0 { continue; }
+            burst.age = burst.age+dt;
+            if burst.age >= 2.0 { burst.stamp = 0; }
+            else { live = i+1; }
+        }
+        if live < len(&s.world.grains.events) { resize(&mut s.world.grains.events,live); }
+        if s.world.grains.rubble.enabled { ak_rubble_collect(s,g); }
         let count: USize = len(&s.world.pieces);
         if count != 0 {
             ak_cut_support(s,g);

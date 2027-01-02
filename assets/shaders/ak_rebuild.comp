@@ -1,0 +1,171 @@
+#version 450
+// Phase 0 compacts the exposed faces in canonical Z/Y/X/side order and
+// combines occupied runs into the disjoint boxes used by scene queries.
+// Phase 1 expands face records in parallel. Only actual output is written
+// to the mapped publication buffer, once per changed collider.
+layout(local_size_x=64) in;
+layout(set=0,binding=4,std430) buffer Jobs { uint u[]; };
+layout(set=0,binding=5,std430) writeonly buffer Publish { float dst[]; };
+layout(push_constant) uniform Step { uint phase, jobs, reserved0, reserved1; };
+const uint maxFaces=4096u, maxBoxes=512u;
+const uint facePool=910000u;
+const uint vertexBase=32u*maxBoxes*6u;
+const ivec3 axis[6]=ivec3[6](ivec3(-1,0,0),ivec3(1,0,0),ivec3(0,-1,0),
+    ivec3(0,1,0),ivec3(0,0,-1),ivec3(0,0,1));
+const int keys[24]=int[24](0,4,6,2,1,3,7,5,0,1,5,4,2,6,7,3,0,2,3,1,4,5,7,6);
+shared uint unusedBits[1024], rowBase[1024], flatRows[32], total;
+uint a,job;
+ivec3 dims;
+
+vec3 value3(uint b) { return uintBitsToFloat(uvec3(u[b],u[b+1],u[b+2])); }
+void put3(uint b, vec3 v) { dst[b]=v.x; dst[b+1]=v.y; dst[b+2]=v.z; }
+bool occupied(ivec3 p) {
+    if(any(lessThan(p,ivec3(0))) || any(greaterThanEqual(p,dims))) return false;
+    return (u[a+32+p.x+p.y*dims.x]&(1u<<p.z))!=0u;
+}
+
+uint compactRow(int row,bool writeOut,uint startAt) {
+    int y=row%dims.y, z=row/dims.y;
+    uint n=0u;
+    int x=0;
+    while(x<dims.x) {
+        int left=x++;
+        if(!occupied(ivec3(left,y,z))) continue;
+        if((flatRows[y]&(1u<<left))!=0u) {
+            while(x<dims.x && (flatRows[y]&(1u<<x))!=0u) x++;
+            if(left>0 && x<dims.x && y>0 && y+1<dims.y && z>0 && z+1<dims.z) continue;
+        }
+        for(int f=0;f<6;f++) {
+            if(occupied(ivec3(f==1?x-1:left,y,z)+axis[f])) continue;
+            if(writeOut) u[facePool+job*maxFaces+startAt+n]=uint(left|(x<<5)|(y<<11)|(z<<16)|(f<<21));
+            n++;
+        }
+    }
+    return n;
+}
+
+// One deterministic greedy sweep per volume. Other lanes handle face
+// compaction. Every iteration consumes at least one occupied voxel.
+void boxes() {
+    vec3 pitch=value3(a+12), halfSize=value3(a+16);
+    uint count=0u;
+    for(int y=0;y<dims.y;y++) for(int x=0;x<dims.x;x++) {
+        int k=x+y*dims.x;
+        while(unusedBits[k]!=0u) {
+            if(count>=maxBoxes) { u[a+30]=maxBoxes+1u; return; }
+            int z=findLSB(unusedBits[k]), end=z;
+            uint mask=0u;
+            while(end<dims.z && (unusedBits[k]&(1u<<end))!=0u) mask|=1u<<(end++);
+            int right=x+1;
+            while(right<dims.x && (unusedBits[right+y*dims.x]&mask)==mask) right++;
+            int next=y;
+            while(next<dims.y) {
+                bool fits=true;
+                for(int j=x;j<right;j++) if((unusedBits[j+next*dims.x]&mask)!=mask) { fits=false; break; }
+                if(!fits) break;
+                for(int j=x;j<right;j++) unusedBits[j+next*dims.x]^=mask;
+                next++;
+            }
+            vec3 h=vec3(right-x,next-y,end-z)*pitch*.5;
+            uint base=6u*(job*maxBoxes+count++);
+            put3(base,vec3(x,y,z)*pitch-halfSize+h);
+            put3(base+3,h);
+        }
+    }
+    u[a+30]=count;
+}
+
+void plan(uint lane) {
+    if(lane<32u) flatRows[lane]=0u;
+    barrier();
+    uint allBits=0xffffffffu>>(32-dims.z);
+    for(int k=int(lane);k<dims.x*dims.y;k+=64) {
+        unusedBits[k]=u[a+32+k];
+        if(u[a+27]!=3u || unusedBits[k]!=allBits) continue;
+        int x=k%dims.x,y=k/dims.x;
+        bool full=true;
+        for(int j=max(0,y-1);j<=min(dims.y-1,y+1);j++)
+            for(int i=max(0,x-1);i<=min(dims.x-1,x+1);i++)
+                if(u[a+32+i+j*dims.x]!=allBits) full=false;
+        if(full) atomicOr(flatRows[y],1u<<x);
+    }
+    barrier();
+    int rows=dims.y*dims.z;
+    for(int row=int(lane);row<rows;row+=64) rowBase[row]=compactRow(row,false,0u);
+    barrier();
+    if(lane==0u) {
+        uint at=0u;
+        for(int row=0;row<rows;row++) {
+            uint n=rowBase[row]; rowBase[row]=at; at+=n;
+        }
+        total=at; u[a+31]=at;
+    }
+    barrier();
+    if(total>maxFaces) return;
+    for(int row=int(lane);row<rows;row+=64) compactRow(row,true,rowBase[row]);
+    if(lane==0u) boxes();
+}
+
+float random01(uint x) {
+    x=(x^(x>>16))*2146121005u;
+    x=(x^(x>>15))*2221713035u;
+    return float((x^(x>>16))&16777215u)*(1./16777216.);
+}
+vec3 corner(ivec3 c) {
+    vec3 p=vec3(c), sum=vec3(0);
+    int n=0;
+    for(int i=0;i<8;i++) {
+        ivec3 d=ivec3(i&1,(i>>1)&1,i>>2);
+        if(occupied(c-d)) { sum+=.5-vec3(d); n++; }
+    }
+    uint kind=u[a+27], style=u[a+21];
+    if(n!=4 && n!=0) {
+        float factor=style==3u || kind!=3u?.95:.65;
+        if(kind==3u) {
+            ivec3 edge=ivec3(equal(c,ivec3(0)))+ivec3(equal(c,dims));
+            if(edge.x+edge.y+edge.z>1) factor=0.;
+        }
+        p+=sum*(factor/float(n));
+        if(factor>0. && kind==3u && style!=3u) {
+            uint seed=uint(c.x+43*c.y+1879*c.z);
+            p+=(vec3(random01(seed^79u),random01(seed^951u),random01(seed^131u))-.5)*(.32*factor);
+        }
+    }
+    p=p/vec3(dims)-.5;
+    if(kind==6u) p.y*=2.;
+    return p;
+}
+void expandFace(uint id) {
+    uint code=u[facePool+job*maxFaces+id];
+    int x=int(code&31u), right=int((code>>5)&63u), y=int((code>>11)&31u);
+    int z=int((code>>16)&31u), side=int(code>>21);
+    vec3 q[4];
+    for(int i=0;i<4;i++) {
+        int t=keys[side*4+i];
+        q[i]=corner(ivec3((t&1)!=0?right:x,y+((t>>1)&1),z+(t>>2)));
+    }
+    vec3 n=cross(q[2]-q[0],q[3]-q[1]);
+    n=dot(n,n)>1.e-12?normalize(n):vec3(axis[side]);
+    bool inner=(side==0 && x>0) || (side==1 && right<dims.x) ||
+        (side==2 && y>0) || (side==3 && y+1<dims.y) ||
+        (side==4 && z>0) || (side==5 && z+1<dims.z);
+    vec3 uvScale=inner && u[a+27]==3u?2.*value3(a+16):vec3(1.);
+    uint b=vertexBase+(job*maxFaces+id)*32u;
+    for(int i=0;i<4;i++) {
+        vec3 st=q[i]*uvScale+.5;
+        put3(b,q[i]); put3(b+3,n);
+        dst[b+6]=side<2?st.z:st.x;
+        dst[b+7]=side==2 || side==3?st.z:st.y;
+        b+=8;
+    }
+}
+void main() {
+    job=gl_WorkGroupID.y;
+    if(job>=jobs) return;
+    a=800000u+job*1536u;
+    if(u[a+26]!=0u || u[a+29]!=2u) return;
+    dims=ivec3(u[a+15],u[a+19],u[a+20]);
+    if(phase==0u) plan(gl_LocalInvocationID.x);
+    else if(u[a+31]<=maxFaces && u[a+30]<=maxBoxes && gl_GlobalInvocationID.x<u[a+31])
+        expandFace(gl_GlobalInvocationID.x);
+}
